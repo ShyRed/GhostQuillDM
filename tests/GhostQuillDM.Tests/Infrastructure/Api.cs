@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.ServerSentEvents;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
@@ -50,6 +51,23 @@ public static class Api
             .Split("\n\n", StringSplitOptions.RemoveEmptyEntries)
             .Select(ParseEvent)
             .ToList();
+    }
+
+    /// <summary>
+    /// Reads events as they arrive (request the response with <see cref="HttpCompletionOption.ResponseHeadersRead"/>).
+    /// <paramref name="onEvent"/> runs for each event before the next is read, so a test can react mid-stream.
+    /// </summary>
+    public static async Task<List<SseEvent>> ReadEvents(this HttpResponseMessage response, Action<SseEvent> onEvent)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync();
+        var events = new List<SseEvent>();
+        await foreach (var item in SseParser.Create(stream).EnumerateAsync())
+        {
+            var received = new SseEvent(item.EventType, item.Data);
+            events.Add(received);
+            onEvent(received);
+        }
+        return events;
     }
 
     private static SseEvent ParseEvent(string block)
