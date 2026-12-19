@@ -4,6 +4,7 @@ import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js'
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { accountView } from './views/home.js';
 import { adminAdventuresView, adventureListView, adventureView, joinView, newAdventureView } from './views/adventures.js';
+import { feedView } from './views/feed.js';
 import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
@@ -25,10 +26,12 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system']);
 
-/** Routes with a parameter, e.g. #/adventures/12. */
+/** Routes with a parameter, e.g. #/adventures/12 and its feed, #/adventures/12/feed. */
 function paramRoute(path) {
-  const adventure = /^\/adventures\/(\d+)$/.exec(path);
-  return adventure ? (app) => adventureView(app, Number(adventure[1])) : null;
+  const adventure = /^\/adventures\/(\d+)(\/feed)?$/.exec(path);
+  if (!adventure) return null;
+  const id = Number(adventure[1]);
+  return adventure[2] ? (app) => feedView(app, id) : (app) => adventureView(app, id);
 }
 // Screens for signed-out visitors. Routing only picks a screen; the server enforces every rule.
 const ANONYMOUS_ROUTES = { '/register': registerView };

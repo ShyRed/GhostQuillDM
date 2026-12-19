@@ -1,0 +1,383 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using GhostQuillDM.Adventures;
+using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace GhostQuillDM.Tests;
+
+public sealed record OocData(long AuthorId, string Author, string Text, DateTimeOffset At);
+public sealed record OocPosted(long EventId);
+
+/// <summary>The adventure feed: OOC chat over SSE with Last-Event-ID replay (spec §5, §8; ADR-0008, ADR-0013).</summary>
+public sealed class FeedTests : IDisposable
+{
+    private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
+    private readonly TestApp _app = new();
+
+    public void Dispose() => _app.Dispose();
+
+    /// <summary>An adventure hosted by alice with bob as an approved player.</summary>
+    private async Task<(long Id, HttpClient Admin, HttpClient Alice, Me AliceMe, HttpClient Bob, Me BobMe)> Table()
+    {
+        var (admin, _) = await _app.Admin();
+        var (alice, aliceMe) = await _app.ActiveUser(admin, "alice");
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var adventure = await alice.CreateAdventureOk();
+        await AdventureApi.AddPlayer(alice, adventure.Id, bob, bobMe);
+        return (adventure.Id, admin, alice, aliceMe, bob, bobMe);
+    }
+
+    private static OocData Ooc(SseEvent e)
+    {
+        Assert.Equal("ooc", e.Type);
+        return JsonSerializer.Deserialize<OocData>(e.Data, Web)!;
+    }
+
+    [Fact]
+    public async Task An_ooc_message_reaches_every_connected_host_and_player_with_an_event_id()
+    {
+        var (id, _, alice, _, bob, bobMe) = await Table();
+        await using var aliceStream = await FeedStream.OpenAsync(alice, id);
+        await using var bobStream = await FeedStream.OpenAsync(bob, id);
+        Assert.Equal(HttpStatusCode.OK, aliceStream.StatusCode);
+        Assert.Equal("text/event-stream", aliceStream.Response.Content.Headers.ContentType?.MediaType);
+
+        var posted = await bob.PostAsJsonAsync($"/api/adventures/{id}/ooc", new { text = "Brb, getting snacks 🍕" });
+
+        Assert.Equal(HttpStatusCode.Created, posted.StatusCode);
+        var eventId = (await posted.Content.ReadFromJsonAsync<OocPosted>())!.EventId;
+        foreach (var stream in new[] { aliceStream, bobStream })
+        {
+            var received = (await stream.NextAsync())!;
+            Assert.Equal(eventId.ToString(System.Globalization.CultureInfo.InvariantCulture), received.Id);
+            var ooc = Ooc(received);
+            Assert.Equal((bobMe.Id, "bob", "Brb, getting snacks 🍕"), (ooc.AuthorId, ooc.Author, ooc.Text));
+        }
+    }
+
+    private static async Task<long> PostOk(HttpClient client, long id, string text)
+    {
+        var response = await client.PostAsJsonAsync($"/api/adventures/{id}/ooc", new { text });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<OocPosted>())!.EventId;
+    }
+
+    private static string Id(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task Reconnecting_with_Last_Event_ID_replays_exactly_the_events_after_it_then_goes_live()
+    {
+        var (id, _, alice, _, bob, _) = await Table();
+        var first = await PostOk(alice, id, "one");
+        var second = await PostOk(bob, id, "two");
+        var third = await PostOk(alice, id, "three");
+
+        await using var stream = await FeedStream.OpenAsync(bob, id, lastEventId: Id(first));
+        var replayed = await stream.NextAsync(2);
+        var fourth = await PostOk(alice, id, "four");
+        var live = (await stream.NextAsync())!;
+
+        Assert.Equal([Id(second), Id(third)], replayed.Select(e => e.Id));
+        Assert.Equal(["two", "three"], replayed.Select(e => Ooc(e).Text));
+        Assert.Equal((Id(fourth), "four"), (live.Id, Ooc(live).Text));
+        Assert.True(await stream.QuietForAsync(TimeSpan.FromMilliseconds(200)));
+    }
+
+    [Fact]
+    public async Task A_stream_without_a_cursor_replays_the_whole_feed_and_ids_increase()
+    {
+        var (id, _, alice, _, bob, _) = await Table();
+        await PostOk(alice, id, "one");
+        await PostOk(bob, id, "two");
+
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+        var events = await stream.NextAsync(2);
+
+        Assert.Equal(["one", "two"], events.Select(e => Ooc(e).Text));
+        Assert.True(long.Parse(events[0].Id!, System.Globalization.CultureInfo.InvariantCulture)
+            < long.Parse(events[1].Id!, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task A_new_connection_can_resume_with_after_and_the_Last_Event_ID_header_wins_over_it()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var first = await PostOk(alice, id, "one");
+        var second = await PostOk(alice, id, "two");
+        await PostOk(alice, id, "three");
+
+        await using var byQuery = await FeedStream.OpenAsync(alice, id, query: $"?after={first}");
+        await using var both = await FeedStream.OpenAsync(alice, id, lastEventId: Id(second), query: $"?after={first}");
+
+        Assert.Equal(["two", "three"], (await byQuery.NextAsync(2)).Select(e => Ooc(e).Text));
+        Assert.Equal("three", Ooc((await both.NextAsync())!).Text);
+        Assert.True(await both.QuietForAsync(TimeSpan.FromMilliseconds(200)));
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    public async Task A_malformed_cursor_is_rejected(string cursor)
+    {
+        var (id, _, alice, _, _, _) = await Table();
+
+        await using var byHeader = await FeedStream.OpenAsync(alice, id, lastEventId: cursor);
+        await using var byQuery = await FeedStream.OpenAsync(alice, id, query: $"?after={Uri.EscapeDataString(cursor)}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, byHeader.StatusCode);
+        Assert.Equal("invalid_event_id", await byHeader.Response.ErrorCode());
+        Assert.Equal(HttpStatusCode.BadRequest, byQuery.StatusCode);
+    }
+
+    [Fact]
+    public async Task Only_the_host_and_the_players_may_follow_or_chat_everyone_else_gets_404()
+    {
+        var (id, admin, alice, _, _, _) = await Table();
+        var (carol, _) = await _app.ActiveUser(admin, "carol");
+        var (dave, _) = await _app.ActiveUser(admin, "dave");
+        var code = (await alice.GetAdventure(id)).InviteCode;
+        (await dave.PostAsJsonAsync("/api/adventures/join", new { code })).EnsureSuccessStatusCode();
+
+        foreach (var outsider in new[] { admin, carol, dave })
+        {
+            await using var stream = await FeedStream.OpenAsync(outsider, id);
+            var post = await outsider.PostAsJsonAsync($"/api/adventures/{id}/ooc", new { text = "hello?" });
+            Assert.Equal(HttpStatusCode.NotFound, stream.StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, post.StatusCode);
+            Assert.Equal("not_found", await post.ErrorCode());
+        }
+        await using var anonymous = await FeedStream.OpenAsync(_app.Browser(), id);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        await using var missing = await FeedStream.OpenAsync(alice, id + 1000);
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    public static TheoryData<string, string> InvalidMessages() => new()
+    {
+        { "", "invalid_ooc_message" },
+        { "   \n ", "invalid_ooc_message" },
+        { new string('x', 2001), "ooc_message_too_long" },
+        { "bell\u0007", "invalid_characters" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidMessages))]
+    public async Task Invalid_ooc_messages_are_rejected(string text, string error)
+    {
+        var (id, _, alice, _, _, _) = await Table();
+
+        var response = await alice.PostAsJsonAsync($"/api/adventures/{id}/ooc", new { text });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(error, await response.ErrorCode());
+    }
+
+    [Fact]
+    public async Task An_ooc_message_keeps_its_line_breaks_and_loses_surrounding_space()
+    {
+        var (id, _, alice, aliceMe, _, _) = await Table();
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+        var longest = new string('y', 2000);
+
+        await PostOk(alice, id, "  Line one\nLine two\t!  ");
+        await PostOk(alice, id, longest);
+
+        var events = await stream.NextAsync(2);
+        Assert.Equal("Line one\nLine two\t!", Ooc(events[0]).Text);
+        Assert.Equal(longest, Ooc(events[1]).Text);
+        Assert.Equal(("alice", aliceMe.Id), (Ooc(events[0]).Author, Ooc(events[0]).AuthorId));
+    }
+
+    [Fact]
+    public async Task A_finished_adventure_takes_no_more_ooc_messages_but_still_replays()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        await PostOk(alice, id, "gg");
+        // No API finishes an adventure yet, so set the state directly.
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE adventures SET state = 'finished' WHERE id = $id";
+            command.Parameters.AddWithValue("$id", id);
+            command.ExecuteNonQuery();
+        }
+
+        var response = await alice.PostAsJsonAsync($"/api/adventures/{id}/ooc", new { text = "one more" });
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("adventure_finished", await response.ErrorCode());
+        Assert.Equal("gg", Ooc((await stream.NextAsync())!).Text);
+    }
+
+    [Fact]
+    public async Task Concurrent_posts_arrive_once_each_in_the_order_they_were_stored()
+    {
+        var (id, _, alice, _, bob, _) = await Table();
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+
+        var posts = Enumerable.Range(0, 30)
+            .Select(i => PostOk(i % 2 == 0 ? alice : bob, id, $"message {i}"))
+            .ToList();
+        var stored = await Task.WhenAll(posts);
+        var received = await stream.NextAsync(30);
+
+        var receivedIds = received.Select(e => long.Parse(e.Id!, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        Assert.Equal(stored.Order(), receivedIds);
+        Assert.Equal(Enumerable.Range(0, 30).Select(i => $"message {i}").Order(), received.Select(e => Ooc(e).Text).Order());
+        Assert.True(await stream.QuietForAsync(TimeSpan.FromMilliseconds(200)));
+    }
+
+    [Fact]
+    public async Task Streams_opened_while_messages_are_being_posted_get_every_message_exactly_once()
+    {
+        var (id, _, alice, _, bob, _) = await Table();
+        const int count = 60;
+
+        var posts = Enumerable.Range(0, count).Select(i => PostOk(i % 2 == 0 ? alice : bob, id, $"m{i}")).ToList();
+        var streams = new List<FeedStream>();
+        for (var i = 0; i < 6; i++)
+        {
+            streams.Add(await FeedStream.OpenAsync(i % 2 == 0 ? alice : bob, id));
+        }
+        var stored = (await Task.WhenAll(posts)).Order().ToList();
+
+        try
+        {
+            foreach (var stream in streams)
+            {
+                var ids = (await stream.NextAsync(count)).Select(e => long.Parse(e.Id!, System.Globalization.CultureInfo.InvariantCulture));
+                Assert.Equal(stored, ids);
+                Assert.True(await stream.QuietForAsync(TimeSpan.FromMilliseconds(100)));
+            }
+        }
+        finally
+        {
+            foreach (var stream in streams)
+            {
+                await stream.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task An_ooc_post_waits_for_the_running_command_of_its_adventure_only()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var other = await alice.CreateAdventureOk("Another tale");
+        var queue = _app.Services.GetRequiredService<AdventureCommandQueue>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker = queue.RunAsync(id, () => gate.Task);
+
+        var waiting = PostOk(alice, id, "after the blocker");
+        await PostOk(alice, other.Id, "elsewhere").WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(100);
+
+        Assert.False(waiting.IsCompleted);
+        gate.SetResult();
+        await blocker;
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Every_change_to_an_adventure_waits_for_its_running_command()
+    {
+        var (id, admin, alice, _, _, _) = await Table();
+        var (carol, carolMe) = await _app.ActiveUser(admin, "carol");
+        var (dave, daveMe) = await _app.ActiveUser(admin, "dave");
+        var code = (await alice.GetAdventure(id)).InviteCode;
+        (await dave.PostAsJsonAsync("/api/adventures/join", new { code })).EnsureSuccessStatusCode();
+        var settings = await alice.GetAdventure(id);
+        var queue = _app.Services.GetRequiredService<AdventureCommandQueue>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker = queue.RunAsync(id, () => gate.Task);
+
+        var changes = new List<Task<HttpResponseMessage>>
+        {
+            alice.PutAsJsonAsync($"/api/adventures/{id}", new
+            {
+                title = "Renamed", settings.Premise, settings.Genre, settings.Tone, settings.Lines, settings.Veils, settings.ProviderId,
+                settings.DeathMode, settings.Attributes, settings.AttributeMin, settings.AttributeMax, settings.MaxPlayers,
+            }),
+            alice.PostAsync($"/api/adventures/{id}/join-requests/{daveMe.Id}/reject", null),
+            carol.PostAsJsonAsync("/api/adventures/join", new { code }),
+        };
+        await Task.Delay(150);
+
+        Assert.All(changes, c => Assert.False(c.IsCompleted));
+        gate.SetResult();
+        await blocker;
+        var responses = await Task.WhenAll(changes).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.All(responses, r => Assert.True(r.IsSuccessStatusCode, r.StatusCode.ToString()));
+
+        var secondGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondBlocker = queue.RunAsync(id, () => secondGate.Task);
+        var more = new List<Task<HttpResponseMessage>>
+        {
+            alice.PostAsync($"/api/adventures/{id}/invite-code", null),
+            alice.PostAsync($"/api/adventures/{id}/join-requests/{carolMe.Id}/approve", null),
+        };
+        await Task.Delay(150);
+        Assert.All(more, c => Assert.False(c.IsCompleted));
+        secondGate.SetResult();
+        await secondBlocker;
+        var moreResponses = await Task.WhenAll(more).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.All(moreResponses, r => Assert.True(r.IsSuccessStatusCode, r.StatusCode.ToString()));
+
+        var thirdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdBlocker = queue.RunAsync(id, () => thirdGate.Task);
+        var delete = alice.DeleteAsync($"/api/adventures/{id}");
+        await Task.Delay(150);
+        Assert.False(delete.IsCompleted);
+        thirdGate.SetResult();
+        await thirdBlocker;
+        Assert.Equal(HttpStatusCode.NoContent, (await delete.WaitAsync(TimeSpan.FromSeconds(10))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Ooc_text_is_stored_only_in_the_feed_never_in_the_event_log_the_dm_reads()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        const string secret = "OOC-ONLY-7f3a: the DM must never read this";
+
+        await PostOk(alice, id, secret);
+
+        // Every table counts, including the event log tables later tickets add: only the feed may hold OOC text.
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        Assert.Equal(["feed_events"], TablesContaining(connection, "OOC-ONLY-7f3a"));
+    }
+
+    /// <summary>The tables with a column value containing <paramref name="needle"/>.</summary>
+    private static List<string> TablesContaining(SqliteConnection connection, string needle)
+    {
+        var tables = Query(connection, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+        return tables.Where(table =>
+        {
+            var columns = Query(connection, $"SELECT name FROM pragma_table_info('{table}')");
+            var condition = string.Join(" OR ", columns.Select(c => $"instr(CAST(\"{c}\" AS TEXT), $needle) > 0"));
+            using var search = connection.CreateCommand();
+            search.CommandText = $"SELECT EXISTS (SELECT 1 FROM \"{table}\" WHERE {condition})";
+            search.Parameters.AddWithValue("$needle", needle);
+            return (long)search.ExecuteScalar()! == 1;
+        }).ToList();
+    }
+
+    private static List<string> Query(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var values = new List<string>();
+        while (reader.Read())
+        {
+            values.Add(reader.GetString(0));
+        }
+        return values;
+    }
+}

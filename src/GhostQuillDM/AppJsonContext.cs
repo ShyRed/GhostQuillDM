@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Diagnostics;
+using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
 
 namespace GhostQuillDM;
@@ -35,4 +36,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(InviteCodeResponse))]
 [JsonSerializable(typeof(List<ProviderChoice>))]
 [JsonSerializable(typeof(List<AdminAdventureItem>))]
+[JsonSerializable(typeof(OocMessage))]
+[JsonSerializable(typeof(OocMessageRequest))]
+[JsonSerializable(typeof(OocPostResponse))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

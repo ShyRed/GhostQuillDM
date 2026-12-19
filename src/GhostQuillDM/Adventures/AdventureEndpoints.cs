@@ -102,7 +102,7 @@ public static class AdventureEndpoints
     private static Results<NoContent, JsonHttpResult<ApiError>> ToNoContent(Outcome<bool> outcome) =>
         outcome.Failure == Failure.None ? TypedResults.NoContent() : Problem(outcome);
 
-    private static JsonHttpResult<ApiError> Problem<T>(Outcome<T> outcome)
+    internal static JsonHttpResult<ApiError> Problem<T>(Outcome<T> outcome)
     {
         var status = outcome.Failure switch
         {

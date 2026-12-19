@@ -280,6 +280,14 @@ public sealed class AdventureStore(Db db)
         return await command.ExecuteNonQueryAsync(ct) > 0 ? code : null;
     }
 
+    /// <summary>The id of the adventure with this (normalized) invite code, if any.</summary>
+    public async Task<long?> FindIdByInviteCodeAsync(string code, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("SELECT id FROM adventures WHERE invite_code = $code").With("$code", code);
+        return await command.ExecuteScalarAsync(ct) as long?;
+    }
+
     public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode }
 
     /// <summary>Creates a join request for the adventure with this (normalized) invite code.</summary>

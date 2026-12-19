@@ -136,7 +136,9 @@ export async function adventureView(app, id) {
         badge('state', t(`adventures.state.${adventure.state}`)),
         el('span', {}, t(`adventures.language.${adventure.language}`)),
         el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })))),
-    el('a', { class: 'btn', href: '#/' }, t('adventures.back')));
+    el('div', { class: 'actions' },
+      el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/feed` }, t('feed.open')),
+      el('a', { class: 'btn', href: '#/' }, t('adventures.back'))));
 
   status.dataset.status = '';
   root.append(head, status);

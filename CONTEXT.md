@@ -142,8 +142,16 @@ A shorter version of a long action that the DM reads in place of the original, s
 _Avoid_: Summary (that word is for memory)
 
 **OOC chat**:
-Out-of-character talk between participants that the DM never sees.
+Out-of-character talk between the host and players that the DM never sees. It is part of the adventure feed, never of the event log.
 _Avoid_: Table talk, chat log
+
+**Adventure feed**:
+Everything the host and players see happen in an adventure, in order (OOC chat messages, later actions, DM turns and phase changes), which a browser that lost its connection catches up on.
+_Avoid_: Event log (that is the DM's source of truth), timeline, chat log
+
+**Command**:
+One change to an adventure, handled strictly one after another with the adventure's other commands.
+_Avoid_: Job (that is LLM work), request
 
 ### Memory
 

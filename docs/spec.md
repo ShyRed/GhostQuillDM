@@ -57,7 +57,8 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 - **Condensed actions**: when an action is longer than its share of the prompt budget, the utility model condenses it *at submit time*, keeping quoted dialogue verbatim where possible. The author sees "the DM will read this" and can edit either version. The full text stays in the event log, and the Archivist reads it in full.
 - **Edit window**: the host can regenerate or edit the latest DM turn until the first action of the next round arrives. Then the turn is **final**: mechanics apply and the Archivist runs.
 - **Streaming**: DM turns stream to all players token by token.
-- **OOC chat** per adventure; the DM never sees it. Private actions and whispers are out of scope for v1.
+- **OOC chat** per adventure; the DM never sees it. The host and the players can post in every state but Finished (`adventure_finished`), up to 2,000 characters with line breaks allowed. Messages are stored in the adventure feed and replayed to every reconnecting browser, but they are never part of the event log the DM's prompts are built from ([ADR-0013](adr/0013-adventure-feed-separate-from-event-log.md)). Private actions and whispers are out of scope for v1.
+- **Commands**: every change to an existing adventure (settings, invite code, join requests, OOC messages, and later actions, deadlines, DM turns, finality and Archivist output) runs as a command through that adventure's queue, one at a time ([ADR-0010](adr/0010-single-instance-per-adventure-queue.md)).
 - **LLM failures**: a DM call is retried automatically once. If it fails again, the turn is marked failed, the partial text is discarded, players see "the DM is lost in thought", and the host gets a **Retry** button. Archivist failures retry in the background and never block play. A DM turn with stale memory falls back to more raw recent rounds.
 
 ## 6. DM memory
@@ -130,6 +131,8 @@ One complete template set per adventure language (instructions in that language)
 - **Notifications**: "your turn" badges in the adventure list, plus browser notifications while a tab is open. Web Push comes later.
 - **Main screens**: sign-in/registration, adventure list (the home screen), new adventure, join by code, adventure setup (host: setup form, invite code, join requests; players: the settings read-only), character builder, adventure feed (story, action box, OOC chat), character sheet, Codex, host controls, admin (users and server settings, providers, all adventures, call log).
 - Images, portraits and text-to-speech are out of scope for v1. The data model leaves room for a portrait later.
+- **Adventure feed**: each adventure has one SSE stream, `GET /api/adventures/{id}/events`, open to its host and players only (404 for everyone else). Persisted events carry an increasing id; a reconnecting browser gets every event after its `Last-Event-ID` header, or after `?after=` when it opens a new connection (the header wins; without either the whole feed replays). Keep-alives (`ping`) and, later, a streaming DM turn's token deltas carry no id. A stream ends when its adventure is deleted, when the server stops, and within one keep-alive (`GhostQuill:FeedKeepAlive`, default 15 s) when its user is taken out of the adventure, locked or deleted; their reconnect then gets 404 or 401. Details and the rules for later event types: [ADR-0013](adr/0013-adventure-feed-separate-from-event-log.md).
+- **Feed screen** (`#/adventures/{id}/feed`): the story (from #8) and the OOC chat panel side by side on wide screens, stacked on phones. The panel reconnects by itself, shows whether it is live, and says so when the user no longer has access.
 
 ## 9. Security
 
@@ -144,7 +147,7 @@ One complete template set per adventure language (instructions in that language)
 - Data: SQLite (WAL) via hand-written ADO.NET on Microsoft.Data.Sqlite; embedded numbered SQL migrations tracked with `user_version`; FTS5 for retrieval ([ADR-0006](adr/0006-handwritten-ado-net-over-sqlite.md)).
 - LLM: own thin OpenAI-compatible client covering streamed chat, JSON-schema chat with fallback chain, and embeddings ([ADR-0007](adr/0007-own-thin-llm-client.md)).
 - `InvariantGlobalization=true` (verified, see §15).
-- **Code layout**: one app project `src/GhostQuillDM` with feature folders (Accounts, Adventures, Turns, Memory, Llm, Admin, wwwroot) and `tests/GhostQuillDM.Tests`. Game and memory logic stays free of HTTP so it can be tested without the web host.
+- **Code layout**: one app project `src/GhostQuillDM` with feature folders (Accounts, Adventures, Feed, Turns, Memory, Llm, Admin, wwwroot) and `tests/GhostQuillDM.Tests`. Game and memory logic stays free of HTTP so it can be tested without the web host.
 
 ## 11. Operations
 

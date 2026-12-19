@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
-# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure API, and Kestrel HTTPS
-# from configuration. Needs bash, curl, python and openssl. Usage: build/smoke-test.sh <path-to-binary>
+# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure API, the adventure
+# stream with OOC chat and Last-Event-ID replay, and Kestrel HTTPS from configuration. Needs bash, curl, python and openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 
 BIN="$1"
@@ -129,6 +129,29 @@ echo
 grep -q '"role":"player"' "$WORK/list.json" || fail "approved player does not see the adventure"
 curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"playerCount":1' || fail "admin adventure list wrong"
 curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep -q '"maxPlayersCeiling":6' || fail "max players ceiling missing"
+
+echo "== adventure stream: OOC chat over SSE, replayed after Last-Event-ID (new SSE + JSON path under AOT)"
+FEED="$WORK/feed.txt"
+curl -sS -N --max-time 5 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$FEED" &
+FEED_PID=$!
+wait_for grep -q 'event: ping' "$FEED" || fail "adventure stream did not open"
+printf '{"text":"Hallo Gruppe, sch\xc3\xb6n hier! first-ooc"}' >"$WORK/ooc1.json"
+curl -fsS -b "$JAR" "${JSON[@]}" --data-binary "@$WORK/ooc1.json" "$URL/api/adventures/${ADVENTURE_ID}/ooc" | tee "$WORK/ooc1-posted.json"
+echo
+FIRST_ID="$(sed -E 's/.*"eventId":([0-9]+).*/\1/' "$WORK/ooc1-posted.json")"
+wait_for grep -q 'first-ooc' "$FEED" || { cat "$FEED" >&2; fail "OOC message did not reach the open stream"; }
+wait "$FEED_PID" || true
+cat "$FEED"
+grep -q 'event: ooc' "$FEED" || fail "no ooc event on the stream"
+grep -q "id: ${FIRST_ID}" "$FEED" || fail "ooc event without its id"
+grep -q '"author":"smoke"' "$FEED" || fail "ooc author missing"
+curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d '{"text":"second-ooc"}' "$URL/api/adventures/${ADVENTURE_ID}/ooc" >/dev/null
+curl -sS -N --max-time 2 -b "$PLAYER_JAR" -H "Last-Event-ID: ${FIRST_ID}" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$WORK/replay.txt" || true
+cat "$WORK/replay.txt"
+grep -q 'second-ooc' "$WORK/replay.txt" || fail "replay after Last-Event-ID missed a message"
+if grep -q 'first-ooc' "$WORK/replay.txt"; then fail "replay after Last-Event-ID repeated an older message"; fi
+OUTSIDER="$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/adventures/${ADVENTURE_ID}/events")"
+[[ "$OUTSIDER" == "401" ]] || fail "anonymous stream request returned $OUTSIDER instead of 401"
 
 echo "== Kestrel HTTPS from configuration"
 stop

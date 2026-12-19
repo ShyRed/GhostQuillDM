@@ -29,6 +29,11 @@ public sealed class GhostQuillOptions
     /// <summary>How long a streaming LLM reply may stay silent before it counts as failed.</summary>
     public TimeSpan LlmIdleTimeout { get; set; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// How often an idle adventure stream sends a keep-alive; each one also re-checks that the user may still follow the adventure.
+    /// </summary>
+    public TimeSpan FeedKeepAlive { get; set; } = TimeSpan.FromSeconds(15);
+
     /// <summary>Optional folder to serve the web UI from instead of the embedded copy (for live UI editing during development).</summary>
     public string? WwwrootDirectory { get; set; }
 
