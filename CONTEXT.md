@@ -205,8 +205,12 @@ The model a provider uses for background work (Archivist, condensing, summaries)
 One call to a provider's model, waiting its turn in that provider's job queue alongside the provider's other calls.
 _Avoid_: Request, task
 
+**Interactive job**:
+An LLM job someone is waiting on: a DM turn, or an admin's provider test. It goes ahead of background jobs.
+_Avoid_: Foreground job, urgent job
+
 **Background job**:
-An LLM job no one is waiting on (Archivist, condensing, summaries); it yields to DM turns.
+An LLM job no one is waiting on (Archivist, condensing, summaries). It yields to interactive jobs, for as long as they keep coming.
 _Avoid_: Batch job, async job
 
 **Call log**:

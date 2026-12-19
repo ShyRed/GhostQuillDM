@@ -15,12 +15,8 @@ public sealed record Provider(
     int ContextSize,
     int MaxParallel);
 
-/// <summary>One model of a provider, with what the provider's job queue needs to know.</summary>
-public sealed record LlmTarget(long ProviderId, int MaxParallel, LlmEndpoint Endpoint)
-{
-    /// <summary>A job for this provider's queue.</summary>
-    public LlmJob Job(LlmJobPriority priority, long? adventureId = null) => new(ProviderId, MaxParallel, priority, adventureId);
-}
+/// <summary>One model of a provider, and which provider's job queue its calls wait in.</summary>
+public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint);
 
 public sealed record ProviderInput(
     string? Name,
@@ -68,11 +64,11 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         return await reader.ReadAsync(ct) ? Read(reader) : null;
     }
 
-    /// <summary>The narration model endpoint with its decrypted API key and the provider's queue settings, for making calls.</summary>
+    /// <summary>The narration model endpoint with its decrypted API key, for making calls.</summary>
     public async Task<LlmTarget?> GetNarrationTargetAsync(long id, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model, max_parallel FROM providers WHERE id = $id")
+        await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model FROM providers WHERE id = $id")
             .With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -81,7 +77,15 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         }
         var protectedKey = reader.GetNullableString(1);
         var endpoint = new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
-        return new LlmTarget(id, reader.GetInt32(3), endpoint);
+        return new LlmTarget(id, endpoint);
+    }
+
+    /// <summary>The provider's max parallel calls, read by the job queue when it first meets the provider.</summary>
+    public async Task<int?> GetMaxParallelAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("SELECT max_parallel FROM providers WHERE id = $id").With("$id", id);
+        return await command.ExecuteScalarAsync(ct) is long maxParallel ? (int)maxParallel : null;
     }
 
     public async Task<Provider> CreateAsync(ProviderInput input, CancellationToken ct = default)

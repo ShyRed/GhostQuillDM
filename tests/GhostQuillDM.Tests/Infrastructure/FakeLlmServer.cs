@@ -85,6 +85,21 @@ public sealed class FakeLlmServer : IAsyncDisposable
     };
 
     /// <summary>
+    /// Counts the request with <paramref name="probe"/> and holds it until the probe is full (the expected number of
+    /// requests are in at once) plus a short grace period in which any request too many would show up, then sends the events.
+    /// The count drops before the reply, so the client cannot start its next call while this one still counts.
+    /// </summary>
+    public static Func<HttpContext, Task> StreamCounted(ConcurrencyProbe probe, params object[] events) => async context =>
+    {
+        using (probe.Enter())
+        {
+            await Task.WhenAny(probe.Full, Task.Delay(TimeSpan.FromSeconds(10)));
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+        }
+        await Stream(events)(context);
+    };
+
+    /// <summary>
     /// Sends the events, then drops the connection without finishing the reply (a crashed provider).
     /// The drop waits for <paramref name="drop"/>: aborting discards whatever Kestrel has not yet handed to the socket,
     /// so a test completes it once the client has seen the events (or after a safety timeout, so nothing hangs).

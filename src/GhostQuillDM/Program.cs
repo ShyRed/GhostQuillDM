@@ -49,7 +49,8 @@ builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<ProviderStore>();
 builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
-builder.Services.AddSingleton<LlmJobQueue>();
+builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
+builder.Services.AddSingleton<LlmGateway>();
 
 builder.Services.AddDataProtection()
     .SetApplicationName("GhostQuillDM")
