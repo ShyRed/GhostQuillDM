@@ -10,7 +10,8 @@ public sealed class AdventureStore(Db db)
     private const string Columns =
         """
         a.id, a.host_id, u.username, a.state, a.language, a.title, a.premise, a.genre, a.tone, a.lines, a.veils,
-        a.provider_id, a.death_mode, a.attribute_min, a.attribute_max, a.max_players, a.invite_code, a.created_at
+        a.provider_id, a.death_mode, a.attribute_min, a.attribute_max, a.max_players, a.invite_code, a.created_at,
+        a.max_hp
         """;
 
     /// <summary>
@@ -218,6 +219,7 @@ public sealed class AdventureStore(Db db)
     /// <summary>
     /// Replaces the settings, only while the adventure is in Setup. Max players may not drop below the current number
     /// of players; both checks run inside the UPDATE, so an approval or a start at the same moment cannot slip past them.
+    /// Characters' HP and max HP follow the new max HP.
     /// </summary>
     public async Task<UpdateResult> UpdateSettingsAsync(long id, AdventureSettings s, CancellationToken ct = default)
     {
@@ -234,7 +236,8 @@ public sealed class AdventureStore(Db db)
         await using (var update = connection.Command(
             $"""
             UPDATE adventures AS a SET title = $title, premise = $premise, genre = $genre, tone = $tone, lines = $lines, veils = $veils,
-                provider_id = $provider, death_mode = $death, attribute_min = $min, attribute_max = $max, max_players = $players
+                provider_id = $provider, death_mode = $death, attribute_min = $min, attribute_max = $max, max_players = $players,
+                max_hp = $maxHp
             WHERE a.id = $id AND a.state = 'setup' AND {PlayerCount} <= $players
             """, transaction)
             .With("$id", id)
@@ -248,7 +251,8 @@ public sealed class AdventureStore(Db db)
             .With("$death", s.DeathMode.ToDb())
             .With("$min", s.AttributeMin)
             .With("$max", s.AttributeMax)
-            .With("$players", s.MaxPlayers))
+            .With("$players", s.MaxPlayers)
+            .With("$maxHp", s.MaxHp))
         {
             if (await update.ExecuteNonQueryAsync(ct) == 0)
             {
@@ -266,6 +270,12 @@ public sealed class AdventureStore(Db db)
             await clear.ExecuteNonQueryAsync(ct);
         }
         await InsertAttributesAsync(connection, transaction, id, s.Attributes, ct);
+        // Nothing has been played in Setup, so every character still has its starting HP: keep it at the new max HP.
+        await using (var hp = connection.Command("UPDATE characters SET hp = $maxHp, max_hp = $maxHp WHERE adventure_id = $id", transaction)
+            .With("$id", id).With("$maxHp", s.MaxHp))
+        {
+            await hp.ExecuteNonQueryAsync(ct);
+        }
         await transaction.CommitAsync(ct);
         return UpdateResult.Done;
     }
@@ -401,9 +411,9 @@ public sealed class AdventureStore(Db db)
         }
     }
 
-    private static string Timestamp(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
+    internal static string Timestamp(DateTimeOffset time) => time.ToString("O", CultureInfo.InvariantCulture);
 
-    private static DateTimeOffset ParseTime(string value) => DateTimeOffset.Parse(value, CultureInfo.InvariantCulture);
+    internal static DateTimeOffset ParseTime(string value) => DateTimeOffset.Parse(value, CultureInfo.InvariantCulture);
 
     private static Adventure Read(SqliteDataReader r) => new(
         Id: r.GetInt64(0),
@@ -423,7 +433,8 @@ public sealed class AdventureStore(Db db)
             Attributes: [],
             AttributeMin: r.GetInt32(13),
             AttributeMax: r.GetInt32(14),
-            MaxPlayers: r.GetInt32(15)),
+            MaxPlayers: r.GetInt32(15),
+            MaxHp: r.GetInt32(18)),
         InviteCode: r.GetString(16),
         CreatedAt: ParseTime(r.GetString(17)));
 }

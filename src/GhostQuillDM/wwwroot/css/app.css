@@ -326,3 +326,49 @@ a.adventure-title:hover { color: var(--accent); }
 .ooc-form { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: end; }
 .ooc-form textarea { min-height: 2.75rem; }
 .ooc-form .hint { grid-column: 1 / -1; margin: 0; }
+
+/* Characters (docs/spec.md §8: character builder, character sheet) */
+.character-line { display: grid; gap: 0.1rem; min-width: 0; }
+.character-name { font: 600 1.05rem/1.3 var(--font-story); color: var(--text); text-decoration: none; }
+a.character-name:hover { color: var(--accent); }
+
+.builder { max-width: 640px; width: 100%; margin: 0 auto; }
+.stepper-list { display: grid; gap: 0.5rem; margin: 0.25rem 0 0.75rem; }
+@media (min-width: 560px) { .stepper-list { grid-template-columns: 1fr 1fr; gap: 0.5rem 1rem; } }
+.stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0.4rem 0.4rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.stepper-name { font-weight: 600; overflow-wrap: anywhere; }
+.stepper-controls { display: flex; align-items: center; gap: 0.4rem; flex: none; }
+.stepper-value { min-width: 2.5rem; text-align: center; font: 700 1.1rem/1 var(--mono); }
+.icon-btn:disabled { opacity: 0.4; cursor: default; }
+
+.sheet-name { font-family: var(--font-story); }
+.sheet-concept { font-style: italic; }
+.sheet-grid { display: grid; gap: 1rem; align-items: start; }
+@media (min-width: 720px) { .sheet-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
+.sheet-subhead { font-size: 1rem; margin-top: 1.25rem; margin-bottom: 0.5rem; color: var(--muted); }
+.sheet-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-story); }
+.sheet-dm-hint { margin: 1.25rem 0 0; }
+
+.hp-row { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.hp-row h2 { margin-bottom: 0.5rem; }
+.hp-value { font: 700 1.35rem/1 var(--mono); }
+.hp-bar { height: 0.6rem; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.hp-bar span { display: block; height: 100%; background: var(--success); border-radius: inherit; }
+
+.attribute-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); gap: 0.5rem; margin: 0; }
+.attribute-grid div { border: 1px solid var(--border); border-radius: 8px; padding: 0.45rem 0.6rem; background: var(--bg); }
+.attribute-grid dt { font-size: 0.85rem; color: var(--muted); overflow-wrap: anywhere; }
+.attribute-grid dd { margin: 0; font: 700 1.2rem/1.3 var(--mono); }
+
+.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.badge-warning { color: var(--danger); }
+.attribute-grid + .actions { margin-top: 0.75rem; }

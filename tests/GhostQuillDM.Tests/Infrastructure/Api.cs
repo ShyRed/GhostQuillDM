@@ -84,7 +84,7 @@ public sealed record ProviderChoiceRow(long Id, string Name);
 public sealed record AdventureView(
     long Id, string Title, string State, string Language, string Role, UserRef Host,
     string Premise, string Genre, string Tone, string Lines, string Veils, long? ProviderId, string DeathMode,
-    List<string> Attributes, int AttributeMin, int AttributeMax, int MaxPlayers, string? InviteCode,
+    List<string> Attributes, int AttributeMin, int AttributeMax, int MaxPlayers, int MaxHp, string? InviteCode,
     List<UserRef> Players, List<JoinRequestRow>? JoinRequests);
 public sealed record JoinRequestRow(long UserId, string Username);
 public sealed record AdventureListItem(long Id, string Title, string State, string Language, string Role, string HostName, int PlayerCount, int MaxPlayers, int? JoinRequestCount);
@@ -125,5 +125,69 @@ public static class AdventureApi
         var response = await client.GetAsync($"/api/adventures/{id}");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<AdventureView>())!;
+    }
+}
+
+public sealed record AttributeValueRow(string Name, int Value);
+public sealed record CharacterSheet(
+    long Id, long AdventureId, UserRef? Player, string Name, string Concept, string Appearance, string Background,
+    List<AttributeValueRow> Attributes, bool AttributesNeedUpdating, int Hp, int MaxHp, List<string> Conditions, List<string> Inventory,
+    string Notes);
+
+public static class CharacterApi
+{
+    /// <summary>A valid character for an English adventure with the default attributes (Strength, Agility, Wits, Charm, −2…+3).</summary>
+    public static Dictionary<string, object?> Mira(string name = "Mira") => new()
+    {
+        ["name"] = name,
+        ["concept"] = "Exiled cartographer",
+        ["appearance"] = "Ink-stained fingers, a scar across one brow.",
+        ["background"] = "Mapped the drowned coast\nand lost her guild for it.",
+        ["attributes"] = Values(("Strength", -1), ("Agility", 2), ("Wits", 3), ("Charm", 0)),
+    };
+
+    public static object[] Values(params (string Name, int Value)[] values) =>
+        values.Select(v => (object)new { name = v.Name, value = v.Value }).ToArray();
+
+    /// <summary>Saves the default English setup with the given max players and max HP.</summary>
+    public static async Task ConfigureOk(this HttpClient host, long adventureId, int maxPlayers = 4, int maxHp = 10)
+    {
+        var adventure = await host.GetAdventure(adventureId);
+        var response = await host.PutAsJsonAsync($"/api/adventures/{adventureId}", new
+        {
+            title = adventure.Title,
+            deathMode = "heroic",
+            attributes = adventure.Attributes,
+            attributeMin = adventure.AttributeMin,
+            attributeMax = adventure.AttributeMax,
+            maxPlayers,
+            maxHp,
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    /// <summary>Asks to join with the invite code and has the host approve.</summary>
+    public static async Task JoinOk(this HttpClient player, HttpClient host, AdventureView adventure, Me playerMe)
+    {
+        (await player.PostAsJsonAsync("/api/adventures/join", new { code = adventure.InviteCode })).EnsureSuccessStatusCode();
+        var approve = await host.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{playerMe.Id}/approve", null);
+        Assert.Equal(HttpStatusCode.NoContent, approve.StatusCode);
+    }
+
+    public static Task<HttpResponseMessage> CreateCharacter(this HttpClient client, long adventureId, object character) =>
+        client.PostAsJsonAsync($"/api/adventures/{adventureId}/characters", character);
+
+    public static async Task<CharacterSheet> CreateCharacterOk(this HttpClient client, long adventureId, object character)
+    {
+        var response = await client.CreateCharacter(adventureId, character);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<CharacterSheet>())!;
+    }
+
+    public static async Task<List<CharacterSheet>> Characters(this HttpClient client, long adventureId)
+    {
+        var response = await client.GetAsync($"/api/adventures/{adventureId}/characters");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<List<CharacterSheet>>())!;
     }
 }

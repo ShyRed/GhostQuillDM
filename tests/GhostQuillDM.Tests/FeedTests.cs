@@ -317,7 +317,7 @@ public sealed class FeedTests : IDisposable
             alice.PutAsJsonAsync($"/api/adventures/{id}", new
             {
                 title = "Renamed", settings.Premise, settings.Genre, settings.Tone, settings.Lines, settings.Veils, settings.ProviderId,
-                settings.DeathMode, settings.Attributes, settings.AttributeMin, settings.AttributeMax, settings.MaxPlayers,
+                settings.DeathMode, settings.Attributes, settings.AttributeMin, settings.AttributeMax, settings.MaxPlayers, settings.MaxHp,
             }),
             alice.PostAsync($"/api/adventures/{id}/join-requests/{daveMe.Id}/reject", null),
             carol.PostAsJsonAsync("/api/adventures/join", new { code }),
@@ -352,6 +352,39 @@ public sealed class FeedTests : IDisposable
         thirdGate.SetResult();
         await thirdBlocker;
         Assert.Equal(HttpStatusCode.NoContent, (await delete.WaitAsync(TimeSpan.FromSeconds(10))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Character_changes_wait_for_the_running_command_of_their_adventure()
+    {
+        var (id, _, _, _, bob, _) = await Table();
+        var queue = _app.Services.GetRequiredService<AdventureCommandQueue>();
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker = queue.RunAsync(id, () => gate.Task);
+        var create = bob.CreateCharacter(id, CharacterApi.Mira());
+        await Task.Delay(150);
+        Assert.False(create.IsCompleted);
+        gate.SetResult();
+        await blocker;
+        var created = await create.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var sheet = (await created.Content.ReadFromJsonAsync<CharacterSheet>())!;
+
+        var secondGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondBlocker = queue.RunAsync(id, () => secondGate.Task);
+        var changes = new List<Task<HttpResponseMessage>>
+        {
+            bob.PutAsJsonAsync($"/api/adventures/{id}/characters/{sheet.Id}", new { name = "Mira the Bold", concept = "Cartographer" }),
+            bob.PutAsJsonAsync($"/api/adventures/{id}/characters/{sheet.Id}/attributes",
+                new { attributes = CharacterApi.Values(("Strength", 0), ("Agility", 1), ("Wits", 2), ("Charm", 3)) }),
+        };
+        await Task.Delay(150);
+        Assert.All(changes, c => Assert.False(c.IsCompleted));
+        secondGate.SetResult();
+        await secondBlocker;
+        var responses = await Task.WhenAll(changes).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
     }
 
     [Fact]

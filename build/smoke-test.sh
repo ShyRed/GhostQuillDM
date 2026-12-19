@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
-# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure API, the adventure
-# stream with OOC chat and Last-Event-ID replay, and Kestrel HTTPS from configuration. Needs bash, curl, python and openssl. Usage: build/smoke-test.sh <path-to-binary>
+# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
+# adventure stream with OOC chat and Last-Event-ID replay, and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
 unset MSYS2_ARG_CONV_EXCL
@@ -107,7 +108,7 @@ grep -q '"state":"setup"' "$WORK/adventure.json" || fail "adventure not created 
 grep -q '"attributes":\["St' "$WORK/adventure.json" || fail "default German attributes missing"
 ADVENTURE_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/adventure.json")"
 # Non-ASCII text goes through a file: on Windows, command-line arguments are re-encoded and break the UTF-8 JSON.
-printf '{"title":"Die versunkene Krone","premise":"Ein Königreich steigt aus dem Meer.","providerId":%s,"deathMode":"deadly","attributes":["Kraft","Witz"],"attributeMin":-3,"attributeMax":4,"maxPlayers":2}' \
+printf '{"title":"Die versunkene Krone","premise":"Ein Königreich steigt aus dem Meer.","providerId":%s,"deathMode":"deadly","attributes":["Kraft","Witz"],"attributeMin":-3,"attributeMax":4,"maxPlayers":2,"maxHp":10}' \
   "$PROVIDER_ID" >"$WORK/settings.json"
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/settings.json" "$URL/api/adventures/${ADVENTURE_ID}" | tee "$WORK/configured.json"
 echo
@@ -131,6 +132,26 @@ echo
 grep -q '"role":"player"' "$WORK/list.json" || fail "approved player does not see the adventure"
 curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"playerCount":1' || fail "admin adventure list wrong"
 curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep -q '"maxPlayersCeiling":6' || fail "max players ceiling missing"
+
+echo "== characters: build, view, edit (new JSON types under AOT)"
+printf '{"name":"Jörg","concept":"Verbannter Kartograf","appearance":"Tintenflecken","background":"Zeile eins\\nZeile zwei","attributes":[{"name":"Witz","value":4},{"name":"Kraft","value":-3}]}' \
+  >"$WORK/character.json"
+curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" --data-binary "@$WORK/character.json" "$URL/api/adventures/${ADVENTURE_ID}/characters" | tee "$WORK/sheet.json"
+echo
+grep -q '"name":"Jörg"' "$WORK/sheet.json" || fail "character not created with its non-ASCII name"
+grep -q '"attributes":\[{"name":"Kraft","value":-3},{"name":"Witz","value":4}\]' "$WORK/sheet.json" || fail "attribute values wrong"
+grep -q '"hp":10,"maxHp":10' "$WORK/sheet.json" || fail "starting HP is not the adventure's max HP"
+CHARACTER_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/sheet.json")"
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters" | tee "$WORK/characters.json"
+echo
+grep -q '"conditions":\[\],"inventory":\[\]' "$WORK/characters.json" || fail "host cannot view the character sheet"
+printf '{"name":"Jörg der Kühne","concept":"Kartograf"}' >"$WORK/character-edit.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/character-edit.json" \
+  "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q 'Jörg der Kühne' || fail "character edit not saved"
+grep -q '"attributesNeedUpdating":false' "$WORK/sheet.json" || fail "attribute flag missing"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"attributes":[{"name":"Kraft","value":1},{"name":"Witz","value":2}]}' \
+  "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}/attributes" | grep -q '"value":1},{"name":"Witz","value":2}' \
+  || fail "attribute values not re-set"
 
 echo "== adventure stream: OOC chat over SSE, replayed after Last-Event-ID (new SSE + JSON path under AOT)"
 FEED="$WORK/feed.txt"

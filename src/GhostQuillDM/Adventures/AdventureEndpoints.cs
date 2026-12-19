@@ -107,7 +107,7 @@ public static class AdventureEndpoints
         var status = outcome.Failure switch
         {
             Failure.NotFound => StatusCodes.Status404NotFound,
-            Failure.NotHost => StatusCodes.Status403Forbidden,
+            Failure.NotHost or Failure.Forbidden => StatusCodes.Status403Forbidden,
             Failure.Conflict => StatusCodes.Status409Conflict,
             Failure.TooMany => StatusCodes.Status429TooManyRequests,
             _ => StatusCodes.Status400BadRequest,
@@ -116,5 +116,5 @@ public static class AdventureEndpoints
     }
 
     // The Active policy guarantees a signed-in user with an id claim.
-    private static long UserId(HttpContext http) => AccountService.UserId(http.User)!.Value;
+    internal static long UserId(HttpContext http) => AccountService.UserId(http.User)!.Value;
 }

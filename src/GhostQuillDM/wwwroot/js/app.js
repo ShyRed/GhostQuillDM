@@ -5,6 +5,7 @@ import { loginView, passwordForm, pendingView, registerView } from './views/auth
 import { accountView } from './views/home.js';
 import { adminAdventuresView, adventureListView, adventureView, joinView, newAdventureView } from './views/adventures.js';
 import { feedView } from './views/feed.js';
+import { characterBuilderView, characterSheetView } from './views/characters.js';
 import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
@@ -26,12 +27,16 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system']);
 
-/** Routes with a parameter, e.g. #/adventures/12 and its feed, #/adventures/12/feed. */
+/** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, or #/adventures/12/characters/3. */
 function paramRoute(path) {
-  const adventure = /^\/adventures\/(\d+)(\/feed)?$/.exec(path);
-  if (!adventure) return null;
-  const id = Number(adventure[1]);
-  return adventure[2] ? (app) => feedView(app, id) : (app) => adventureView(app, id);
+  const adventure = /^\/adventures\/(\d+)$/.exec(path);
+  if (adventure) return (app) => adventureView(app, Number(adventure[1]));
+  const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
+  if (feed) return (app) => feedView(app, Number(feed[1]));
+  const builder = /^\/adventures\/(\d+)\/characters\/new$/.exec(path);
+  if (builder) return (app) => characterBuilderView(app, Number(builder[1]));
+  const sheet = /^\/adventures\/(\d+)\/characters\/(\d+)$/.exec(path);
+  return sheet ? (app) => characterSheetView(app, Number(sheet[1]), Number(sheet[2])) : null;
 }
 // Screens for signed-out visitors. Routing only picks a screen; the server enforces every rule.
 const ANONYMOUS_ROUTES = { '/register': registerView };
