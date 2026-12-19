@@ -2,7 +2,8 @@ import { api } from './api.js';
 import { el, message } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
-import { accountView, homeView } from './views/home.js';
+import { accountView } from './views/home.js';
+import { adminAdventuresView, adventureListView, adventureView, joinView, newAdventureView } from './views/adventures.js';
 import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
@@ -13,13 +14,22 @@ const langSelect = document.getElementById('lang');
 const themeButton = document.getElementById('theme');
 
 const ROUTES = {
-  '/': homeView,
+  '/': adventureListView,
+  '/adventures/new': newAdventureView,
+  '/join': joinView,
   '/account': accountView,
   '/admin/users': usersView,
   '/admin/providers': providersView,
+  '/admin/adventures': adminAdventuresView,
   '/admin/system': systemView,
 };
-const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/system']);
+const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system']);
+
+/** Routes with a parameter, e.g. #/adventures/12. */
+function paramRoute(path) {
+  const adventure = /^\/adventures\/(\d+)$/.exec(path);
+  return adventure ? (app) => adventureView(app, Number(adventure[1])) : null;
+}
 // Screens for signed-out visitors. Routing only picks a screen; the server enforces every rule.
 const ANONYMOUS_ROUTES = { '/register': registerView };
 
@@ -65,12 +75,15 @@ function renderNav() {
   }
   const current = route();
   const link = (href, label) => el('a', { href: `#${href}`, 'aria-current': current === href ? 'page' : null }, label);
+  const admin = me.isAdmin
+    ? [link('/admin/users', t('nav.users')), link('/admin/providers', t('nav.providers')),
+      link('/admin/adventures', t('nav.adminAdventures')), link('/admin/system', t('nav.system'))]
+    : [];
+  // replaceChildren would print null as text, so admin links are added only for admins.
   nav.replaceChildren(
     link('/', t('nav.home')),
     link('/account', t('nav.account')),
-    me.isAdmin ? link('/admin/users', t('nav.users')) : null,
-    me.isAdmin ? link('/admin/providers', t('nav.providers')) : null,
-    me.isAdmin ? link('/admin/system', t('nav.system')) : null,
+    ...admin,
     el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')));
 }
 
@@ -87,8 +100,8 @@ async function render() {
     if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
     else if (app.me.status !== 'active') view = pendingView(app);
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
-    else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = homeView(app);
-    else view = await (ROUTES[path] ?? homeView)(app);
+    else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = await adventureListView(app);
+    else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
   } catch (error) {
     if (seq !== renderSeq) return;
     if (error.status === 401) { app.me = null; return render(); }

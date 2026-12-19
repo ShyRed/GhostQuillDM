@@ -1,3 +1,5 @@
+using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -30,10 +32,10 @@ public static class AccountEndpoints
         admin.MapPut("/settings", PutSettings);
     }
 
-    private static async Task<Ok<RegistrationInfo>> GetRegistration(UserStore users, CancellationToken ct)
+    private static async Task<Ok<RegistrationInfo>> GetRegistration(UserStore users, SettingsStore settings, CancellationToken ct)
     {
         var count = await users.CountAsync(ct);
-        return TypedResults.Ok(new RegistrationInfo(Open: count == 0 || await users.GetRegistrationOpenAsync(ct), FirstUser: count == 0));
+        return TypedResults.Ok(new RegistrationInfo(Open: count == 0 || await settings.GetRegistrationOpenAsync(ct), FirstUser: count == 0));
     }
 
     private static async Task<Results<Created<MeResponse>, BadRequest<ApiError>, Conflict<ApiError>, JsonHttpResult<ApiError>>> Register(
@@ -148,22 +150,34 @@ public static class AccountEndpoints
         return TypedResults.Ok(new TemporaryPasswordResponse(await accounts.ResetPasswordAsync(id, ct)));
     }
 
-    private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>>> DeleteUser(long id, HttpContext http, UserStore users, CancellationToken ct)
+    private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>, Conflict<ApiError>>> DeleteUser(
+        long id, HttpContext http, UserStore users, CancellationToken ct)
     {
         if (IsSelf(http, id))
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.CannotChangeSelf));
         }
-        return ToResult(await users.DeleteAsync(id, ct));
+        return await users.DeleteAsync(id, ct) switch
+        {
+            UserStore.ChangeResult.Done => TypedResults.NoContent(),
+            UserStore.ChangeResult.NotFound => NotFoundError(),
+            UserStore.ChangeResult.HostsAdventures => TypedResults.Conflict(new ApiError(ErrorCodes.UserHostsAdventures)),
+            _ => TypedResults.BadRequest(new ApiError(ErrorCodes.LastAdmin)),
+        };
     }
 
-    private static async Task<Ok<ServerSettings>> GetSettings(UserStore users, CancellationToken ct) =>
-        TypedResults.Ok(new ServerSettings(await users.GetRegistrationOpenAsync(ct)));
+    private static async Task<Ok<ServerSettings>> GetSettings(SettingsStore settings, CancellationToken ct) =>
+        TypedResults.Ok(ServerSettings.From(await settings.GetAsync(ct)));
 
-    private static async Task<Ok<ServerSettings>> PutSettings(ServerSettings settings, UserStore users, CancellationToken ct)
+    /// <summary>A partial update: fields left out keep their value. Both settings change in one transaction.</summary>
+    private static async Task<Results<Ok<ServerSettings>, BadRequest<ApiError>>> PutSettings(
+        ServerSettingsInput input, SettingsStore settings, CancellationToken ct)
     {
-        await users.SetRegistrationOpenAsync(settings.RegistrationOpen, ct);
-        return TypedResults.Ok(settings);
+        if (input.MaxPlayersCeiling is { } ceiling && !AdventureRules.IsValidCeiling(ceiling))
+        {
+            return TypedResults.BadRequest(new ApiError(AdventureErrors.InvalidMaxPlayersCeiling));
+        }
+        return TypedResults.Ok(ServerSettings.From(await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, ct)));
     }
 
     private static Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>> ToResult(UserStore.ChangeResult result) => result switch

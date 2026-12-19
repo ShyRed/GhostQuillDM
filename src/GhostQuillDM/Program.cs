@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using GhostQuillDM;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Llm;
@@ -48,6 +49,9 @@ builder.Services.AddSingleton(new Db(Path.Join(dataDirectory, "ghostquill.db")))
 builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<ProviderStore>();
+builder.Services.AddSingleton<SettingsStore>();
+builder.Services.AddSingleton<AdventureStore>();
+builder.Services.AddSingleton<AdventureService>();
 builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<LlmGateway>();
@@ -68,6 +72,7 @@ builder.Services.AddRateLimiter(o =>
             PermitLimit = options.AuthRequestsPerMinute,
             Window = TimeSpan.FromMinutes(1),
         }));
+    o.AddJoinRateLimit(options.JoinRequestsPerMinute);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));
@@ -91,6 +96,7 @@ app.UseRateLimiter();
 app.MapDiagnosticsEndpoints();
 app.MapAccountEndpoints();
 app.MapProviderEndpoints();
+app.MapAdventureEndpoints();
 
 app.Run();
 return 0;

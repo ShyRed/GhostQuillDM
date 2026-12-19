@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { confirmButton, el, message } from '../dom.js';
+import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, t } from '../i18n.js';
 
 export async function usersView(app) {
@@ -9,6 +9,18 @@ export async function usersView(app) {
 
   const toggle = el('input', { type: 'checkbox', checked: settings.registrationOpen });
   toggle.addEventListener('change', () => run(() => api('PUT', '/api/admin/settings', { registrationOpen: toggle.checked })));
+
+  const ceiling = el('input', { type: 'number', min: 1, max: 20, value: settings.maxPlayersCeiling, class: 'input-short' });
+  const ceilingForm = el('form', { novalidate: true },
+    el('div', { class: 'inline-form' },
+      field(t('users.maxPlayersCeiling'), ceiling),
+      el('button', { type: 'submit', class: 'btn' }, t('common.save'))),
+    el('small', { class: 'hint' }, t('users.maxPlayersCeilingHint')));
+  ceilingForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    run(() => api('PUT', '/api/admin/settings', { maxPlayersCeiling: ceiling.value === '' ? 0 : Number(ceiling.value) }),
+      () => status.replaceChildren(message('success', t('users.settingsSaved'))));
+  });
 
   async function run(action, after) {
     status.replaceChildren();
@@ -65,6 +77,7 @@ export async function usersView(app) {
   return el('div', { class: 'stack' },
     el('h1', {}, t('users.title')),
     el('label', { class: 'switch-row' }, toggle, el('span', {}, t('users.registrationOpen'))),
+    ceilingForm,
     status,
     tableHost);
 }

@@ -17,4 +17,5 @@ public static class ErrorCodes
     public const string CannotChangeSelf = "cannot_change_self";
     public const string InvalidProvider = "invalid_provider";
     public const string LastAdmin = "last_admin";
+    public const string UserHostsAdventures = "user_hosts_adventures";
 }
