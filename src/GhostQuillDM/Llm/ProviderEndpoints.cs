@@ -29,56 +29,70 @@ public static class ProviderEndpoints
     private static async Task<Ok<List<Provider>>> List(ProviderStore store, CancellationToken ct) =>
         TypedResults.Ok(await store.ListAsync(ct));
 
-    private static async Task<Results<Created<Provider>, BadRequest<ApiError>>> Create(ProviderInput input, ProviderStore store, CancellationToken ct)
+    private static async Task<Results<Created<Provider>, BadRequest<ApiError>>> Create(
+        ProviderInput input, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
     {
         if (!ProviderStore.IsValid(input))
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.InvalidProvider));
         }
         var provider = await store.CreateAsync(input, ct);
+        // The queue may already have met this id (SQLite reuses the ids of deleted rows), so tell it the limit now.
+        queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         return TypedResults.Created($"/api/admin/providers/{provider.Id}", provider);
     }
 
     private static async Task<Results<Ok<Provider>, BadRequest<ApiError>, NotFound<ApiError>>> Update(
-        long id, ProviderInput input, ProviderStore store, CancellationToken ct)
+        long id, ProviderInput input, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
     {
         if (!ProviderStore.IsValid(input))
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.InvalidProvider));
         }
-        return await store.UpdateAsync(id, input, ct) is { } provider
-            ? TypedResults.Ok(provider)
-            : TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
+        if (await store.UpdateAsync(id, input, ct) is not { } provider)
+        {
+            return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
+        }
+        queue.SetMaxParallel(provider.Id, provider.MaxParallel);
+        return TypedResults.Ok(provider);
     }
 
-    private static async Task<Results<NoContent, NotFound<ApiError>>> Delete(long id, ProviderStore store, CancellationToken ct) =>
-        await store.DeleteAsync(id, ct) ? TypedResults.NoContent() : TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
+    private static async Task<Results<NoContent, NotFound<ApiError>>> Delete(long id, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
+    {
+        if (!await store.DeleteAsync(id, ct))
+        {
+            return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
+        }
+        queue.RemoveProvider(id);
+        return TypedResults.NoContent();
+    }
 
     /// <summary>Streams a completion from the provider's narration model to the browser, token by token.</summary>
     private static async Task<Results<ServerSentEventsResult<StreamEvent>, NotFound<ApiError>>> TestStream(
-        long id, string? prompt, ProviderStore store, LlmClient llm, CancellationToken ct)
+        long id, string? prompt, ProviderStore store, LlmGateway llm, CancellationToken ct)
     {
         if (prompt?.Length > MaxTestPromptChars)
         {
             return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "prompt_too_long")));
         }
 
-        LlmEndpoint? endpoint;
+        LlmTarget? target;
         try
         {
-            endpoint = await store.GetNarrationEndpointAsync(id, ct);
+            target = await store.GetNarrationTargetAsync(id, ct);
         }
         catch (CryptographicException)
         {
             // The Data Protection keys that encrypted the API key are gone (e.g. the keys folder was not restored).
             return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "api_key_unreadable")));
         }
-        if (endpoint is null)
+        if (target is null)
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         ChatMessage[] messages = [new("user", string.IsNullOrWhiteSpace(prompt) ? DefaultTestPrompt : prompt)];
-        return TypedResults.ServerSentEvents(Relay(llm, endpoint, messages, ct));
+        // An admin is waiting for the answer, so the test runs with the priority of a DM turn.
+        return TypedResults.ServerSentEvents(Relay(llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId: null, messages), ct));
     }
 
     private static async IAsyncEnumerable<SseItem<StreamEvent>> Single(StreamEvent error)
@@ -88,9 +102,9 @@ public static class ProviderEndpoints
     }
 
     internal static async IAsyncEnumerable<SseItem<StreamEvent>> Relay(
-        LlmClient llm, LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, [EnumeratorCancellation] CancellationToken ct)
+        IAsyncEnumerable<LlmStreamEvent> stream, [EnumeratorCancellation] CancellationToken ct)
     {
-        await using var events = llm.StreamChatAsync(endpoint, messages, ct).GetAsyncEnumerator(ct);
+        await using var events = stream.GetAsyncEnumerator(ct);
         while (true)
         {
             SseItem<StreamEvent> next;
