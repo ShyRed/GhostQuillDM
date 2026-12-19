@@ -45,6 +45,7 @@ public sealed class AdventureTests : IDisposable
         Assert.Equal(["Stärke", "Geschick", "Verstand", "Charisma"], german.Attributes);
         Assert.Equal(["Strength", "Agility", "Wits", "Charm"], english.Attributes);
         Assert.Equal(4, english.MaxPlayers);
+        Assert.Equal(10, english.MaxHp);
         Assert.Null(english.ProviderId);
         Assert.Equal("", english.Premise);
     }
@@ -63,6 +64,7 @@ public sealed class AdventureTests : IDisposable
         ["attributeMin"] = -3,
         ["attributeMax"] = 4,
         ["maxPlayers"] = 5,
+        ["maxHp"] = 14,
     };
 
     private static Dictionary<string, object?> With(string key, object? value)
@@ -96,6 +98,7 @@ public sealed class AdventureTests : IDisposable
         Assert.Equal(["Might", "Grace", "Lore"], stored.Attributes);
         Assert.Equal((-3, 4), (stored.AttributeMin, stored.AttributeMax));
         Assert.Equal(5, stored.MaxPlayers);
+        Assert.Equal(14, stored.MaxHp);
         Assert.Equal("en", stored.Language);
     }
 
@@ -123,6 +126,9 @@ public sealed class AdventureTests : IDisposable
         { "maxPlayers", 0, "invalid_max_players" },
         { "maxPlayers", 7, "invalid_max_players" },
         { "maxPlayers", null, "invalid_max_players" },
+        { "maxHp", 0, "invalid_max_hp" },
+        { "maxHp", 101, "invalid_max_hp" },
+        { "maxHp", null, "invalid_max_hp" },
         { "language", "de", "adventure_language_fixed" },
         { "title", "Crown\u0000", "invalid_title" },
         { "genre", "Dark\u0007fantasy", "invalid_characters" },

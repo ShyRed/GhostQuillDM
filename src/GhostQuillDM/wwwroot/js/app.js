@@ -4,6 +4,7 @@ import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js'
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { accountView } from './views/home.js';
 import { adminAdventuresView, adventureListView, adventureView, joinView, newAdventureView } from './views/adventures.js';
+import { characterBuilderView, characterSheetView } from './views/characters.js';
 import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
@@ -25,10 +26,14 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system']);
 
-/** Routes with a parameter, e.g. #/adventures/12. */
+/** Routes with a parameter, e.g. #/adventures/12 or #/adventures/12/characters/3. */
 function paramRoute(path) {
   const adventure = /^\/adventures\/(\d+)$/.exec(path);
-  return adventure ? (app) => adventureView(app, Number(adventure[1])) : null;
+  if (adventure) return (app) => adventureView(app, Number(adventure[1]));
+  const builder = /^\/adventures\/(\d+)\/characters\/new$/.exec(path);
+  if (builder) return (app) => characterBuilderView(app, Number(builder[1]));
+  const sheet = /^\/adventures\/(\d+)\/characters\/(\d+)$/.exec(path);
+  return sheet ? (app) => characterSheetView(app, Number(sheet[1]), Number(sheet[2])) : null;
 }
 // Screens for signed-out visitors. Routing only picks a screen; the server enforces every rule.
 const ANONYMOUS_ROUTES = { '/register': registerView };

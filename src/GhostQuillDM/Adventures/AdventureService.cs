@@ -4,7 +4,7 @@ using GhostQuillDM.Data;
 namespace GhostQuillDM.Adventures;
 
 /// <summary>Why an adventure operation was refused; the web layer maps it to a status code.</summary>
-public enum Failure { None, NotFound, NotHost, Invalid, Conflict }
+public enum Failure { None, NotFound, NotHost, Forbidden, Invalid, Conflict }
 
 public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null)
 {

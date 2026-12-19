@@ -17,6 +17,7 @@ public static class AdventureErrors
     public const string InvalidAttributeRange = "invalid_attribute_range";
     public const string InvalidMaxPlayers = "invalid_max_players";
     public const string MaxPlayersBelowPlayers = "max_players_below_players";
+    public const string InvalidMaxHp = "invalid_max_hp";
     public const string InvalidInviteCode = "invalid_invite_code";
     public const string AlreadyJoined = "already_joined";
     public const string AdventureFull = "adventure_full";
@@ -42,6 +43,7 @@ public sealed record AdventureSettingsInput(
     int? AttributeMin,
     int? AttributeMax,
     int? MaxPlayers,
+    int? MaxHp,
     string? Language = null);
 
 public sealed record UserRef(long Id, string Username);
@@ -71,6 +73,7 @@ public sealed record AdventureResponse(
     int AttributeMax,
     int MaxPlayers,
     int MaxPlayersLimit,
+    int MaxHp,
     string? InviteCode,
     List<UserRef> Players,
     List<JoinRequestView>? JoinRequests,
@@ -84,7 +87,7 @@ public sealed record AdventureResponse(
         return new AdventureResponse(
             a.Id, s.Title, a.State.ToDb(), a.Language, d.Role.ToApi(), new UserRef(a.HostId, a.HostName),
             s.Premise, s.Genre, s.Tone, s.Lines, s.Veils, s.ProviderId, s.DeathMode.ToDb(),
-            [.. s.Attributes], s.AttributeMin, s.AttributeMax, s.MaxPlayers, d.MaxPlayersLimit,
+            [.. s.Attributes], s.AttributeMin, s.AttributeMax, s.MaxPlayers, d.MaxPlayersLimit, s.MaxHp,
             isHost ? InviteCodes.Display(a.InviteCode) : null,
             d.Players.Select(p => new UserRef(p.UserId, p.Username)).ToList(),
             isHost ? d.JoinRequests.Select(r => new JoinRequestView(r.UserId, r.Username, r.RequestedAt)).ToList() : null,

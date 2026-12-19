@@ -25,7 +25,8 @@ public sealed record AdventureSettings(
     IReadOnlyList<string> Attributes,
     int AttributeMin,
     int AttributeMax,
-    int MaxPlayers);
+    int MaxPlayers,
+    int MaxHp);
 
 public sealed record Adventure(
     long Id,
@@ -119,6 +120,8 @@ public static class AdventureRules
     public const int AttributeLimit = 10;     // attribute values lie within −10…+10
     public const int DefaultMaxPlayers = 4;
     public const int CeilingLimit = 20;       // highest ceiling an admin may set
+    public const int DefaultMaxHp = 10;
+    public const int MaxHpLimit = 100;        // max HP lies within 1…100
 
     /// <summary>The spec's example attributes, in the adventure language, so a host can start right away.</summary>
     public static IReadOnlyList<string> DefaultAttributes(string language) => language == "de"
@@ -190,6 +193,10 @@ public static class AdventureRules
         {
             return (AdventureErrors.InvalidMaxPlayers, null);
         }
+        if (input.MaxHp is not { } maxHp || maxHp < 1 || maxHp > MaxHpLimit)
+        {
+            return (AdventureErrors.InvalidMaxHp, null);
+        }
         return (null, new AdventureSettings(
             Title: input.Title!.Trim(),
             Premise: Clean(input.Premise),
@@ -202,7 +209,8 @@ public static class AdventureRules
             Attributes: attributes,
             AttributeMin: min,
             AttributeMax: max,
-            MaxPlayers: maxPlayers));
+            MaxPlayers: maxPlayers,
+            MaxHp: maxHp));
     }
 
     private static string Clean(string? text) => text?.Trim() ?? string.Empty;

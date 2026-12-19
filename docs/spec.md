@@ -21,7 +21,7 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 
 - Any unlocked user can create an adventure and becomes its **host**. The host always has access to the adventure and its host powers, but becomes one of its players, and counts toward max players, only by creating their own character (#6); creating it fails while the adventure is full. Solo play is the host with their own character and max players 1.
 - **Lifecycle**: Setup → Active ⇄ Paused → Finished.
-  - *Setup*: the host writes the premise, genre/tone and lines and veils, picks adventure language, provider, death mode, attribute list and max players; players join and build characters. Creating an adventure asks only for a title and the adventure language; everything else starts at its default and is edited in the setup form. The provider may stay unchosen during Setup. Settings can be changed only in Setup (`not_in_setup` afterwards).
+  - *Setup*: the host writes the premise, genre/tone and lines and veils, picks adventure language, provider, death mode, attribute list, max HP and max players; players join and build characters. Creating an adventure asks only for a title and the adventure language; everything else starts at its default and is edited in the setup form. The provider may stay unchosen during Setup. Settings can be changed only in Setup (`not_in_setup` afterwards).
   - *Active*: the campaign bible is generated, the DM gives the opening narration (round 0), and rounds begin.
   - *Finished*: read-only and exportable.
 - **Joining**: by invite code; the host approves. Joining mid-adventure is allowed and the DM introduces the new character in its next turn. A public lobby is out of scope for v1.
@@ -33,14 +33,20 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 - **Adventure language**: German or English, fixed at creation. The DM narrates in it, and memory is stored in it. Players with any UI language can join.
 - **Content settings**: premise, genre, tone, free-text lines and veils, all injected into the DM's instructions. Limits: title 1–80 characters, premise 4,000, genre and tone 100 each, lines and veils 2,000 each. Control characters are rejected (line breaks and tabs are allowed in premise, lines and veils). Players see all settings; the host edits them.
 - **Attribute list**: 1–12 distinct names (up to 32 characters, no control characters) and one value range for all of them, within −10…+10 (default −2…+3). New adventures start with the spec's example list in the adventure language (Strength, Agility, Wits, Charm / Stärke, Geschick, Verstand, Charisma).
+- **Max HP**: 1–100 (default 10). Every character starts with it. While the adventure is in Setup nothing has been played, so changing it also sets every existing character's HP and max HP to the new value.
 - **Privacy**: everyone except the host and the adventure's players, admins and users with a waiting join request included, gets 404 on an adventure's endpoints, so they cannot even learn that it exists. Players who are not the host get 403 `not_host` on host-only actions.
 - **Campaign bible**: generated once at start from the premise (setting, key NPCs, factions, secrets, loose arc), DM-only. The host can view and edit it, or choose to stay surprised.
 - The host can delete their adventure; admins can delete any. Admins see a list of all adventures (title, host, state, players) for this, without being able to open them.
 
 ## 4. Characters and mechanics
 
-- One character per player per adventure; no reuse across adventures in v1.
+- One character per player per adventure; no reuse across adventures in v1. A second one is refused (`character_exists`).
 - **Character sheet**: name, concept, appearance, background (owned by the player) plus attributes, HP, conditions, inventory and notes (the DM may update the last four).
+- **Character builder**: every player builds their character, and so does the host to take part (§3: this takes a player place and fails with `adventure_full` while there is none). Characters can be built in any state but Finished (joining mid-adventure is allowed); a finished adventure is read-only (`adventure_finished`).
+  - Limits: name 1–60 characters and concept up to 120 (one line each), appearance up to 1,000 and background up to 4,000 (line breaks allowed). Only the name is required. Control characters are rejected as in §3.
+  - Attribute values: exactly one per attribute of the adventure, named as the host spelled it, each within the adventure's range (`invalid_attribute_values` otherwise). They are fixed once the character exists. HP and max HP start at the adventure's max HP; conditions, inventory and notes start empty.
+  - Only the owner edits the player-owned fields (`not_character_owner` for anyone else, the host included). HP, attributes, conditions, inventory and notes cannot be changed through the character API.
+  - Every participant (host and players) can view every character sheet; everyone else gets 404, as for the adventure itself.
 - **Attributes**: each adventure defines its own list (e.g. Strength/Agility/Wits/Charm, values −2…+3), used as roll modifiers. The system is rules-light and system-agnostic.
 - **Checks**: a DM turn may end with check requests ("Mira: Agility, difficulty 13"). That player's next action shows a **Roll** button; the server rolls, and the DM sees the result when it resolves the round. The DM never rolls for players ([ADR-0004](adr/0004-mechanics-via-tags-and-server-dice.md)).
 - **Mechanical tags** at the end of a DM turn carry HP changes, conditions and items gained or lost. They are applied when the turn becomes final, and hidden from the streamed text.
@@ -144,7 +150,7 @@ One complete template set per adventure language (instructions in that language)
 - Data: SQLite (WAL) via hand-written ADO.NET on Microsoft.Data.Sqlite; embedded numbered SQL migrations tracked with `user_version`; FTS5 for retrieval ([ADR-0006](adr/0006-handwritten-ado-net-over-sqlite.md)).
 - LLM: own thin OpenAI-compatible client covering streamed chat, JSON-schema chat with fallback chain, and embeddings ([ADR-0007](adr/0007-own-thin-llm-client.md)).
 - `InvariantGlobalization=true` (verified, see §15).
-- **Code layout**: one app project `src/GhostQuillDM` with feature folders (Accounts, Adventures, Turns, Memory, Llm, Admin, wwwroot) and `tests/GhostQuillDM.Tests`. Game and memory logic stays free of HTTP so it can be tested without the web host.
+- **Code layout**: one app project `src/GhostQuillDM` with feature folders (Accounts, Adventures, Characters, Turns, Memory, Llm, Admin, wwwroot) and `tests/GhostQuillDM.Tests`. Game and memory logic stays free of HTTP so it can be tested without the web host.
 
 ## 11. Operations
 
