@@ -195,6 +195,15 @@ public sealed class FeedService(
                         finished.Add(key);
                     }
                 }
+                // Also here: a client that reads about as fast as events arrive keeps this loop from ever running dry.
+                if (clock.GetUtcNow() >= nextCheck)
+                {
+                    if (!await MayFollowAsync(userId, securityStamp, adventureId, ct))
+                    {
+                        yield break;
+                    }
+                    nextCheck = clock.GetUtcNow() + keepAlive;
+                }
                 yield return next;
                 sentSinceCheck = true;
             }

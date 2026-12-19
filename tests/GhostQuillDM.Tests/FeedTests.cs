@@ -425,7 +425,7 @@ public sealed class FeedTests : IDisposable
         var (id, _, alice, _, bob, _) = await Table();
         var hub = _app.Services.GetRequiredService<FeedHub>();
         await using var early = await FeedStream.OpenAsync(alice, id);
-        hub.StartLive(id, "turn:1", text => new FeedEvent(0, "dm_snapshot", JsonSerializer.Serialize(text), "turn:1"));
+        using var live = hub.StartLive(id, "turn:1", text => new FeedEvent(0, "dm_snapshot", JsonSerializer.Serialize(text), "turn:1"));
         hub.AppendLive(id, "turn:1", "The door ", new FeedEvent(0, "dm_delta", "\"The door \"", "turn:1"));
         var firstDelta = (await early.NextAsync())!;
 
@@ -452,7 +452,7 @@ public sealed class FeedTests : IDisposable
     {
         var (id, _, alice, _, _, _) = await Table();
         var hub = _app.Services.GetRequiredService<FeedHub>();
-        hub.StartLive(id, "turn:2", text => new FeedEvent(0, "dm_snapshot", JsonSerializer.Serialize(text), "turn:2"));
+        using var live = hub.StartLive(id, "turn:2", text => new FeedEvent(0, "dm_snapshot", JsonSerializer.Serialize(text), "turn:2"));
         hub.AppendLive(id, "turn:2", "Almost", new FeedEvent(0, "dm_delta", "\"Almost\"", "turn:2"));
         // The finished turn is committed, but not yet published, when the stream subscribes and replays.
         var final = await _app.Services.GetRequiredService<FeedStore>()
@@ -464,6 +464,30 @@ public sealed class FeedTests : IDisposable
 
         Assert.Equal(("dm_turn", Id(final.Id)), (replayed.Type, replayed.Id));
         Assert.True(await stream.QuietForAsync(TimeSpan.FromMilliseconds(200)), "a stale snapshot or delta followed the final turn");
+    }
+
+    [Fact]
+    public async Task A_regenerated_turn_streams_again_under_a_fresh_live_key()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var hub = _app.Services.GetRequiredService<FeedHub>();
+        var store = _app.Services.GetRequiredService<FeedStore>();
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+        // Each streamed attempt of turn 42 gets its own key; the payloads name the turn the client replaces.
+        using (var first = hub.StartLive(id, "turn:42:1", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:1")))
+        {
+            hub.AppendLive(id, "turn:42:1", "First try", new FeedEvent(0, "dm_delta", "First try", "turn:42:1"));
+            hub.Publish(id, await store.AppendAsync(id, "dm_turn", "First try.", DateTimeOffset.UtcNow, "turn:42:1"));
+        }
+        Assert.Equal(["dm_delta", "dm_turn"], (await stream.NextAsync(2)).Select(e => e.Type));
+
+        using (var second = hub.StartLive(id, "turn:42:2", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:2")))
+        {
+            hub.AppendLive(id, "turn:42:2", "Second try", new FeedEvent(0, "dm_delta", "Second try", "turn:42:2"));
+            hub.Publish(id, await store.AppendAsync(id, "dm_turn", "Second try.", DateTimeOffset.UtcNow, "turn:42:2"));
+        }
+
+        Assert.Equal(["dm_delta:Second try", "dm_turn:Second try."], (await stream.NextAsync(2)).Select(e => $"{e.Type}:{e.Data}"));
     }
 
     [Fact]

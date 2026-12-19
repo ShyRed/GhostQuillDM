@@ -12,11 +12,17 @@ namespace GhostQuillDM.Feed;
 /// <item><b>Live text</b> (<see cref="StartLive"/>, <see cref="AppendLive"/>) is text still being produced, such as a streaming DM
 /// turn. Its deltas are live-only events (no id). The hub keeps the text so far, and a stream that subscribes meanwhile gets a
 /// snapshot of it first, then the following deltas, so nothing is missed or doubled. The persisted event that carries the
-/// finished text names the live text in <see cref="FeedEvent.LiveKey"/> and ends it.</item>
+/// finished text names the live text in <see cref="FeedEvent.LiveKey"/> and ends it. Every streamed attempt (a regenerated turn
+/// too) needs a fresh key: streams skip live events of a key whose final event they already sent.</item>
 /// </list>
+/// The producer's snapshot function runs under the hub's lock: keep it trivial (format the text, nothing else).
 /// </summary>
-public sealed class FeedHub
+public sealed class FeedHub(TimeProvider? clock = null)
 {
+    /// <summary>A live text that got no new text for this long is dropped (its producer is gone without ending it).</summary>
+    internal static readonly TimeSpan LiveIdleLimit = TimeSpan.FromMinutes(10);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     /// <summary>Persisted events a stream may fall behind by before it is ended (its client then replays from the database).</summary>
     internal const int Backlog = 256;
 
@@ -29,7 +35,22 @@ public sealed class FeedHub
 
     private readonly Lock _lock = new();
     private readonly Dictionary<long, Room> _rooms = [];
+
+    /// <summary>Deleted adventures. Their ids are never reused, so they stay closed.</summary>
+    private readonly HashSet<long> _closedAdventures = [];
     private bool _closed;
+
+    /// <summary>Adventures with open streams or live texts (for tests).</summary>
+    internal int RoomCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _rooms.Count;
+            }
+        }
+    }
 
     /// <summary>
     /// Starts receiving the adventure's events: first a snapshot of every live text in progress, then each new event.
@@ -40,16 +61,28 @@ public sealed class FeedHub
         var subscription = new Subscription(this, adventureId);
         lock (_lock)
         {
-            if (_closed)
+            if (_closed || _closedAdventures.Contains(adventureId))
             {
                 subscription.End();
                 return subscription;
             }
             var room = RoomFor(adventureId);
             room.Subscriptions.Add(subscription);
-            foreach (var live in room.Live.Values)
+            DropIdleLiveTexts(room);
+            try
             {
-                subscription.Offer(live.Snapshot());
+                foreach (var live in room.Live.Values)
+                {
+                    subscription.Offer(live.Snapshot());
+                }
+            }
+            catch
+            {
+                // A broken snapshot function fails this subscription only, and leaves nothing behind.
+                subscription.End();
+                room.Subscriptions.Remove(subscription);
+                ForgetIfEmpty(adventureId, room);
+                throw;
             }
         }
         return subscription;
@@ -76,15 +109,22 @@ public sealed class FeedHub
         }
     }
 
-    /// <summary>Starts a live text; <paramref name="snapshot"/> turns the text so far into the event a newly subscribed stream gets.</summary>
-    public void StartLive(long adventureId, string key, Func<string, FeedEvent> snapshot)
+    /// <summary>
+    /// Starts a live text; <paramref name="snapshot"/> turns the text so far into the event a newly subscribed stream gets. Dispose
+    /// the returned handle when the producer is done, however it ends (<c>using</c>): it ends the live text unless the final event
+    /// already did. Ignored (the handle does nothing) for a deleted adventure or while the server stops.
+    /// </summary>
+    public IDisposable StartLive(long adventureId, string key, Func<string, FeedEvent> snapshot)
     {
         lock (_lock)
         {
-            if (!_closed)
+            if (_closed || _closedAdventures.Contains(adventureId))
             {
-                RoomFor(adventureId).Live[key] = new LiveText(snapshot);
+                return new LiveHandle(this, adventureId, key, null);
             }
+            var live = new LiveText(snapshot, _clock.GetTimestamp());
+            RoomFor(adventureId).Live[key] = live;
+            return new LiveHandle(this, adventureId, key, live);
         }
     }
 
@@ -104,6 +144,7 @@ public sealed class FeedHub
             if (_rooms.TryGetValue(adventureId, out var room) && room.Live.TryGetValue(key, out var live))
             {
                 live.Text.Append(text);
+                live.LastActivity = _clock.GetTimestamp();
                 Fan(adventureId, room, delta);
             }
         }
@@ -121,11 +162,12 @@ public sealed class FeedHub
         }
     }
 
-    /// <summary>Ends every stream of the adventure and drops its live texts (it was deleted).</summary>
+    /// <summary>Ends every stream of the adventure and drops its live texts, for good (it was deleted).</summary>
     public void CloseAdventure(long adventureId)
     {
         lock (_lock)
         {
+            _closedAdventures.Add(adventureId);
             if (_rooms.Remove(adventureId, out var room))
             {
                 foreach (var subscription in room.Subscriptions)
@@ -158,6 +200,28 @@ public sealed class FeedHub
             _rooms[adventureId] = room;
         }
         return room;
+    }
+
+    private void EndLive(long adventureId, string key, LiveText live)
+    {
+        lock (_lock)
+        {
+            // Only this attempt's live text: the final event may already have ended it.
+            if (_rooms.TryGetValue(adventureId, out var room) && room.Live.TryGetValue(key, out var current) && current == live)
+            {
+                room.Live.Remove(key);
+                ForgetIfEmpty(adventureId, room);
+            }
+        }
+    }
+
+    private void DropIdleLiveTexts(Room room)
+    {
+        var now = _clock.GetTimestamp();
+        foreach (var key in room.Live.Where(l => _clock.GetElapsedTime(l.Value.LastActivity, now) > LiveIdleLimit).Select(l => l.Key).ToList())
+        {
+            room.Live.Remove(key);
+        }
     }
 
     private void Fan(long adventureId, Room room, FeedEvent feedEvent)
@@ -194,11 +258,26 @@ public sealed class FeedHub
         public Dictionary<string, LiveText> Live { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class LiveText(Func<string, FeedEvent> snapshot)
+    private sealed class LiveText(Func<string, FeedEvent> snapshot, long started)
     {
         public StringBuilder Text { get; } = new();
 
+        public long LastActivity { get; set; } = started;
+
         public FeedEvent Snapshot() => snapshot(Text.ToString());
+    }
+
+    private sealed class LiveHandle(FeedHub hub, long adventureId, string key, LiveText? live) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (live is not null && Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                hub.EndLive(adventureId, key, live);
+            }
+        }
     }
 
     /// <summary>One open stream's inbox. Reading reports false once the hub has ended the stream and the inbox is empty.</summary>

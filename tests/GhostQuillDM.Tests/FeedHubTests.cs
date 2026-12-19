@@ -58,7 +58,7 @@ public sealed class FeedHubTests
     {
         var hub = new FeedHub();
         using var reader = hub.Subscribe(1);
-        hub.StartLive(1, "turn:1", text => Snapshot("turn:1", text));
+        using var live = hub.StartLive(1, "turn:1", text => Snapshot("turn:1", text));
 
         for (var i = 0; i < 1000; i++)
         {
@@ -79,7 +79,7 @@ public sealed class FeedHubTests
     {
         var hub = new FeedHub();
         using var early = hub.Subscribe(1);
-        hub.StartLive(1, "turn:7", text => Snapshot("turn:7", text));
+        using var live = hub.StartLive(1, "turn:7", text => Snapshot("turn:7", text));
         hub.AppendLive(1, "turn:7", "Once upon ", Delta("turn:7", "Once upon "));
 
         using var late = hub.Subscribe(1);
@@ -97,13 +97,90 @@ public sealed class FeedHubTests
     public void A_live_text_ended_without_a_result_leaves_no_snapshot()
     {
         var hub = new FeedHub();
-        hub.StartLive(1, "turn:2", text => Snapshot("turn:2", text));
+        using var live = hub.StartLive(1, "turn:2", text => Snapshot("turn:2", text));
         hub.AppendLive(1, "turn:2", "half a sent", Delta("turn:2", "half a sent"));
 
         hub.EndLive(1, "turn:2");
         using var subscriber = hub.Subscribe(1);
 
         Assert.Empty(ReadQueued(subscriber));
+    }
+
+    [Fact]
+    public void Disposing_the_live_handle_ends_the_live_text_even_if_the_producer_never_finished()
+    {
+        var hub = new FeedHub();
+        using (var live = hub.StartLive(1, "turn:3:1", text => Snapshot("turn:3:1", text)))
+        {
+            hub.AppendLive(1, "turn:3:1", "Half", Delta("turn:3:1", "Half"));
+            // The producer fails here, without publishing a result.
+        }
+        var rooms = hub.RoomCount;
+
+        using var subscriber = hub.Subscribe(1);
+
+        Assert.Equal(0, rooms);
+        Assert.Empty(ReadQueued(subscriber));
+    }
+
+    [Fact]
+    public void Disposing_the_handle_after_the_final_event_changes_nothing_for_the_next_attempt()
+    {
+        var hub = new FeedHub();
+        var first = hub.StartLive(1, "turn:4:1", text => Snapshot("turn:4:1", text));
+        hub.Publish(1, new FeedEvent(1, "dm_turn", "First.", "turn:4:1"));
+        using var second = hub.StartLive(1, "turn:4:2", text => Snapshot("turn:4:2", text));
+        hub.AppendLive(1, "turn:4:2", "Again", Delta("turn:4:2", "Again"));
+
+        first.Dispose();
+        using var subscriber = hub.Subscribe(1);
+
+        Assert.Equal(["snapshot:Again"], ReadQueued(subscriber).Select(e => $"{e.Type}:{e.Data}"));
+    }
+
+    [Fact]
+    public async Task A_deleted_adventure_takes_no_new_live_text_or_stream()
+    {
+        var hub = new FeedHub();
+        hub.CloseAdventure(1);
+
+        using var live = hub.StartLive(1, "turn:5:1", text => Snapshot("turn:5:1", text));
+        hub.AppendLive(1, "turn:5:1", "x", Delta("turn:5:1", "x"));
+        using var subscriber = hub.Subscribe(1);
+
+        Assert.Empty(await ReadToEnd(subscriber));
+        Assert.Equal(0, hub.RoomCount);
+    }
+
+    [Fact]
+    public void A_live_text_without_news_for_too_long_is_dropped()
+    {
+        var clock = new ManualClock();
+        var hub = new FeedHub(clock);
+        using var live = hub.StartLive(1, "turn:6:1", text => Snapshot("turn:6:1", text));
+        hub.AppendLive(1, "turn:6:1", "Still ", Delta("turn:6:1", "Still "));
+
+        clock.Advance(FeedHub.LiveIdleLimit - TimeSpan.FromSeconds(1));
+        using (var early = hub.Subscribe(1))
+        {
+            Assert.Single(ReadQueued(early));
+        }
+        clock.Advance(TimeSpan.FromSeconds(2));
+        using var late = hub.Subscribe(1);
+
+        Assert.Empty(ReadQueued(late));
+    }
+
+    [Fact]
+    public void A_snapshot_that_throws_fails_only_that_subscription_and_leaves_nothing_behind()
+    {
+        var hub = new FeedHub();
+        using var live = hub.StartLive(1, "turn:8:1", _ => throw new InvalidOperationException("broken producer"));
+
+        Assert.Throws<InvalidOperationException>(() => hub.Subscribe(1));
+        live.Dispose();
+
+        Assert.Equal(0, hub.RoomCount);
     }
 
     [Fact]
@@ -116,4 +193,18 @@ public sealed class FeedHubTests
 
         Assert.Empty(await ReadToEnd(subscription));
     }
+}
+
+/// <summary>A clock that moves only when told to.</summary>
+internal sealed class ManualClock : TimeProvider
+{
+    private DateTimeOffset _now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => _now;
+
+    public override long GetTimestamp() => _now.UtcTicks;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public void Advance(TimeSpan by) => _now += by;
 }

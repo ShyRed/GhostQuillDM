@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using GhostQuillDM.Feed;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -130,6 +131,44 @@ public sealed class FeedLifecycleTests : IDisposable
         await chatter;
 
         Assert.True(ended, "the stream kept running while events arrived");
+    }
+
+    [Fact]
+    public async Task A_user_who_loses_access_is_cut_off_even_while_reading_slower_than_the_chat_goes()
+    {
+        var (id, admin, alice, _, bobMe) = await Table();
+        var feed = _app.Services.GetRequiredService<FeedService>();
+        var follow = (await feed.FollowAsync(bobMe.Id, null, id, 0)).Value!;
+        using var slot = follow.Slot;
+        await using var events = follow.Events.GetAsyncEnumerator();
+        using var quiet = new CancellationTokenSource();
+        // A message every 10 ms, while the reader takes one every 40 ms: its inbox never runs empty.
+        var chatter = Task.Run(async () =>
+        {
+            for (var i = 0; !quiet.IsCancellationRequested; i++)
+            {
+                await Post(alice, id, $"chatter {i}");
+                await Task.Delay(10);
+            }
+        });
+        Assert.True(await events.MoveNextAsync());
+
+        (await admin.PostAsync($"/api/admin/users/{bobMe.Id}/lock", null)).EnsureSuccessStatusCode();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        var ended = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!await events.MoveNextAsync())
+            {
+                ended = true;
+                break;
+            }
+            await Task.Delay(40);
+        }
+        await quiet.CancelAsync();
+        await chatter;
+
+        Assert.True(ended, "a slow reader kept receiving events after losing access");
     }
 
     private void RemovePlayer(long adventureId, long userId)

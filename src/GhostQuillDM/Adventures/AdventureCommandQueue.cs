@@ -12,8 +12,10 @@ namespace GhostQuillDM.Adventures;
 /// runs to the end. Keep commands short (a few database statements in one transaction); slow work such as LLM calls runs
 /// outside the queue and hands its result to a later command.</item>
 /// <item>A command cannot run another command, of its own adventure (that would wait forever) or of another one (two such
-/// commands could wait for each other): <see cref="RunAsync{T}"/> throws <see cref="InvalidOperationException"/> instead. Work a
-/// command starts in the background (e.g. streaming a DM turn) may queue commands once that command has finished.</item>
+/// commands could wait for each other): <see cref="RunAsync{T}"/> throws <see cref="InvalidOperationException"/> instead.
+/// Start background work from a command (e.g. streaming a DM turn) with <see cref="StartBackground"/>: it may queue commands at any
+/// time, and they wait their turn. Background work started any other way (a plain <c>Task.Run</c>) counts as part of the command
+/// until that command has finished.</item>
 /// </list>
 /// The queue lives in memory and keeps nothing durable. An adventure's lane exists only while it has commands, so deleting an
 /// adventure needs no clean-up here: the delete is itself a command, and commands behind it find the adventure gone.
@@ -75,6 +77,18 @@ public sealed class AdventureCommandQueue
             Leave(adventureId, lane, done);
         }
     }
+
+    /// <summary>
+    /// Starts <paramref name="work"/> in the background, outside any running command, so it may queue commands even while the
+    /// command that started it is still running (they then wait their turn). The caller owns the returned task: observe its
+    /// failure, for example by queuing a command that records it.
+    /// </summary>
+    public Task StartBackground(Func<Task> work) => Task.Run(() =>
+    {
+        // Task.Run carried the command's marker into this flow; clear it here, which leaves the command itself unaffected.
+        _running.Value = null;
+        return work();
+    });
 
     /// <inheritdoc cref="RunAsync{T}"/>
     public Task RunAsync(long adventureId, Func<Task> command, CancellationToken ct = default) =>

@@ -23,14 +23,18 @@ We chose this over one table that is both event log and feed. The event log need
   - `FeedHub.StartLive` starts it, with a function that turns the text so far into a snapshot event.
   - `FeedHub.AppendLive` adds text and sends its delta in one step.
   - The persisted event with the finished text names the key in `live_key` and ends the live text when it is published.
-  - `FeedHub.EndLive` drops a live text that ends without a result (a failed turn's partial text is discarded, spec §5).
+  - `StartLive` returns a handle. Disposing it ends the live text unless the final event already did, so a producer that fails or is cancelled leaves nothing behind (`using`). A failed turn's partial text is discarded this way (spec §5); `FeedHub.EndLive` does the same by key.
+  - A live text with no new text for 10 minutes is dropped anyway. `StartLive` for a deleted adventure does nothing.
 
 ## Rules for producers (later tickets follow these)
 
 - **Append in the command's transaction, publish after the commit:**
   - Use `FeedStore.AppendAsync(connection, transaction, …)` inside the adventure's command (ADR-0010), so the event log row and its feed event commit together.
   - Then call `FeedHub.Publish` after the commit, still inside the command. Ids then reach every stream in order.
-- **Delta and snapshot payloads carry the live text's identity** (e.g. the turn id), and so does the finished event's payload. The client then replaces the streamed text with the final one, and ignores live events for a text it already has in final form.
+- **A fresh live key for every streamed attempt**, e.g. `turn:42:1`, then `turn:42:2` for a regenerate. Streams (and clients) skip live events of a key whose final event they already have, so a reused key would hide the regenerated stream.
+- **Delta and snapshot payloads carry the turn they belong to**, and so does the finished event's payload. The client replaces that turn's text with the final one, and ignores live events of a key it already has in final form.
+- **Snapshot functions stay trivial** (format the text): they run under the hub's lock. A throwing one fails only the subscription that asked for it.
+- **Background work from a command** (e.g. streaming the turn) starts with `AdventureCommandQueue.StartBackground`, so it may queue a command (store the turn, mark it failed) at any time; that command then waits its turn.
 - **Coalesce deltas** (about every 100 ms rather than per token).
 - Payloads are self-contained: names as they were at the time (e.g. the OOC author's username), and no references the browser has to resolve.
 
@@ -44,7 +48,7 @@ We chose this over one table that is both event log and feed. The event log need
    - Persisted events at or below the last id sent are skipped, so nothing is doubled.
    - Live events of a live text already finished are skipped. This covers a turn that finished during the replay, whose stale snapshot and deltas still sit in the subscription.
    - Other live events pass.
-6. Every keep-alive interval (default 15 s, `GhostQuill:FeedKeepAlive`), on a fixed schedule however busy the adventure is, the stream checks that the session is still valid and the user still the host or a player. If not, the stream ends. It sends a `ping` only if nothing else went out in that interval.
+6. Every keep-alive interval (default 15 s, `GhostQuill:FeedKeepAlive`), on a fixed schedule however busy the adventure is and however slowly the client reads, the stream checks that the session is still valid and the user still the host or a player. The check runs before the next event goes out. If it fails, the stream ends. A `ping` goes out only if nothing else did in that interval.
 
 ## Consequences
 
@@ -53,6 +57,9 @@ We chose this over one table that is both event log and feed. The event log need
   - Live-only events are counted separately (limit 2048), so a long streaming turn does not cut off a slow phone. A stream ended for live events gets a fresh snapshot when it reconnects.
   - The in-memory fan-out therefore never needs to be reliable.
 - **Losing access:** a user who is taken out of an adventure, locked or deleted stops receiving events within one keep-alive interval, and their reconnect gets 404 or 401. Deleting an adventure ends its streams at once.
-- **Limits:** one user may hold at most `GhostQuill:MaxStreamsPerUser` streams (default 8; more get 429 `too_many_streams`), and post at most `GhostQuill:OocMessagesPerMinute` OOC messages (default 30). Over plain HTTP/1.1 a browser allows only 6 connections per server, so every open feed tab takes one of them. Behind an HTTP/2 reverse proxy this limit does not apply.
+- **Limits:** one user may hold at most `GhostQuill:MaxStreamsPerUser` streams (default 8; more get 429 `too_many_streams`, and the panel says so while it retries), and post at most `GhostQuill:OocMessagesPerMinute` OOC messages (default 30).
+  - The OOC limit is a fixed window: around a window boundary a user can post up to twice the limit in a short burst. That is acceptable for small groups.
+  - A connection that dies silently (a phone losing its network without closing the connection) keeps its stream slot until a write to it fails, which TCP can take minutes to notice. Over plain HTTP/1.1 a browser allows only 6 connections per server, so every open feed tab takes one of them. Behind an HTTP/2 reverse proxy this limit does not apply.
+- **Restored databases:** the `reset` notice only catches a database whose highest id is below the client's cursor. A restored database that has since handed out ids beyond the cursor mixes the two histories in that tab until it reloads. An instance id in the stream would catch this, if it ever matters.
 - **Replay without a cursor:** the whole feed replays. Once stories grow long (#8 onwards), the feed screen should load older history by paging and open the stream with `?after=`.
 - **Shutdown:** shutdown ends every subscription at once. A stream that is in the middle of a long replay, or blocked writing to a client that does not read, notices only when that finishes. The host's shutdown timeout bounds this.

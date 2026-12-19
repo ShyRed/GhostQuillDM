@@ -121,6 +121,41 @@ public sealed class AdventureCommandQueueTests
         Assert.Equal(7, await background!.WaitAsync(Timeout));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Background_work_started_with_the_queue_may_queue_commands_while_its_command_still_runs(long adventure)
+    {
+        var queue = new AdventureCommandQueue();
+        var order = new List<string>();
+        Task? background = null;
+
+        await queue.RunAsync(1, async () =>
+        {
+            // E.g. a DM turn's LLM call that fails at once and queues "mark the turn failed".
+            background = queue.StartBackground(() => queue.RunAsync(adventure, () =>
+            {
+                lock (order)
+                {
+                    order.Add("background command");
+                }
+                return Task.CompletedTask;
+            }));
+            await Task.Delay(100);
+            lock (order)
+            {
+                order.Add("command done");
+            }
+        });
+        await background!.WaitAsync(Timeout);
+
+        Assert.Contains("background command", order);
+        if (adventure == 1)
+        {
+            Assert.Equal(["command done", "background command"], order);
+        }
+    }
+
     [Fact]
     public async Task An_adventure_s_lane_is_dropped_once_its_last_command_is_done_even_if_that_one_was_cancelled()
     {

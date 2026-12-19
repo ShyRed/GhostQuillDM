@@ -39,6 +39,7 @@ function oocPanel(app, adventure) {
   let retryTimer = null;
   let retryDelay = RETRY_MIN_MS;
   let stopped = false;
+  let waitingForSlot = false;
 
   const status = el('span', { class: 'conn', role: 'status' });
   const empty = el('li', { class: 'ooc-empty muted' }, t('ooc.none'));
@@ -79,6 +80,10 @@ function oocPanel(app, adventure) {
     source.addEventListener('open', () => {
       setStatus('live');
       retryDelay = RETRY_MIN_MS;
+      if (waitingForSlot) {
+        waitingForSlot = false;
+        errors.replaceChildren();
+      }
     });
     // The server no longer knows our position (its database was restored): drop what we show; the whole feed follows.
     source.addEventListener('reset', () => {
@@ -129,8 +134,13 @@ function oocPanel(app, adventure) {
     } else if (result.status === 400) {
       // Retrying would only get the same answer.
       fail('failed', errorText(result.code));
+    } else if (result.status === 429) {
+      // Too many open streams (other tabs): say so, and keep trying in case one closes.
+      waitingForSlot = true;
+      errors.replaceChildren(message('info', errorText(result.code)));
+      retryLater();
     } else {
-      // Reachable again, too many open streams (429), or a proxy error during a restart: try again later.
+      // Reachable again, or a proxy error during a restart: try again later.
       retryLater();
     }
   }
