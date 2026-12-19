@@ -11,7 +11,7 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
     /// <summary>A player (or the host, who thereby becomes a player) builds their one character for the adventure.</summary>
     public async Task<Outcome<Character>> CreateAsync(long userId, long adventureId, CreateCharacterRequest input, CancellationToken ct = default)
     {
-        if (!await IsParticipantAsync(userId, adventureId, ct))
+        if (!await CanSeeAdventureAsync(userId, adventureId, ct))
         {
             return Outcome<Character>.NotFound();
         }
@@ -33,16 +33,16 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
     }
 
     public async Task<Outcome<List<Character>>> ListAsync(long userId, long adventureId, CancellationToken ct = default) =>
-        await IsParticipantAsync(userId, adventureId, ct)
+        await CanSeeAdventureAsync(userId, adventureId, ct)
             ? Outcome<List<Character>>.Ok(await store.ListAsync(adventureId, ct))
             : Outcome<List<Character>>.NotFound();
 
     public async Task<Outcome<Character>> GetAsync(long userId, long adventureId, long characterId, CancellationToken ct = default) =>
-        await IsParticipantAsync(userId, adventureId, ct) && await store.GetAsync(adventureId, characterId, ct) is { } character
+        await CanSeeAdventureAsync(userId, adventureId, ct) && await store.GetAsync(adventureId, characterId, ct) is { } character
             ? Outcome<Character>.Ok(character)
             : Outcome<Character>.NotFound();
 
-    /// <summary>The owner edits the player-owned fields of their sheet; nothing else on it changes.</summary>
+    /// <summary>The character's player edits their fields of the sheet; nothing else on it changes.</summary>
     public async Task<Outcome<Character>> UpdateAsync(long userId, long adventureId, long characterId, UpdateCharacterRequest input,
         CancellationToken ct = default)
     {
@@ -53,7 +53,7 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
         }
         if (character.UserId != userId)
         {
-            return Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotCharacterOwner);
+            return Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotYourCharacter);
         }
         var (error, details) = CharacterRules.CheckDetails(input.Name, input.Concept, input.Appearance, input.Background);
         if (error is not null)
@@ -63,24 +63,24 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
         return await store.UpdateDetailsAsync(adventureId, characterId, userId, details!, clock.GetUtcNow(), ct) switch
         {
             CharacterStore.UpdateResult.Done => await GetAsync(userId, adventureId, characterId, ct),
-            CharacterStore.UpdateResult.NotOwner => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotCharacterOwner),
+            CharacterStore.UpdateResult.NotYours => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotYourCharacter),
             CharacterStore.UpdateResult.Finished => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.AdventureFinished),
             _ => Outcome<Character>.NotFound(),
         };
     }
 
-    /// <summary>The owner re-sets their attribute values while the adventure is in Setup, e.g. after the host changed the list.</summary>
+    /// <summary>The character's player re-sets its attribute values while the adventure is in Setup, e.g. after the host changed the list.</summary>
     public async Task<Outcome<Character>> ReplaceAttributesAsync(long userId, long adventureId, long characterId, ReplaceAttributesRequest input,
         CancellationToken ct = default)
     {
-        if (!await IsParticipantAsync(userId, adventureId, ct))
+        if (!await CanSeeAdventureAsync(userId, adventureId, ct))
         {
             return Outcome<Character>.NotFound();
         }
         return await store.ReplaceAttributesAsync(adventureId, characterId, userId, input.Attributes, clock.GetUtcNow(), ct) switch
         {
             CharacterStore.ReplaceResult.Done => await GetAsync(userId, adventureId, characterId, ct),
-            CharacterStore.ReplaceResult.NotOwner => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotCharacterOwner),
+            CharacterStore.ReplaceResult.NotYours => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotYourCharacter),
             CharacterStore.ReplaceResult.NotInSetup => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.AttributesFixed),
             CharacterStore.ReplaceResult.InvalidAttributes => Outcome<Character>.Fail(Failure.Invalid, CharacterErrors.InvalidAttributeValues),
             _ => Outcome<Character>.NotFound(),
@@ -89,12 +89,13 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
 
     /// <summary>
     /// Whether every character's attribute values fit the adventure's current list and range. Starting the adventure (#8)
-    /// is refused while any character still needs updating. No access check: for the server's own use.
+    /// is refused while any character still needs updating; inside the start transaction, use
+    /// <see cref="CharacterStore.AllCharactersValidAsync(Microsoft.Data.Sqlite.SqliteConnection, Microsoft.Data.Sqlite.SqliteTransaction?, long, CancellationToken)"/>.
+    /// No access check: for the server's own use.
     /// </summary>
-    public async Task<bool> AllCharactersValidAsync(long adventureId, CancellationToken ct = default) =>
-        (await store.ListAsync(adventureId, ct)).TrueForAll(c => !c.AttributesNeedUpdating);
+    public Task<bool> AllCharactersValidAsync(long adventureId, CancellationToken ct = default) => store.AllCharactersValidAsync(adventureId, ct);
 
     /// <summary>The host (with or without a character) and the players; not users with a join request, not admins.</summary>
-    private async Task<bool> IsParticipantAsync(long userId, long adventureId, CancellationToken ct) =>
+    private async Task<bool> CanSeeAdventureAsync(long userId, long adventureId, CancellationToken ct) =>
         await adventures.RoleAsync(adventureId, userId, ct) is AdventureRole.Host or AdventureRole.Player;
 }

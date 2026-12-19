@@ -11,7 +11,7 @@ public static class CharacterErrors
     public const string BackgroundTooLong = "background_too_long";
     public const string InvalidAttributeValues = "invalid_attribute_values";
     public const string CharacterExists = "character_exists";
-    public const string NotCharacterOwner = "not_character_owner";
+    public const string NotYourCharacter = "not_your_character";
     public const string AdventureFinished = "adventure_finished";
     public const string AttributesFixed = "attributes_fixed";
 }
@@ -37,11 +37,14 @@ public sealed record ReplaceAttributesRequest(List<AttributeValueInput>? Attribu
 
 public sealed record AttributeValueView(string Name, int Value);
 
-/// <summary>A character sheet as every participant of the adventure sees it.</summary>
+/// <summary>
+/// A character sheet as the adventure's host and players see it. <see cref="Player"/> is missing once the player's user was
+/// deleted; the character stays in the story.
+/// </summary>
 public sealed record CharacterSheetResponse(
     long Id,
     long AdventureId,
-    UserRef Owner,
+    UserRef? Player,
     string Name,
     string Concept,
     string Appearance,
@@ -57,7 +60,7 @@ public sealed record CharacterSheetResponse(
     DateTimeOffset UpdatedAt)
 {
     public static CharacterSheetResponse From(Character c) => new(
-        c.Id, c.AdventureId, new UserRef(c.UserId, c.Username),
+        c.Id, c.AdventureId, c.UserId is { } userId ? new UserRef(userId, c.Username!) : null,
         c.Details.Name, c.Details.Concept, c.Details.Appearance, c.Details.Background,
         c.Attributes.Select(a => new AttributeValueView(a.Name, a.Value)).ToList(), c.AttributesNeedUpdating,
         c.Hp, c.MaxHp, [.. c.Conditions], [.. c.Inventory], c.Notes, c.CreatedAt, c.UpdatedAt);

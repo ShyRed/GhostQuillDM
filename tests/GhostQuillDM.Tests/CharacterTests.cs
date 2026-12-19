@@ -34,8 +34,8 @@ public sealed class CharacterTests : IDisposable
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var sheet = (await response.Content.ReadFromJsonAsync<CharacterSheet>())!;
         Assert.Equal($"/api/adventures/{adventure.Id}/characters/{sheet.Id}", response.Headers.Location?.OriginalString);
-        Assert.Equal(playerMe.Id, sheet.Owner.Id);
-        Assert.Equal("bob", sheet.Owner.Username);
+        Assert.Equal(playerMe.Id, sheet.Player!.Id);
+        Assert.Equal("bob", sheet.Player!.Username);
         Assert.Equal("Mira", sheet.Name);
         Assert.Equal("Exiled cartographer", sheet.Concept);
         Assert.Equal("Ink-stained fingers, a scar across one brow.", sheet.Appearance);
@@ -181,7 +181,7 @@ public sealed class CharacterTests : IDisposable
     }
 
     [Fact]
-    public async Task Nobody_but_the_owner_edits_a_character_not_even_the_host()
+    public async Task Nobody_but_the_characters_player_edits_it_not_even_the_host()
     {
         var (host, _, player, _, adventure) = await AdventureWithPlayer();
         var (carol, carolMe) = await _app.ActiveUser(host, "carol");
@@ -193,8 +193,9 @@ public sealed class CharacterTests : IDisposable
         var byPlayer = await carol.PutAsJsonAsync(url, CharacterApi.Mira(name: "Hijacked"));
 
         Assert.Equal(HttpStatusCode.Forbidden, byHost.StatusCode);
-        Assert.Equal("not_character_owner", await byHost.ErrorCode());
+        Assert.Equal("not_your_character", await byHost.ErrorCode());
         Assert.Equal(HttpStatusCode.Forbidden, byPlayer.StatusCode);
+        Assert.Equal("not_your_character", await byPlayer.ErrorCode());
         Assert.Equal("Mira", (await player.Characters(adventure.Id)).Single().Name);
     }
 
@@ -212,7 +213,7 @@ public sealed class CharacterTests : IDisposable
     }
 
     [Fact]
-    public async Task Every_participant_views_every_sheet_but_nobody_else_does()
+    public async Task The_host_and_every_player_view_every_sheet_but_nobody_else_does()
     {
         var (host, _, player, _, adventure) = await AdventureWithPlayer();
         var (carol, carolMe) = await _app.ActiveUser(host, "carol");
@@ -236,6 +237,8 @@ public sealed class CharacterTests : IDisposable
             var create = await outsider.CreateCharacter(adventure.Id, CharacterApi.Mira(name: "Intruder"));
             Assert.Equal(HttpStatusCode.NotFound, create.StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await outsider.PutAsJsonAsync(url, CharacterApi.Mira(name: "Intruder"))).StatusCode);
+            var attributes = await outsider.PutAsJsonAsync($"{url}/attributes", new { attributes = mira.Attributes });
+            Assert.Equal(HttpStatusCode.NotFound, attributes.StatusCode);
         }
         Assert.Equal(HttpStatusCode.Unauthorized, (await _app.Browser().GetAsync(url)).StatusCode);
     }
@@ -261,7 +264,7 @@ public sealed class CharacterTests : IDisposable
 
         var sheet = await host.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
 
-        Assert.Equal(hostMe.Id, sheet.Owner.Id);
+        Assert.Equal(hostMe.Id, sheet.Player!.Id);
         var view = await host.GetAdventure(adventure.Id);
         Assert.Equal("host", view.Role);
         Assert.Equal([hostMe.Id], view.Players.Select(p => p.Id));
@@ -348,12 +351,12 @@ public sealed class CharacterTests : IDisposable
         await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charm"], min: -1, max: 2);
         var narrowed = await player.GetFromJsonAsync<CharacterSheet>($"/api/adventures/{adventure.Id}/characters/{mira.Id}");
         Assert.True(narrowed!.AttributesNeedUpdating);
-        // The stored values stay as they were until the owner re-sets them.
+        // The stored values stay as they were until the character's player re-sets them.
         Assert.Equal([("Strength", -1), ("Agility", 2), ("Wits", 3), ("Charm", 0)], narrowed.Attributes.Select(a => (a.Name, a.Value)));
     }
 
     [Fact]
-    public async Task The_owner_re_sets_attribute_values_during_setup_which_clears_the_flag()
+    public async Task The_characters_player_re_sets_attribute_values_during_setup_which_clears_the_flag()
     {
         var (host, _, player, _, adventure) = await AdventureWithPlayer();
         var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
@@ -373,7 +376,7 @@ public sealed class CharacterTests : IDisposable
     }
 
     [Fact]
-    public async Task Only_the_owner_re_sets_attribute_values_and_only_during_setup()
+    public async Task Only_the_characters_player_re_sets_attribute_values_and_only_during_setup()
     {
         var (host, _, player, _, adventure) = await AdventureWithPlayer();
         var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
@@ -385,7 +388,7 @@ public sealed class CharacterTests : IDisposable
         var afterSetup = await player.PutAsJsonAsync(url, values);
 
         Assert.Equal(HttpStatusCode.Forbidden, byHost.StatusCode);
-        Assert.Equal("not_character_owner", await byHost.ErrorCode());
+        Assert.Equal("not_your_character", await byHost.ErrorCode());
         Assert.Equal(HttpStatusCode.Conflict, afterSetup.StatusCode);
         Assert.Equal("attributes_fixed", await afterSetup.ErrorCode());
         Assert.Equal(mira.Attributes, (await player.Characters(adventure.Id)).Single().Attributes);
@@ -415,5 +418,129 @@ public sealed class CharacterTests : IDisposable
             new { attributes = CharacterApi.Values(("Strength", -1), ("Agility", 2), ("Wits", 2), ("Charm", 0)) });
         reset.EnsureSuccessStatusCode();
         Assert.True(await characters.AllCharactersValidAsync(adventure.Id));
+    }
+
+    [Fact]
+    public async Task An_admin_who_is_not_in_the_adventure_gets_404_on_its_characters()
+    {
+        var (admin, _) = await _app.Admin();
+        var (alice, _) = await _app.ActiveUser(admin, "alice");
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var adventure = await alice.CreateAdventureOk();
+        await bob.JoinOk(alice, adventure, bobMe);
+        var mira = await bob.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        var url = $"/api/adventures/{adventure.Id}/characters/{mira.Id}";
+
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/adventures/{adventure.Id}/characters")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(url)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.CreateCharacter(adventure.Id, CharacterApi.Mira(name: "Admin"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.PutAsJsonAsync(url, CharacterApi.Mira(name: "Admin"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.PutAsJsonAsync($"{url}/attributes", new { attributes = mira.Attributes })).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_character_cannot_be_changed_through_another_adventure_its_player_is_in()
+    {
+        var (host, _, player, playerMe, adventure) = await AdventureWithPlayer();
+        var other = await host.CreateAdventureOk("Other");
+        await player.JoinOk(host, other, playerMe);
+        var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        var wrongUrl = $"/api/adventures/{other.Id}/characters/{mira.Id}";
+
+        var update = await player.PutAsJsonAsync(wrongUrl, CharacterApi.Mira(name: "Moved"));
+        var attributes = await player.PutAsJsonAsync($"{wrongUrl}/attributes",
+            new { attributes = CharacterApi.Values(("Strength", 3), ("Agility", 3), ("Wits", 3), ("Charm", 3)) });
+
+        Assert.Equal(HttpStatusCode.NotFound, update.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, attributes.StatusCode);
+        var stored = (await player.Characters(adventure.Id)).Single();
+        Assert.Equal("Mira", stored.Name);
+        Assert.Equal(mira.Attributes, stored.Attributes);
+    }
+
+    [Fact]
+    public async Task Of_many_simultaneous_builds_by_one_player_exactly_one_succeeds()
+    {
+        var (_, _, player, _, adventure) = await AdventureWithPlayer();
+
+        var responses = await Task.WhenAll(Enumerable.Range(1, 10)
+            .Select(i => player.CreateCharacter(adventure.Id, CharacterApi.Mira(name: $"Mira {i}"))));
+
+        Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(9, responses.Count(r => r.StatusCode == HttpStatusCode.Conflict));
+        Assert.Single(await player.Characters(adventure.Id));
+    }
+
+    [Fact]
+    public async Task The_hosts_character_and_an_approval_racing_for_the_last_place_never_both_win()
+    {
+        var (host, _) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(host, "bob");
+        var (carol, carolMe) = await _app.ActiveUser(host, "carol");
+        for (var round = 0; round < 5; round++)
+        {
+            var adventure = await host.CreateAdventureOk($"Race {round}");
+            await host.ConfigureOk(adventure.Id, maxPlayers: 2);
+            await bob.JoinOk(host, adventure, bobMe);
+            (await carol.PostAsJsonAsync("/api/adventures/join", new { code = adventure.InviteCode })).EnsureSuccessStatusCode();
+
+            var build = host.CreateCharacter(adventure.Id, CharacterApi.Mira(name: "Host"));
+            var approve = host.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{carolMe.Id}/approve", null);
+            var results = await Task.WhenAll(build, approve);
+
+            var built = results[0].StatusCode == HttpStatusCode.Created;
+            var approved = results[1].StatusCode == HttpStatusCode.NoContent;
+            Assert.True(built ^ approved, $"round {round}: built {results[0].StatusCode}, approved {results[1].StatusCode}");
+            Assert.Equal(2, (await host.GetAdventure(adventure.Id)).Players.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Deleting_a_user_keeps_their_character_without_a_player_and_frees_the_place()
+    {
+        var (host, _, player, playerMe, adventure) = await AdventureWithPlayer(maxPlayers: 1);
+        var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+
+        (await host.DeleteAsync($"/api/admin/users/{playerMe.Id}")).EnsureSuccessStatusCode();
+
+        // The story still knows Mira (#14 writes her out or turns her into an NPC), but nobody plays her.
+        var sheet = await host.GetFromJsonAsync<CharacterSheet>($"/api/adventures/{adventure.Id}/characters/{mira.Id}");
+        Assert.Equal("Mira", sheet!.Name);
+        Assert.Null(sheet.Player);
+        Assert.Equal(mira.Attributes, sheet.Attributes);
+        Assert.Empty((await host.GetAdventure(adventure.Id)).Players);
+        // She no longer counts toward max players: the host's own character takes the only place.
+        Assert.Equal(HttpStatusCode.Created, (await host.CreateCharacter(adventure.Id, CharacterApi.Mira(name: "Aldric"))).StatusCode);
+    }
+
+    [Fact]
+    public async Task Deleting_an_adventure_deletes_its_characters_with_everything_on_their_sheets()
+    {
+        var (host, _, player, _, adventure) = await AdventureWithPlayer();
+        await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        await host.CreateCharacterOk(adventure.Id, CharacterApi.Mira(name: "Aldric"));
+
+        (await host.DeleteAsync($"/api/adventures/{adventure.Id}")).EnsureSuccessStatusCode();
+
+        // No API can reach a deleted adventure's characters, so look at the tables directly.
+        Assert.Equal(0, _app.Count("characters"));
+        Assert.Equal(0, _app.Count("character_attributes"));
+    }
+
+    [Fact]
+    public async Task The_validity_check_runs_inside_the_callers_write_transaction()
+    {
+        // #8 checks inside its start transaction, so a settings change at the same moment cannot slip past.
+        var (host, _, player, _, adventure) = await AdventureWithPlayer();
+        await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charisma"]);
+        var db = _app.Services.GetRequiredService<GhostQuillDM.Data.Db>();
+
+        await using var connection = await db.OpenAsync();
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var valid = await CharacterStore.AllCharactersValidAsync(connection, transaction, adventure.Id);
+        await transaction.CommitAsync();
+
+        Assert.False(valid);
     }
 }

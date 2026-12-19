@@ -5,19 +5,20 @@ namespace GhostQuillDM.Characters;
 /// <summary>One attribute value of a character, e.g. Agility +2.</summary>
 public sealed record AttributeValue(string Name, int Value);
 
-/// <summary>The fields of a character sheet that its player owns and may edit (docs/spec.md §4).</summary>
+/// <summary>The fields of a character sheet that are its player's to write and edit (docs/spec.md §4).</summary>
 public sealed record CharacterDetails(string Name, string Concept, string Appearance, string Background);
 
 /// <summary>
 /// A player's character in one adventure, with its whole character sheet. HP, conditions, inventory and notes are changed
 /// by the DM (#13), never by the player. <see cref="AttributesNeedUpdating"/> is set when the host has since changed the
-/// attribute list or range so that the stored values no longer fit; the owner re-sets them during Setup.
+/// attribute list or range so that the stored values no longer fit; the character's player re-sets them during Setup.
+/// <see cref="UserId"/> is null once the player's user was deleted: the character stays in the story without a player.
 /// </summary>
 public sealed record Character(
     long Id,
     long AdventureId,
-    long UserId,
-    string Username,
+    long? UserId,
+    string? Username,
     CharacterDetails Details,
     IReadOnlyList<AttributeValue> Attributes,
     bool AttributesNeedUpdating,

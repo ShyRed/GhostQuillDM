@@ -13,7 +13,7 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 - Register with a username and password. New users are **pending** until an admin unlocks them; pending users can sign in only to a "waiting for approval" page.
 - The first user ever to register becomes an admin automatically.
 - Admins can: unlock, lock and delete users; promote and demote admins; reset a password to a temporary one that must be changed at next sign-in; open or close registration; set the max players ceiling (§3). Saving server settings is a partial update: settings left out keep their value.
-- Deleting a user is refused (`user_hosts_adventures`) while they host an adventure that other users take part in, as players or with a waiting join request; the admin can lock the user instead, or delete those adventures first. Adventures they host alone are deleted with them, and they are taken out of every other adventure.
+- Deleting a user is refused (`user_hosts_adventures`) while they host an adventure that other users take part in, as players or with a waiting join request; the admin can lock the user instead, or delete those adventures first. Adventures they host alone are deleted with them, and they are taken out of every other adventure. Their characters there stay in the story without a player and no longer count toward max players (§4).
 - Users can change their own password. There is no email, so no self-service password reset.
 - Login and registration are rate-limited.
 
@@ -41,14 +41,15 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 ## 4. Characters and mechanics
 
 - One character per player per adventure; no reuse across adventures in v1. A second one is refused (`character_exists`).
-- **Character sheet**: name, concept, appearance, background (owned by the player) plus attributes, HP, conditions, inventory and notes (the DM may update the last four).
+- **Character sheet**: name, concept, appearance, background (the player's to write) plus attributes, HP, conditions, inventory and notes (the DM may update the last four).
 - **Character builder**: every player builds their character, and so does the host to take part (§3: this takes a player place and fails with `adventure_full` while there is none). Characters can be built in any state but Finished (joining mid-adventure is allowed); a finished adventure is read-only (`adventure_finished`).
   - Limits: name 1–60 characters and concept up to 120 (one line each), appearance up to 1,000 and background up to 4,000 (line breaks allowed). Only the name is required. Control characters are rejected as in §3.
   - Attribute values: exactly one per attribute of the adventure, named as the host spelled it, each within the adventure's range (`invalid_attribute_values` otherwise). HP and max HP start at the adventure's max HP; conditions, inventory and notes start empty.
   - The host may change the attribute list and range in Setup after characters exist. The stored values stay as they are. A character whose values no longer fit (an attribute missing, renamed or added, or a value outside the new range) is flagged "attributes need updating" on its sheet. A reordered list flags nothing; the sheet just follows the new order.
-  - While the adventure is in Setup, the owner may re-set their attribute values at any time (`PUT …/characters/{id}/attributes`, checked like the builder). Afterwards they are fixed (`attributes_fixed`). Starting the adventure (#8) is refused while any character is flagged.
-  - Only the owner edits the player-owned fields (`not_character_owner` for anyone else, the host included). HP, conditions, inventory and notes cannot be changed through the character API, and attribute values only as described above.
-  - Every participant (host and players) can view every character sheet; everyone else gets 404, as for the adventure itself.
+  - While the adventure is in Setup, the character's player may re-set its attribute values at any time, flagged or not, e.g. to rebalance before play starts (`PUT …/characters/{id}/attributes`, checked like the builder). Afterwards they are fixed (`attributes_fixed`), so a character built mid-adventure keeps the values it was built with. Starting the adventure (#8) is refused while any character is flagged.
+  - Only the character's player edits name, concept, appearance and background (`not_your_character` for anyone else, the host included). HP, conditions, inventory and notes cannot be changed through the character API, and attribute values only as described above.
+  - The host and every player can view every character sheet; everyone else gets 404, as for the adventure itself.
+  - When a player's user is deleted, their character stays in the adventure without a player: it remains in the story (and later the event log), no longer counts toward max players, and can no longer be edited. Writing it out or turning it into an NPC belongs to leaving and kicking (#14).
 - **Attributes**: each adventure defines its own list (e.g. Strength/Agility/Wits/Charm, values −2…+3), used as roll modifiers. The system is rules-light and system-agnostic.
 - **Checks**: a DM turn may end with check requests ("Mira: Agility, difficulty 13"). That player's next action shows a **Roll** button; the server rolls, and the DM sees the result when it resolves the round. The DM never rolls for players ([ADR-0004](adr/0004-mechanics-via-tags-and-server-dice.md)).
 - **Mechanical tags** at the end of a DM turn carry HP changes, conditions and items gained or lost. They are applied when the turn becomes final, and hidden from the streamed text.

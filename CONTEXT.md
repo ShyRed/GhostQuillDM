@@ -77,14 +77,14 @@ Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finish
 ### Characters and mechanics
 
 **Character**:
-A player's persona in one adventure; each player has exactly one per adventure.
+A player's persona in one adventure; each player has exactly one per adventure. The player who built it is **the character's player**; a character can outlive its player's account and stay in the story without a player.
 _Avoid_: PC, avatar, hero
 
 **NPC**:
 A person or creature in the story that no player controls; the DM voices them.
 
 **Character sheet**:
-A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes. The player owns the first four; the DM changes HP, conditions, inventory and notes; its player picks the attribute values when building the character and may change them until the adventure starts.
+A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes. The first four are the character's player's to write; the DM changes HP, conditions, inventory and notes; the character's player picks the attribute values when building the character and may change them until the adventure starts.
 
 **Character builder**:
 Where a player creates their character for an adventure, giving a value for each of its attributes.

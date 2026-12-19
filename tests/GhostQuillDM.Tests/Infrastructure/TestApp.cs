@@ -45,6 +45,20 @@ public sealed class TestApp(
         command.ExecuteNonQuery();
     }
 
+    /// <summary>Counts the rows of a table (a constant name), for effects no API can observe.</summary>
+    public long Count(string table)
+    {
+        if (!table.All(c => char.IsAsciiLetterLower(c) || c == '_'))
+        {
+            throw new ArgumentException("Not a table name.", nameof(table));
+        }
+        using var connection = new SqliteConnection($"Data Source={DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*) FROM {table}";
+        return (long)command.ExecuteScalar()!;
+    }
+
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);

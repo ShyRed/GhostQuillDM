@@ -87,11 +87,11 @@ public sealed class CharacterStore(Db db)
         return (CreateResult.Created, id);
     }
 
-    public enum ReplaceResult { Done, NotFound, NotOwner, NotInSetup, InvalidAttributes }
+    public enum ReplaceResult { Done, NotFound, NotYours, NotInSetup, InvalidAttributes }
 
     /// <summary>
-    /// Replaces the character's attribute values, checked against the adventure's current list and range. Only the owner
-    /// may, and only while the adventure is in Setup (afterwards the values are fixed).
+    /// Replaces the character's attribute values, checked against the adventure's current list and range. Only the
+    /// character's player may, and only while the adventure is in Setup (afterwards the values are fixed).
     /// </summary>
     public async Task<ReplaceResult> ReplaceAttributesAsync(long adventureId, long characterId, long userId,
         IReadOnlyList<AttributeValueInput>? values, DateTimeOffset now, CancellationToken ct = default)
@@ -109,9 +109,9 @@ public sealed class CharacterStore(Db db)
             {
                 return ReplaceResult.NotFound;
             }
-            if (reader.GetInt64(0) != userId)
+            if (reader.IsDBNull(0) || reader.GetInt64(0) != userId)
             {
-                return ReplaceResult.NotOwner;
+                return ReplaceResult.NotYours;
             }
             if (AdventureText.ParseState(reader.GetString(1)) != AdventureState.Setup)
             {
@@ -142,19 +142,39 @@ public sealed class CharacterStore(Db db)
     public async Task<List<Character>> ListAsync(long adventureId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        return await LoadAsync(connection, AllInAdventure, adventureId, 0, ct);
+        // One read transaction, so the characters, their lists and the attribute rules come from the same snapshot.
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        return await LoadAsync(connection, transaction, AllInAdventure, adventureId, 0, ct);
+    }
+
+    /// <summary>
+    /// Whether every character's attribute values fit the adventure's current attribute list and range. Takes the caller's
+    /// connection and transaction, so starting the adventure (#8) can check inside its own write transaction and a settings
+    /// change at the same moment cannot slip past.
+    /// </summary>
+    public static async Task<bool> AllCharactersValidAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId,
+        CancellationToken ct = default) =>
+        (await LoadAsync(connection, transaction, AllInAdventure, adventureId, 0, ct)).TrueForAll(c => !c.AttributesNeedUpdating);
+
+    /// <inheritdoc cref="AllCharactersValidAsync(SqliteConnection, SqliteTransaction?, long, CancellationToken)"/>
+    public async Task<bool> AllCharactersValidAsync(long adventureId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        return await AllCharactersValidAsync(connection, transaction, adventureId, ct);
     }
 
     /// <summary>One character, only if it belongs to this adventure.</summary>
     public async Task<Character?> GetAsync(long adventureId, long characterId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        return (await LoadAsync(connection, OneInAdventure, adventureId, characterId, ct)).FirstOrDefault();
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        return (await LoadAsync(connection, transaction, OneInAdventure, adventureId, characterId, ct)).FirstOrDefault();
     }
 
-    public enum UpdateResult { Done, NotFound, NotOwner, Finished }
+    public enum UpdateResult { Done, NotFound, NotYours, Finished }
 
-    /// <summary>Replaces the player-owned fields; only the character's owner may, and not once the adventure is finished.</summary>
+    /// <summary>Replaces the player's fields; only the character's player may, and not once the adventure is finished.</summary>
     public async Task<UpdateResult> UpdateDetailsAsync(long adventureId, long characterId, long userId, CharacterDetails details,
         DateTimeOffset now, CancellationToken ct = default)
     {
@@ -191,22 +211,22 @@ public sealed class CharacterStore(Db db)
         {
             return UpdateResult.NotFound;
         }
-        return reader.GetInt64(0) != userId ? UpdateResult.NotOwner : UpdateResult.Finished;
+        return reader.IsDBNull(0) || reader.GetInt64(0) != userId ? UpdateResult.NotYours : UpdateResult.Finished;
     }
 
     /// <summary>Loads the characters matching <paramref name="filter"/> (one of the constants above) with their lists.</summary>
-    private static async Task<List<Character>> LoadAsync(SqliteConnection connection, string filter, long adventureId, long characterId,
-        CancellationToken ct)
+    private static async Task<List<Character>> LoadAsync(SqliteConnection connection, SqliteTransaction? transaction, string filter,
+        long adventureId, long characterId, CancellationToken ct)
     {
         var characters = new List<Character>();
         await using (var command = connection.Command(
             $"""
             SELECT c.id, c.adventure_id, c.user_id, u.username, c.name, c.concept, c.appearance, c.background,
                    c.hp, c.max_hp, c.notes, c.created_at, c.updated_at
-            FROM characters c JOIN users u ON u.id = c.user_id
+            FROM characters c LEFT JOIN users u ON u.id = c.user_id
             WHERE {filter}
             ORDER BY c.created_at, c.id
-            """).With("$adventure", adventureId).With("$id", characterId))
+            """, transaction).With("$adventure", adventureId).With("$id", characterId))
         await using (var reader = await command.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
@@ -214,8 +234,8 @@ public sealed class CharacterStore(Db db)
                 characters.Add(new Character(
                     Id: reader.GetInt64(0),
                     AdventureId: reader.GetInt64(1),
-                    UserId: reader.GetInt64(2),
-                    Username: reader.GetString(3),
+                    UserId: reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                    Username: reader.GetNullableString(3),
                     Details: new CharacterDetails(reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7)),
                     Attributes: [],
                     AttributesNeedUpdating: false,
@@ -232,13 +252,13 @@ public sealed class CharacterStore(Db db)
         {
             return characters;
         }
-        var attributes = await LoadListAsync(connection, "character_attributes", "x.name, x.value", filter, adventureId, characterId,
+        var attributes = await LoadListAsync(connection, transaction, "character_attributes", "x.name, x.value", filter, adventureId, characterId,
             r => new AttributeValue(r.GetString(1), r.GetInt32(2)), ct);
-        var conditions = await LoadListAsync(connection, "character_conditions", "x.name", filter, adventureId, characterId,
+        var conditions = await LoadListAsync(connection, transaction, "character_conditions", "x.name", filter, adventureId, characterId,
             r => r.GetString(1), ct);
-        var items = await LoadListAsync(connection, "character_items", "x.name", filter, adventureId, characterId,
+        var items = await LoadListAsync(connection, transaction, "character_items", "x.name", filter, adventureId, characterId,
             r => r.GetString(1), ct);
-        var rules = await ReadAttributeRulesAsync(connection, null, adventureId, ct);
+        var rules = await ReadAttributeRulesAsync(connection, transaction, adventureId, ct);
         return characters.Select(c =>
         {
             var stored = attributes[c.Id].ToList();
@@ -297,7 +317,7 @@ public sealed class CharacterStore(Db db)
     }
 
     /// <summary>Reads one of the per-character lists (table and columns are constants of this class), grouped by character.</summary>
-    private static async Task<ILookup<long, T>> LoadListAsync<T>(SqliteConnection connection, string table, string columns, string filter,
+    private static async Task<ILookup<long, T>> LoadListAsync<T>(SqliteConnection connection, SqliteTransaction? transaction, string table, string columns, string filter,
         long adventureId, long characterId, Func<SqliteDataReader, T> read, CancellationToken ct)
     {
         var rows = new List<(long CharacterId, T Value)>();
@@ -307,7 +327,7 @@ public sealed class CharacterStore(Db db)
             FROM {table} x JOIN characters c ON c.id = x.character_id
             WHERE {filter}
             ORDER BY x.character_id, x.position
-            """).With("$adventure", adventureId).With("$id", characterId);
+            """, transaction).With("$adventure", adventureId).With("$id", characterId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {

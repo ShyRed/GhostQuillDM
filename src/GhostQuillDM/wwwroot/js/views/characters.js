@@ -7,12 +7,21 @@ export const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
 
 const sheetUrl = (adventureId, id) => `#/adventures/${adventureId}/characters/${id}`;
 
+/** Who plays the character: "Yours", "Played by …", or nobody once the player's user was deleted. */
+function playerLabel(character, me) {
+  if (character.player?.id === me.id) return el('span', { class: 'badge badge-active' }, t('characters.yours'));
+  return el('span', {}, character.player ? t('characters.playedBy', { name: character.player.username }) : t('characters.noPlayer'));
+}
+
 /** The adventure page's list of characters, with the viewer's way into the character builder. */
 export function charactersPanel(adventure, characters, me) {
-  const mine = characters.find((c) => c.owner.id === me.id);
+  const mine = characters.find((c) => c.player?.id === me.id);
   const isHost = adventure.role === 'host';
   const full = adventure.players.length >= adventure.maxPlayers;
-  const canBuild = !mine && adventure.state !== 'finished' && !(isHost && full);
+  const finished = adventure.state === 'finished';
+  const canBuild = !mine && !finished && !(isHost && full);
+  // Max players can only be raised in Setup, so only there does the "full" hint suggest it.
+  const fullHint = adventure.state === 'setup' ? 'characters.hostFullHint' : 'characters.hostFullLaterHint';
   return el('section', { class: 'card' },
     el('h2', {}, t('characters.title')),
     characters.length === 0
@@ -23,14 +32,13 @@ export function charactersPanel(adventure, characters, me) {
           c.concept ? el('span', { class: 'muted' }, c.concept) : null),
         el('span', { class: 'adventure-meta' },
           c.attributesNeedUpdating ? el('span', { class: 'badge badge-warning' }, t('characters.needsUpdatingBadge')) : null,
-          c.owner.id === me.id ? el('span', { class: 'badge badge-active' }, t('characters.yours'))
-            : el('span', {}, t('characters.playedBy', { name: c.owner.username })))))),
+          playerLabel(c, me))))),
     canBuild ? el('div', { class: 'actions' },
       el('a', { class: 'btn btn-primary', href: `#/adventures/${adventure.id}/characters/new` }, t('characters.build'))) : null,
-    !mine && isHost ? el('small', { class: 'hint' }, t(full ? 'characters.hostFullHint' : 'characters.hostBuildHint')) : null);
+    !mine && isHost && !finished ? el('small', { class: 'hint' }, t(full ? fullHint : 'characters.hostBuildHint')) : null);
 }
 
-/** The four fields a player owns, as inputs; shared by the builder and the edit form. */
+/** The four fields that are the player's to write, as inputs; shared by the builder and the edit form. */
 function detailFields(values = {}) {
   const name = el('input', { name: 'name', required: true, maxlength: 60, autocomplete: 'off', value: values.name ?? '' });
   const concept = el('input', { name: 'concept', maxlength: 120, autocomplete: 'off', value: values.concept ?? '' });
@@ -70,10 +78,11 @@ function attributeStepper(name, min, max, initial = 0) {
   };
 }
 
-/** One stepper per attribute of the adventure, starting from the given values where a name still matches. */
+/** One stepper per attribute of the adventure, starting from the given values where a name still matches (in any case). */
 function attributeSteppers(adventure, current = []) {
+  const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
   const steppers = adventure.attributes.map((name) => attributeStepper(name, adventure.attributeMin, adventure.attributeMax,
-    current.find((v) => v.name === name)?.value ?? 0));
+    current.find((v) => sameName(v.name, name))?.value ?? 0));
   return {
     node: el('fieldset', { class: 'fieldset' },
       el('legend', { class: 'field-label' }, t('characters.attributes')),
@@ -92,7 +101,8 @@ export async function characterBuilderView(app, adventureId) {
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('characters.create'));
   const form = el('form', { class: 'card builder', novalidate: true },
     el('h1', {}, t('characters.builderTitle')),
-    el('p', { class: 'muted' }, t('characters.builderIntro', { title: adventure.title })),
+    // Attribute values can be re-set only in Setup; a character built later keeps them as built.
+    el('p', { class: 'muted' }, t(adventure.state === 'setup' ? 'characters.builderIntro' : 'characters.builderIntroLater', { title: adventure.title })),
     ...details.nodes,
     steppers.node,
     el('p', { class: 'muted' }, t('characters.startingHp', { hp: adventure.maxHp })),
@@ -115,13 +125,13 @@ export async function characterBuilderView(app, adventureId) {
   return form;
 }
 
-/** A character sheet. Every participant sees it; only its owner can edit the fields they own. */
+/** A character sheet. The host and every player see it; only the character's player edits their fields. */
 export async function characterSheetView(app, adventureId, characterId) {
   const [adventure, sheet] = await Promise.all([
     api('GET', `/api/adventures/${adventureId}`),
     api('GET', `/api/adventures/${adventureId}/characters/${characterId}`),
   ]);
-  const isOwner = sheet.owner.id === app.me.id;
+  const isMine = sheet.player?.id === app.me.id;
   const root = el('div', { class: 'stack' });
   const status = el('div');
 
@@ -133,13 +143,13 @@ export async function characterSheetView(app, adventureId, characterId) {
   const hpFill = el('span');
   hpFill.style.width = `${sheet.maxHp > 0 ? Math.round((100 * Math.min(Math.max(sheet.hp, 0), sheet.maxHp)) / sheet.maxHp) : 0}%`;
 
-  const canChangeAttributes = isOwner && adventure.state === 'setup';
+  const canChangeAttributes = isMine && adventure.state === 'setup';
   const changeAttributes = canChangeAttributes
     ? el('button', { type: 'button', class: `btn btn-small${sheet.attributesNeedUpdating ? ' btn-primary' : ''}`,
       onclick: () => { root.replaceWith(attributesForm()); } },
     t(sheet.attributesNeedUpdating ? 'characters.updateAttributes' : 'characters.changeAttributes'))
     : null;
-  const edit = isOwner && adventure.state !== 'finished'
+  const edit = isMine && adventure.state !== 'finished'
     ? el('button', { type: 'button', class: 'btn', onclick: () => { root.replaceWith(editForm()); } }, t('characters.edit'))
     : null;
 
@@ -149,8 +159,7 @@ export async function characterSheetView(app, adventureId, characterId) {
         el('h1', { class: 'sheet-name' }, sheet.name),
         el('div', { class: 'adventure-meta' },
           sheet.concept ? el('span', { class: 'sheet-concept' }, sheet.concept) : null,
-          isOwner ? el('span', { class: 'badge badge-active' }, t('characters.yours'))
-            : el('span', {}, t('characters.playedBy', { name: sheet.owner.username })),
+          playerLabel(sheet, app.me),
           el('span', {}, adventure.title))),
       el('div', { class: 'actions' }, edit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('characters.backToAdventure')))),
     status,

@@ -266,7 +266,6 @@
   "error.background_too_long": "Der Hintergrund ist zu lang (höchstens 4.000 Zeichen).",
   "error.invalid_attribute_values": "Gib jedem Attribut des Abenteuers genau einen Wert in seinem Bereich. Vielleicht hat der Host sie gerade geändert: Lade die Seite neu.",
   "error.character_exists": "Du hast in diesem Abenteuer schon einen Charakter.",
-  "error.not_character_owner": "Nur wer diesen Charakter spielt, kann ihn ändern.",
   "error.adventure_finished": "Dieses Abenteuer ist beendet und lässt sich nicht mehr ändern.",
   "characters.needsUpdatingBadge": "Attribute veraltet",
   "characters.attributesNeedUpdating": "Der Host hat die Attribute geändert, seit dieser Charakter erstellt wurde, und diese Werte passen nicht mehr. Sie brauchen neue Werte, bevor das Abenteuer starten kann.",
@@ -275,5 +274,9 @@
   "characters.attributesTitle": "Attributwerte",
   "characters.attributesIntro": "Du kannst die Werte ändern, bis das Abenteuer startet.",
   "characters.attributesSaved": "Attributwerte gespeichert.",
-  "error.attributes_fixed": "Attributwerte lassen sich nur in der Vorbereitung ändern."
+  "error.attributes_fixed": "Attributwerte lassen sich nur in der Vorbereitung ändern.",
+  "characters.hostFullLaterHint": "Das Abenteuer ist voll, für einen eigenen Charakter ist kein Platz.",
+  "characters.builderIntroLater": "Dein Charakter für „{title}“. Name und Beschreibungen kannst du später ändern; die Attributwerte stehen fest, sobald der Charakter existiert.",
+  "characters.noPlayer": "Ohne Spieler",
+  "error.not_your_character": "Nur wer diesen Charakter spielt, kann ihn ändern."
 }
