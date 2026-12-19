@@ -22,6 +22,7 @@ export function charactersPanel(adventure, characters, me) {
           el('a', { class: 'character-name', href: sheetUrl(adventure.id, c.id) }, c.name),
           c.concept ? el('span', { class: 'muted' }, c.concept) : null),
         el('span', { class: 'adventure-meta' },
+          c.attributesNeedUpdating ? el('span', { class: 'badge badge-warning' }, t('characters.needsUpdatingBadge')) : null,
           c.owner.id === me.id ? el('span', { class: 'badge badge-active' }, t('characters.yours'))
             : el('span', {}, t('characters.playedBy', { name: c.owner.username })))))),
     canBuild ? el('div', { class: 'actions' },
@@ -47,9 +48,9 @@ function detailFields(values = {}) {
   };
 }
 
-/** One attribute with − and + buttons, kept within the adventure's range. */
-function attributeStepper(name, min, max) {
-  let value = Math.min(Math.max(0, min), max);
+/** One attribute with − and + buttons, kept within the adventure's range; starts at <initial> (0 if not given). */
+function attributeStepper(name, min, max, initial = 0) {
+  let value = Math.min(Math.max(initial, min), max);
   const output = el('output', { class: 'stepper-value', 'aria-live': 'polite' }, signed(value));
   const down = el('button', { type: 'button', class: 'icon-btn', 'aria-label': t('characters.decrease', { name }), title: t('characters.decrease', { name }) }, '−');
   const up = el('button', { type: 'button', class: 'icon-btn', 'aria-label': t('characters.increase', { name }), title: t('characters.increase', { name }) }, '+');
@@ -69,21 +70,31 @@ function attributeStepper(name, min, max) {
   };
 }
 
+/** One stepper per attribute of the adventure, starting from the given values where a name still matches. */
+function attributeSteppers(adventure, current = []) {
+  const steppers = adventure.attributes.map((name) => attributeStepper(name, adventure.attributeMin, adventure.attributeMax,
+    current.find((v) => v.name === name)?.value ?? 0));
+  return {
+    node: el('fieldset', { class: 'fieldset' },
+      el('legend', { class: 'field-label' }, t('characters.attributes')),
+      el('small', { class: 'hint' }, t('characters.attributesHint', { min: signed(adventure.attributeMin), max: signed(adventure.attributeMax) })),
+      el('div', { class: 'stepper-list' }, steppers.map((s) => s.node))),
+    values: () => steppers.map((s) => s.value()),
+  };
+}
+
 /** The character builder: the player-owned fields and one value per attribute of the adventure. */
 export async function characterBuilderView(app, adventureId) {
   const adventure = await api('GET', `/api/adventures/${adventureId}`);
   const status = el('div');
   const details = detailFields();
-  const steppers = adventure.attributes.map((name) => attributeStepper(name, adventure.attributeMin, adventure.attributeMax));
+  const steppers = attributeSteppers(adventure);
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('characters.create'));
   const form = el('form', { class: 'card builder', novalidate: true },
     el('h1', {}, t('characters.builderTitle')),
     el('p', { class: 'muted' }, t('characters.builderIntro', { title: adventure.title })),
     ...details.nodes,
-    el('fieldset', { class: 'fieldset' },
-      el('legend', { class: 'field-label' }, t('characters.attributes')),
-      el('small', { class: 'hint' }, t('characters.attributesHint', { min: signed(adventure.attributeMin), max: signed(adventure.attributeMax) })),
-      el('div', { class: 'stepper-list' }, steppers.map((s) => s.node))),
+    steppers.node,
     el('p', { class: 'muted' }, t('characters.startingHp', { hp: adventure.maxHp })),
     adventure.role === 'host' ? el('small', { class: 'hint' }, t('characters.hostBuildHint')) : null,
     status,
@@ -93,7 +104,7 @@ export async function characterBuilderView(app, adventureId) {
     submit.disabled = true;
     status.replaceChildren();
     try {
-      const sheet = await api('POST', `/api/adventures/${adventureId}/characters`, { ...details.body(), attributes: steppers.map((s) => s.value()) });
+      const sheet = await api('POST', `/api/adventures/${adventureId}/characters`, { ...details.body(), attributes: steppers.values() });
       location.hash = sheetUrl(adventureId, sheet.id);
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
@@ -122,6 +133,12 @@ export async function characterSheetView(app, adventureId, characterId) {
   const hpFill = el('span');
   hpFill.style.width = `${sheet.maxHp > 0 ? Math.round((100 * Math.min(Math.max(sheet.hp, 0), sheet.maxHp)) / sheet.maxHp) : 0}%`;
 
+  const canChangeAttributes = isOwner && adventure.state === 'setup';
+  const changeAttributes = canChangeAttributes
+    ? el('button', { type: 'button', class: `btn btn-small${sheet.attributesNeedUpdating ? ' btn-primary' : ''}`,
+      onclick: () => { root.replaceWith(attributesForm()); } },
+    t(sheet.attributesNeedUpdating ? 'characters.updateAttributes' : 'characters.changeAttributes'))
+    : null;
   const edit = isOwner && adventure.state !== 'finished'
     ? el('button', { type: 'button', class: 'btn', onclick: () => { root.replaceWith(editForm()); } }, t('characters.edit'))
     : null;
@@ -145,8 +162,10 @@ export async function characterSheetView(app, adventureId, characterId) {
         el('div', { class: 'hp-bar', role: 'meter', 'aria-label': t('characters.hp'), 'aria-valuemin': 0, 'aria-valuemax': sheet.maxHp,
           'aria-valuenow': sheet.hp }, hpFill),
         el('h2', { class: 'sheet-subhead' }, t('characters.attributes')),
+        sheet.attributesNeedUpdating ? message('info', t('characters.attributesNeedUpdating')) : null,
         el('dl', { class: 'attribute-grid' }, sheet.attributes.map((a) => el('div', {},
           el('dt', {}, a.name), el('dd', {}, signed(a.value))))),
+        changeAttributes ? el('div', { class: 'actions' }, changeAttributes) : null,
         el('h2', { class: 'sheet-subhead' }, t('characters.conditions')),
         chips(sheet.conditions, t('characters.conditionsNone')),
         el('h2', { class: 'sheet-subhead' }, t('characters.inventory')),
@@ -160,28 +179,61 @@ export async function characterSheetView(app, adventureId, characterId) {
         el('h2', { class: 'sheet-subhead' }, t('characters.notes')),
         text(sheet.notes, t('characters.notesNone')))));
 
+  /** Shows a fresh sheet in place of <form>, with a success note. */
+  async function showSaved(form, note) {
+    const fresh = await characterSheetView(app, adventureId, characterId);
+    form.replaceWith(fresh);
+    fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
+  }
+
+  function cancelLink(form) {
+    return el('a', { class: 'btn', href: sheetUrl(adventureId, characterId), onclick: (event) => {
+      event.preventDefault();
+      form.replaceWith(root);
+    } }, t('common.cancel'));
+  }
+
+  function attributesForm() {
+    const formStatus = el('div');
+    const steppers = attributeSteppers(adventure, sheet.attributes);
+    const save = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
+    const form = el('form', { class: 'card builder', novalidate: true },
+      el('h1', {}, t('characters.attributesTitle')),
+      el('p', { class: 'muted' }, t('characters.attributesIntro')),
+      steppers.node,
+      formStatus);
+    form.append(el('div', { class: 'actions' }, save, cancelLink(form)));
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      formStatus.replaceChildren();
+      try {
+        await api('PUT', `/api/adventures/${adventureId}/characters/${characterId}/attributes`, { attributes: steppers.values() });
+        await showSaved(form, t('characters.attributesSaved'));
+      } catch (error) {
+        formStatus.replaceChildren(message('error', errorText(error.code)));
+        save.disabled = false;
+      }
+    });
+    return form;
+  }
+
   function editForm() {
     const formStatus = el('div');
     const details = detailFields(sheet);
     const save = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
-    const cancel = el('a', { class: 'btn', href: sheetUrl(adventureId, characterId), onclick: (event) => {
-      event.preventDefault();
-      form.replaceWith(root);
-    } }, t('common.cancel'));
     const form = el('form', { class: 'card builder', novalidate: true },
       el('h1', {}, t('characters.editTitle')),
       ...details.nodes,
-      formStatus,
-      el('div', { class: 'actions' }, save, cancel));
+      formStatus);
+    form.append(el('div', { class: 'actions' }, save, cancelLink(form)));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
       formStatus.replaceChildren();
       try {
         await api('PUT', `/api/adventures/${adventureId}/characters/${characterId}`, details.body());
-        const fresh = await characterSheetView(app, adventureId, characterId);
-        form.replaceWith(fresh);
-        fresh.querySelector('[data-status]')?.replaceChildren(message('success', t('characters.saved')));
+        await showSaved(form, t('characters.saved'));
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
         save.disabled = false;

@@ -69,6 +69,31 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
         };
     }
 
+    /// <summary>The owner re-sets their attribute values while the adventure is in Setup, e.g. after the host changed the list.</summary>
+    public async Task<Outcome<Character>> ReplaceAttributesAsync(long userId, long adventureId, long characterId, ReplaceAttributesRequest input,
+        CancellationToken ct = default)
+    {
+        if (!await IsParticipantAsync(userId, adventureId, ct))
+        {
+            return Outcome<Character>.NotFound();
+        }
+        return await store.ReplaceAttributesAsync(adventureId, characterId, userId, input.Attributes, clock.GetUtcNow(), ct) switch
+        {
+            CharacterStore.ReplaceResult.Done => await GetAsync(userId, adventureId, characterId, ct),
+            CharacterStore.ReplaceResult.NotOwner => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotCharacterOwner),
+            CharacterStore.ReplaceResult.NotInSetup => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.AttributesFixed),
+            CharacterStore.ReplaceResult.InvalidAttributes => Outcome<Character>.Fail(Failure.Invalid, CharacterErrors.InvalidAttributeValues),
+            _ => Outcome<Character>.NotFound(),
+        };
+    }
+
+    /// <summary>
+    /// Whether every character's attribute values fit the adventure's current list and range. Starting the adventure (#8)
+    /// is refused while any character still needs updating. No access check: for the server's own use.
+    /// </summary>
+    public async Task<bool> AllCharactersValidAsync(long adventureId, CancellationToken ct = default) =>
+        (await store.ListAsync(adventureId, ct)).TrueForAll(c => !c.AttributesNeedUpdating);
+
     /// <summary>The host (with or without a character) and the players; not users with a join request, not admins.</summary>
     private async Task<bool> IsParticipantAsync(long userId, long adventureId, CancellationToken ct) =>
         await adventures.RoleAsync(adventureId, userId, ct) is AdventureRole.Host or AdventureRole.Player;

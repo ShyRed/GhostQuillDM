@@ -123,7 +123,8 @@ public static class AdventureApi
 public sealed record AttributeValueRow(string Name, int Value);
 public sealed record CharacterSheet(
     long Id, long AdventureId, UserRef Owner, string Name, string Concept, string Appearance, string Background,
-    List<AttributeValueRow> Attributes, int Hp, int MaxHp, List<string> Conditions, List<string> Inventory, string Notes);
+    List<AttributeValueRow> Attributes, bool AttributesNeedUpdating, int Hp, int MaxHp, List<string> Conditions, List<string> Inventory,
+    string Notes);
 
 public static class CharacterApi
 {

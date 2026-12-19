@@ -233,7 +233,7 @@
   "characters.playedBy": "Played by {name}",
   "characters.yours": "Yours",
   "characters.builderTitle": "Build your character",
-  "characters.builderIntro": "Your character for “{title}”. You can change the name and the descriptions later; the attribute values are fixed once the character exists.",
+  "characters.builderIntro": "Your character for “{title}”. You can change the name and the descriptions later, and the attribute values until the adventure starts.",
   "characters.field.name": "Name",
   "characters.field.concept": "Concept",
   "characters.field.appearance": "Appearance",
@@ -267,5 +267,13 @@
   "error.invalid_attribute_values": "Give every attribute of the adventure exactly one value within its range. The host may have just changed them: reload the page.",
   "error.character_exists": "You already have a character in this adventure.",
   "error.not_character_owner": "Only the player who owns this character can change it.",
-  "error.adventure_finished": "This adventure is finished and can no longer change."
+  "error.adventure_finished": "This adventure is finished and can no longer change.",
+  "characters.needsUpdatingBadge": "Attributes need updating",
+  "characters.attributesNeedUpdating": "The host has changed the attributes since this character was built, and these values no longer fit. They need new values before the adventure can start.",
+  "characters.updateAttributes": "Update attribute values",
+  "characters.changeAttributes": "Change attribute values",
+  "characters.attributesTitle": "Attribute values",
+  "characters.attributesIntro": "You can change the values until the adventure starts.",
+  "characters.attributesSaved": "Attribute values saved.",
+  "error.attributes_fixed": "Attribute values can only change while the adventure is in setup."
 }

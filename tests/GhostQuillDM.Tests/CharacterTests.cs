@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using GhostQuillDM.Characters;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GhostQuillDM.Tests;
 
@@ -313,5 +315,105 @@ public sealed class CharacterTests : IDisposable
 
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal("adventure_finished", await response.ErrorCode());
+    }
+
+    /// <summary>Saves the default English setup with another attribute list and range.</summary>
+    private static async Task SetAttributes(HttpClient host, long adventureId, string[] attributes, int min = -2, int max = 3)
+    {
+        var response = await host.PutAsJsonAsync($"/api/adventures/{adventureId}", new
+        {
+            title = "The Sunken Crown", deathMode = "heroic", attributes, attributeMin = min, attributeMax = max, maxPlayers = 4, maxHp = 10,
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Characters_whose_values_no_longer_fit_the_attribute_list_are_flagged()
+    {
+        var (host, _, player, _, adventure) = await AdventureWithPlayer();
+        var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        Assert.False(mira.AttributesNeedUpdating);
+
+        // Reordering keeps every value valid; the sheet follows the host's new order.
+        await SetAttributes(host, adventure.Id, ["Charm", "Wits", "Agility", "Strength"]);
+        var reordered = (await player.Characters(adventure.Id)).Single();
+        Assert.False(reordered.AttributesNeedUpdating);
+        Assert.Equal(["Charm", "Wits", "Agility", "Strength"], reordered.Attributes.Select(a => a.Name));
+
+        // A renamed attribute, a new one, or a narrower range each leave values that no longer fit.
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charisma"]);
+        Assert.True((await player.Characters(adventure.Id)).Single().AttributesNeedUpdating);
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charm", "Luck"]);
+        Assert.True((await player.Characters(adventure.Id)).Single().AttributesNeedUpdating);
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charm"], min: -1, max: 2);
+        var narrowed = await player.GetFromJsonAsync<CharacterSheet>($"/api/adventures/{adventure.Id}/characters/{mira.Id}");
+        Assert.True(narrowed!.AttributesNeedUpdating);
+        // The stored values stay as they were until the owner re-sets them.
+        Assert.Equal([("Strength", -1), ("Agility", 2), ("Wits", 3), ("Charm", 0)], narrowed.Attributes.Select(a => (a.Name, a.Value)));
+    }
+
+    [Fact]
+    public async Task The_owner_re_sets_attribute_values_during_setup_which_clears_the_flag()
+    {
+        var (host, _, player, _, adventure) = await AdventureWithPlayer();
+        var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        await SetAttributes(host, adventure.Id, ["Might", "Lore"]);
+        var url = $"/api/adventures/{adventure.Id}/characters/{mira.Id}/attributes";
+
+        var invalid = await player.PutAsJsonAsync(url, new { attributes = CharacterApi.Values(("Strength", 0), ("Agility", 0)) });
+        var response = await player.PutAsJsonAsync(url, new { attributes = CharacterApi.Values(("Lore", 1), ("Might", 3)) });
+
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal("invalid_attribute_values", await invalid.ErrorCode());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var sheet = (await response.Content.ReadFromJsonAsync<CharacterSheet>())!;
+        Assert.False(sheet.AttributesNeedUpdating);
+        Assert.Equal([("Might", 3), ("Lore", 1)], sheet.Attributes.Select(a => (a.Name, a.Value)));
+        Assert.Equal("Mira", sheet.Name);
+    }
+
+    [Fact]
+    public async Task Only_the_owner_re_sets_attribute_values_and_only_during_setup()
+    {
+        var (host, _, player, _, adventure) = await AdventureWithPlayer();
+        var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        var url = $"/api/adventures/{adventure.Id}/characters/{mira.Id}/attributes";
+        var values = new { attributes = CharacterApi.Values(("Strength", 3), ("Agility", 3), ("Wits", 3), ("Charm", 3)) };
+
+        var byHost = await host.PutAsJsonAsync(url, values);
+        _app.SetState(adventure.Id, "active");
+        var afterSetup = await player.PutAsJsonAsync(url, values);
+
+        Assert.Equal(HttpStatusCode.Forbidden, byHost.StatusCode);
+        Assert.Equal("not_character_owner", await byHost.ErrorCode());
+        Assert.Equal(HttpStatusCode.Conflict, afterSetup.StatusCode);
+        Assert.Equal("attributes_fixed", await afterSetup.ErrorCode());
+        Assert.Equal(mira.Attributes, (await player.Characters(adventure.Id)).Single().Attributes);
+        var (dave, _) = await _app.ActiveUser(host, "dave");
+        Assert.Equal(HttpStatusCode.NotFound, (await dave.PutAsJsonAsync(url, values)).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_adventure_knows_whether_every_character_has_valid_attribute_values()
+    {
+        // For #8: starting the adventure is refused while any character is flagged.
+        var (host, _, player, _, adventure) = await AdventureWithPlayer();
+        var characters = _app.Services.GetRequiredService<CharacterService>();
+
+        Assert.True(await characters.AllCharactersValidAsync(adventure.Id));
+        var mira = await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        var aldric = CharacterApi.Mira(name: "Aldric");
+        aldric["attributes"] = CharacterApi.Values(("Strength", 2), ("Agility", 0), ("Wits", 0), ("Charm", 1));
+        await host.CreateCharacterOk(adventure.Id, aldric);
+        Assert.True(await characters.AllCharactersValidAsync(adventure.Id));
+
+        // Only Mira's Wits +3 falls outside the narrower range.
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charm"], min: -2, max: 2);
+        Assert.False(await characters.AllCharactersValidAsync(adventure.Id));
+
+        var reset = await player.PutAsJsonAsync($"/api/adventures/{adventure.Id}/characters/{mira.Id}/attributes",
+            new { attributes = CharacterApi.Values(("Strength", -1), ("Agility", 2), ("Wits", 2), ("Charm", 0)) });
+        reset.EnsureSuccessStatusCode();
+        Assert.True(await characters.AllCharactersValidAsync(adventure.Id));
     }
 }

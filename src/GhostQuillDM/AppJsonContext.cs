@@ -38,6 +38,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(List<AdminAdventureItem>))]
 [JsonSerializable(typeof(CreateCharacterRequest))]
 [JsonSerializable(typeof(UpdateCharacterRequest))]
+[JsonSerializable(typeof(ReplaceAttributesRequest))]
 [JsonSerializable(typeof(CharacterSheetResponse))]
 [JsonSerializable(typeof(List<CharacterSheetResponse>))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

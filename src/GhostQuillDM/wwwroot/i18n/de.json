@@ -233,7 +233,7 @@
   "characters.playedBy": "Gespielt von {name}",
   "characters.yours": "Deiner",
   "characters.builderTitle": "Charakter erstellen",
-  "characters.builderIntro": "Dein Charakter für „{title}“. Name und Beschreibungen kannst du später ändern; die Attributwerte stehen fest, sobald der Charakter existiert.",
+  "characters.builderIntro": "Dein Charakter für „{title}“. Name und Beschreibungen kannst du später ändern, die Attributwerte bis zum Start des Abenteuers.",
   "characters.field.name": "Name",
   "characters.field.concept": "Konzept",
   "characters.field.appearance": "Aussehen",
@@ -267,5 +267,13 @@
   "error.invalid_attribute_values": "Gib jedem Attribut des Abenteuers genau einen Wert in seinem Bereich. Vielleicht hat der Host sie gerade geändert: Lade die Seite neu.",
   "error.character_exists": "Du hast in diesem Abenteuer schon einen Charakter.",
   "error.not_character_owner": "Nur wer diesen Charakter spielt, kann ihn ändern.",
-  "error.adventure_finished": "Dieses Abenteuer ist beendet und lässt sich nicht mehr ändern."
+  "error.adventure_finished": "Dieses Abenteuer ist beendet und lässt sich nicht mehr ändern.",
+  "characters.needsUpdatingBadge": "Attribute veraltet",
+  "characters.attributesNeedUpdating": "Der Host hat die Attribute geändert, seit dieser Charakter erstellt wurde, und diese Werte passen nicht mehr. Sie brauchen neue Werte, bevor das Abenteuer starten kann.",
+  "characters.updateAttributes": "Attributwerte anpassen",
+  "characters.changeAttributes": "Attributwerte ändern",
+  "characters.attributesTitle": "Attributwerte",
+  "characters.attributesIntro": "Du kannst die Werte ändern, bis das Abenteuer startet.",
+  "characters.attributesSaved": "Attributwerte gespeichert.",
+  "error.attributes_fixed": "Attributwerte lassen sich nur in der Vorbereitung ändern."
 }

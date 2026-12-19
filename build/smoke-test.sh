@@ -145,6 +145,10 @@ grep -q '"conditions":\[\],"inventory":\[\]' "$WORK/characters.json" || fail "ho
 printf '{"name":"Jörg der Kühne","concept":"Kartograf"}' >"$WORK/character-edit.json"
 curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/character-edit.json" \
   "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q 'Jörg der Kühne' || fail "character edit not saved"
+grep -q '"attributesNeedUpdating":false' "$WORK/sheet.json" || fail "attribute flag missing"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"attributes":[{"name":"Kraft","value":1},{"name":"Witz","value":2}]}' \
+  "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}/attributes" | grep -q '"value":1},{"name":"Witz","value":2}' \
+  || fail "attribute values not re-set"
 
 echo "== Kestrel HTTPS from configuration"
 stop

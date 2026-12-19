@@ -10,7 +10,8 @@ public sealed record CharacterDetails(string Name, string Concept, string Appear
 
 /// <summary>
 /// A player's character in one adventure, with its whole character sheet. HP, conditions, inventory and notes are changed
-/// by the DM (#13), never by the player.
+/// by the DM (#13), never by the player. <see cref="AttributesNeedUpdating"/> is set when the host has since changed the
+/// attribute list or range so that the stored values no longer fit; the owner re-sets them during Setup.
 /// </summary>
 public sealed record Character(
     long Id,
@@ -19,6 +20,7 @@ public sealed record Character(
     string Username,
     CharacterDetails Details,
     IReadOnlyList<AttributeValue> Attributes,
+    bool AttributesNeedUpdating,
     int Hp,
     int MaxHp,
     IReadOnlyList<string> Conditions,
@@ -82,6 +84,13 @@ public static class CharacterRules
         }
         return attributes.All(byName.ContainsKey) ? attributes.Select(a => new AttributeValue(a, byName[a])).ToList() : null;
     }
+
+    /// <summary>
+    /// The stored values in the adventure's current order if they still fit its attribute list and range (the host may
+    /// have changed them during Setup), otherwise null.
+    /// </summary>
+    public static List<AttributeValue>? Fit(IReadOnlyList<AttributeValue> stored, IReadOnlyList<string> attributes, int min, int max) =>
+        CheckAttributes(stored.Select(v => new AttributeValueInput(v.Name, v.Value)).ToList(), attributes, min, max);
 
     private static string Clean(string? text) => text?.Trim() ?? string.Empty;
 }

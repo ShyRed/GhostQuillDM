@@ -25,10 +25,9 @@ public sealed class CharacterStore(Db db)
         await using var transaction = connection.BeginTransaction(deferred: false);
         bool isHost, isPlayer, hasCharacter;
         string state;
-        int min, max;
         await using (var find = connection.Command(
             """
-            SELECT a.host_id = $user, a.state, a.attribute_min, a.attribute_max,
+            SELECT a.host_id = $user, a.state,
                    EXISTS (SELECT 1 FROM adventure_players p WHERE p.adventure_id = a.id AND p.user_id = $user),
                    EXISTS (SELECT 1 FROM characters c WHERE c.adventure_id = a.id AND c.user_id = $user)
             FROM adventures a WHERE a.id = $adventure
@@ -41,10 +40,8 @@ public sealed class CharacterStore(Db db)
             }
             isHost = reader.GetBoolean(0);
             state = reader.GetString(1);
-            min = reader.GetInt32(2);
-            max = reader.GetInt32(3);
-            isPlayer = reader.GetBoolean(4);
-            hasCharacter = reader.GetBoolean(5);
+            isPlayer = reader.GetBoolean(2);
+            hasCharacter = reader.GetBoolean(3);
         }
         if (!isHost && !isPlayer)
         {
@@ -58,17 +55,8 @@ public sealed class CharacterStore(Db db)
         {
             return (CreateResult.CharacterExists, 0);
         }
-        var attributes = new List<string>();
-        await using (var list = connection.Command("SELECT name FROM adventure_attributes WHERE adventure_id = $adventure ORDER BY position",
-            transaction).With("$adventure", adventureId))
-        await using (var reader = await list.ExecuteReaderAsync(ct))
-        {
-            while (await reader.ReadAsync(ct))
-            {
-                attributes.Add(reader.GetString(0));
-            }
-        }
-        if (CharacterRules.CheckAttributes(values, attributes, min, max) is not { } checkedValues)
+        var rules = await ReadAttributeRulesAsync(connection, transaction, adventureId, ct);
+        if (CharacterRules.CheckAttributes(values, rules.Names, rules.Min, rules.Max) is not { } checkedValues)
         {
             return (CreateResult.InvalidAttributes, 0);
         }
@@ -94,15 +82,60 @@ public sealed class CharacterStore(Db db)
         {
             id = (long)(await insert.ExecuteScalarAsync(ct))!;
         }
-        for (var i = 0; i < checkedValues.Count; i++)
-        {
-            await using var value = connection.Command(
-                "INSERT INTO character_attributes (character_id, position, name, value) VALUES ($id, $position, $name, $value)", transaction)
-                .With("$id", id).With("$position", i).With("$name", checkedValues[i].Name).With("$value", checkedValues[i].Value);
-            await value.ExecuteNonQueryAsync(ct);
-        }
+        await InsertAttributesAsync(connection, transaction, id, checkedValues, ct);
         await transaction.CommitAsync(ct);
         return (CreateResult.Created, id);
+    }
+
+    public enum ReplaceResult { Done, NotFound, NotOwner, NotInSetup, InvalidAttributes }
+
+    /// <summary>
+    /// Replaces the character's attribute values, checked against the adventure's current list and range. Only the owner
+    /// may, and only while the adventure is in Setup (afterwards the values are fixed).
+    /// </summary>
+    public async Task<ReplaceResult> ReplaceAttributesAsync(long adventureId, long characterId, long userId,
+        IReadOnlyList<AttributeValueInput>? values, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        await using (var find = connection.Command(
+            """
+            SELECT c.user_id, a.state FROM characters c JOIN adventures a ON a.id = c.adventure_id
+            WHERE c.id = $id AND c.adventure_id = $adventure
+            """, transaction).With("$id", characterId).With("$adventure", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return ReplaceResult.NotFound;
+            }
+            if (reader.GetInt64(0) != userId)
+            {
+                return ReplaceResult.NotOwner;
+            }
+            if (AdventureText.ParseState(reader.GetString(1)) != AdventureState.Setup)
+            {
+                return ReplaceResult.NotInSetup;
+            }
+        }
+        var rules = await ReadAttributeRulesAsync(connection, transaction, adventureId, ct);
+        if (CharacterRules.CheckAttributes(values, rules.Names, rules.Min, rules.Max) is not { } checkedValues)
+        {
+            return ReplaceResult.InvalidAttributes;
+        }
+        await using (var clear = connection.Command("DELETE FROM character_attributes WHERE character_id = $id", transaction)
+            .With("$id", characterId))
+        {
+            await clear.ExecuteNonQueryAsync(ct);
+        }
+        await InsertAttributesAsync(connection, transaction, characterId, checkedValues, ct);
+        await using (var touch = connection.Command("UPDATE characters SET updated_at = $now WHERE id = $id", transaction)
+            .With("$id", characterId).With("$now", AdventureStore.Timestamp(now)))
+        {
+            await touch.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return ReplaceResult.Done;
     }
 
     /// <summary>Every character of the adventure, in the order they were created.</summary>
@@ -185,6 +218,7 @@ public sealed class CharacterStore(Db db)
                     Username: reader.GetString(3),
                     Details: new CharacterDetails(reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetString(7)),
                     Attributes: [],
+                    AttributesNeedUpdating: false,
                     Hp: reader.GetInt32(8),
                     MaxHp: reader.GetInt32(9),
                     Conditions: [],
@@ -204,12 +238,62 @@ public sealed class CharacterStore(Db db)
             r => r.GetString(1), ct);
         var items = await LoadListAsync(connection, "character_items", "x.name", filter, adventureId, characterId,
             r => r.GetString(1), ct);
-        return characters.Select(c => c with
+        var rules = await ReadAttributeRulesAsync(connection, null, adventureId, ct);
+        return characters.Select(c =>
         {
-            Attributes = attributes[c.Id].ToList(),
-            Conditions = conditions[c.Id].ToList(),
-            Inventory = items[c.Id].ToList(),
+            var stored = attributes[c.Id].ToList();
+            var fitted = CharacterRules.Fit(stored, rules.Names, rules.Min, rules.Max);
+            return c with
+            {
+                Attributes = fitted ?? stored,
+                AttributesNeedUpdating = fitted is null,
+                Conditions = conditions[c.Id].ToList(),
+                Inventory = items[c.Id].ToList(),
+            };
         }).ToList();
+    }
+
+    /// <summary>The adventure's current attribute list (in the host's order) and value range.</summary>
+    private sealed record AttributeRules(List<string> Names, int Min, int Max);
+
+    private static async Task<AttributeRules> ReadAttributeRulesAsync(SqliteConnection connection, SqliteTransaction? transaction,
+        long adventureId, CancellationToken ct)
+    {
+        int min, max;
+        await using (var range = connection.Command("SELECT attribute_min, attribute_max FROM adventures WHERE id = $adventure", transaction)
+            .With("$adventure", adventureId))
+        await using (var reader = await range.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return new AttributeRules([], 0, 0);
+            }
+            min = reader.GetInt32(0);
+            max = reader.GetInt32(1);
+        }
+        var names = new List<string>();
+        await using (var list = connection.Command("SELECT name FROM adventure_attributes WHERE adventure_id = $adventure ORDER BY position",
+            transaction).With("$adventure", adventureId))
+        await using (var reader = await list.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                names.Add(reader.GetString(0));
+            }
+        }
+        return new AttributeRules(names, min, max);
+    }
+
+    private static async Task InsertAttributesAsync(SqliteConnection connection, SqliteTransaction transaction, long characterId,
+        IReadOnlyList<AttributeValue> values, CancellationToken ct)
+    {
+        for (var i = 0; i < values.Count; i++)
+        {
+            await using var insert = connection.Command(
+                "INSERT INTO character_attributes (character_id, position, name, value) VALUES ($id, $position, $name, $value)", transaction)
+                .With("$id", characterId).With("$position", i).With("$name", values[i].Name).With("$value", values[i].Value);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
     }
 
     /// <summary>Reads one of the per-character lists (table and columns are constants of this class), grouped by character.</summary>

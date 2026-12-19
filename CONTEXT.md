@@ -84,7 +84,7 @@ _Avoid_: PC, avatar, hero
 A person or creature in the story that no player controls; the DM voices them.
 
 **Character sheet**:
-A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes. The player owns the first four; the DM changes HP, conditions, inventory and notes; attribute values are chosen once, when the character is built.
+A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes. The player owns the first four; the DM changes HP, conditions, inventory and notes; its player picks the attribute values when building the character and may change them until the adventure starts.
 
 **Character builder**:
 Where a player creates their character for an adventure, giving a value for each of its attributes.

@@ -13,6 +13,7 @@ public static class CharacterEndpoints
         characters.MapPost("/", Create);
         characters.MapGet("/{id:long}", Get);
         characters.MapPut("/{id:long}", Update);
+        characters.MapPut("/{id:long}/attributes", ReplaceAttributes);
     }
 
     private static async Task<Results<Ok<List<CharacterSheetResponse>>, JsonHttpResult<ApiError>>> List(
@@ -40,6 +41,10 @@ public static class CharacterEndpoints
     private static async Task<Results<Ok<CharacterSheetResponse>, JsonHttpResult<ApiError>>> Update(
         long adventureId, long id, UpdateCharacterRequest request, HttpContext http, CharacterService service, CancellationToken ct) =>
         ToSheet(await service.UpdateAsync(AdventureEndpoints.UserId(http), adventureId, id, request, ct));
+
+    private static async Task<Results<Ok<CharacterSheetResponse>, JsonHttpResult<ApiError>>> ReplaceAttributes(
+        long adventureId, long id, ReplaceAttributesRequest request, HttpContext http, CharacterService service, CancellationToken ct) =>
+        ToSheet(await service.ReplaceAttributesAsync(AdventureEndpoints.UserId(http), adventureId, id, request, ct));
 
     private static Results<Ok<CharacterSheetResponse>, JsonHttpResult<ApiError>> ToSheet(Outcome<Character> outcome) =>
         outcome.Value is { } character ? TypedResults.Ok(CharacterSheetResponse.From(character)) : AdventureEndpoints.Problem(outcome);
