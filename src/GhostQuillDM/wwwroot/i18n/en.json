@@ -136,7 +136,7 @@
   "adventures.linesHint": "Content that never appears in the story.",
   "adventures.veilsHint": "Content that may happen, but only off-screen.",
   "adventures.deathHint": "Heroic: at 0 HP a character goes down but never dies without the player's consent. Deadly: characters can die.",
-  "adventures.maxPlayersHint": "1 to {max}, the host included.",
+  "adventures.maxPlayersHint": "1 to {max}. The host counts only once they have their own character.",
   "adventures.attributesHint": "Traits used as roll modifiers. Every character gets a value for each, within the range below.",
   "adventures.attributeName": "Attribute name",
   "adventures.addAttribute": "Add attribute",
@@ -161,6 +161,8 @@
   "adventures.rejected": "Request from {name} rejected.",
   "adventures.fullHint": "The adventure is full. Raise max players to approve more.",
   "adventures.playersTitle": "Players ({count} of {max})",
+  "adventures.playersNone": "Nobody plays yet.",
+  "adventures.hostPlaysHint": "The host takes a place among the players by creating their own character.",
   "adventures.deleteTitle": "Delete adventure",
   "adventures.deleteHint": "Deletes the adventure for everyone, with everything in it. This cannot be undone.",
   "adventures.delete": "Delete adventure",
@@ -219,5 +221,6 @@
   "error.not_host": "Only the host can do that.",
   "error.invalid_max_players_ceiling": "The ceiling must be between 1 and 20.",
   "error.invalid_characters": "Text may not contain control characters.",
+  "error.user_hosts_adventures": "This user hosts adventures that others take part in. Lock the user instead, or delete those adventures first under “All adventures”.",
   "error.not_in_setup": "Settings can only change while the adventure is in setup."
 }

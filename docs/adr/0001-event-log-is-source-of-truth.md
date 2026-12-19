@@ -7,4 +7,4 @@ Every DM turn and action is stored verbatim and never deleted. Round summaries, 
 - Memory rows carry provenance (the round they came from) so they can be invalidated and rebuilt.
 - Superseded entity values are kept with their round number rather than overwritten, so retcons and "what did we know at round N" stay possible.
 - Pinned (host-edited) values survive a rebuild.
-- "Never deleted" holds for the life of the adventure: deleting the whole adventure (by its host or an admin, spec §3) removes its event log with everything else, and nothing else does.
+- "Never deleted" holds for the life of the adventure: deleting the whole adventure (by its host or an admin, spec §3) removes its event log with everything else, and nothing else does. Deleting a user removes only adventures they host alone; while others take part, the delete is refused (spec §2).

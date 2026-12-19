@@ -127,7 +127,7 @@ curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/join-requests/$
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures" | tee "$WORK/list.json"
 echo
 grep -q '"role":"player"' "$WORK/list.json" || fail "approved player does not see the adventure"
-curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"playerCount":2' || fail "admin adventure list wrong"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"playerCount":1' || fail "admin adventure list wrong"
 curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep -q '"maxPlayersCeiling":6' || fail "max players ceiling missing"
 
 echo "== Kestrel HTTPS from configuration"

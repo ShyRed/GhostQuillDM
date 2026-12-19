@@ -7,8 +7,8 @@ public enum AdventureState { Setup, Active, Paused, Finished }
 public enum DeathMode { Heroic, Deadly }
 
 /// <summary>
-/// What a user is to one adventure. <see cref="Host"/> and <see cref="Player"/> are its players (the host is always one);
-/// <see cref="Requested"/> means the user has a join request waiting.
+/// What a user is to one adventure. The host holds the host powers whether or not they play (they become one of the
+/// players only with a character); <see cref="Requested"/> means the user has a join request waiting.
 /// </summary>
 public enum AdventureRole { None, Requested, Player, Host }
 
@@ -37,7 +37,7 @@ public sealed record Adventure(
     string InviteCode,
     DateTimeOffset CreatedAt);
 
-/// <summary>A player of an adventure (the host included).</summary>
+/// <summary>A player of an adventure (the host only once they have a character).</summary>
 public sealed record Player(long UserId, string Username, DateTimeOffset JoinedAt);
 
 /// <summary>A join request waiting for the host.</summary>

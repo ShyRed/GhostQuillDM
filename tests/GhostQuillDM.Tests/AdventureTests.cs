@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Tests;
@@ -27,8 +28,8 @@ public sealed class AdventureTests : IDisposable
         Assert.Equal("de", adventure.Language);
         Assert.Equal("host", adventure.Role);
         Assert.Equal(aliceMe.Id, adventure.Host.Id);
-        // The host counts as a player, so solo play needs nobody else.
-        Assert.Equal([aliceMe.Id], adventure.Players.Select(p => p.Id));
+        // The host takes a place among the players only once they create a character (#6).
+        Assert.Empty(adventure.Players);
     }
 
     [Fact]
@@ -266,7 +267,7 @@ public sealed class AdventureTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, approve.StatusCode);
         var afterwards = await alice.GetAdventure(adventure.Id);
         Assert.Empty(afterwards.JoinRequests!);
-        Assert.Equal([aliceMe.Id, bobMe.Id], afterwards.Players.Select(p => p.Id));
+        Assert.Equal([bobMe.Id], afterwards.Players.Select(p => p.Id));
         Assert.Equal("player", (await bob.GetAdventure(adventure.Id)).Role);
     }
 
@@ -283,7 +284,7 @@ public sealed class AdventureTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, reject.StatusCode);
         var afterwards = await admin.GetAdventure(adventure.Id);
         Assert.Empty(afterwards.JoinRequests!);
-        Assert.Single(afterwards.Players);
+        Assert.Empty(afterwards.Players);
         Assert.Empty((await bob.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!);
         Assert.Equal(HttpStatusCode.NotFound,
             (await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{bobMe.Id}/approve", null)).StatusCode);
@@ -330,19 +331,24 @@ public sealed class AdventureTests : IDisposable
         var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
         var (carol, carolMe) = await _app.ActiveUser(admin, "carol");
         var (dave, _) = await _app.ActiveUser(admin, "dave");
+        var (erin, erinMe) = await _app.ActiveUser(admin, "erin");
         var adventure = await admin.CreateAdventureOk();
         (await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", With("maxPlayers", 2))).EnsureSuccessStatusCode();
         await Join(bob, adventure.InviteCode);
         await Join(carol, adventure.InviteCode);
+        await Join(erin, adventure.InviteCode);
 
         var approveBob = await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{bobMe.Id}/approve", null);
         var approveCarol = await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{carolMe.Id}/approve", null);
+        var approveErin = await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{erinMe.Id}/approve", null);
         var daveAsks = await Join(dave, adventure.InviteCode);
         var shrink = await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", With("maxPlayers", 1));
 
+        // The host has no character, so both places go to other players.
         Assert.Equal(HttpStatusCode.NoContent, approveBob.StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, approveCarol.StatusCode);
-        Assert.Equal("adventure_full", await approveCarol.ErrorCode());
+        Assert.Equal(HttpStatusCode.NoContent, approveCarol.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, approveErin.StatusCode);
+        Assert.Equal("adventure_full", await approveErin.ErrorCode());
         Assert.Equal(HttpStatusCode.Conflict, daveAsks.StatusCode);
         Assert.Equal("adventure_full", await daveAsks.ErrorCode());
         Assert.Equal("max_players_below_players", await shrink.ErrorCode());
@@ -400,8 +406,8 @@ public sealed class AdventureTests : IDisposable
             bobs.Select(a => (a.Id, a.Role, a.HostName)));
         Assert.All(bobs.Where(a => a.Role != "host"), a => Assert.Null(a.JoinRequestCount));
         var alicesWaiting = alices.Single(a => a.Id == waiting.Id);
-        Assert.Equal((1, 1, 4), (alicesWaiting.JoinRequestCount, alicesWaiting.PlayerCount, alicesWaiting.MaxPlayers));
-        Assert.Equal(2, alices.Single(a => a.Id == played.Id).PlayerCount);
+        Assert.Equal((1, 0, 4), (alicesWaiting.JoinRequestCount, alicesWaiting.PlayerCount, alicesWaiting.MaxPlayers));
+        Assert.Equal(1, alices.Single(a => a.Id == played.Id).PlayerCount);
         Assert.Equal(3, alices.Count);
     }
 
@@ -483,7 +489,7 @@ public sealed class AdventureTests : IDisposable
         var response = await admin.DeleteAsync($"/api/admin/adventures/{adventure.Id}");
         var again = await admin.DeleteAsync($"/api/admin/adventures/{adventure.Id}");
 
-        Assert.Equal([(adventure.Id, "Alice's secret", "alice", "setup", 1)], all.Select(a => (a.Id, a.Title, a.HostName, a.State, a.PlayerCount)));
+        Assert.Equal([(adventure.Id, "Alice's secret", "alice", "setup", 0)], all.Select(a => (a.Id, a.Title, a.HostName, a.State, a.PlayerCount)));
         Assert.Equal(HttpStatusCode.Forbidden, aliceTries.StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
@@ -491,21 +497,74 @@ public sealed class AdventureTests : IDisposable
     }
 
     [Fact]
-    public async Task Deleting_a_user_removes_the_adventures_they_host_and_takes_them_out_of_others()
+    public async Task Deleting_a_user_deletes_the_adventures_they_host_alone_and_takes_them_out_of_others()
     {
         var (admin, _) = await _app.Admin();
         var (alice, aliceMe) = await _app.ActiveUser(admin, "alice");
-        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
-        await alice.CreateAdventureOk();
+        var (bob, _) = await _app.ActiveUser(admin, "bob");
+        await alice.CreateAdventureOk("Alice alone");
         var bobs = await bob.CreateAdventureOk();
         await Join(alice, bobs.InviteCode);
         await bob.PostAsync($"/api/adventures/{bobs.Id}/join-requests/{aliceMe.Id}/approve", null);
 
-        (await admin.DeleteAsync($"/api/admin/users/{aliceMe.Id}")).EnsureSuccessStatusCode();
+        var response = await admin.DeleteAsync($"/api/admin/users/{aliceMe.Id}");
 
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         var remaining = (await admin.GetFromJsonAsync<List<AdminAdventureRow>>("/api/admin/adventures"))!;
         Assert.Equal([bobs.Id], remaining.Select(a => a.Id));
-        Assert.Equal([bobMe.Id], (await bob.GetAdventure(bobs.Id)).Players.Select(p => p.Id));
+        Assert.Empty((await bob.GetAdventure(bobs.Id)).Players);
+    }
+
+    [Fact]
+    public async Task Deleting_a_user_is_refused_while_they_host_an_adventure_with_others()
+    {
+        var (admin, _) = await _app.Admin();
+        var (alice, aliceMe) = await _app.ActiveUser(admin, "alice");
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var (carol, carolMe) = await _app.ActiveUser(admin, "carol");
+        var withPlayer = await alice.CreateAdventureOk("With a player");
+        await Join(bob, withPlayer.InviteCode);
+        await alice.PostAsync($"/api/adventures/{withPlayer.Id}/join-requests/{bobMe.Id}/approve", null);
+        var withRequest = await carol.CreateAdventureOk("With a join request");
+        await Join(bob, withRequest.InviteCode);
+
+        var aliceRefused = await admin.DeleteAsync($"/api/admin/users/{aliceMe.Id}");
+        var carolRefused = await admin.DeleteAsync($"/api/admin/users/{carolMe.Id}");
+
+        Assert.Equal(HttpStatusCode.Conflict, aliceRefused.StatusCode);
+        Assert.Equal("user_hosts_adventures", await aliceRefused.ErrorCode());
+        Assert.Equal("user_hosts_adventures", await carolRefused.ErrorCode());
+        Assert.Equal(2, (await admin.GetFromJsonAsync<List<AdminAdventureRow>>("/api/admin/adventures"))!.Count);
+        Assert.Equal("alice", (await alice.MeOrNull())!.Username);
+
+        // Once the shared adventure is gone, the user can be deleted.
+        (await admin.DeleteAsync($"/api/admin/adventures/{withPlayer.Id}")).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/admin/users/{aliceMe.Id}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_host_takes_a_place_only_with_a_character_and_only_while_there_is_room()
+    {
+        // Hook for the character builder (#6): creating the host's character takes their place among the players.
+        var (admin, adminMe) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var store = _app.Services.GetRequiredService<GhostQuillDM.Adventures.AdventureStore>();
+        var solo = await admin.CreateAdventureOk("Solo");
+        (await admin.PutAsJsonAsync($"/api/adventures/{solo.Id}", With("maxPlayers", 1))).EnsureSuccessStatusCode();
+        var full = await admin.CreateAdventureOk("Full");
+        (await admin.PutAsJsonAsync($"/api/adventures/{full.Id}", With("maxPlayers", 1))).EnsureSuccessStatusCode();
+        await Join(bob, full.InviteCode);
+        await admin.PostAsync($"/api/adventures/{full.Id}/join-requests/{bobMe.Id}/approve", null);
+
+        var soloAdded = await store.AddHostAsPlayerAsync(solo.Id, DateTimeOffset.UtcNow);
+        var fullAdded = await store.AddHostAsPlayerAsync(full.Id, DateTimeOffset.UtcNow);
+
+        Assert.True(soloAdded);
+        Assert.False(fullAdded);
+        var soloView = await admin.GetAdventure(solo.Id);
+        Assert.Equal([adminMe.Id], soloView.Players.Select(p => p.Id));
+        Assert.Equal("host", soloView.Role);
+        Assert.Equal([bobMe.Id], (await admin.GetAdventure(full.Id)).Players.Select(p => p.Id));
     }
 
     [Fact]
@@ -526,9 +585,10 @@ public sealed class AdventureTests : IDisposable
         var (admin, _) = await _app.Admin();
         var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
         var (carol, carolMe) = await _app.ActiveUser(admin, "carol");
+        var (dave, daveMe) = await _app.ActiveUser(admin, "dave");
         var adventure = await admin.CreateAdventureOk();
         (await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", With("maxPlayers", 3))).EnsureSuccessStatusCode();
-        foreach (var (client, me) in new[] { (bob, bobMe), (carol, carolMe) })
+        foreach (var (client, me) in new[] { (bob, bobMe), (carol, carolMe), (dave, daveMe) })
         {
             await Join(client, adventure.InviteCode);
             await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{me.Id}/approve", null);

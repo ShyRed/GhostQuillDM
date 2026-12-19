@@ -49,7 +49,7 @@ public sealed record UserRef(long Id, string Username);
 public sealed record JoinRequestView(long UserId, string Username, DateTimeOffset RequestedAt);
 
 /// <summary>
-/// One adventure as its players see it. The invite code and join requests are only sent to the host.
+/// One adventure as its host and players see it. The invite code and join requests are only sent to the host.
 /// <see cref="MaxPlayersLimit"/> is the highest max players the host may save now (see <see cref="AdventureRules.MaxPlayersLimit"/>).
 /// </summary>
 public sealed record AdventureResponse(

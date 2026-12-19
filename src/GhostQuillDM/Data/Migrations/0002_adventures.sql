@@ -30,7 +30,7 @@ CREATE TABLE adventure_attributes (
     PRIMARY KEY (adventure_id, position)
 );
 
--- Players, the host included
+-- Players: approved joiners, and the host once they have a character (AdventureStore.AddHostAsPlayerAsync, #6)
 CREATE TABLE adventure_players (
     adventure_id INTEGER NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

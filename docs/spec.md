@@ -13,13 +13,13 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 - Register with a username and password. New users are **pending** until an admin unlocks them; pending users can sign in only to a "waiting for approval" page.
 - The first user ever to register becomes an admin automatically.
 - Admins can: unlock, lock and delete users; promote and demote admins; reset a password to a temporary one that must be changed at next sign-in; open or close registration; set the max players ceiling (§3). Saving server settings is a partial update: settings left out keep their value.
-- Deleting a user deletes the adventures they host and takes them out of every other adventure.
+- Deleting a user is refused (`user_hosts_adventures`) while they host an adventure that other users take part in, as players or with a waiting join request; the admin can lock the user instead, or delete those adventures first. Adventures they host alone are deleted with them, and they are taken out of every other adventure.
 - Users can change their own password. There is no email, so no self-service password reset.
 - Login and registration are rate-limited.
 
 ## 3. Adventures
 
-- Any unlocked user can create an adventure and becomes its **host**. The host always counts as one of its players (solo play needs nobody else) and may play a character.
+- Any unlocked user can create an adventure and becomes its **host**. The host always has access to the adventure and its host powers, but becomes one of its players, and counts toward max players, only by creating their own character (#6); creating it fails while the adventure is full. Solo play is the host with their own character and max players 1.
 - **Lifecycle**: Setup → Active ⇄ Paused → Finished.
   - *Setup*: the host writes the premise, genre/tone and lines and veils, picks adventure language, provider, death mode, attribute list and max players; players join and build characters. Creating an adventure asks only for a title and the adventure language; everything else starts at its default and is edited in the setup form. The provider may stay unchosen during Setup. Settings can be changed only in Setup (`not_in_setup` afterwards).
   - *Active*: the campaign bible is generated, the DM gives the opening narration (round 0), and rounds begin.
@@ -29,11 +29,11 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
   - Entering a valid code creates a **join request**; asking again while it waits changes nothing. The host approves or rejects it; a rejected user may ask again. A user with a join request sees the adventure in their list but cannot open it yet.
   - Asking and approving both fail with `adventure_full` once the adventure has max players. Join requests are rate-limited per user (`GhostQuill:JoinRequestsPerMinute`, default 10), separately from the per-IP sign-in limit, although guessing a code only yields a request the host must approve.
 - **Leaving or being kicked**: the character is written out by default; the host may turn it into an NPC instead.
-- **Max players**: set by the host, from 1 up to the server's ceiling (default ceiling 6; an admin sets it between 1 and 20). New adventures start at 4, or the ceiling if lower. The host counts toward it, and it cannot be set below the number of players already in. If an admin lowers the ceiling below an adventure's max players, that adventure keeps its value and the host can still save it (or anything lower), just not raise it. Solo play is allowed.
+- **Max players**: set by the host, from 1 up to the server's ceiling (default ceiling 6; an admin sets it between 1 and 20). New adventures start at 4, or the ceiling if lower. It counts players only, so the host counts once they have a character, and it cannot be set below the number of players already in. If an admin lowers the ceiling below an adventure's max players, that adventure keeps its value and the host can still save it (or anything lower), just not raise it. Solo play is allowed.
 - **Adventure language**: German or English, fixed at creation. The DM narrates in it, and memory is stored in it. Players with any UI language can join.
 - **Content settings**: premise, genre, tone, free-text lines and veils, all injected into the DM's instructions. Limits: title 1–80 characters, premise 4,000, genre and tone 100 each, lines and veils 2,000 each. Control characters are rejected (line breaks and tabs are allowed in premise, lines and veils). Players see all settings; the host edits them.
 - **Attribute list**: 1–12 distinct names (up to 32 characters, no control characters) and one value range for all of them, within −10…+10 (default −2…+3). New adventures start with the spec's example list in the adventure language (Strength, Agility, Wits, Charm / Stärke, Geschick, Verstand, Charisma).
-- **Privacy**: everyone who is not one of the adventure's players (the host is one), admins and users with a waiting join request included, gets 404 on an adventure's endpoints, so they cannot even learn that it exists. Players who are not the host get 403 `not_host` on host-only actions.
+- **Privacy**: everyone except the host and the adventure's players, admins and users with a waiting join request included, gets 404 on an adventure's endpoints, so they cannot even learn that it exists. Players who are not the host get 403 `not_host` on host-only actions.
 - **Campaign bible**: generated once at start from the premise (setting, key NPCs, factions, secrets, loose arc), DM-only. The host can view and edit it, or choose to stay surprised.
 - The host can delete their adventure; admins can delete any. Admins see a list of all adventures (title, host, state, players) for this, without being able to open them.
 

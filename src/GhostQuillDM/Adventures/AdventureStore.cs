@@ -13,7 +13,10 @@ public sealed class AdventureStore(Db db)
         a.provider_id, a.death_mode, a.attribute_min, a.attribute_max, a.max_players, a.invite_code, a.created_at
         """;
 
-    /// <summary>Counts the players of adventure <c>a</c> (the host included); used inside guarded statements.</summary>
+    /// <summary>
+    /// Counts the players of adventure <c>a</c>: the users in <c>adventure_players</c>. The host is one only once they have a
+    /// character (see AddHostAsPlayerAsync). Used inside guarded statements.
+    /// </summary>
     private const string PlayerCount = "(SELECT COUNT(*) FROM adventure_players p WHERE p.adventure_id = a.id)";
 
     /// <summary>The role of user <c>$user</c> in adventure <c>a</c>, spelled as <see cref="AdventureText.ParseRole"/> reads it.</summary>
@@ -48,17 +51,31 @@ public sealed class AdventureStore(Db db)
             id = (long)(await insert.ExecuteScalarAsync(ct))!;
         }
         await InsertAttributesAsync(connection, transaction, id, attributes, ct);
-        // The host is always one of the players.
-        await using (var player = connection.Command(
-            "INSERT INTO adventure_players (adventure_id, user_id, joined_at) VALUES ($id, $user, $now)", transaction)
-            .With("$id", id)
-            .With("$user", hostId)
-            .With("$now", Timestamp(now)))
-        {
-            await player.ExecuteNonQueryAsync(ct);
-        }
         await transaction.CommitAsync(ct);
         return id;
+    }
+
+    /// <summary>
+    /// Makes the host one of the players, which counts toward max players. The character builder (#6) calls this when the
+    /// host creates their character, inside its own transaction; false means the adventure is full (or the host already
+    /// plays). The free-place check runs inside the INSERT.
+    /// </summary>
+    internal static async Task<bool> AddHostAsPlayerAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        await using var insert = connection.Command(
+            $"""
+            INSERT OR IGNORE INTO adventure_players (adventure_id, user_id, joined_at)
+            SELECT a.id, a.host_id, $now FROM adventures a WHERE a.id = $id AND {PlayerCount} < a.max_players
+            """, transaction).With("$id", adventureId).With("$now", Timestamp(now));
+        return await insert.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <inheritdoc cref="AddHostAsPlayerAsync(SqliteConnection, SqliteTransaction?, long, DateTimeOffset, CancellationToken)"/>
+    public async Task<bool> AddHostAsPlayerAsync(long adventureId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        return await AddHostAsPlayerAsync(connection, null, adventureId, now, ct);
     }
 
     public async Task<Adventure?> GetAsync(long id, CancellationToken ct = default)
@@ -96,7 +113,7 @@ public sealed class AdventureStore(Db db)
         return AdventureText.ParseRole(await command.ExecuteScalarAsync(ct) as string);
     }
 
-    /// <summary>The players, in the order they joined (the host first).</summary>
+    /// <summary>The players, in the order they joined.</summary>
     public async Task<List<Player>> PlayersAsync(long adventureId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
@@ -136,7 +153,7 @@ public sealed class AdventureStore(Db db)
         return requests;
     }
 
-    /// <summary>Adventures the user plays in (as host or player) or has a join request for; newest first.</summary>
+    /// <summary>Adventures the user hosts, plays in or has a join request for; newest first.</summary>
     public async Task<List<AdventureSummary>> ListForUserAsync(long userId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);

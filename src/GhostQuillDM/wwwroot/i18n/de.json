@@ -136,7 +136,7 @@
   "adventures.linesHint": "Inhalte, die in der Geschichte nie vorkommen.",
   "adventures.veilsHint": "Inhalte, die passieren dürfen, aber nur abseits der Szene.",
   "adventures.deathHint": "Heroisch: Bei 0 TP geht ein Charakter zu Boden, stirbt aber nie ohne Zustimmung der Spielerin oder des Spielers. Tödlich: Charaktere können sterben.",
-  "adventures.maxPlayersHint": "1 bis {max}, der Host mitgezählt.",
+  "adventures.maxPlayersHint": "1 bis {max}. Der Host zählt erst mit, sobald er einen eigenen Charakter hat.",
   "adventures.attributesHint": "Eigenschaften, die als Würfelmodifikator dienen. Jeder Charakter bekommt für jede einen Wert im Bereich unten.",
   "adventures.attributeName": "Name des Attributs",
   "adventures.addAttribute": "Attribut hinzufügen",
@@ -161,6 +161,8 @@
   "adventures.rejected": "Anfrage von {name} abgelehnt.",
   "adventures.fullHint": "Das Abenteuer ist voll. Erhöhe die maximale Spielerzahl, um weitere zu bestätigen.",
   "adventures.playersTitle": "Spieler ({count} von {max})",
+  "adventures.playersNone": "Noch spielt niemand mit.",
+  "adventures.hostPlaysHint": "Der Host bekommt einen Platz unter den Spielern, indem er einen eigenen Charakter erstellt.",
   "adventures.deleteTitle": "Abenteuer löschen",
   "adventures.deleteHint": "Löscht das Abenteuer für alle, mit allem, was dazugehört. Das lässt sich nicht rückgängig machen.",
   "adventures.delete": "Abenteuer löschen",
@@ -219,5 +221,6 @@
   "error.not_host": "Das darf nur der Host.",
   "error.invalid_max_players_ceiling": "Die Obergrenze muss zwischen 1 und 20 liegen.",
   "error.invalid_characters": "Der Text darf keine Steuerzeichen enthalten.",
+  "error.user_hosts_adventures": "Diese Person ist Host von Abenteuern, an denen andere teilnehmen. Sperre sie stattdessen oder lösche diese Abenteuer zuerst unter „Alle Abenteuer“.",
   "error.not_in_setup": "Einstellungen lassen sich nur in der Vorbereitung ändern."
 }

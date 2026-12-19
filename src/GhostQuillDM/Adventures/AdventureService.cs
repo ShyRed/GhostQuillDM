@@ -12,7 +12,7 @@ public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.Non
 
     public static Outcome<T> Fail(Failure failure, string error) => new(default, failure, error);
 
-    /// <summary>Users who are not players learn nothing about an adventure, not even that it exists.</summary>
+    /// <summary>Users who are neither host nor player learn nothing about an adventure, not even that it exists.</summary>
     public static Outcome<T> NotFound() => Fail(Failure.NotFound, ErrorCodes.NotFound);
 
     public static Outcome<T> NotHost() => Fail(Failure.NotHost, AdventureErrors.NotHost);
@@ -54,7 +54,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
     public async Task<List<AdventureSummary>> ListAsync(long userId, CancellationToken ct = default) =>
         await store.ListForUserAsync(userId, ct);
 
-    /// <summary>The adventure as one of its players sees it; everyone else, a user with a join request included, gets NotFound.</summary>
+    /// <summary>The adventure as its host or one of its players sees it; everyone else, a user with a join request included, gets NotFound.</summary>
     public async Task<Outcome<AdventureDetails>> GetAsync(long userId, long id, CancellationToken ct = default)
     {
         var role = await store.RoleAsync(id, userId, ct);

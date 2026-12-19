@@ -29,15 +29,15 @@ One ongoing story played by a group with the DM, from setup to finish.
 _Avoid_: Campaign, game, session, room
 
 **Host**:
-The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate, edit the Codex). The host is always one of the adventure's players.
+The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate, edit the Codex). The host is one of the adventure's players only once they create their own character.
 _Avoid_: Owner, GM, admin
 
 **Player**:
-A user taking part in an adventure, through their character once play begins. The host and everyone whose join request was approved are players.
+A user taking part in an adventure through their character. Everyone whose join request was approved is a player, and so is the host once they have a character.
 _Avoid_: Member, participant
 
 **Max players**:
-The most players an adventure allows, the host included; set by the host, never above the server's ceiling, which an admin sets.
+The most players an adventure allows (the host counts only with a character); set by the host, never above the server's ceiling, which an admin sets.
 _Avoid_: Seats, capacity
 
 **DM**:

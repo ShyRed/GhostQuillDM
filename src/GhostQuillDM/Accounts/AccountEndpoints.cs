@@ -150,13 +150,20 @@ public static class AccountEndpoints
         return TypedResults.Ok(new TemporaryPasswordResponse(await accounts.ResetPasswordAsync(id, ct)));
     }
 
-    private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>>> DeleteUser(long id, HttpContext http, UserStore users, CancellationToken ct)
+    private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>, Conflict<ApiError>>> DeleteUser(
+        long id, HttpContext http, UserStore users, CancellationToken ct)
     {
         if (IsSelf(http, id))
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.CannotChangeSelf));
         }
-        return ToResult(await users.DeleteAsync(id, ct));
+        return await users.DeleteAsync(id, ct) switch
+        {
+            UserStore.ChangeResult.Done => TypedResults.NoContent(),
+            UserStore.ChangeResult.NotFound => NotFoundError(),
+            UserStore.ChangeResult.HostsAdventures => TypedResults.Conflict(new ApiError(ErrorCodes.UserHostsAdventures)),
+            _ => TypedResults.BadRequest(new ApiError(ErrorCodes.LastAdmin)),
+        };
     }
 
     private static async Task<Ok<ServerSettings>> GetSettings(SettingsStore settings, CancellationToken ct) =>

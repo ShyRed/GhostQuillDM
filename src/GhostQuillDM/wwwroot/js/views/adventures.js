@@ -202,9 +202,12 @@ function requestsPanel(adventure, run) {
 function playersPanel(adventure) {
   return el('section', { class: 'card' },
     el('h2', {}, t('adventures.playersTitle', { count: adventure.players.length, max: adventure.maxPlayers })),
-    el('ul', { class: 'people' }, adventure.players.map((p) => el('li', {},
-      el('span', {}, p.username),
-      p.id === adventure.host.id ? badge('active', t('adventures.role.host')) : null))));
+    adventure.players.length === 0
+      ? el('p', { class: 'muted' }, t('adventures.playersNone'))
+      : el('ul', { class: 'people' }, adventure.players.map((p) => el('li', {},
+        el('span', {}, p.username),
+        p.id === adventure.host.id ? badge('active', t('adventures.role.host')) : null))),
+    el('small', { class: 'hint' }, t('adventures.hostPlaysHint')));
 }
 
 const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
