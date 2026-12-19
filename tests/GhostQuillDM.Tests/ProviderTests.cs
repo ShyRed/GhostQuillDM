@@ -21,7 +21,7 @@ public sealed class ProviderTests : IDisposable
         apiKey,
         clearApiKey,
         narrationModel = "qwen3:8b",
-        utilityModel = (string?)null,
+        utilityModel = default(string),
         contextSize = 16384,
         maxParallel = 2,
     };

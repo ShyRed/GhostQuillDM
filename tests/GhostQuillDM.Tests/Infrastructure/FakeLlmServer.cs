@@ -56,9 +56,8 @@ public sealed class FakeLlmServer : IAsyncDisposable
     public static Func<HttpContext, Task> Stream(params object[] events) => async context =>
     {
         context.Response.ContentType = "text/event-stream";
-        foreach (var e in events)
+        foreach (var data in events.Select(e => e as string ?? JsonSerializer.Serialize(e)))
         {
-            var data = e as string ?? JsonSerializer.Serialize(e);
             await context.Response.WriteAsync($"data: {data}\n\n");
             await context.Response.Body.FlushAsync();
         }
@@ -78,7 +77,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
         await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
     };
 
-    public static object Finish() => new { choices = new[] { new { index = 0, delta = new { content = (string?)null }, finish_reason = "stop" } } };
+    public static object Finish() => new { choices = new[] { new { index = 0, delta = new { content = default(string) }, finish_reason = "stop" } } };
 
     public static object Delta(string text) => new { choices = new[] { new { index = 0, delta = new { content = text } } } };
 

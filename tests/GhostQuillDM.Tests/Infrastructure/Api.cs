@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
@@ -49,13 +50,14 @@ public static class Api
         var events = new List<SseEvent>();
         foreach (var block in text.Replace("\r\n", "\n").Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
         {
-            string type = "message", data = "";
+            var type = "message";
+            var data = new StringBuilder();
             foreach (var line in block.Split('\n'))
             {
                 if (line.StartsWith("event:", StringComparison.Ordinal)) type = line[6..].Trim();
-                else if (line.StartsWith("data:", StringComparison.Ordinal)) data += line[5..].TrimStart();
+                else if (line.StartsWith("data:", StringComparison.Ordinal)) data.Append(line[5..].TrimStart());
             }
-            events.Add(new SseEvent(type, data));
+            events.Add(new SseEvent(type, data.ToString()));
         }
         return events;
     }

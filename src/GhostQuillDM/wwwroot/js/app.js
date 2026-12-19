@@ -20,6 +20,8 @@ const ROUTES = {
   '/admin/system': systemView,
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/system']);
+// Screens for signed-out visitors. Routing only picks a screen; the server enforces every rule.
+const ANONYMOUS_ROUTES = { '/register': registerView };
 
 const app = {
   me: null,
@@ -82,7 +84,7 @@ async function render() {
   const path = route();
   let view;
   try {
-    if (!app.me) view = path === '/register' ? await registerView(app) : loginView(app);
+    if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
     else if (app.me.status !== 'active') view = pendingView(app);
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
     else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = homeView(app);

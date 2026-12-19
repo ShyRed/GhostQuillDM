@@ -32,5 +32,5 @@ public sealed class GhostQuillOptions
     public string ResolveDataDirectory() =>
         Path.GetFullPath(Path.IsPathRooted(DataDirectory)
             ? DataDirectory
-            : Path.Combine(AppContext.BaseDirectory, DataDirectory));
+            : Path.Join(AppContext.BaseDirectory, DataDirectory));
 }

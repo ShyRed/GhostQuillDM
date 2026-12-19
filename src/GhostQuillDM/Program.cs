@@ -44,7 +44,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton(new Db(Path.Combine(dataDirectory, "ghostquill.db")));
+builder.Services.AddSingleton(new Db(Path.Join(dataDirectory, "ghostquill.db")));
 builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<ProviderStore>();
@@ -52,7 +52,7 @@ builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), o
 
 builder.Services.AddDataProtection()
     .SetApplicationName("GhostQuillDM")
-    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(dataDirectory, "keys")));
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Join(dataDirectory, "keys")));
 
 builder.Services.AddGhostQuillAuth(options.AlwaysSecureCookies);
 

@@ -13,9 +13,9 @@ public sealed class TestApp(
 {
     private readonly bool _ownsDirectory = dataDirectory is null;
 
-    public string DataDirectory { get; } = dataDirectory ?? Path.Combine(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+    public string DataDirectory { get; } = dataDirectory ?? Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
 
-    public string DatabasePath => Path.Combine(DataDirectory, "ghostquill.db");
+    public string DatabasePath => Path.Join(DataDirectory, "ghostquill.db");
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
