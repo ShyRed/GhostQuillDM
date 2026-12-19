@@ -77,7 +77,7 @@ Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finish
 ### Characters and mechanics
 
 **Character**:
-A player's persona in one adventure; each player has exactly one per adventure. The player who built it is **the character's player**; a character can outlive its player's account and stay in the story without a player.
+A player's persona in one adventure; each player has exactly one per adventure. The player who built it is **the character's player**; a character can outlive its player's user and stay in the story without a player.
 _Avoid_: PC, avatar, hero
 
 **NPC**:

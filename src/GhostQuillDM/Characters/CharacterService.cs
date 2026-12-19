@@ -88,8 +88,8 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
     }
 
     /// <summary>
-    /// Whether every character's attribute values fit the adventure's current list and range. Starting the adventure (#8)
-    /// is refused while any character still needs updating; inside the start transaction, use
+    /// Whether every character with a player has attribute values that fit the adventure's current list and range. Starting
+    /// the adventure (#8) is refused while any such character still needs updating; inside the start transaction, use
     /// <see cref="CharacterStore.AllCharactersValidAsync(Microsoft.Data.Sqlite.SqliteConnection, Microsoft.Data.Sqlite.SqliteTransaction?, long, CancellationToken)"/>.
     /// No access check: for the server's own use.
     /// </summary>

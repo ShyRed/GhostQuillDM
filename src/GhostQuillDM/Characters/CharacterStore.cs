@@ -148,13 +148,15 @@ public sealed class CharacterStore(Db db)
     }
 
     /// <summary>
-    /// Whether every character's attribute values fit the adventure's current attribute list and range. Takes the caller's
-    /// connection and transaction, so starting the adventure (#8) can check inside its own write transaction and a settings
-    /// change at the same moment cannot slip past.
+    /// Whether every character with a player has attribute values that fit the adventure's current attribute list and range.
+    /// Characters without a player are ignored: nobody can re-set their values, and they are written out (#14).
+    /// Takes the caller's connection and transaction, so starting the adventure (#8) can check inside its own write
+    /// transaction and a settings change at the same moment cannot slip past.
     /// </summary>
     public static async Task<bool> AllCharactersValidAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId,
         CancellationToken ct = default) =>
-        (await LoadAsync(connection, transaction, AllInAdventure, adventureId, 0, ct)).TrueForAll(c => !c.AttributesNeedUpdating);
+        (await LoadAsync(connection, transaction, AllInAdventure, adventureId, 0, ct))
+            .TrueForAll(c => c.UserId is null || !c.AttributesNeedUpdating);
 
     /// <inheritdoc cref="AllCharactersValidAsync(SqliteConnection, SqliteTransaction?, long, CancellationToken)"/>
     public async Task<bool> AllCharactersValidAsync(long adventureId, CancellationToken ct = default)

@@ -543,4 +543,26 @@ public sealed class CharacterTests : IDisposable
 
         Assert.False(valid);
     }
+
+    [Fact]
+    public async Task A_flagged_character_without_a_player_does_not_block_the_start()
+    {
+        // Nobody can re-set its values any more, and it will be written out (#14), so only characters with a player count.
+        var (host, _, player, playerMe, adventure) = await AdventureWithPlayer();
+        await player.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        (await host.DeleteAsync($"/api/admin/users/{playerMe.Id}")).EnsureSuccessStatusCode();
+        var characters = _app.Services.GetRequiredService<CharacterService>();
+
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charm", "Luck"]);
+
+        Assert.True((await host.Characters(adventure.Id)).Single().AttributesNeedUpdating);
+        Assert.True(await characters.AllCharactersValidAsync(adventure.Id));
+
+        // A flagged character that still has a player does block it.
+        var aldric = CharacterApi.Mira(name: "Aldric");
+        aldric["attributes"] = CharacterApi.Values(("Strength", 0), ("Agility", 0), ("Wits", 0), ("Charm", 0), ("Luck", 0));
+        await host.CreateCharacterOk(adventure.Id, aldric);
+        await SetAttributes(host, adventure.Id, ["Strength", "Agility", "Wits", "Charm"]);
+        Assert.False(await characters.AllCharactersValidAsync(adventure.Id));
+    }
 }
