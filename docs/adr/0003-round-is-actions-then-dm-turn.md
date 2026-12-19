@@ -1,0 +1,5 @@
+# A round is "player actions → DM turn", so memory work happens while players write
+
+A **round** is defined as the players' actions followed by the DM turn that resolves them; the opening narration is round 0. When a DM turn becomes final (its edit window closes as the first action of the next round arrives), the Archivist processes the completed round in the background while the other players are still writing. The next DM call waits for the Archivist only if it is somehow still running.
+
+The intuitive definition ("DM narrates, then players act") would put the Archivist directly between the last action and the next DM turn, making every player wait for memory work.
