@@ -1,0 +1,5 @@
+# Retrieval works without embeddings; vectors are optional and brute-force
+
+Memory retrieval is based on entity name/alias triggers and SQLite FTS5 (diacritics folding, prefix indexes, plus a trigram table for German compound words). If the admin configures an embeddings endpoint, a multilingual semantic score is added, computed by brute-force cosine similarity in C# over vectors stored as BLOBs.
+
+Many local setups have no embeddings endpoint (llama.cpp needs a second server instance for it), so it cannot be required. sqlite-vec is pre-1.0 with no .NET package and would mean shipping a native extension per platform; brute force is fast enough at our scale (one adventure's memories). Revisit only if measurements say so.

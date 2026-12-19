@@ -1,0 +1,206 @@
+# GhostQuillDM
+
+A multiplayer text role-playing platform where an AI plays the Dungeon Master for a group of human players, keeping a long-running adventure consistent through its own memory.
+
+## Language
+
+### People and accounts
+
+**User**:
+A person with a login (username and password) on a GhostQuillDM server.
+_Avoid_: Account, member
+
+**Pending user**:
+A user who has registered but not yet been unlocked by an admin; they can sign in only to see that they are waiting.
+_Avoid_: Unverified user, inactive user
+
+**Locked user**:
+A user whom an admin has barred from signing in.
+_Avoid_: Banned user, disabled user
+
+**Admin**:
+A user who manages the server: unlocks, locks and deletes users, configures providers, and controls registration. The first user ever to register becomes an admin.
+_Avoid_: Superuser, owner, moderator
+
+### Adventures and roles
+
+**Adventure**:
+One ongoing story played by a group with the DM, from setup to finish.
+_Avoid_: Campaign, game, session, room
+
+**Host**:
+The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate, edit the Codex). The host may also be a player.
+_Avoid_: Owner, GM, admin
+
+**Player**:
+A user taking part in an adventure through their character.
+_Avoid_: Member, participant
+
+**DM**:
+The AI Dungeon Master that narrates the world, voices NPCs and resolves the players' actions.
+_Avoid_: GM, narrator, bot, AI
+
+**Invite code**:
+The code a host shares so others can ask to join an adventure.
+_Avoid_: Join link, password
+
+**Adventure language**:
+The single language (German or English) an adventure is narrated, summarized and remembered in, fixed at creation.
+_Avoid_: Locale (that is a user's UI preference)
+
+**UI language**:
+A user's preferred language for the interface, independent of any adventure language.
+
+**Premise**:
+The host's short description of what the adventure is about, which seeds everything the DM creates.
+_Avoid_: Prompt, scenario
+
+**Lines and veils**:
+The host's content boundaries for an adventure: lines are never crossed; veils happen off-screen.
+_Avoid_: Content filter
+
+**Campaign bible**:
+The DM's hidden plan for an adventure (setting, key NPCs, factions, secrets, loose arc), generated from the premise when the adventure starts.
+_Avoid_: World doc, lore
+
+**Adventure state**:
+Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finished**.
+
+### Characters and mechanics
+
+**Character**:
+A player's persona in one adventure; each player has exactly one per adventure.
+_Avoid_: PC, avatar, hero
+
+**NPC**:
+A person or creature in the story that no player controls; the DM voices them.
+
+**Character sheet**:
+A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes.
+
+**Attribute**:
+A host-defined numeric trait (e.g. Agility −2…+3) used as a roll modifier; each adventure defines its own list.
+_Avoid_: Stat, ability score
+
+**Check request**:
+The DM asking a specific character to roll against an attribute and difficulty.
+_Avoid_: Skill check prompt
+
+**Roll**:
+The server's dice result for a check request, made when the player presses Roll; never produced by the DM.
+
+**Mechanical tag**:
+A structured line at the end of a DM turn that states a game-state change (check request, HP change, condition, item gained or lost).
+_Avoid_: Command, directive
+
+**Down**:
+The state of a character at 0 HP in a heroic adventure: out of action, but not dead without the player's consent.
+
+**Death mode**:
+An adventure's rule for 0 HP: **heroic** (characters go down) or **deadly** (characters can die).
+
+### Play
+
+**Round**:
+One cycle of play: the players' actions followed by the DM turn that resolves them. The DM's opening narration is round 0.
+_Avoid_: Turn (a turn belongs to one participant)
+
+**DM turn**:
+The DM's narration that closes a round.
+_Avoid_: DM response, reply
+
+**Action**:
+What one player's character does in a round, written in free text of any length.
+_Avoid_: Move, post, turn
+
+**Player phase**:
+The part of a round in which players submit or edit their actions, all at the same time.
+
+**Holding back**:
+What a character does in a round when their player submitted no action before the DM turn began.
+_Avoid_: Skip, pass
+
+**Turn deadline**:
+An optional time limit per player phase, after which the DM turn starts.
+
+**Final**:
+A DM turn is final once its edit window closes; only final turns change game state and memory.
+
+**Edit window**:
+The period after a DM turn during which the host may regenerate or edit it; it closes when the first action of the next round arrives.
+
+**Condensed action**:
+A shorter version of a long action that the DM reads in place of the original, shown to its author for correction.
+_Avoid_: Summary (that word is for memory)
+
+**OOC chat**:
+Out-of-character talk between participants that the DM never sees.
+_Avoid_: Table talk, chat log
+
+### Memory
+
+**Event log**:
+The verbatim, never-deleted record of every DM turn and action; the source of truth that all memory is derived from.
+_Avoid_: History, transcript
+
+**Core block**:
+The compact memory the DM always sees: rules, campaign bible digest, synopsis, character sheets, open threads and current scene.
+_Avoid_: Main memory, system prompt
+
+**Entity card**:
+The DM's record of one NPC, place, item, faction or quest, with names and aliases it can be recognised by.
+_Avoid_: Lorebook entry, story card, world info
+
+**Memory**:
+A small piece of remembered story: either a round summary or a fact, with an importance score and the entities it concerns.
+
+**Fact**:
+A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed").
+
+**Round summary**:
+A few sentences recording what happened in one round.
+
+**Chapter**:
+A stretch of rounds forming one scene or episode, closed by the DM sensing a scene change, a round limit, or the host.
+_Avoid_: Scene, act, session
+
+**Chapter summary**:
+A summary of one chapter, built from its round summaries.
+
+**Synopsis**:
+The whole adventure so far in brief, rebuilt from chapter summaries.
+_Avoid_: Story summary, recap
+
+**Open thread**:
+An unresolved plot line or quest the DM should keep in mind.
+
+**Archivist**:
+The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes.
+_Avoid_: Summarizer, memory agent
+
+**Visibility**:
+Whether a memory or card note is **public** (players may see it) or **DM-only** (secret).
+
+**Codex**:
+The player-facing record of an adventure's public memory: characters, places, quests, and chapter summaries.
+_Avoid_: Wiki, journal, lore book
+
+**Pinned**:
+A Codex value the host has set by hand; the Archivist treats it as canon and never overwrites it.
+_Avoid_: Locked, frozen
+
+### LLM configuration
+
+**Provider**:
+An admin-configured OpenAI-compatible endpoint with its models and settings.
+_Avoid_: Backend, API
+
+**Narration model**:
+The model a provider uses for DM turns.
+
+**Utility model**:
+The model a provider uses for background work (Archivist, condensing, summaries); defaults to the narration model.
+
+**Call log**:
+The admin-visible record of every LLM call (prompt, response, tokens, timing), kept for a limited time.
+_Avoid_: Audit log

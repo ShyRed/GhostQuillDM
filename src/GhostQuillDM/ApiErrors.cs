@@ -1,0 +1,20 @@
+namespace GhostQuillDM;
+
+/// <summary>Error body returned by the API. The browser translates <see cref="Error"/> (ADR-0009).</summary>
+public sealed record ApiError(string Error);
+
+public static class ErrorCodes
+{
+    public const string InvalidUsername = "invalid_username";
+    public const string InvalidPassword = "invalid_password";
+    public const string UsernameTaken = "username_taken";
+    public const string RegistrationClosed = "registration_closed";
+    public const string InvalidCredentials = "invalid_credentials";
+    public const string AccountLocked = "account_locked";
+    public const string WrongPassword = "wrong_password";
+    public const string InvalidLanguage = "invalid_language";
+    public const string NotFound = "not_found";
+    public const string CannotChangeSelf = "cannot_change_self";
+    public const string InvalidProvider = "invalid_provider";
+    public const string LastAdmin = "last_admin";
+}

@@ -1,0 +1,139 @@
+using System.Globalization;
+using GhostQuillDM.Data;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Data.Sqlite;
+
+namespace GhostQuillDM.Llm;
+
+public sealed record Provider(
+    long Id,
+    string Name,
+    string BaseUrl,
+    bool HasApiKey,
+    string NarrationModel,
+    string? UtilityModel,
+    int ContextSize,
+    int MaxParallel);
+
+public sealed record ProviderInput(
+    string? Name,
+    string? BaseUrl,
+    string? ApiKey,
+    bool ClearApiKey,
+    string? NarrationModel,
+    string? UtilityModel,
+    int? ContextSize,
+    int? MaxParallel);
+
+/// <summary>LLM providers configured by admins. API keys are encrypted at rest with Data Protection.</summary>
+public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection, TimeProvider clock)
+{
+    private readonly IDataProtector _protector = dataProtection.CreateProtector("GhostQuillDM.Providers.ApiKey.v1");
+
+    private const string Columns = "id, name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel";
+
+    public static bool IsValid(ProviderInput input) =>
+        !string.IsNullOrWhiteSpace(input.Name)
+        && !string.IsNullOrWhiteSpace(input.NarrationModel)
+        && Uri.TryCreate(input.BaseUrl, UriKind.Absolute, out var uri)
+        && uri.Scheme is "http" or "https"
+        && input.ContextSize is null or (>= 1024 and <= 2_000_000)
+        && input.MaxParallel is null or (>= 1 and <= 64);
+
+    public async Task<List<Provider>> ListAsync(CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command($"SELECT {Columns} FROM providers ORDER BY name, id");
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var list = new List<Provider>();
+        while (await reader.ReadAsync(ct))
+        {
+            list.Add(Read(reader));
+        }
+        return list;
+    }
+
+    public async Task<Provider?> GetAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command($"SELECT {Columns} FROM providers WHERE id = $id").With("$id", id);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? Read(reader) : null;
+    }
+
+    /// <summary>The narration model endpoint with its decrypted API key, for making calls.</summary>
+    public async Task<LlmEndpoint?> GetNarrationEndpointAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model FROM providers WHERE id = $id")
+            .With("$id", id);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
+        var protectedKey = reader.GetNullableString(1);
+        return new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
+    }
+
+    public async Task<Provider> CreateAsync(ProviderInput input, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(
+            """
+            INSERT INTO providers (name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, created_at)
+            VALUES ($name, $url, $key, $narration, $utility, $context, $parallel, $created)
+            RETURNING id
+            """);
+        Bind(command, input);
+        command.With("$key", string.IsNullOrEmpty(input.ApiKey) ? null : _protector.Protect(input.ApiKey));
+        command.With("$created", clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
+        var id = (long)(await command.ExecuteScalarAsync(ct))!;
+        return (await GetAsync(id, ct))!;
+    }
+
+    public async Task<Provider?> UpdateAsync(long id, ProviderInput input, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        var keySql = input.ClearApiKey ? ", api_key_protected = NULL"
+            : string.IsNullOrEmpty(input.ApiKey) ? string.Empty
+            : ", api_key_protected = $key";
+        await using var command = connection.Command(
+            $"""
+            UPDATE providers SET name = $name, base_url = $url, narration_model = $narration, utility_model = $utility,
+                context_size = $context, max_parallel = $parallel{keySql}
+            WHERE id = $id
+            """).With("$id", id);
+        Bind(command, input);
+        if (keySql.Contains("$key", StringComparison.Ordinal))
+        {
+            command.With("$key", _protector.Protect(input.ApiKey!));
+        }
+        return await command.ExecuteNonQueryAsync(ct) > 0 ? await GetAsync(id, ct) : null;
+    }
+
+    public async Task<bool> DeleteAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("DELETE FROM providers WHERE id = $id").With("$id", id);
+        return await command.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    private static void Bind(SqliteCommand command, ProviderInput input) => command
+        .With("$name", input.Name!.Trim())
+        .With("$url", input.BaseUrl!.Trim())
+        .With("$narration", input.NarrationModel!.Trim())
+        .With("$utility", string.IsNullOrWhiteSpace(input.UtilityModel) ? null : input.UtilityModel.Trim())
+        .With("$context", input.ContextSize ?? 8192)
+        .With("$parallel", input.MaxParallel ?? 1);
+
+    private static Provider Read(SqliteDataReader r) => new(
+        Id: r.GetInt64(0),
+        Name: r.GetString(1),
+        BaseUrl: r.GetString(2),
+        HasApiKey: !r.IsDBNull(3),
+        NarrationModel: r.GetString(4),
+        UtilityModel: r.GetNullableString(5),
+        ContextSize: r.GetInt32(6),
+        MaxParallel: r.GetInt32(7));
+}

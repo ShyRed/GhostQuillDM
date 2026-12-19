@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/GhostQuillDM/GhostQuillDM.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/GhostQuillDM.Tests/GhostQuillDM.Tests.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+  </Folder>
+</Solution>

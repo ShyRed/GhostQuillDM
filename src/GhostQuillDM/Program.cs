@@ -1,0 +1,97 @@
+using System.Text.Json;
+using System.Threading.RateLimiting;
+using GhostQuillDM;
+using GhostQuillDM.Accounts;
+using GhostQuillDM.Data;
+using GhostQuillDM.Diagnostics;
+using GhostQuillDM.Llm;
+using GhostQuillDM.Web;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration.Json;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Options;
+
+// `GhostQuillDM --self-check` prints the platform checks as JSON and exits (used by CI against the AOT binary).
+if (args.Contains("--self-check"))
+{
+    var report = SystemChecks.Run();
+    Console.WriteLine(JsonSerializer.Serialize(report, AppJsonContext.Default.SystemReport));
+    return report.AllPassed ? 0 : 1;
+}
+
+var builder = WebApplication.CreateSlimBuilder(args);
+// The slim builder leaves out HTTPS endpoint configuration; add it back so Kestrel certificates can be configured.
+builder.WebHost.UseKestrelHttpsConfiguration();
+
+// appsettings.json next to the executable is the base layer, so the server can be started from any folder.
+// Settings in the working folder, environment variables and arguments still override it.
+builder.Configuration.Sources.Insert(0, new JsonConfigurationSource
+{
+    FileProvider = new PhysicalFileProvider(AppContext.BaseDirectory),
+    Path = "appsettings.json",
+    Optional = true,
+});
+
+builder.Services.Configure<GhostQuillOptions>(builder.Configuration.GetSection(GhostQuillOptions.Section));
+var options = builder.Configuration.GetSection(GhostQuillOptions.Section).Get<GhostQuillOptions>() ?? new GhostQuillOptions();
+var dataDirectory = options.ResolveDataDirectory();
+Directory.CreateDirectory(dataDirectory);
+
+builder.Services.ConfigureHttpJsonOptions(o =>
+{
+    o.SerializerOptions.TypeInfoResolverChain.Insert(0, AppJsonContext.Default);
+    o.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
+});
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(new Db(Path.Join(dataDirectory, "ghostquill.db")));
+builder.Services.AddSingleton<UserStore>();
+builder.Services.AddSingleton<AccountService>();
+builder.Services.AddSingleton<ProviderStore>();
+builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
+
+builder.Services.AddDataProtection()
+    .SetApplicationName("GhostQuillDM")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Join(dataDirectory, "keys")));
+
+builder.Services.AddGhostQuillAuth(options.AlwaysSecureCookies);
+
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    o.AddPolicy(AccountEndpoints.AuthRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = options.AuthRequestsPerMinute,
+            Window = TimeSpan.FromMinutes(1),
+        }));
+});
+
+builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));
+
+var app = builder.Build();
+
+Migrator.Migrate(app.Services.GetRequiredService<Db>());
+if (await app.Services.GetRequiredService<UserStore>().CountAsync() == 0)
+{
+    app.Logger.LogWarning("No users yet: the first person to register becomes the admin. Register before exposing this server.");
+}
+
+app.UseForwardedHeaders();
+app.UseSecurityHeaders();
+app.UseCrossOriginGuard();
+app.UseWebUi(app.Services.GetRequiredService<IOptions<GhostQuillOptions>>().Value);
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
+
+app.MapDiagnosticsEndpoints();
+app.MapAccountEndpoints();
+app.MapProviderEndpoints();
+
+app.Run();
+return 0;
+
+/// <summary>Entry point marker, used by integration tests.</summary>
+public partial class Program;

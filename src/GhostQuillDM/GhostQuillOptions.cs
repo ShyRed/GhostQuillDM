@@ -1,0 +1,36 @@
+namespace GhostQuillDM;
+
+/// <summary>Server settings, bound from the "GhostQuill" configuration section.</summary>
+public sealed class GhostQuillOptions
+{
+    public const string Section = "GhostQuill";
+
+    /// <summary>Folder for the SQLite database and Data Protection keys. Relative paths resolve against the executable's folder.</summary>
+    public string DataDirectory { get; set; } = "data";
+
+    /// <summary>PBKDF2-HMAC-SHA512 iterations for password hashes (OWASP: at least 210,000).</summary>
+    public int PasswordIterations { get; set; } = 210_000;
+
+    /// <summary>Requests per minute and client IP allowed on sign-in and registration.</summary>
+    public int AuthRequestsPerMinute { get; set; } = 20;
+
+    /// <summary>
+    /// Reverse proxies whose X-Forwarded-For/-Proto headers are trusted, as a comma-separated list of
+    /// IP addresses and CIDR networks (e.g. "172.16.0.0/12" for a proxy container). Loopback is always trusted.
+    /// </summary>
+    public string? TrustedProxies { get; set; }
+
+    /// <summary>Mark the session cookie Secure even on plain-HTTP requests (set when only HTTPS reaches users).</summary>
+    public bool AlwaysSecureCookies { get; set; }
+
+    /// <summary>How long a streaming LLM reply may stay silent before it counts as failed.</summary>
+    public TimeSpan LlmIdleTimeout { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Optional folder to serve the web UI from instead of the embedded copy (for live UI editing during development).</summary>
+    public string? WwwrootDirectory { get; set; }
+
+    public string ResolveDataDirectory() =>
+        Path.GetFullPath(Path.IsPathRooted(DataDirectory)
+            ? DataDirectory
+            : Path.Join(AppContext.BaseDirectory, DataDirectory));
+}

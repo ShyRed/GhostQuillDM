@@ -1,0 +1,191 @@
+# GhostQuillDM: product and technical spec (v1)
+
+Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md](../CONTEXT.md); the reasoning behind hard-to-reverse choices is in [docs/adr/](adr/). Background research: [dm-memory.md](research/dm-memory.md), [aot-stack.md](research/aot-stack.md).
+
+## 1. Scope
+
+- Self-hosted, for small groups: under ~50 users and a handful of adventures running at the same time. Not a public multi-tenant service.
+- Both live play and play-by-post (async over hours or days) use the same turn model.
+- Single server process ([ADR-0010](adr/0010-single-instance-per-adventure-queue.md)).
+
+## 2. Users and administration
+
+- Register with a username and password. New users are **pending** until an admin unlocks them; pending users can sign in only to a "waiting for approval" page.
+- The first user ever to register becomes an admin automatically.
+- Admins can: unlock, lock and delete users; promote and demote admins; reset a password to a temporary one that must be changed at next sign-in; open or close registration.
+- Users can change their own password. There is no email, so no self-service password reset.
+- Login and registration are rate-limited.
+
+## 3. Adventures
+
+- Any unlocked user can create an adventure and becomes its **host**. The host may also play a character.
+- **Lifecycle**: Setup → Active ⇄ Paused → Finished.
+  - *Setup*: the host writes the premise, genre/tone and lines and veils, picks adventure language, provider, death mode, attribute list and max players; players join and build characters.
+  - *Active*: the campaign bible is generated, the DM gives the opening narration (round 0), and rounds begin.
+  - *Finished*: read-only and exportable.
+- **Joining**: by invite code; the host approves. Joining mid-adventure is allowed and the DM introduces the new character in its next turn. A public lobby is out of scope for v1.
+- **Leaving or being kicked**: the character is written out by default; the host may turn it into an NPC instead.
+- **Max players**: set by the host, 1–6 by default (admin-configurable ceiling). Solo play is allowed.
+- **Adventure language**: German or English, fixed at creation. The DM narrates in it, and memory is stored in it. Players with any UI language can join.
+- **Content settings**: premise, genre, tone, free-text lines and veils, all injected into the DM's instructions.
+- **Campaign bible**: generated once at start from the premise (setting, key NPCs, factions, secrets, loose arc), DM-only. The host can view and edit it, or choose to stay surprised.
+- The host can delete their adventure; admins can delete any.
+
+## 4. Characters and mechanics
+
+- One character per player per adventure; no reuse across adventures in v1.
+- **Character sheet**: name, concept, appearance, background (owned by the player) plus attributes, HP, conditions, inventory and notes (the DM may update the last four).
+- **Attributes**: each adventure defines its own list (e.g. Strength/Agility/Wits/Charm, values −2…+3), used as roll modifiers. The system is rules-light and system-agnostic.
+- **Checks**: a DM turn may end with check requests ("Mira: Agility, difficulty 13"). That player's next action shows a **Roll** button; the server rolls, and the DM sees the result when it resolves the round. The DM never rolls for players ([ADR-0004](adr/0004-mechanics-via-tags-and-server-dice.md)).
+- **Mechanical tags** at the end of a DM turn carry HP changes, conditions and items gained or lost. They are applied when the turn becomes final, and hidden from the streamed text.
+- **Death mode** per adventure: *heroic* (default: at 0 HP a character is down, never dead without the player's consent) or *deadly*.
+- NPC and enemy rolls by the DM may come later.
+
+## 5. Turn flow
+
+- A **round** = all players' actions, then the DM turn that resolves them. The opening narration is round 0 ([ADR-0003](adr/0003-round-is-actions-then-dm-turn.md)).
+- **Player phase**: all players act at the same time and can edit their action until the DM turn starts.
+- The DM turn starts when all players have submitted, when the optional per-adventure **turn deadline** passes, or when the host forces it.
+- A player with no action is **holding back**; the DM is told so.
+- **Actions** are free text of any length; long posts are a normal part of async play. A safety cap (default 20,000 characters, admin-configurable) only stops runaway pastes.
+- **Condensed actions**: when an action is longer than its share of the prompt budget, the utility model condenses it *at submit time*, keeping quoted dialogue verbatim where possible. The author sees "the DM will read this" and can edit either version. The full text stays in the event log, and the Archivist reads it in full.
+- **Edit window**: the host can regenerate or edit the latest DM turn until the first action of the next round arrives. Then the turn is **final**: mechanics apply and the Archivist runs.
+- **Streaming**: DM turns stream to all players token by token.
+- **OOC chat** per adventure; the DM never sees it. Private actions and whispers are out of scope for v1.
+- **LLM failures**: a DM call is retried automatically once. If it fails again, the turn is marked failed, the partial text is discarded, players see "the DM is lost in thought", and the host gets a **Retry** button. Archivist failures retry in the background and never block play. A DM turn with stale memory falls back to more raw recent rounds.
+
+## 6. DM memory
+
+Design per [ADR-0001](adr/0001-event-log-is-source-of-truth.md), [ADR-0002](adr/0002-layered-memory-with-archivist-pass.md) and [ADR-0011](adr/0011-retrieval-without-required-embeddings.md).
+
+### Layers
+
+1. **Event log**: every DM turn and action, verbatim, never deleted.
+2. **Core block**, always in the prompt: system rules and style, campaign bible digest, synopsis, character sheets, open threads, current scene.
+3. **Entity cards**: NPCs, places, items, factions, quests, each with aliases. A card is included when its name or alias appears (whole word, case-insensitive) in the current actions or the last 1–2 rounds; entities in the current scene stay included.
+4. **Memories**: round summaries and facts, each with importance (1–10), entity links and visibility. Retrieved by a score of recency + importance + relevance (FTS5 BM25, plus embedding cosine if configured) + "shares an entity with the current scene", then greedily filled into the budget.
+5. **Hierarchy**: round summaries → chapter summaries → synopsis. Each level is rebuilt from its children.
+
+### Archivist
+
+- Runs when a DM turn becomes final, while players write the next round.
+- One structured-output call on the utility model returns: round summary, facts (with importance, entities, visibility), entity card operations (create / update / retire, append note), thread changes, and a scene-ended flag. It is given the current cards of the entities involved.
+- The server validates every operation (entities exist, fields valid, pinned values untouched) before applying it.
+- Superseded values are kept with their round number, never deleted.
+
+### Chapters
+
+A chapter closes when the Archivist flags scene-ended, after a fallback of N rounds (default 10), or when the host presses "end chapter". Closing a chapter writes its summary and refreshes the synopsis.
+
+### Codex
+
+- The player-facing view of public memory: characters, places, quests, chapter summaries. DM-only entries stay hidden from players.
+- The host can edit any entry. Host edits are **pinned**: the Archivist treats them as canon and may only append notes.
+
+### Prompt assembly and budgets
+
+- Order, most stable first (for prefix caching), with per-turn notes late (models attend best to the start and end):
+  1. system rules
+  2. campaign bible digest
+  3. synopsis
+  4. character sheets
+  5. open threads
+  6. compacted older rounds
+  7. recent rounds verbatim
+  8. current scene
+  9. retrieved entity cards
+  10. retrieved memories
+  11. this round's actions + instruction
+  12. output reserve
+- The admin sets context size per model (default 8,192). Sections get percentage caps derived from it, and unused space flows to recent verbatim rounds. At least the last full round and the one before stay verbatim.
+- When the verbatim section overflows, the oldest half is dropped at once and replaced by its round summaries. This keeps the prompt prefix stable for several rounds.
+- Tokens are estimated by characters per token, calibrated per model from the `usage` numbers the server returns, with a safety margin (German likely costs more tokens than English).
+- Rendering is deterministic: stable order, no timestamps in cached sections.
+
+### Prompt templates
+
+One complete template set per adventure language (instructions in that language), embedded in the executable ([ADR-0009](adr/0009-client-side-i18n-and-invariant-globalization.md)).
+
+## 7. LLM providers
+
+- Admins configure one or more **providers** in the UI: base URL, API key, narration model, utility model (defaults to the narration model), context size, max parallel calls, and an optional embeddings endpoint (URL, model, dimension). The embeddings endpoint is separate because llama.cpp needs its own instance for it. The walking skeleton stores one context size per provider and no embeddings endpoint yet; a separate utility-model context size and the embeddings fields arrive with the memory milestone.
+- The host picks a provider per adventure.
+- **Minimum supported models**: local ~7–8B and up with at least 8k context (16k recommended). The utility model must support JSON-schema structured output; tool calling is never required.
+- **Job queue** per provider with a concurrency limit. DM turns take priority over background jobs (Archivist, condensing, summaries). Jobs within one adventure run in order.
+- **Usage**: tokens are tracked per adventure and per call and shown to host and admin. Hard budgets come later.
+- **Call log**: every call's prompt, response, tokens and latency is stored, viewable by admins in a per-adventure inspector, and pruned after N days (default 30). The UI states this openly.
+
+## 8. Web UI
+
+- Plain HTML, CSS and ES modules (web components only where they help); no build step; embedded in the executable ([ADR-0005](adr/0005-native-aot-minimal-apis-and-buildless-frontend.md)).
+- Mobile-first and responsive. Light and dark themes follow the OS, with a user override.
+- **UI language** per user (browser default, can be changed): German and English via client-side JSON dictionaries. The API returns error codes.
+- DM turns and actions render a sanitized Markdown subset (bold, italic, lists, quotes). No raw HTML and no images.
+- **Notifications**: "your turn" badges in the adventure list, plus browser notifications while a tab is open. Web Push comes later.
+- **Main screens**: sign-in/registration, adventure list, adventure setup, character builder, adventure feed (story, action box, OOC chat), character sheet, Codex, host controls, admin (users, providers, settings, call log).
+- Images, portraits and text-to-speech are out of scope for v1. The data model leaves room for a portrait later.
+
+## 9. Security
+
+- Cookie auth on our own user table ([ADR-0012](adr/0012-cookie-auth-own-user-table.md)).
+- JSON-only endpoints, and a cross-origin guard: every `/api` request whose Fetch Metadata (`Sec-Fetch-Site`) or, failing that, `Origin` header shows another origin is rejected. The SameSite=Lax cookie alone would still be sent from sibling subdomains.
+- Provider API keys are encrypted at rest with ASP.NET Core Data Protection, keys persisted in the data directory. This protects a leaked database file, not a compromised server.
+
+## 10. Technical stack
+
+- .NET 11, Native AOT, fully trimmed, `CreateSlimBuilder` + Minimal APIs + System.Text.Json source generation.
+- Real-time: Server-Sent Events for server pushes, JSON POST for actions ([ADR-0008](adr/0008-sse-and-post-not-signalr.md)).
+- Data: SQLite (WAL) via hand-written ADO.NET on Microsoft.Data.Sqlite; embedded numbered SQL migrations tracked with `user_version`; FTS5 for retrieval ([ADR-0006](adr/0006-handwritten-ado-net-over-sqlite.md)).
+- LLM: own thin OpenAI-compatible client covering streamed chat, JSON-schema chat with fallback chain, and embeddings ([ADR-0007](adr/0007-own-thin-llm-client.md)).
+- `InvariantGlobalization=true` (verified, see §15).
+- **Code layout**: one app project `src/GhostQuillDM` with feature folders (Accounts, Adventures, Turns, Memory, Llm, Admin, wwwroot) and `tests/GhostQuillDM.Tests`. Game and memory logic stays free of HTTP so it can be tested without the web host.
+
+## 11. Operations
+
+- One executable plus the native SQLite library. It listens on HTTP on a configurable port and is meant to sit behind a reverse proxy; Kestrel HTTPS with a certificate file (`Kestrel:Endpoints:Https`) is optional.
+- Reverse proxies other than loopback must be listed in `GhostQuill:TrustedProxies` (IPs or CIDR networks, e.g. `172.16.0.0/12` for a proxy container). Only then are `X-Forwarded-For/-Proto` honoured, so the session cookie becomes `Secure` and rate limits apply per client instead of per proxy. `GhostQuill:AlwaysSecureCookies` forces `Secure` regardless.
+- Configuration: `appsettings.json` next to the executable plus environment variables. A configurable data directory holds the SQLite database and Data Protection keys.
+- Backup: copy the database file, or use the admin's "backup now" button (SQLite online backup). The `keys` folder next to it decrypts the stored API keys: keep it out of backups that might leak, and back it up separately, or the API keys must be re-entered after a restore.
+- Export per adventure: Markdown (readable story log) and JSON (full data).
+
+## 12. Testing and CI
+
+- xUnit integration tests through `WebApplicationFactory` (normal JIT runtime).
+- A fake OpenAI-compatible server in tests returns scripted streams, including the llama.cpp "error inside an HTTP 200" case.
+- Test-first where it fits: turn engine, memory budgeting, Archivist patch validation.
+- **Memory test harness** (manual or scheduled, not CI): scripted long adventures in DE and EN with probe questions, scored per model, including language-drift checks.
+- **GitHub Actions**:
+  - Each platform is built on its own OS, on pinned runner images: windows-2025 → win-x64, ubuntu-24.04 → linux-x64, ubuntu-24.04-arm → linux-arm64.
+  - AOT publish with every trim/AOT warning treated as an error, then a smoke test of the published binary.
+  - CodeQL analysis.
+  - Tag pushes create a GitHub Release with the binaries, plus a Docker image (distroless/chiseled base) on GHCR.
+
+## 13. Milestones
+
+1. **Walking skeleton**: proves every AOT risk before any game logic.
+   - AOT publish with zero warnings.
+   - Cookie sign-in with Data Protection keys persisted to disk.
+   - First-user-becomes-admin and the unlock flow.
+   - SQLite migrations and an FTS5 query, including a check that case-insensitive German name matching works under invariant globalization.
+   - Embedded static files.
+   - One SSE stream relaying a streamed completion from a configured provider.
+   - CI with CodeQL.
+2. **Turn engine**: adventures, characters, rounds, deadlines, edit window, mechanical tags, dice, OOC chat, plus the fake LLM server for tests.
+3. **Memory**: Archivist, entity cards, retrieval, chapters, synopsis, Codex, condensed actions, budgets, call log, memory test harness.
+4. **Polish**: export, backup, notifications, admin tooling.
+
+## 14. Later (explicitly not v1)
+
+Public lobby, private actions and whispers, DM tool use for strong models, DM rolls for NPCs, Web Push, hard token budgets, portraits and images, text-to-speech, more languages, static SQLite linking, sqlite-vec.
+
+## 15. Verified by the walking skeleton
+
+Checked inside the Native AOT binary (`GhostQuillDM --self-check` and `build/smoke-test.sh`, run in CI on every platform):
+
+- Cookie auth and Data Protection publish under AOT with zero warnings, and sessions survive a restart.
+- Kestrel HTTPS from configuration (PEM certificate) starts and serves, and cross-origin API requests are rejected.
+- Case-insensitive German matching (Ä/ä, JÖRG/jörg) works with `InvariantGlobalization=true`, so libicu is not needed.
+- The bundled SQLite (3.53) includes FTS5 with `unicode61 remove_diacritics 2` ("nordlich" and "DRACHENHÖHLE" both match) and the trigram tokenizer ("höhle" and "HÖHLE" match inside "Drachenhöhle").
+- Streaming from an OpenAI-compatible server over SSE works. Failures are classified as error events: errors inside an HTTP 200 stream, connections that break mid-reply, replies that are not event streams, and replies that stall past the idle timeout.
+
+Still open: behaviour of real local servers (llama.cpp, Ollama, LM Studio) with `usage` and `response_format: json_schema`, which matters for the memory milestone. One finding so far: requests must carry a `Content-Length` (no chunked bodies), because simple servers reject chunked uploads.

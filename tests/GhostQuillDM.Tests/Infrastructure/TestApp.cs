@@ -1,0 +1,53 @@
+using System.Globalization;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Data.Sqlite;
+
+namespace GhostQuillDM.Tests.Infrastructure;
+
+/// <summary>The real server in memory, with its own empty data directory per instance.</summary>
+public sealed class TestApp(
+    int authRequestsPerMinute = 10_000,
+    string? dataDirectory = null,
+    IReadOnlyDictionary<string, string>? settings = null) : WebApplicationFactory<Program>
+{
+    private readonly bool _ownsDirectory = dataDirectory is null;
+
+    public string DataDirectory { get; } = dataDirectory ?? Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+
+    public string DatabasePath => Path.Join(DataDirectory, "ghostquill.db");
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.UseSetting("GhostQuill:DataDirectory", DataDirectory);
+        // Cheap hashes keep the suite fast; production uses 210,000 iterations.
+        builder.UseSetting("GhostQuill:PasswordIterations", "1000");
+        builder.UseSetting("GhostQuill:AuthRequestsPerMinute", authRequestsPerMinute.ToString(CultureInfo.InvariantCulture));
+        foreach (var (key, value) in settings ?? new Dictionary<string, string>())
+        {
+            builder.UseSetting(key, value);
+        }
+    }
+
+    /// <summary>A browser-like client with its own cookie jar (one per simulated user).</summary>
+    public HttpClient Browser() => CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true, AllowAutoRedirect = false });
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        SqliteConnection.ClearAllPools();
+        if (!_ownsDirectory)
+        {
+            return;
+        }
+        try
+        {
+            Directory.Delete(DataDirectory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort; the OS temp folder is cleaned eventually.
+        }
+    }
+}
