@@ -474,14 +474,14 @@ public sealed class FeedTests : IDisposable
         var store = _app.Services.GetRequiredService<FeedStore>();
         await using var stream = await FeedStream.OpenAsync(alice, id);
         // Each streamed attempt of turn 42 gets its own key; the payloads name the turn the client replaces.
-        using (var first = hub.StartLive(id, "turn:42:1", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:1")))
+        using (hub.StartLive(id, "turn:42:1", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:1")))
         {
             hub.AppendLive(id, "turn:42:1", "First try", new FeedEvent(0, "dm_delta", "First try", "turn:42:1"));
             hub.Publish(id, await store.AppendAsync(id, "dm_turn", "First try.", DateTimeOffset.UtcNow, "turn:42:1"));
         }
         Assert.Equal(["dm_delta", "dm_turn"], (await stream.NextAsync(2)).Select(e => e.Type));
 
-        using (var second = hub.StartLive(id, "turn:42:2", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:2")))
+        using (hub.StartLive(id, "turn:42:2", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:2")))
         {
             hub.AppendLive(id, "turn:42:2", "Second try", new FeedEvent(0, "dm_delta", "Second try", "turn:42:2"));
             hub.Publish(id, await store.AppendAsync(id, "dm_turn", "Second try.", DateTimeOffset.UtcNow, "turn:42:2"));

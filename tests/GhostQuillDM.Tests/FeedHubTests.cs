@@ -110,7 +110,7 @@ public sealed class FeedHubTests
     public void Disposing_the_live_handle_ends_the_live_text_even_if_the_producer_never_finished()
     {
         var hub = new FeedHub();
-        using (var live = hub.StartLive(1, "turn:3:1", text => Snapshot("turn:3:1", text)))
+        using (hub.StartLive(1, "turn:3:1", text => Snapshot("turn:3:1", text)))
         {
             hub.AppendLive(1, "turn:3:1", "Half", Delta("turn:3:1", "Half"));
             // The producer fails here, without publishing a result.
@@ -127,15 +127,21 @@ public sealed class FeedHubTests
     public void Disposing_the_handle_after_the_final_event_changes_nothing_for_the_next_attempt()
     {
         var hub = new FeedHub();
-        var first = hub.StartLive(1, "turn:4:1", text => Snapshot("turn:4:1", text));
-        hub.Publish(1, new FeedEvent(1, "dm_turn", "First.", "turn:4:1"));
-        using var second = hub.StartLive(1, "turn:4:2", text => Snapshot("turn:4:2", text));
-        hub.AppendLive(1, "turn:4:2", "Again", Delta("turn:4:2", "Again"));
+        IDisposable second;
+        using (hub.StartLive(1, "turn:4:1", text => Snapshot("turn:4:1", text)))
+        {
+            hub.Publish(1, new FeedEvent(1, "dm_turn", "First.", "turn:4:1"));
+            second = hub.StartLive(1, "turn:4:2", text => Snapshot("turn:4:2", text));
+        }
+        // The first attempt's handle is disposed now, while the second attempt runs.
 
-        first.Dispose();
-        using var subscriber = hub.Subscribe(1);
+        using (second)
+        {
+            hub.AppendLive(1, "turn:4:2", "Again", Delta("turn:4:2", "Again"));
+            using var subscriber = hub.Subscribe(1);
 
-        Assert.Equal(["snapshot:Again"], ReadQueued(subscriber).Select(e => $"{e.Type}:{e.Data}"));
+            Assert.Equal(["snapshot:Again"], ReadQueued(subscriber).Select(e => $"{e.Type}:{e.Data}"));
+        }
     }
 
     [Fact]

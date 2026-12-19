@@ -157,6 +157,21 @@ public sealed class AdventureCommandQueueTests
     }
 
     [Fact]
+    public async Task Plain_background_work_counts_as_part_of_its_command_while_that_command_runs()
+    {
+        var queue = new AdventureCommandQueue();
+        Task? background = null;
+
+        await queue.RunAsync(1, async () =>
+        {
+            background = Task.Run(() => queue.RunAsync(2, () => Task.CompletedTask));
+            await background.ContinueWith(_ => { }, TaskScheduler.Default);
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => background!.WaitAsync(Timeout));
+    }
+
+    [Fact]
     public async Task An_adventure_s_lane_is_dropped_once_its_last_command_is_done_even_if_that_one_was_cancelled()
     {
         var queue = new AdventureCommandQueue();

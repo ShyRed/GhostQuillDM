@@ -24,7 +24,7 @@ We chose this over one table that is both event log and feed. The event log need
   - `FeedHub.AppendLive` adds text and sends its delta in one step.
   - The persisted event with the finished text names the key in `live_key` and ends the live text when it is published.
   - `StartLive` returns a handle. Disposing it ends the live text unless the final event already did, so a producer that fails or is cancelled leaves nothing behind (`using`). A failed turn's partial text is discarded this way (spec §5); `FeedHub.EndLive` does the same by key.
-  - A live text with no new text for 10 minutes is dropped anyway. `StartLive` for a deleted adventure does nothing.
+  - A live text with no new text for 10 minutes is dropped anyway. A producer therefore calls `StartLive` when the first text arrives, not when the turn is queued (an LLM job may wait in its provider's queue for longer). `StartLive` for a deleted adventure does nothing.
 
 ## Rules for producers (later tickets follow these)
 
