@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GhostQuillDM.Tests;
 
@@ -137,15 +139,14 @@ public sealed class ProviderTests : IDisposable
     [Fact]
     public async Task Saving_a_provider_applies_its_new_max_parallel_at_once()
     {
-        var script = FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]");
-        await using var llm = await FakeLlmServer.StartAsync(context => script(context));
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
         var (admin, _) = await _app.Admin();
         var provider = await Create(admin, llm.BaseUrl, maxParallel: 1);
         await TestStreams(admin, provider.Id, count: 1); // The queue now knows the provider with max parallel 1.
 
         (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", Input(llm.BaseUrl, maxParallel: 2))).EnsureSuccessStatusCode();
         var probe = new ConcurrencyProbe(fullAt: 2);
-        script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
+        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
         await TestStreams(admin, provider.Id, count: 2);
 
         Assert.Equal(2, probe.Peak);
@@ -154,8 +155,7 @@ public sealed class ProviderTests : IDisposable
     [Fact]
     public async Task A_new_provider_that_reuses_a_deleted_providers_id_does_not_inherit_its_queue()
     {
-        var script = FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]");
-        await using var llm = await FakeLlmServer.StartAsync(context => script(context));
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
         var (admin, _) = await _app.Admin();
         var deleted = await Create(admin, llm.BaseUrl, maxParallel: 1);
         await TestStreams(admin, deleted.Id, count: 1); // The queue now knows the provider with max parallel 1.
@@ -163,10 +163,31 @@ public sealed class ProviderTests : IDisposable
 
         var reused = await Create(admin, llm.BaseUrl, maxParallel: 2);
         var probe = new ConcurrencyProbe(fullAt: 2);
-        script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
+        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
         await TestStreams(admin, reused.Id, count: 2);
 
         Assert.Equal(deleted.Id, reused.Id); // SQLite hands out the id again; that is the case this test guards.
+        Assert.Equal(2, probe.Peak);
+    }
+
+    [Fact]
+    public async Task Creating_a_provider_applies_its_max_parallel_even_if_the_queue_already_met_its_id()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var deleted = await Create(admin, llm.BaseUrl, maxParallel: 1);
+        (await admin.DeleteAsync($"/api/admin/providers/{deleted.Id}")).EnsureSuccessStatusCode();
+        // A job that looked up the provider before it was deleted reaches the queue afterwards,
+        // so the queue meets the id again while no provider (and no stored limit) exists for it.
+        var queue = _app.Services.GetRequiredService<LlmJobQueue>();
+        await queue.RunAsync(new LlmJob(deleted.Id, LlmJobPriority.Background), _ => Task.FromResult(0));
+
+        var created = await Create(admin, llm.BaseUrl, maxParallel: 2);
+        var probe = new ConcurrencyProbe(fullAt: 2);
+        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
+        await TestStreams(admin, created.Id, count: 2);
+
+        Assert.Equal(deleted.Id, created.Id); // SQLite hands out the id again; that is the case this test guards.
         Assert.Equal(2, probe.Peak);
     }
 

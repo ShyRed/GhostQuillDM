@@ -29,13 +29,16 @@ public static class ProviderEndpoints
     private static async Task<Ok<List<Provider>>> List(ProviderStore store, CancellationToken ct) =>
         TypedResults.Ok(await store.ListAsync(ct));
 
-    private static async Task<Results<Created<Provider>, BadRequest<ApiError>>> Create(ProviderInput input, ProviderStore store, CancellationToken ct)
+    private static async Task<Results<Created<Provider>, BadRequest<ApiError>>> Create(
+        ProviderInput input, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
     {
         if (!ProviderStore.IsValid(input))
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.InvalidProvider));
         }
         var provider = await store.CreateAsync(input, ct);
+        // The queue may already have met this id (SQLite reuses the ids of deleted rows), so tell it the limit now.
+        queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         return TypedResults.Created($"/api/admin/providers/{provider.Id}", provider);
     }
 

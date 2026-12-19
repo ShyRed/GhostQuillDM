@@ -110,6 +110,26 @@ public sealed class LlmJobQueueTests
     }
 
     [Fact]
+    public async Task A_lifted_background_job_goes_ahead_of_dm_turns_queued_after_its_adventures_dm_turn()
+    {
+        var log = new EventLog();
+        var running = TestJob.Start(_queue, Job(), "blocker", log);
+        await running.Started;
+        var archivist = TestJob.Start(_queue, Job(LlmJobPriority.Background, adventure: 1), "adventure 1 archivist", log, autoFinish: true);
+        var ownDmTurn = TestJob.Start(_queue, Job(LlmJobPriority.Interactive, adventure: 1), "adventure 1 dm turn", log, autoFinish: true);
+        var laterDmTurns = Enumerable.Range(2, 3)
+            .Select(adventure => TestJob.Start(_queue, Job(LlmJobPriority.Interactive, adventure: adventure), $"adventure {adventure} dm turn", log, autoFinish: true))
+            .ToList();
+
+        running.Finish();
+        await TestJob.All([running, archivist, ownDmTurn, .. laterDmTurns]);
+
+        Assert.Equal(
+            ["blocker", "adventure 1 archivist", "adventure 1 dm turn", "adventure 2 dm turn", "adventure 3 dm turn", "adventure 4 dm turn"],
+            log.Starts);
+    }
+
+    [Fact]
     public async Task Cancelling_a_queued_job_removes_it_without_running_it()
     {
         var log = new EventLog();

@@ -43,6 +43,9 @@ public sealed class FakeLlmServer : IAsyncDisposable
         }
     }
 
+    /// <summary>How the server answers the next requests; a test may switch it between steps.</summary>
+    public Func<HttpContext, Task> Script { get; set; } = _ => Task.CompletedTask;
+
     public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script)
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -58,11 +61,11 @@ public sealed class FakeLlmServer : IAsyncDisposable
                 context.Request.ContentLength,
                 context.Request.Headers.TransferEncoding.ToString() is { Length: > 0 } te ? te : null,
                 body));
-            await script(context);
+            await server.Script(context);
         });
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-        server = new FakeLlmServer(app, address + "/v1");
+        server = new FakeLlmServer(app, address + "/v1") { Script = script };
         return server;
     }
 

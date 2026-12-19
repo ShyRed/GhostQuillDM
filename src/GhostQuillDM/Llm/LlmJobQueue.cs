@@ -21,12 +21,12 @@ public sealed record LlmJob(long ProviderId, LlmJobPriority Priority, long? Adve
 /// <list type="bullet">
 /// <item>Each provider runs at most its max parallel calls at once. The queue reads the limit from the provider store when it
 /// first meets a provider; afterwards only <see cref="SetMaxParallel"/> changes it, with effect on queued jobs at once.</item>
-/// <item>The next job to start is the ready one with the highest effective priority, then the highest own priority, then the oldest.
+/// <item>The next job to start is the ready one with the highest priority, oldest first.
 /// Priority is strict: background jobs wait as long as interactive jobs keep coming.</item>
-/// <item>Jobs of one adventure run one at a time in enqueue order. An adventure's oldest job has the effective priority of
-/// the highest-priority job its adventure has queued, so a DM turn behind its own Archivist job still beats other adventures'
-/// background work, while other adventures' DM turns still go first. This order holds per provider only: if an adventure
-/// switches provider, its jobs on the old and the new provider do not wait for each other.</item>
+/// <item>Jobs of one adventure run one at a time in enqueue order. An adventure's oldest job takes the place in line (priority
+/// and age) of the highest-priority job its adventure has queued, so a DM turn behind its own Archivist job lifts that job ahead
+/// of background work and of DM turns queued after it, while DM turns queued before it still go first. This order holds per
+/// provider only: if an adventure switches provider, its jobs on the old and the new provider do not wait for each other.</item>
 /// <item>A job cancelled while queued never runs; a running job sees the cancellation through its token.</item>
 /// </list>
 /// The queue lives in memory: a restart forgets queued jobs, and their callers are gone with the process anyway.
@@ -91,6 +91,7 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
         private readonly HashSet<long> _busyAdventures = [];
         private int _running;
         private int _maxParallel = maxParallel;
+        private long _nextPosition;
 
         public void SetMaxParallel(int maxParallel)
         {
@@ -103,9 +104,10 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
 
         public async Task<IDisposable> EnterAsync(LlmJob job, CancellationToken ct)
         {
-            var waiter = new Waiter(job);
+            Waiter waiter;
             lock (_lock)
             {
+                waiter = new Waiter(job, _nextPosition++);
                 _queued.Add(waiter);
                 StartReadyJobs();
             }
@@ -157,29 +159,35 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
             }
         }
 
-        /// <summary>
-        /// The ready job with the highest effective priority, then the highest own priority, then the oldest (the sort is stable
-        /// and the list is in enqueue order). Own priority keeps a lifted background job behind other adventures' DM turns.
-        /// </summary>
+        /// <summary>The ready job whose place in line (see <see cref="PlaceOf"/>) comes first: highest priority, then oldest.</summary>
         private Waiter? NextReady() => _queued
             .Where(IsReady)
-            .OrderByDescending(EffectivePriority)
-            .ThenByDescending(w => w.Job.Priority)
+            .Select(w => (Waiter: w, Place: PlaceOf(w)))
+            .OrderByDescending(c => c.Place.Job.Priority)
+            .ThenBy(c => c.Place.Position)
+            .Select(c => c.Waiter)
             .FirstOrDefault();
 
         /// <summary>A job of an adventure may start only as that adventure's oldest queued job and while none of its jobs runs.</summary>
         private bool IsReady(Waiter waiter) => waiter.Job.AdventureId is not { } adventure
             || (!_busyAdventures.Contains(adventure) && _queued.First(w => w.Job.AdventureId == adventure) == waiter);
 
-        /// <summary>An adventure's oldest job counts with the highest priority among that adventure's queued jobs.</summary>
-        private LlmJobPriority EffectivePriority(Waiter waiter) => waiter.Job.AdventureId is { } adventure
-            ? _queued.Where(w => w.Job.AdventureId == adventure).Max(w => w.Job.Priority)
-            : waiter.Job.Priority;
+        /// <summary>
+        /// The queued job whose priority and age a job is ranked by. An adventure's oldest job stands in line in place of its
+        /// adventure's highest-priority queued job (the oldest of those): a DM turn behind its own Archivist job lifts that job to
+        /// its own priority and position, so neither job is overtaken by DM turns that came later, and earlier DM turns still go first.
+        /// </summary>
+        private Waiter PlaceOf(Waiter waiter) => waiter.Job.AdventureId is { } adventure
+            ? _queued.Where(w => w.Job.AdventureId == adventure).OrderByDescending(w => w.Job.Priority).First()
+            : waiter;
 
         /// <summary>A queued job; reference identity matters, so this is a class, not a record.</summary>
-        private sealed class Waiter(LlmJob job)
+        private sealed class Waiter(LlmJob job, long position)
         {
             public LlmJob Job { get; } = job;
+
+            /// <summary>Enqueue order within the lane.</summary>
+            public long Position { get; } = position;
 
             // Continuations run asynchronously so a job never starts inside the lane's lock.
             public TaskCompletionSource<IDisposable> Turn { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
