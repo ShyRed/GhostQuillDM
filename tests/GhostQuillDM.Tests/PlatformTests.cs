@@ -1,0 +1,88 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using GhostQuillDM.Data;
+using GhostQuillDM.Diagnostics;
+using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Data.Sqlite;
+
+namespace GhostQuillDM.Tests;
+
+public sealed class PlatformTests : IDisposable
+{
+    private readonly TestApp _app = new();
+
+    public void Dispose() => _app.Dispose();
+
+    [Fact]
+    public void System_checks_pass_fts5_trigram_and_german_casing()
+    {
+        var report = SystemChecks.Run();
+
+        Assert.All(report.Checks, c => Assert.True(c.Passed, $"{c.Name}: {c.Detail}"));
+        Assert.True(report.InvariantGlobalization);
+        Assert.False(report.NativeAot); // Tests run on the JIT; CI checks the AOT binary with --self-check.
+    }
+
+    [Fact]
+    public async Task Diagnostics_are_available_to_admins()
+    {
+        var (admin, _) = await _app.Admin();
+
+        var report = await admin.GetFromJsonAsync<JsonElement>("/api/admin/diagnostics");
+
+        Assert.True(report.GetProperty("allPassed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Health_endpoint_answers_without_signing_in()
+    {
+        Assert.Equal("ok", await _app.Browser().GetStringAsync("/health"));
+    }
+
+    [Fact]
+    public async Task The_embedded_web_ui_is_served_with_security_headers()
+    {
+        var client = _app.Browser();
+
+        var index = await client.GetAsync("/");
+        var german = await client.GetFromJsonAsync<Dictionary<string, string>>("/i18n/de.json");
+
+        Assert.Equal(HttpStatusCode.OK, index.StatusCode);
+        Assert.Contains("js/app.js", await index.Content.ReadAsStringAsync());
+        Assert.Contains("default-src 'self'", index.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("nosniff", index.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal("Anmelden", german!["auth.login.submit"]);
+    }
+
+    [Fact]
+    public void German_and_english_dictionaries_have_the_same_keys()
+    {
+        static Dictionary<string, string> Load(string lang)
+        {
+            using var stream = typeof(Program).Assembly.GetManifestResourceStream($"GhostQuillDM.wwwroot.i18n.{lang}.json")
+                ?? throw new InvalidOperationException($"Missing embedded {lang}.json");
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)!;
+        }
+
+        Assert.Equal(Load("en").Keys.Order(), Load("de").Keys.Order());
+    }
+
+    [Fact]
+    public async Task Migrations_are_applied_once_and_tracked_in_user_version()
+    {
+        await _app.Admin(); // starts the server, which migrates
+        var db = new Db(_app.DatabasePath);
+
+        var appliedAgain = Migrator.Migrate(db);
+
+        Assert.Equal(0, appliedAgain);
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version";
+        Assert.Equal((long)Migrator.Scripts().Max(s => s.Number), (long)command.ExecuteScalar()!);
+        command.CommandText = "PRAGMA journal_mode";
+        Assert.Equal("wal", command.ExecuteScalar());
+    }
+}

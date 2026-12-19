@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet test GhostQuillDM.slnx -c Release
+
+  aot:
+    name: AOT ${{ matrix.rid }}
+    # Native AOT cannot cross-compile between operating systems (ADR-0005): each platform builds on its own OS.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-2025
+            exe: GhostQuillDM.exe
+          - rid: linux-x64
+            os: ubuntu-24.04
+            exe: GhostQuillDM
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+            exe: GhostQuillDM
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Install native toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      # TreatWarningsAsErrors (Directory.Build.props) turns every trim/AOT warning into a build failure.
+      - name: Publish
+        run: dotnet publish src/GhostQuillDM -c Release -r ${{ matrix.rid }} -o artifacts/publish/${{ matrix.rid }}
+      - name: Smoke test the native binary
+        shell: bash
+        run: build/smoke-test.sh artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostquilldm-${{ matrix.rid }}
+          path: |
+            artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}
+            artifacts/publish/${{ matrix.rid }}/*e_sqlite3*
+            artifacts/publish/${{ matrix.rid }}/appsettings.json
+          if-no-files-found: error

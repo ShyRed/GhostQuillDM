@@ -177,9 +177,13 @@ One complete template set per adventure language (instructions in that language)
 
 Public lobby, private actions and whispers, DM tool use for strong models, DM rolls for NPCs, Web Push, hard token budgets, portraits and images, text-to-speech, more languages, static SQLite linking, sqlite-vec.
 
-## 15. To verify in the walking skeleton
+## 15. Verified by the walking skeleton
 
-- Cookie auth and Data Protection publish under AOT with zero warnings (not on Microsoft's official support list).
-- Case-insensitive German matching (e.g. "Ärger" vs "ärger") under `InvariantGlobalization=true`.
-- FTS5 is compiled in (`PRAGMA compile_options`) and the trigram tokenizer is available.
-- Behaviour of the target local servers (llama.cpp, Ollama, LM Studio) with streaming, `usage`, and `response_format: json_schema`.
+Checked inside the Native AOT binary (`GhostQuillDM --self-check` and `build/smoke-test.sh`, run in CI on every platform):
+
+- Cookie auth and Data Protection publish under AOT with zero warnings, and sessions survive a restart.
+- Case-insensitive German matching (Ä/ä, JÖRG/jörg) works with `InvariantGlobalization=true`, so libicu is not needed.
+- The bundled SQLite (3.53) includes FTS5 with `unicode61 remove_diacritics 2` and the trigram tokenizer (which finds "höhle" inside "Drachenhöhle").
+- Streaming from an OpenAI-compatible server over SSE works, including errors inside an HTTP 200 stream.
+
+Still open: behaviour of real local servers (llama.cpp, Ollama, LM Studio) with `usage` and `response_format: json_schema`, which matters for the memory milestone. One finding so far: requests must carry a `Content-Length` (no chunked bodies), because simple servers reject chunked uploads.

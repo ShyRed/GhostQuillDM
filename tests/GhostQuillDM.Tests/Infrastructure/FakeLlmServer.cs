@@ -1,0 +1,86 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace GhostQuillDM.Tests.Infrastructure;
+
+public sealed record CapturedRequest(string? Authorization, long? ContentLength, string? TransferEncoding, JsonElement Body);
+
+/// <summary>
+/// A scripted OpenAI-compatible server on a real port, so the app's HTTP client is exercised for real.
+/// Scripts reproduce the behaviour of local servers, including errors inside an HTTP 200 stream (llama.cpp).
+/// </summary>
+public sealed class FakeLlmServer : IAsyncDisposable
+{
+    private readonly WebApplication _app;
+
+    private FakeLlmServer(WebApplication app, string baseUrl)
+    {
+        _app = app;
+        BaseUrl = baseUrl;
+    }
+
+    /// <summary>Base URL as an admin would enter it (with the /v1 version path).</summary>
+    public string BaseUrl { get; }
+
+    public List<CapturedRequest> Requests { get; } = [];
+
+    public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        var app = builder.Build();
+        FakeLlmServer? server = null;
+        app.MapPost("/v1/chat/completions", async context =>
+        {
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.Body);
+            server!.Requests.Add(new CapturedRequest(
+                context.Request.Headers.Authorization.ToString() is { Length: > 0 } auth ? auth : null,
+                context.Request.ContentLength,
+                context.Request.Headers.TransferEncoding.ToString() is { Length: > 0 } te ? te : null,
+                body));
+            await script(context);
+        });
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+        server = new FakeLlmServer(app, address + "/v1");
+        return server;
+    }
+
+    public static Func<HttpContext, Task> Stream(params object[] events) => async context =>
+    {
+        context.Response.ContentType = "text/event-stream";
+        foreach (var e in events)
+        {
+            var data = e as string ?? JsonSerializer.Serialize(e);
+            await context.Response.WriteAsync($"data: {data}\n\n");
+            await context.Response.Body.FlushAsync();
+        }
+    };
+
+    public static object Delta(string text) => new { choices = new[] { new { index = 0, delta = new { content = text } } } };
+
+    public static object Usage(int prompt, int completion) =>
+        new { choices = Array.Empty<object>(), usage = new { prompt_tokens = prompt, completion_tokens = completion, total_tokens = prompt + completion } };
+
+    public static object StreamError(string message) => new { error = new { code = 500, message, type = "server_error" } };
+
+    public static Func<HttpContext, Task> HttpError(int status, string body) => async context =>
+    {
+        context.Response.StatusCode = status;
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(body);
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        await _app.StopAsync();
+        await _app.DisposeAsync();
+    }
+}

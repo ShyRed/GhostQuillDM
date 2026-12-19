@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ghostquill",
+      "runtimeExecutable": "dotnet",
+      "runtimeArgs": ["run", "--project", "src/GhostQuillDM", "--launch-profile", "GhostQuillDM"],
+      "port": 5080
+    }
+  ]
+}

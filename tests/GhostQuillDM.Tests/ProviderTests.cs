@@ -1,0 +1,177 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Data.Sqlite;
+
+namespace GhostQuillDM.Tests;
+
+public sealed class ProviderTests : IDisposable
+{
+    private const string SecretKey = "sk-test-very-secret-key";
+    private readonly TestApp _app = new();
+
+    public void Dispose() => _app.Dispose();
+
+    private static object Input(string baseUrl, string? apiKey = SecretKey, bool clearApiKey = false) => new
+    {
+        name = "Local",
+        baseUrl,
+        apiKey,
+        clearApiKey,
+        narrationModel = "qwen3:8b",
+        utilityModel = (string?)null,
+        contextSize = 16384,
+        maxParallel = 2,
+    };
+
+    private static async Task<ProviderRow> Create(HttpClient admin, string baseUrl, string? apiKey = SecretKey)
+    {
+        var response = await admin.PostAsJsonAsync("/api/admin/providers", Input(baseUrl, apiKey));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<ProviderRow>())!;
+    }
+
+    private string? StoredKey(long id)
+    {
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT api_key_protected FROM providers WHERE id = $id";
+        command.Parameters.AddWithValue("$id", id);
+        return command.ExecuteScalar() as string;
+    }
+
+    [Fact]
+    public async Task Api_keys_are_encrypted_at_rest_and_never_returned()
+    {
+        var (admin, _) = await _app.Admin();
+
+        var provider = await Create(admin, "http://localhost:11434/v1");
+
+        Assert.True(provider.HasApiKey);
+        var stored = StoredKey(provider.Id);
+        Assert.NotNull(stored);
+        Assert.DoesNotContain(SecretKey, stored);
+        var listing = await admin.GetStringAsync("/api/admin/providers");
+        Assert.DoesNotContain(SecretKey, listing);
+    }
+
+    [Fact]
+    public async Task Updating_without_a_key_keeps_it_and_clearing_removes_it()
+    {
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, "http://localhost:11434/v1");
+        var original = StoredKey(provider.Id);
+
+        (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", Input("http://localhost:8080/v1", apiKey: null))).EnsureSuccessStatusCode();
+        Assert.Equal(original, StoredKey(provider.Id));
+
+        var cleared = await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", Input("http://localhost:8080/v1", apiKey: null, clearApiKey: true));
+        Assert.False((await cleared.Content.ReadFromJsonAsync<ProviderRow>())!.HasApiKey);
+        Assert.Null(StoredKey(provider.Id));
+    }
+
+    [Theory]
+    [InlineData("not a url")]
+    [InlineData("ftp://example.com/v1")]
+    public async Task Invalid_providers_are_rejected(string baseUrl)
+    {
+        var (admin, _) = await _app.Admin();
+
+        var response = await admin.PostAsJsonAsync("/api/admin/providers", Input(baseUrl));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("invalid_provider", await response.ErrorCode());
+    }
+
+    [Fact]
+    public async Task Only_admins_manage_providers()
+    {
+        await _app.Admin();
+        var player = _app.Browser();
+        await player.RegisterOk("mira");
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await player.GetAsync("/api/admin/providers")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _app.Browser().GetAsync("/api/admin/providers")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Test_stream_relays_tokens_and_usage_from_the_provider()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(
+            FakeLlmServer.Delta("Willkommen, "), FakeLlmServer.Delta("Reisende!"), FakeLlmServer.Usage(12, 4), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream?prompt=Hallo")).ReadEvents();
+
+        Assert.Equal(["delta", "delta", "usage", "done"], events.Select(e => e.Type));
+        Assert.Equal("Willkommen, Reisende!", string.Concat(events.Where(e => e.Type == "delta").Select(e => JsonDocument.Parse(e.Data).RootElement.GetProperty("text").GetString())));
+        Assert.Equal(12, JsonDocument.Parse(events[2].Data).RootElement.GetProperty("usage").GetProperty("promptTokens").GetInt32());
+
+        var request = Assert.Single(llm.Requests);
+        Assert.Equal($"Bearer {SecretKey}", request.Authorization);
+        Assert.Equal("qwen3:8b", request.Body.GetProperty("model").GetString());
+        Assert.True(request.Body.GetProperty("stream").GetBoolean());
+        Assert.True(request.Body.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
+        Assert.Equal("Hallo", request.Body.GetProperty("messages")[0].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task Requests_carry_a_content_length_because_some_local_servers_reject_chunked_bodies()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream("[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        var request = Assert.Single(llm.Requests);
+        Assert.True(request.ContentLength > 0);
+        Assert.Null(request.TransferEncoding);
+    }
+
+    [Fact]
+    public async Task An_error_inside_a_200_stream_is_reported_as_a_provider_error()
+    {
+        // llama.cpp reports some failures as an error object inside an otherwise successful event stream.
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(
+            FakeLlmServer.Delta("Partial "), FakeLlmServer.StreamError("context size exceeded")));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "error"], events.Select(e => e.Type));
+        var error = JsonDocument.Parse(events[1].Data).RootElement;
+        Assert.Equal("provider_error", error.GetProperty("error").GetString());
+        Assert.Equal("context size exceeded", error.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task An_http_error_is_reported_with_the_providers_message()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.HttpError(404, """{"error":{"message":"model 'qwen3:8b' not found","type":"not_found"}}"""));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        var error = JsonDocument.Parse(Assert.Single(events).Data).RootElement;
+        Assert.Equal("http_error", error.GetProperty("error").GetString());
+        Assert.Equal("HTTP 404: model 'qwen3:8b' not found", error.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task An_unreachable_provider_is_reported_as_connection_failed()
+    {
+        var (admin, _) = await _app.Admin();
+        // Port 9 (discard) on loopback: nothing listens there in test environments.
+        var provider = await Create(admin, "http://127.0.0.1:9/v1");
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal("connection_failed", JsonDocument.Parse(Assert.Single(events).Data).RootElement.GetProperty("error").GetString());
+    }
+}

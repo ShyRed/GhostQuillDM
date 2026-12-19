@@ -6,5 +6,5 @@ This lets the server keep `InvariantGlobalization=true`: no libicu dependency on
 
 ## Consequences
 
-- Case-insensitive matching of German entity names under invariant mode must be verified in the walking skeleton; if it fails, we turn invariant mode off and document the libicu requirement.
+- Case-insensitive matching of German names under invariant mode was verified in the native binary (`--self-check`, run in CI). Entity alias matching must use ordinal ignore-case comparisons, not culture-aware ones.
 - Adding a language means a UI dictionary plus a full prompt template set.

@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: GitHub release and container image
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Package archives
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          for dir in dist/ghostquilldm-*; do
+            rid="${dir#dist/ghostquilldm-}"
+            cp README.md LICENSE "$dir/"
+            chmod +x "$dir/GhostQuillDM" 2>/dev/null || true
+            if [[ "$rid" == win-* ]]; then
+              (cd "$dir" && zip -q -r "../../release/GhostQuillDM-${GITHUB_REF_NAME}-${rid}.zip" .)
+            else
+              tar -C "$dir" -czf "release/GhostQuillDM-${GITHUB_REF_NAME}-${rid}.tar.gz" .
+            fi
+          done
+          (cd release && sha256sum * > SHA256SUMS.txt)
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --generate-notes --verify-tag
+      - name: Prepare image context
+        run: |
+          mkdir -p docker/linux-amd64 docker/linux-arm64
+          cp dist/ghostquilldm-linux-x64/* docker/linux-amd64/
+          cp dist/ghostquilldm-linux-arm64/* docker/linux-arm64/
+          chmod +x docker/linux-*/GhostQuillDM
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/ghostquilldm
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: docker
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

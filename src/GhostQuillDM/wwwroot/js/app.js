@@ -1,0 +1,126 @@
+import { api } from './api.js';
+import { el, message } from './dom.js';
+import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
+import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
+import { accountView, homeView } from './views/home.js';
+import { usersView } from './views/users.js';
+import { providersView } from './views/providers.js';
+import { systemView } from './views/system.js';
+
+const main = document.getElementById('app');
+const nav = document.getElementById('nav');
+const langSelect = document.getElementById('lang');
+const themeButton = document.getElementById('theme');
+
+const ROUTES = {
+  '/': homeView,
+  '/account': accountView,
+  '/admin/users': usersView,
+  '/admin/providers': providersView,
+  '/admin/system': systemView,
+};
+const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/system']);
+
+const app = {
+  me: null,
+  current: null,
+
+  async refresh() {
+    try {
+      this.me = await api('GET', '/api/auth/me');
+    } catch {
+      this.me = null;
+    }
+    if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
+    await render();
+  },
+
+  async signedIn(me) {
+    this.me = me;
+    if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
+    if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
+    await render();
+  },
+
+  async logout() {
+    await api('POST', '/api/auth/logout').catch(() => {});
+    this.me = null;
+    location.hash = '#/login';
+    await render();
+  },
+};
+
+function route() {
+  const path = location.hash.replace(/^#/, '') || '/';
+  return path;
+}
+
+function renderNav() {
+  const me = app.me;
+  if (!me || me.status !== 'active' || me.mustChangePassword) {
+    nav.replaceChildren(me ? el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')) : '');
+    return;
+  }
+  const current = route();
+  const link = (href, label) => el('a', { href: `#${href}`, 'aria-current': current === href ? 'page' : null }, label);
+  nav.replaceChildren(
+    link('/', t('nav.home')),
+    link('/account', t('nav.account')),
+    me.isAdmin ? link('/admin/users', t('nav.users')) : null,
+    me.isAdmin ? link('/admin/providers', t('nav.providers')) : null,
+    me.isAdmin ? link('/admin/system', t('nav.system')) : null,
+    el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')));
+}
+
+async function render() {
+  if (app.current?.cleanup) app.current.cleanup();
+  renderNav();
+  const path = route();
+  let view;
+  try {
+    if (!app.me) view = path === '/register' ? await registerView(app) : loginView(app);
+    else if (app.me.status !== 'active') view = pendingView(app);
+    else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
+    else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = homeView(app);
+    else view = await (ROUTES[path] ?? homeView)(app);
+  } catch (error) {
+    if (error.status === 401) { app.me = null; return render(); }
+    view = message('error', errorText(error.code));
+  }
+  app.current = view;
+  main.replaceChildren(view);
+}
+
+async function applyLanguage(lang, persist) {
+  await setLanguage(lang);
+  langSelect.value = language();
+  updateThemeButton();
+  if (persist && app.me) await api('PUT', '/api/auth/me/language', { language: language() }).catch(() => {});
+  if (app.me) app.me.uiLanguage = language();
+}
+
+// Theme: follow the OS by default; the button cycles system → light → dark.
+const THEMES = ['system', 'light', 'dark'];
+function currentTheme() {
+  try { return THEMES.includes(localStorage.getItem('gq.theme')) ? localStorage.getItem('gq.theme') : 'system'; } catch { return 'system'; }
+}
+function applyTheme(theme) {
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('gq.theme', theme); } catch { /* storage unavailable */ }
+  updateThemeButton();
+}
+function updateThemeButton() {
+  const label = t(`theme.${currentTheme()}`);
+  themeButton.textContent = { system: '◐', light: '☀', dark: '☾' }[currentTheme()];
+  themeButton.title = label;
+  themeButton.setAttribute('aria-label', label);
+}
+
+themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
+langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
+window.addEventListener('hashchange', () => render());
+
+applyTheme(currentTheme());
+await applyLanguage(initialLanguage(), false);
+await app.refresh();
