@@ -63,10 +63,15 @@ public sealed class FakeLlmServer : IAsyncDisposable
         }
     };
 
-    /// <summary>Sends the events, then drops the connection without finishing the reply (a crashed provider).</summary>
-    public static Func<HttpContext, Task> StreamThenDrop(params object[] events) => async context =>
+    /// <summary>
+    /// Sends the events, then drops the connection without finishing the reply (a crashed provider).
+    /// The drop waits for <paramref name="drop"/>: aborting discards whatever Kestrel has not yet handed to the socket,
+    /// so a test completes it once the client has seen the events (or after a safety timeout, so nothing hangs).
+    /// </summary>
+    public static Func<HttpContext, Task> StreamThenDrop(Task drop, params object[] events) => async context =>
     {
         await Stream(events)(context);
+        await Task.WhenAny(drop, Task.Delay(TimeSpan.FromSeconds(10), context.RequestAborted));
         context.Abort();
     };
 

@@ -1,0 +1,121 @@
+namespace GhostQuillDM.Adventures;
+
+/// <summary>Error codes of the adventure API; the browser translates them (ADR-0009).</summary>
+public static class AdventureErrors
+{
+    public const string InvalidTitle = "invalid_title";
+    public const string InvalidAdventureLanguage = "invalid_adventure_language";
+    public const string AdventureLanguageFixed = "adventure_language_fixed";
+    public const string PremiseTooLong = "premise_too_long";
+    public const string GenreTooLong = "genre_too_long";
+    public const string ToneTooLong = "tone_too_long";
+    public const string LinesTooLong = "lines_too_long";
+    public const string VeilsTooLong = "veils_too_long";
+    public const string UnknownProvider = "unknown_provider";
+    public const string InvalidDeathMode = "invalid_death_mode";
+    public const string InvalidAttributes = "invalid_attributes";
+    public const string InvalidAttributeRange = "invalid_attribute_range";
+    public const string InvalidMaxPlayers = "invalid_max_players";
+    public const string MaxPlayersBelowPlayers = "max_players_below_players";
+    public const string InvalidInviteCode = "invalid_invite_code";
+    public const string AlreadyJoined = "already_joined";
+    public const string AdventureFull = "adventure_full";
+    public const string NotHost = "not_host";
+    public const string InvalidMaxPlayersCeiling = "invalid_max_players_ceiling";
+    public const string InvalidCharacters = "invalid_characters";
+    public const string NotInSetup = "not_in_setup";
+}
+
+public sealed record CreateAdventureRequest(string? Title, string? Language);
+
+/// <summary>The host's settings form. <see cref="Language"/> may be sent back unchanged; changing it is rejected.</summary>
+public sealed record AdventureSettingsInput(
+    string? Title,
+    string? Premise,
+    string? Genre,
+    string? Tone,
+    string? Lines,
+    string? Veils,
+    long? ProviderId,
+    string? DeathMode,
+    List<string>? Attributes,
+    int? AttributeMin,
+    int? AttributeMax,
+    int? MaxPlayers,
+    string? Language = null);
+
+public sealed record UserRef(long Id, string Username);
+
+public sealed record JoinRequestView(long UserId, string Username, DateTimeOffset RequestedAt);
+
+/// <summary>
+/// One adventure as its host and players see it. The invite code and join requests are only sent to the host.
+/// <see cref="MaxPlayersLimit"/> is the highest max players the host may save now (see <see cref="AdventureRules.MaxPlayersLimit"/>).
+/// </summary>
+public sealed record AdventureResponse(
+    long Id,
+    string Title,
+    string State,
+    string Language,
+    string Role,
+    UserRef Host,
+    string Premise,
+    string Genre,
+    string Tone,
+    string Lines,
+    string Veils,
+    long? ProviderId,
+    string DeathMode,
+    List<string> Attributes,
+    int AttributeMin,
+    int AttributeMax,
+    int MaxPlayers,
+    int MaxPlayersLimit,
+    string? InviteCode,
+    List<UserRef> Players,
+    List<JoinRequestView>? JoinRequests,
+    DateTimeOffset CreatedAt)
+{
+    public static AdventureResponse From(AdventureDetails d)
+    {
+        var a = d.Adventure;
+        var s = a.Settings;
+        var isHost = d.Role == AdventureRole.Host;
+        return new AdventureResponse(
+            a.Id, s.Title, a.State.ToDb(), a.Language, d.Role.ToApi(), new UserRef(a.HostId, a.HostName),
+            s.Premise, s.Genre, s.Tone, s.Lines, s.Veils, s.ProviderId, s.DeathMode.ToDb(),
+            [.. s.Attributes], s.AttributeMin, s.AttributeMax, s.MaxPlayers, d.MaxPlayersLimit,
+            isHost ? InviteCodes.Display(a.InviteCode) : null,
+            d.Players.Select(p => new UserRef(p.UserId, p.Username)).ToList(),
+            isHost ? d.JoinRequests.Select(r => new JoinRequestView(r.UserId, r.Username, r.RequestedAt)).ToList() : null,
+            a.CreatedAt);
+    }
+}
+
+public sealed record AdventureListItem(
+    long Id,
+    string Title,
+    string State,
+    string Language,
+    string Role,
+    string HostName,
+    int PlayerCount,
+    int MaxPlayers,
+    int? JoinRequestCount,
+    DateTimeOffset CreatedAt)
+{
+    public static AdventureListItem From(AdventureSummary s) => new(
+        s.Id, s.Title, s.State.ToDb(), s.Language, s.Role.ToApi(), s.HostName, s.PlayerCount, s.MaxPlayers,
+        s.Role == AdventureRole.Host ? s.JoinRequestCount : null, s.CreatedAt);
+}
+
+public sealed record JoinByCodeRequest(string? Code);
+
+public sealed record JoinResponse(long AdventureId, string Title, string Status);
+
+public sealed record InviteCodeResponse(string InviteCode);
+
+/// <summary>A provider as offered in the setup form: no URL, models or key.</summary>
+public sealed record ProviderChoice(long Id, string Name);
+
+public sealed record AdminAdventureItem(long Id, string Title, string State, string HostName, int PlayerCount, DateTimeOffset CreatedAt);

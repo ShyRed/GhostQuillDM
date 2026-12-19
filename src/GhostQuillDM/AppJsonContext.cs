@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Llm;
 
@@ -19,9 +20,19 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(SetAdminRequest))]
 [JsonSerializable(typeof(TemporaryPasswordResponse))]
 [JsonSerializable(typeof(ServerSettings))]
+[JsonSerializable(typeof(ServerSettingsInput))]
 [JsonSerializable(typeof(Provider))]
 [JsonSerializable(typeof(List<Provider>))]
 [JsonSerializable(typeof(ProviderInput))]
 [JsonSerializable(typeof(StreamEvent))]
 [JsonSerializable(typeof(SystemReport))]
+[JsonSerializable(typeof(CreateAdventureRequest))]
+[JsonSerializable(typeof(AdventureSettingsInput))]
+[JsonSerializable(typeof(AdventureResponse))]
+[JsonSerializable(typeof(List<AdventureListItem>))]
+[JsonSerializable(typeof(JoinByCodeRequest))]
+[JsonSerializable(typeof(JoinResponse))]
+[JsonSerializable(typeof(InviteCodeResponse))]
+[JsonSerializable(typeof(List<ProviderChoice>))]
+[JsonSerializable(typeof(List<AdminAdventureItem>))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

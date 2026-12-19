@@ -174,11 +174,13 @@ public sealed class ProviderTests : IDisposable
     [Fact]
     public async Task A_connection_dropped_mid_reply_is_reported_as_connection_lost()
     {
-        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.StreamThenDrop(FakeLlmServer.Delta("Once upon ")));
+        var delivered = new TaskCompletionSource();
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.StreamThenDrop(delivered.Task, FakeLlmServer.Delta("Once upon ")));
         var (admin, _) = await _app.Admin();
         var provider = await Create(admin, llm.BaseUrl);
 
-        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+        using var response = await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream", HttpCompletionOption.ResponseHeadersRead);
+        var events = await response.ReadEvents(onEvent: _ => delivered.TrySetResult());
 
         Assert.Equal(["delta", "error"], events.Select(e => e.Type));
         Assert.Equal("connection_lost", JsonDocument.Parse(events[1].Data).RootElement.GetProperty("error").GetString());

@@ -29,20 +29,28 @@ One ongoing story played by a group with the DM, from setup to finish.
 _Avoid_: Campaign, game, session, room
 
 **Host**:
-The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate, edit the Codex). The host may also be a player.
+The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate, edit the Codex). The host is one of the adventure's players only once they create their own character.
 _Avoid_: Owner, GM, admin
 
 **Player**:
-A user taking part in an adventure through their character.
+A user taking part in an adventure through their character. Everyone whose join request was approved is a player, and so is the host once they have a character.
 _Avoid_: Member, participant
+
+**Max players**:
+The most players an adventure allows (the host counts only with a character); set by the host, never above the server's ceiling, which an admin sets.
+_Avoid_: Seats, capacity
 
 **DM**:
 The AI Dungeon Master that narrates the world, voices NPCs and resolves the players' actions.
 _Avoid_: GM, narrator, bot, AI
 
 **Invite code**:
-The code a host shares so others can ask to join an adventure.
+The code a host shares so others can ask to join an adventure. Each adventure has one; the host can replace it, and the old one stops working.
 _Avoid_: Join link, password
+
+**Join request**:
+A user's request, made with an invite code, to become a player in an adventure; it waits until the host approves or rejects it.
+_Avoid_: Application, invitation
 
 **Adventure language**:
 The single language (German or English) an adventure is narrated, summarized and remembered in, fixed at creation.

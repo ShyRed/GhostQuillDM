@@ -68,7 +68,7 @@ public sealed class UserStore(Db db, TimeProvider clock)
         }
 
         var isFirst = count == 0;
-        if (!isFirst && !await GetRegistrationOpenAsync(connection, transaction, ct))
+        if (!isFirst && !await SettingsStore.ReadRegistrationOpenAsync(connection, transaction, ct))
         {
             return (CreateResult.RegistrationClosed, null);
         }
@@ -123,7 +123,7 @@ public sealed class UserStore(Db db, TimeProvider clock)
                 : "UPDATE users SET password_hash = $hash, must_change_password = $must WHERE id = $id",
             ct, ("$id", id), ("$hash", passwordHash), ("$must", mustChange), ("$stamp", NewStamp()));
 
-    public enum ChangeResult { Done, NotFound, LastAdmin }
+    public enum ChangeResult { Done, NotFound, LastAdmin, HostsAdventures }
 
     /// <summary>
     /// Appended to changes that can take admin rights away: they only apply if another active admin remains.
@@ -144,8 +144,37 @@ public sealed class UserStore(Db db, TimeProvider clock)
         ? await ExecuteAsync("UPDATE users SET is_admin = 1 WHERE id = $id", ct, ("$id", id)) ? ChangeResult.Done : ChangeResult.NotFound
         : await GuardedAsync("UPDATE users SET is_admin = 0 WHERE id = $id" + KeepsAnAdmin, id, ct);
 
-    public Task<ChangeResult> DeleteAsync(long id, CancellationToken ct = default) =>
-        GuardedAsync("DELETE FROM users WHERE id = $id" + KeepsAnAdmin, id, ct);
+    /// <summary>
+    /// Appended to deleting a user: refused while they host an adventure that other users take part in (as players or
+    /// with a join request), so one click cannot destroy other people's game (docs/spec.md §2). Adventures they host alone
+    /// go with them (foreign key cascade).
+    /// </summary>
+    private const string HostsNoSharedAdventure =
+        " AND NOT EXISTS (SELECT 1 FROM adventures a WHERE a.host_id = $id AND ("
+        + "EXISTS (SELECT 1 FROM adventure_players p WHERE p.adventure_id = a.id AND p.user_id <> $id)"
+        + " OR EXISTS (SELECT 1 FROM join_requests r WHERE r.adventure_id = a.id)))";
+
+    public async Task<ChangeResult> DeleteAsync(long id, CancellationToken ct = default)
+    {
+        if (await ExecuteAsync("DELETE FROM users WHERE id = $id" + KeepsAnAdmin + HostsNoSharedAdventure, ct, ("$id", id)))
+        {
+            return ChangeResult.Done;
+        }
+        if (await FindByIdAsync(id, ct) is null)
+        {
+            return ChangeResult.NotFound;
+        }
+        return await ExecuteScalarExistsAsync("SELECT 1 WHERE 1" + HostsNoSharedAdventure, id, ct)
+            ? ChangeResult.LastAdmin
+            : ChangeResult.HostsAdventures;
+    }
+
+    private async Task<bool> ExecuteScalarExistsAsync(string sql, long id, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(sql).With("$id", id);
+        return await command.ExecuteScalarAsync(ct) is not null;
+    }
 
     private async Task<ChangeResult> GuardedAsync(string sql, long id, CancellationToken ct, params (string Name, object? Value)[] extra)
     {
@@ -158,23 +187,6 @@ public sealed class UserStore(Db db, TimeProvider clock)
 
     public Task<bool> SetLanguageAsync(long id, string language, CancellationToken ct = default) =>
         ExecuteAsync("UPDATE users SET ui_language = $lang WHERE id = $id", ct, ("$id", id), ("$lang", language));
-
-    public async Task<bool> GetRegistrationOpenAsync(CancellationToken ct = default)
-    {
-        await using var connection = await db.OpenAsync(ct);
-        return await GetRegistrationOpenAsync(connection, null, ct);
-    }
-
-    public Task SetRegistrationOpenAsync(bool open, CancellationToken ct = default) =>
-        ExecuteAsync(
-            "INSERT INTO settings (key, value) VALUES ('registration_open', $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            ct, ("$v", open ? "true" : "false"));
-
-    private static async Task<bool> GetRegistrationOpenAsync(SqliteConnection connection, SqliteTransaction? transaction, CancellationToken ct)
-    {
-        await using var command = connection.Command("SELECT value FROM settings WHERE key = 'registration_open'", transaction);
-        return await command.ExecuteScalarAsync(ct) is not string value || value == "true";
-    }
 
     private async Task<bool> ExecuteAsync(string sql, CancellationToken ct, params (string Name, object? Value)[] parameters)
     {
