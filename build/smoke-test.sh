@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
-# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, and Kestrel HTTPS
+# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure API, and Kestrel HTTPS
 # from configuration. Needs bash, curl, python and openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 
@@ -96,6 +96,39 @@ grep -q 'event: usage' "$WORK/stream.txt" || fail "no usage event"
 grep -q 'event: done' "$WORK/stream.txt" || fail "stream did not finish"
 curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER_ID}/test-stream?prompt=fail" | tee "$WORK/stream-error.txt"
 grep -q '"error":"provider_error"' "$WORK/stream-error.txt" || fail "error inside the stream not reported"
+
+echo "== adventures: create, configure, invite, join, approve (new JSON types under AOT)"
+JSON=(-H 'Content-Type: application/json')
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"title":"Die versunkene Krone","language":"de"}' "$URL/api/adventures" | tee "$WORK/adventure.json"
+echo
+grep -q '"state":"setup"' "$WORK/adventure.json" || fail "adventure not created in setup"
+grep -q '"attributes":\["St' "$WORK/adventure.json" || fail "default German attributes missing"
+ADVENTURE_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/adventure.json")"
+# Non-ASCII text goes through a file: on Windows, command-line arguments are re-encoded and break the UTF-8 JSON.
+printf '{"title":"Die versunkene Krone","premise":"Ein Königreich steigt aus dem Meer.","providerId":%s,"deathMode":"deadly","attributes":["Kraft","Witz"],"attributeMin":-3,"attributeMax":4,"maxPlayers":2}' \
+  "$PROVIDER_ID" >"$WORK/settings.json"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/settings.json" "$URL/api/adventures/${ADVENTURE_ID}" | tee "$WORK/configured.json"
+echo
+grep -q '"deathMode":"deadly"' "$WORK/configured.json" || fail "settings not saved"
+grep -q 'Königreich' "$WORK/configured.json" || fail "non-ASCII premise not stored intact"
+grep -q '"attributes":\["Kraft","Witz"\]' "$WORK/configured.json" || fail "attribute list not saved"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/invite-code" | tee "$WORK/invite.json"
+echo
+CODE="$(sed -E 's/.*"inviteCode":"([^"]+)".*/\1/' "$WORK/invite.json")"
+PLAYER_JAR="$WORK/player-cookies.txt"
+curl -fsS -c "$PLAYER_JAR" "${JSON[@]}" -d '{"username":"player","password":"smoke-test-password","uiLanguage":"en"}' \
+  "$URL/api/auth/register" >"$WORK/player.json"
+PLAYER_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/player.json")"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/users/${PLAYER_ID}/unlock" >/dev/null
+curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"code\":\"${CODE}\"}" "$URL/api/adventures/join" | tee "$WORK/join.json"
+echo
+grep -q '"status":"pending"' "$WORK/join.json" || fail "join request not pending"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/join-requests/${PLAYER_ID}/approve" >/dev/null
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures" | tee "$WORK/list.json"
+echo
+grep -q '"role":"player"' "$WORK/list.json" || fail "approved player does not see the adventure"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"playerCount":2' || fail "admin adventure list wrong"
+curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep -q '"maxPlayersCeiling":6' || fail "max players ceiling missing"
 
 echo "== Kestrel HTTPS from configuration"
 stop

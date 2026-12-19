@@ -18,4 +18,7 @@ public sealed record UserSummary(long Id, string Username, bool IsAdmin, string 
 
 public sealed record SetAdminRequest(bool IsAdmin);
 public sealed record TemporaryPasswordResponse(string TemporaryPassword);
-public sealed record ServerSettings(bool RegistrationOpen);
+public sealed record ServerSettings(bool RegistrationOpen, int MaxPlayersCeiling);
+
+/// <summary>A partial update of the server settings: fields left out (null) keep their value.</summary>
+public sealed record ServerSettingsInput(bool? RegistrationOpen, int? MaxPlayersCeiling);

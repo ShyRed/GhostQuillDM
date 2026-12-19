@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using GhostQuillDM;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Llm;
@@ -48,6 +49,9 @@ builder.Services.AddSingleton(new Db(Path.Join(dataDirectory, "ghostquill.db")))
 builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<ProviderStore>();
+builder.Services.AddSingleton<SettingsStore>();
+builder.Services.AddSingleton<AdventureStore>();
+builder.Services.AddSingleton<AdventureService>();
 builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
 
 builder.Services.AddDataProtection()
@@ -89,6 +93,7 @@ app.UseRateLimiter();
 app.MapDiagnosticsEndpoints();
 app.MapAccountEndpoints();
 app.MapProviderEndpoints();
+app.MapAdventureEndpoints();
 
 app.Run();
 return 0;

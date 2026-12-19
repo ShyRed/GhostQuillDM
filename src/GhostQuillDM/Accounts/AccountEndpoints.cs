@@ -1,3 +1,5 @@
+using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -157,13 +159,25 @@ public static class AccountEndpoints
         return ToResult(await users.DeleteAsync(id, ct));
     }
 
-    private static async Task<Ok<ServerSettings>> GetSettings(UserStore users, CancellationToken ct) =>
-        TypedResults.Ok(new ServerSettings(await users.GetRegistrationOpenAsync(ct)));
+    private static async Task<Ok<ServerSettings>> GetSettings(UserStore users, AdventureService adventures, CancellationToken ct) =>
+        TypedResults.Ok(new ServerSettings(await users.GetRegistrationOpenAsync(ct), await adventures.MaxPlayersCeilingAsync(ct)));
 
-    private static async Task<Ok<ServerSettings>> PutSettings(ServerSettings settings, UserStore users, CancellationToken ct)
+    private static async Task<Results<Ok<ServerSettings>, BadRequest<ApiError>>> PutSettings(
+        ServerSettingsInput input, UserStore users, AdventureService adventures, SettingsStore settings, CancellationToken ct)
     {
-        await users.SetRegistrationOpenAsync(settings.RegistrationOpen, ct);
-        return TypedResults.Ok(settings);
+        if (input.MaxPlayersCeiling is { } ceiling)
+        {
+            if (!AdventureRules.IsValidCeiling(ceiling))
+            {
+                return TypedResults.BadRequest(new ApiError(AdventureErrors.InvalidMaxPlayersCeiling));
+            }
+            await settings.SetIntAsync(SettingsStore.MaxPlayersCeiling, ceiling, ct);
+        }
+        if (input.RegistrationOpen is { } open)
+        {
+            await users.SetRegistrationOpenAsync(open, ct);
+        }
+        return TypedResults.Ok((await GetSettings(users, adventures, ct)).Value!);
     }
 
     private static Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>> ToResult(UserStore.ChangeResult result) => result switch

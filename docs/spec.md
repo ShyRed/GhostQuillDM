@@ -12,24 +12,30 @@ Decisions from the design grilling of 2026-12-19. Vocabulary follows [CONTEXT.md
 
 - Register with a username and password. New users are **pending** until an admin unlocks them; pending users can sign in only to a "waiting for approval" page.
 - The first user ever to register becomes an admin automatically.
-- Admins can: unlock, lock and delete users; promote and demote admins; reset a password to a temporary one that must be changed at next sign-in; open or close registration.
+- Admins can: unlock, lock and delete users; promote and demote admins; reset a password to a temporary one that must be changed at next sign-in; open or close registration; set the max players ceiling (§3).
+- Deleting a user deletes the adventures they host and takes them out of every other adventure.
 - Users can change their own password. There is no email, so no self-service password reset.
 - Login and registration are rate-limited.
 
 ## 3. Adventures
 
-- Any unlocked user can create an adventure and becomes its **host**. The host may also play a character.
+- Any unlocked user can create an adventure and becomes its **host**. The host always counts as one of its players (solo play needs nobody else) and may play a character.
 - **Lifecycle**: Setup → Active ⇄ Paused → Finished.
-  - *Setup*: the host writes the premise, genre/tone and lines and veils, picks adventure language, provider, death mode, attribute list and max players; players join and build characters.
+  - *Setup*: the host writes the premise, genre/tone and lines and veils, picks adventure language, provider, death mode, attribute list and max players; players join and build characters. Creating an adventure asks only for a title and the adventure language; everything else starts at its default and is edited in the setup form. The provider may stay unchosen during Setup.
   - *Active*: the campaign bible is generated, the DM gives the opening narration (round 0), and rounds begin.
   - *Finished*: read-only and exportable.
 - **Joining**: by invite code; the host approves. Joining mid-adventure is allowed and the DM introduces the new character in its next turn. A public lobby is out of scope for v1.
+  - Each adventure has one invite code: 8 characters without look-alikes (no 0/O, 1/I/L), shown as `XXXX-XXXX` and accepted in any case, with or without the dash. Only the host sees it. The host can replace it; the old code stops working at once.
+  - Entering a valid code creates a **join request**; asking again while it is pending changes nothing. The host approves or rejects it; a rejected user may ask again. A pending user sees the adventure in their list but cannot open it yet.
+  - Asking and approving both fail with `adventure_full` once the adventure has max players. Join requests are rate-limited like sign-in, although guessing a code only yields a request the host must approve.
 - **Leaving or being kicked**: the character is written out by default; the host may turn it into an NPC instead.
-- **Max players**: set by the host, 1–6 by default (admin-configurable ceiling). Solo play is allowed.
+- **Max players**: set by the host, from 1 up to the server's ceiling (default ceiling 6; an admin sets it between 1 and 20). New adventures start at 4, or the ceiling if lower. The host counts toward it, and it cannot be set below the number of players already in. Solo play is allowed.
 - **Adventure language**: German or English, fixed at creation. The DM narrates in it, and memory is stored in it. Players with any UI language can join.
-- **Content settings**: premise, genre, tone, free-text lines and veils, all injected into the DM's instructions.
+- **Content settings**: premise, genre, tone, free-text lines and veils, all injected into the DM's instructions. Limits: title 1–80 characters, premise 4,000, genre and tone 100 each, lines and veils 2,000 each. Players see all settings; the host edits them.
+- **Attribute list**: 1–12 distinct names (up to 32 characters) and one value range for all of them, within −10…+10 (default −2…+3). New adventures start with the spec's example list in the adventure language (Strength, Agility, Wits, Charm / Stärke, Geschick, Verstand, Charisma).
+- **Privacy**: everyone who is not a participant (host or player), admins and pending users included, gets 404 on an adventure's endpoints, so they cannot even learn that it exists. Participants who are not the host get 403 `not_host` on host-only actions.
 - **Campaign bible**: generated once at start from the premise (setting, key NPCs, factions, secrets, loose arc), DM-only. The host can view and edit it, or choose to stay surprised.
-- The host can delete their adventure; admins can delete any.
+- The host can delete their adventure; admins can delete any. Admins see a list of all adventures (title, host, state, players) for this, without being able to open them.
 
 ## 4. Characters and mechanics
 
@@ -122,7 +128,7 @@ One complete template set per adventure language (instructions in that language)
 - **UI language** per user (browser default, can be changed): German and English via client-side JSON dictionaries. The API returns error codes.
 - DM turns and actions render a sanitized Markdown subset (bold, italic, lists, quotes). No raw HTML and no images.
 - **Notifications**: "your turn" badges in the adventure list, plus browser notifications while a tab is open. Web Push comes later.
-- **Main screens**: sign-in/registration, adventure list, adventure setup, character builder, adventure feed (story, action box, OOC chat), character sheet, Codex, host controls, admin (users, providers, settings, call log).
+- **Main screens**: sign-in/registration, adventure list (the home screen), new adventure, join by code, adventure setup (host: setup form, invite code, join requests; players: the settings read-only), character builder, adventure feed (story, action box, OOC chat), character sheet, Codex, host controls, admin (users and server settings, providers, all adventures, call log).
 - Images, portraits and text-to-speech are out of scope for v1. The data model leaves room for a portrait later.
 
 ## 9. Security
