@@ -56,29 +56,31 @@ public static class ProviderEndpoints
 
     /// <summary>Streams a completion from the provider's narration model to the browser, token by token.</summary>
     private static async Task<Results<ServerSentEventsResult<StreamEvent>, NotFound<ApiError>>> TestStream(
-        long id, string? prompt, ProviderStore store, LlmClient llm, CancellationToken ct)
+        long id, string? prompt, ProviderStore store, LlmClient llm, LlmJobQueue queue, CancellationToken ct)
     {
         if (prompt?.Length > MaxTestPromptChars)
         {
             return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "prompt_too_long")));
         }
 
-        LlmEndpoint? endpoint;
+        LlmTarget? target;
         try
         {
-            endpoint = await store.GetNarrationEndpointAsync(id, ct);
+            target = await store.GetNarrationTargetAsync(id, ct);
         }
         catch (CryptographicException)
         {
             // The Data Protection keys that encrypted the API key are gone (e.g. the keys folder was not restored).
             return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "api_key_unreadable")));
         }
-        if (endpoint is null)
+        if (target is null)
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         ChatMessage[] messages = [new("user", string.IsNullOrWhiteSpace(prompt) ? DefaultTestPrompt : prompt)];
-        return TypedResults.ServerSentEvents(Relay(llm, endpoint, messages, ct));
+        // An admin is waiting for the answer, so the test runs with the priority of a DM turn.
+        var events = queue.StreamAsync(target.Job(LlmJobPriority.Interactive), token => llm.StreamChatAsync(target.Endpoint, messages, token));
+        return TypedResults.ServerSentEvents(Relay(events, ct));
     }
 
     private static async IAsyncEnumerable<SseItem<StreamEvent>> Single(StreamEvent error)
@@ -88,9 +90,9 @@ public static class ProviderEndpoints
     }
 
     internal static async IAsyncEnumerable<SseItem<StreamEvent>> Relay(
-        LlmClient llm, LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, [EnumeratorCancellation] CancellationToken ct)
+        IAsyncEnumerable<LlmStreamEvent> stream, [EnumeratorCancellation] CancellationToken ct)
     {
-        await using var events = llm.StreamChatAsync(endpoint, messages, ct).GetAsyncEnumerator(ct);
+        await using var events = stream.GetAsyncEnumerator(ct);
         while (true)
         {
             SseItem<StreamEvent> next;

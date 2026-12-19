@@ -14,7 +14,7 @@ public sealed class ProviderTests : IDisposable
 
     public void Dispose() => _app.Dispose();
 
-    private static object Input(string baseUrl, string? apiKey = SecretKey, bool clearApiKey = false) => new
+    private static object Input(string baseUrl, string? apiKey = SecretKey, bool clearApiKey = false, int maxParallel = 2) => new
     {
         name = "Local",
         baseUrl,
@@ -23,12 +23,12 @@ public sealed class ProviderTests : IDisposable
         narrationModel = "qwen3:8b",
         utilityModel = default(string),
         contextSize = 16384,
-        maxParallel = 2,
+        maxParallel,
     };
 
-    private static async Task<ProviderRow> Create(HttpClient admin, string baseUrl, string? apiKey = SecretKey)
+    private static async Task<ProviderRow> Create(HttpClient admin, string baseUrl, string? apiKey = SecretKey, int maxParallel = 2)
     {
-        var response = await admin.PostAsJsonAsync("/api/admin/providers", Input(baseUrl, apiKey));
+        var response = await admin.PostAsJsonAsync("/api/admin/providers", Input(baseUrl, apiKey, maxParallel: maxParallel));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<ProviderRow>())!;
     }
@@ -117,6 +117,29 @@ public sealed class ProviderTests : IDisposable
         Assert.True(request.Body.GetProperty("stream").GetBoolean());
         Assert.True(request.Body.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
         Assert.Equal("Hallo", request.Body.GetProperty("messages")[0].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task Test_streams_wait_for_a_free_slot_of_the_providers_job_queue()
+    {
+        var probe = new ConcurrencyProbe();
+        await using var llm = await FakeLlmServer.StartAsync(async context =>
+        {
+            using (probe.Enter())
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200));
+            }
+            await FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]")(context);
+        });
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl, maxParallel: 1);
+
+        var runs = await Task.WhenAll(Enumerable.Range(0, 2).Select(async _ =>
+            await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents()));
+
+        Assert.All(runs, events => Assert.Equal(["delta", "done"], events.Select(e => e.Type)));
+        Assert.Equal(2, llm.Requests.Count);
+        Assert.Equal(1, probe.Peak);
     }
 
     [Fact]

@@ -28,7 +28,20 @@ public sealed class FakeLlmServer : IAsyncDisposable
     /// <summary>Base URL as an admin would enter it (with the /v1 version path).</summary>
     public string BaseUrl { get; }
 
-    public List<CapturedRequest> Requests { get; } = [];
+    private readonly Lock _requestsLock = new();
+    private readonly List<CapturedRequest> _requests = [];
+
+    /// <summary>The requests received so far (a snapshot; requests may arrive concurrently).</summary>
+    public IReadOnlyList<CapturedRequest> Requests
+    {
+        get
+        {
+            lock (_requestsLock)
+            {
+                return [.. _requests];
+            }
+        }
+    }
 
     public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script)
     {
@@ -40,7 +53,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
         app.MapPost("/v1/chat/completions", async context =>
         {
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.Body);
-            server!.Requests.Add(new CapturedRequest(
+            server!.Record(new CapturedRequest(
                 context.Request.Headers.Authorization.ToString() is { Length: > 0 } auth ? auth : null,
                 context.Request.ContentLength,
                 context.Request.Headers.TransferEncoding.ToString() is { Length: > 0 } te ? te : null,
@@ -51,6 +64,14 @@ public sealed class FakeLlmServer : IAsyncDisposable
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         server = new FakeLlmServer(app, address + "/v1");
         return server;
+    }
+
+    private void Record(CapturedRequest request)
+    {
+        lock (_requestsLock)
+        {
+            _requests.Add(request);
+        }
     }
 
     public static Func<HttpContext, Task> Stream(params object[] events) => async context =>

@@ -15,6 +15,13 @@ public sealed record Provider(
     int ContextSize,
     int MaxParallel);
 
+/// <summary>One model of a provider, with what the provider's job queue needs to know.</summary>
+public sealed record LlmTarget(long ProviderId, int MaxParallel, LlmEndpoint Endpoint)
+{
+    /// <summary>A job for this provider's queue.</summary>
+    public LlmJob Job(LlmJobPriority priority, long? adventureId = null) => new(ProviderId, MaxParallel, priority, adventureId);
+}
+
 public sealed record ProviderInput(
     string? Name,
     string? BaseUrl,
@@ -61,11 +68,11 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         return await reader.ReadAsync(ct) ? Read(reader) : null;
     }
 
-    /// <summary>The narration model endpoint with its decrypted API key, for making calls.</summary>
-    public async Task<LlmEndpoint?> GetNarrationEndpointAsync(long id, CancellationToken ct = default)
+    /// <summary>The narration model endpoint with its decrypted API key and the provider's queue settings, for making calls.</summary>
+    public async Task<LlmTarget?> GetNarrationTargetAsync(long id, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model FROM providers WHERE id = $id")
+        await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model, max_parallel FROM providers WHERE id = $id")
             .With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -73,7 +80,8 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
             return null;
         }
         var protectedKey = reader.GetNullableString(1);
-        return new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
+        var endpoint = new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
+        return new LlmTarget(id, reader.GetInt32(3), endpoint);
     }
 
     public async Task<Provider> CreateAsync(ProviderInput input, CancellationToken ct = default)
