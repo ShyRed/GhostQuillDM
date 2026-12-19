@@ -6,6 +6,7 @@ using GhostQuillDM.Adventures;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
+using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Web;
 using Microsoft.AspNetCore.DataProtection;
@@ -52,7 +53,11 @@ builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<ProviderStore>();
 builder.Services.AddSingleton<SettingsStore>();
 builder.Services.AddSingleton<AdventureStore>();
+builder.Services.AddSingleton<AdventureCommandQueue>();
 builder.Services.AddSingleton<AdventureService>();
+builder.Services.AddSingleton<FeedStore>();
+builder.Services.AddSingleton<FeedHub>();
+builder.Services.AddSingleton<FeedService>();
 builder.Services.AddSingleton<CharacterStore>();
 builder.Services.AddSingleton<CharacterService>();
 builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
@@ -76,6 +81,7 @@ builder.Services.AddRateLimiter(o =>
             Window = TimeSpan.FromMinutes(1),
         }));
     o.AddJoinRateLimit(options.JoinRequestsPerMinute);
+    o.AddOocRateLimit(options.OocMessagesPerMinute);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));
@@ -87,6 +93,10 @@ if (await app.Services.GetRequiredService<UserStore>().CountAsync() == 0)
 {
     app.Logger.LogWarning("No users yet: the first person to register becomes the admin. Register before exposing this server.");
 }
+
+// Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.
+var feedHub = app.Services.GetRequiredService<FeedHub>();
+app.Lifetime.ApplicationStopping.Register(feedHub.CloseAll);
 
 app.UseForwardedHeaders();
 app.UseSecurityHeaders();
@@ -100,6 +110,7 @@ app.MapDiagnosticsEndpoints();
 app.MapAccountEndpoints();
 app.MapProviderEndpoints();
 app.MapAdventureEndpoints();
+app.MapFeedEndpoints();
 app.MapCharacterEndpoints();
 
 app.Run();

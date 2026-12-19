@@ -279,6 +279,54 @@ a.adventure-title:hover { color: var(--accent); }
 .inline-form .field { margin-bottom: 0; }
 .input-short { width: 6rem; }
 
+/* Adventure feed (docs/spec.md §8): story and OOC chat, stacked on phones, side by side on wide screens */
+.feed-layout { display: grid; gap: 1rem; align-items: start; }
+@media (min-width: 900px) {
+  .feed-layout { grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr); }
+  .ooc { position: sticky; top: 5rem; }
+}
+.story-placeholder { font: 1.05rem/1.6 var(--font-story); }
+
+.ooc { display: flex; flex-direction: column; min-width: 0; }
+.ooc-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; justify-content: space-between; }
+.ooc-head h2 { margin-bottom: 0.25rem; }
+.conn { font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.conn::before { content: "●"; margin-right: 0.35em; }
+.conn-live { color: var(--success); }
+.conn-reconnecting, .conn-connecting { color: var(--info); }
+.conn-gone, .conn-failed { color: var(--danger); }
+
+.ooc-list {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0.25rem 0.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 50vh;
+  min-height: 6rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (min-width: 900px) { .ooc-list { max-height: calc(100vh - 20rem); } }
+.ooc-empty { padding: 0.5rem 0; }
+.ooc-message {
+  align-self: flex-start;
+  max-width: 92%;
+  padding: 0.45rem 0.7rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.ooc-message.own { align-self: flex-end; background: var(--accent-soft); }
+.ooc-meta { display: flex; flex-wrap: wrap; gap: 0 0.5rem; align-items: baseline; font-size: 0.82rem; }
+.ooc-meta time { color: var(--muted); }
+.ooc-text { margin: 0.1rem 0 0; white-space: pre-wrap; }
+
+.ooc-form { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: end; }
+.ooc-form textarea { min-height: 2.75rem; }
+.ooc-form .hint { grid-column: 1 / -1; margin: 0; }
+
 /* Characters (docs/spec.md §8: character builder, character sheet) */
 .character-line { display: grid; gap: 0.1rem; min-width: 0; }
 .character-name { font: 600 1.05rem/1.3 var(--font-story); color: var(--text); text-decoration: none; }

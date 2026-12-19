@@ -1,10 +1,11 @@
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Data;
+using GhostQuillDM.Feed;
 
 namespace GhostQuillDM.Adventures;
 
 /// <summary>Why an adventure operation was refused; the web layer maps it to a status code.</summary>
-public enum Failure { None, NotFound, NotHost, Forbidden, Invalid, Conflict }
+public enum Failure { None, NotFound, NotHost, Forbidden, Invalid, Conflict, TooMany }
 
 public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null)
 {
@@ -31,9 +32,10 @@ public sealed record AdventureDetails(
 
 /// <summary>
 /// Creating, configuring, inviting, joining and deleting adventures (docs/spec.md §3). Free of HTTP: every method takes the
-/// acting user's id and decides by their role in the adventure.
+/// acting user's id and decides by their role in the adventure. Every change to an existing adventure runs as a command through
+/// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
-public sealed class AdventureService(AdventureStore store, SettingsStore settings, TimeProvider clock)
+public sealed class AdventureService(AdventureStore store, SettingsStore settings, AdventureCommandQueue queue, FeedHub feed, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -68,9 +70,12 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
     }
 
     /// <summary>The host replaces the settings; only in Setup, and never changing the adventure language.</summary>
-    public async Task<Outcome<AdventureDetails>> UpdateSettingsAsync(long userId, long id, AdventureSettingsInput input, CancellationToken ct = default)
+    public Task<Outcome<AdventureDetails>> UpdateSettingsAsync(long userId, long id, AdventureSettingsInput input, CancellationToken ct = default) =>
+        queue.RunAsync(id, () => UpdateSettingsCommandAsync(userId, id, input), ct);
+
+    private async Task<Outcome<AdventureDetails>> UpdateSettingsCommandAsync(long userId, long id, AdventureSettingsInput input)
     {
-        var current = await GetAsync(userId, id, ct);
+        var current = await GetAsync(userId, id);
         if (current.Value is not { } details)
         {
             return current;
@@ -92,9 +97,9 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return Outcome<AdventureDetails>.Fail(Failure.Invalid, error);
         }
-        return await store.UpdateSettingsAsync(id, checkedSettings!, ct) switch
+        return await store.UpdateSettingsAsync(id, checkedSettings!) switch
         {
-            AdventureStore.UpdateResult.Done => await GetAsync(userId, id, ct),
+            AdventureStore.UpdateResult.Done => await GetAsync(userId, id),
             AdventureStore.UpdateResult.UnknownProvider => Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider),
             AdventureStore.UpdateResult.BelowPlayers => Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.MaxPlayersBelowPlayers),
             AdventureStore.UpdateResult.NotInSetup => Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.NotInSetup),
@@ -102,17 +107,18 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         };
     }
 
-    public async Task<Outcome<string>> RegenerateInviteCodeAsync(long userId, long id, CancellationToken ct = default)
-    {
-        var host = await RequireHostAsync<string>(userId, id, ct);
-        if (host.Failure != Failure.None)
+    public Task<Outcome<string>> RegenerateInviteCodeAsync(long userId, long id, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
         {
-            return host;
-        }
-        return await store.RegenerateInviteCodeAsync(id, ct) is { } code
-            ? Outcome<string>.Ok(InviteCodes.Display(code))
-            : Outcome<string>.NotFound();
-    }
+            var host = await RequireHostAsync<string>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            return await store.RegenerateInviteCodeAsync(id) is { } code
+                ? Outcome<string>.Ok(InviteCodes.Display(code))
+                : Outcome<string>.NotFound();
+        }, ct);
 
     /// <summary>Creates a join request by invite code. Asking again while a request waits is not an error.</summary>
     public async Task<Outcome<(long AdventureId, string Title)>> JoinAsync(long userId, string? code, CancellationToken ct = default)
@@ -121,7 +127,13 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return Outcome<(long, string)>.Fail(Failure.NotFound, AdventureErrors.InvalidInviteCode);
         }
-        var (result, id, title) = await store.RequestJoinAsync(normalized, userId, clock.GetUtcNow(), ct);
+        if (await store.FindIdByInviteCodeAsync(normalized, ct) is not { } adventureId)
+        {
+            return Outcome<(long, string)>.Fail(Failure.NotFound, AdventureErrors.InvalidInviteCode);
+        }
+        // The command checks the code again, for this adventure only: the host may have replaced it while this request waited.
+        var (result, id, title) = await queue.RunAsync(adventureId,
+            () => store.RequestJoinAsync(adventureId, normalized, userId, clock.GetUtcNow()), ct);
         return result switch
         {
             AdventureStore.JoinResult.Requested or AdventureStore.JoinResult.AlreadyRequested => Outcome<(long, string)>.Ok((id, title)),
@@ -131,43 +143,56 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         };
     }
 
-    public async Task<Outcome<bool>> DecideJoinRequestAsync(long userId, long id, long requesterId, bool approve, CancellationToken ct = default)
-    {
-        var host = await RequireHostAsync<bool>(userId, id, ct);
-        if (host.Failure != Failure.None)
+    public Task<Outcome<bool>> DecideJoinRequestAsync(long userId, long id, long requesterId, bool approve, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
         {
-            return host;
-        }
-        if (!approve)
-        {
-            return await store.RejectAsync(id, requesterId, ct) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
-        }
-        return await store.ApproveAsync(id, requesterId, clock.GetUtcNow(), ct) switch
-        {
-            AdventureStore.DecideResult.Done => Outcome<bool>.Ok(true),
-            AdventureStore.DecideResult.Full => Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
-            _ => Outcome<bool>.NotFound(),
-        };
-    }
+            var host = await RequireHostAsync<bool>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            if (!approve)
+            {
+                return await store.RejectAsync(id, requesterId) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
+            }
+            return await store.ApproveAsync(id, requesterId, clock.GetUtcNow()) switch
+            {
+                AdventureStore.DecideResult.Done => Outcome<bool>.Ok(true),
+                AdventureStore.DecideResult.Full => Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
+                _ => Outcome<bool>.NotFound(),
+            };
+        }, ct);
 
     /// <summary>The host deletes their adventure.</summary>
-    public async Task<Outcome<bool>> DeleteAsync(long userId, long id, CancellationToken ct = default)
-    {
-        var host = await RequireHostAsync<bool>(userId, id, ct);
-        if (host.Failure != Failure.None)
+    public Task<Outcome<bool>> DeleteAsync(long userId, long id, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
         {
-            return host;
-        }
-        return await store.DeleteAsync(id, ct) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
-    }
+            var host = await RequireHostAsync<bool>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            return await DeleteCommandAsync(id) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
+        }, ct);
 
     public Task<List<AdventureSummary>> ListAllAsync(CancellationToken ct = default) => store.ListAllAsync(ct);
 
     /// <summary>An admin deletes any adventure, whether or not they play in it.</summary>
-    public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => store.DeleteAsync(id, ct);
+    public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => queue.RunAsync(id, () => DeleteCommandAsync(id), ct);
 
-    private async Task<Outcome<T>> RequireHostAsync<T>(long userId, long id, CancellationToken ct) =>
-        await store.RoleAsync(id, userId, ct) switch
+    /// <summary>
+    /// Deletes the adventure and ends its open streams. Commands queued behind the delete find the adventure gone; streams
+    /// reconnecting get 404.
+    /// </summary>
+    private async Task<bool> DeleteCommandAsync(long id)
+    {
+        var deleted = await store.DeleteAsync(id);
+        feed.CloseAdventure(id);
+        return deleted;
+    }
+
+    private async Task<Outcome<T>> RequireHostAsync<T>(long userId, long id) =>
+        await store.RoleAsync(id, userId) switch
         {
             AdventureRole.Host => new Outcome<T>(),
             AdventureRole.Player => Outcome<T>.NotHost(),

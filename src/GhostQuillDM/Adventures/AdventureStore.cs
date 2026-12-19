@@ -290,11 +290,19 @@ public sealed class AdventureStore(Db db)
         return await command.ExecuteNonQueryAsync(ct) > 0 ? code : null;
     }
 
+    /// <summary>The id of the adventure with this (normalized) invite code, if any.</summary>
+    public async Task<long?> FindIdByInviteCodeAsync(string code, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("SELECT id FROM adventures WHERE invite_code = $code").With("$code", code);
+        return await command.ExecuteScalarAsync(ct) as long?;
+    }
+
     public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode }
 
-    /// <summary>Creates a join request for the adventure with this (normalized) invite code.</summary>
-    public async Task<(JoinResult Result, long AdventureId, string Title)> RequestJoinAsync(string code, long userId, DateTimeOffset now,
-        CancellationToken ct = default)
+    /// <summary>Creates a join request for adventure <paramref name="adventureId"/>, if this (normalized) invite code is still its code.</summary>
+    public async Task<(JoinResult Result, long AdventureId, string Title)> RequestJoinAsync(long adventureId, string code, long userId,
+        DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -303,8 +311,9 @@ public sealed class AdventureStore(Db db)
         bool full;
         AdventureRole role;
         await using (var find = connection.Command(
-            $"SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role} FROM adventures a WHERE a.invite_code = $code", transaction)
-            .With("$code", code).With("$user", userId))
+            $"SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role} FROM adventures a WHERE a.id = $id AND a.invite_code = $code",
+            transaction)
+            .With("$id", adventureId).With("$code", code).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             if (!await reader.ReadAsync(ct))

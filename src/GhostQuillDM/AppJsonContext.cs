@@ -4,6 +4,7 @@ using GhostQuillDM.Accounts;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Diagnostics;
+using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
 
 namespace GhostQuillDM;
@@ -36,6 +37,9 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(InviteCodeResponse))]
 [JsonSerializable(typeof(List<ProviderChoice>))]
 [JsonSerializable(typeof(List<AdminAdventureItem>))]
+[JsonSerializable(typeof(OocMessage))]
+[JsonSerializable(typeof(OocMessageRequest))]
+[JsonSerializable(typeof(OocPostResponse))]
 [JsonSerializable(typeof(CreateCharacterRequest))]
 [JsonSerializable(typeof(UpdateCharacterRequest))]
 [JsonSerializable(typeof(ReplaceAttributesRequest))]

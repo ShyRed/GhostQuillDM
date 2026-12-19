@@ -46,6 +46,13 @@ export function errorText(code) {
   return key in dictionary ? dictionary[key] : t('error.server_error');
 }
 
+/** A chat timestamp: the time alone for today, with the date otherwise. */
+export function formatTime(iso) {
+  const date = new Date(iso);
+  const today = date.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(current, today ? { timeStyle: 'short' } : { dateStyle: 'short', timeStyle: 'short' }).format(date);
+}
+
 export function formatDate(iso) {
   return new Intl.DateTimeFormat(current, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
 }

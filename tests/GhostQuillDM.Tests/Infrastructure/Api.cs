@@ -9,7 +9,7 @@ public sealed record UserRow(long Id, string Username, bool IsAdmin, string Stat
 public sealed record ErrorBody(string Error);
 public sealed record TempPassword(string TemporaryPassword);
 public sealed record ProviderRow(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize, int MaxParallel);
-public sealed record SseEvent(string Type, string Data);
+public sealed record SseEvent(string Type, string Data, string? Id = null);
 
 public static class Api
 {
@@ -110,6 +110,14 @@ public static class AdventureApi
         var response = await client.CreateAdventure(title, language);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<AdventureView>())!;
+    }
+
+    /// <summary>The player asks to join with the invite code and the host approves.</summary>
+    public static async Task AddPlayer(HttpClient host, long adventureId, HttpClient player, Me playerMe)
+    {
+        var code = (await host.GetAdventure(adventureId)).InviteCode;
+        (await player.PostAsJsonAsync("/api/adventures/join", new { code })).EnsureSuccessStatusCode();
+        (await host.PostAsync($"/api/adventures/{adventureId}/join-requests/{playerMe.Id}/approve", null)).EnsureSuccessStatusCode();
     }
 
     public static async Task<AdventureView> GetAdventure(this HttpClient client, long id)

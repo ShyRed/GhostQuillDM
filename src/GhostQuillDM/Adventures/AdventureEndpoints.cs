@@ -109,6 +109,7 @@ public static class AdventureEndpoints
             Failure.NotFound => StatusCodes.Status404NotFound,
             Failure.NotHost or Failure.Forbidden => StatusCodes.Status403Forbidden,
             Failure.Conflict => StatusCodes.Status409Conflict,
+            Failure.TooMany => StatusCodes.Status429TooManyRequests,
             _ => StatusCodes.Status400BadRequest,
         };
         return TypedResults.Json(new ApiError(outcome.Error ?? ErrorCodes.NotFound), AppJsonContext.Default.ApiError, statusCode: status);

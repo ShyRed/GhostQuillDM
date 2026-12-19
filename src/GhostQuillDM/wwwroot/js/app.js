@@ -4,6 +4,7 @@ import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js'
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { accountView } from './views/home.js';
 import { adminAdventuresView, adventureListView, adventureView, joinView, newAdventureView } from './views/adventures.js';
+import { feedView } from './views/feed.js';
 import { characterBuilderView, characterSheetView } from './views/characters.js';
 import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
@@ -26,10 +27,12 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system']);
 
-/** Routes with a parameter, e.g. #/adventures/12 or #/adventures/12/characters/3. */
+/** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, or #/adventures/12/characters/3. */
 function paramRoute(path) {
   const adventure = /^\/adventures\/(\d+)$/.exec(path);
   if (adventure) return (app) => adventureView(app, Number(adventure[1]));
+  const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
+  if (feed) return (app) => feedView(app, Number(feed[1]));
   const builder = /^\/adventures\/(\d+)\/characters\/new$/.exec(path);
   if (builder) return (app) => characterBuilderView(app, Number(builder[1]));
   const sheet = /^\/adventures\/(\d+)\/characters\/(\d+)$/.exec(path);
