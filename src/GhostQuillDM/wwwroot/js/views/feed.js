@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { api, ApiError } from '../api.js';
 import { el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 
@@ -70,13 +70,20 @@ function oocPanel(app, adventure) {
     if (nearBottom) list.scrollTop = list.scrollHeight;
   }
 
+  const streamUrl = () => `/api/adventures/${id}/events${lastId ? `?after=${lastId}` : ''}`;
+
   function connect() {
     if (stopped) return;
     setStatus('connecting');
-    source = new EventSource(`/api/adventures/${id}/events${lastId ? `?after=${lastId}` : ''}`);
+    source = new EventSource(streamUrl());
     source.addEventListener('open', () => {
       setStatus('live');
       retryDelay = RETRY_MIN_MS;
+    });
+    // The server no longer knows our position (its database was restored): drop what we show; the whole feed follows.
+    source.addEventListener('reset', () => {
+      lastId = 0;
+      list.replaceChildren(empty);
     });
     source.addEventListener('ooc', (event) => {
       const eventId = Number(event.lastEventId);
@@ -91,30 +98,49 @@ function oocPanel(app, adventure) {
         setStatus('reconnecting');
         return;
       }
-      // CLOSED: the browser gave up (an HTTP error, e.g. 404 after losing access, or a proxy error page during a restart).
+      // CLOSED: the browser gave up after an HTTP error, which EventSource does not reveal. Ask the stream itself why.
       source.close();
-      checkAccess();
+      diagnose();
     });
   }
 
-  async function checkAccess() {
+  /** The status the stream answers with right now (0 when the server cannot be reached); the stream is not kept open. */
+  async function probe() {
+    const abort = new AbortController();
     try {
-      await api('GET', `/api/adventures/${id}`);
-      retryLater();
-    } catch (error) {
-      if (stopped) return;
-      if (error.status === 404) {
-        setStatus('gone');
-        errors.replaceChildren(message('error', t('ooc.gone')));
-        input.disabled = true;
-        send.disabled = true;
-      } else if (error.status === 401) {
-        stop();
-        await app.refresh();
-      } else {
-        retryLater();
-      }
+      const response = await fetch(streamUrl(), { headers: { Accept: 'text/event-stream' }, credentials: 'same-origin', signal: abort.signal });
+      const code = response.ok ? null : (await response.json().catch(() => null))?.error;
+      return new ApiError(response.status, code ?? 'server_error');
+    } catch {
+      return new ApiError(0, 'network');
+    } finally {
+      abort.abort();
     }
+  }
+
+  async function diagnose() {
+    const result = await probe();
+    if (stopped) return;
+    if (result.status === 404) {
+      fail('gone', t('ooc.gone'));
+    } else if (result.status === 401) {
+      stop();
+      await app.refresh();
+    } else if (result.status === 400) {
+      // Retrying would only get the same answer.
+      fail('failed', errorText(result.code));
+    } else {
+      // Reachable again, too many open streams (429), or a proxy error during a restart: try again later.
+      retryLater();
+    }
+  }
+
+  function fail(state, text) {
+    stop();
+    setStatus(state);
+    errors.replaceChildren(message('error', text));
+    input.disabled = true;
+    send.disabled = true;
   }
 
   function retryLater() {
@@ -142,7 +168,7 @@ function oocPanel(app, adventure) {
     } catch (error) {
       errors.replaceChildren(message('error', errorText(error.code)));
     } finally {
-      send.disabled = status.classList.contains('conn-gone');
+      send.disabled = input.disabled;
       input.focus();
     }
   }

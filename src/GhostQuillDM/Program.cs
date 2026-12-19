@@ -78,6 +78,7 @@ builder.Services.AddRateLimiter(o =>
             Window = TimeSpan.FromMinutes(1),
         }));
     o.AddJoinRateLimit(options.JoinRequestsPerMinute);
+    o.AddOocRateLimit(options.OocMessagesPerMinute);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));

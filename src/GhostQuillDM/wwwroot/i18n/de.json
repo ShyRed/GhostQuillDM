@@ -239,8 +239,10 @@
   "ooc.status.live": "Live",
   "ooc.status.reconnecting": "Verbinde neu …",
   "ooc.status.gone": "Kein Zugriff",
+  "ooc.status.failed": "Getrennt",
   "error.invalid_ooc_message": "Bitte schreib eine Nachricht.",
   "error.ooc_message_too_long": "Die Nachricht ist zu lang (höchstens 2.000 Zeichen).",
   "error.adventure_finished": "Dieses Abenteuer ist beendet.",
-  "error.invalid_event_id": "Die Position im Stream ist ungültig. Lade die Seite neu."
+  "error.invalid_event_id": "Die Position im Stream ist ungültig. Lade die Seite neu.",
+  "error.too_many_streams": "Du hast zu viele Abenteuer-Tabs offen. Schließe einen und versuche es erneut."
 }

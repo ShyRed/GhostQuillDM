@@ -13,7 +13,11 @@ public sealed class FeedLifecycleTests : IDisposable
     private static readonly TimeSpan Soon = TimeSpan.FromSeconds(5);
 
     // A short keep-alive, so access re-checks happen within the test's patience.
-    private readonly TestApp _app = new(settings: new Dictionary<string, string> { ["GhostQuill:FeedKeepAlive"] = "00:00:00.1" });
+    private readonly TestApp _app = new(settings: new Dictionary<string, string>
+    {
+        ["GhostQuill:FeedKeepAlive"] = "00:00:00.1",
+        ["GhostQuill:OocMessagesPerMinute"] = "100000",
+    });
 
     public void Dispose() => _app.Dispose();
 
@@ -67,15 +71,7 @@ public sealed class FeedLifecycleTests : IDisposable
         await using var aliceStream = await FeedStream.OpenAsync(alice, id);
 
         // No kick exists yet (it comes with leaving and kicking); remove the player row as a kick will.
-        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
-        {
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "DELETE FROM adventure_players WHERE adventure_id = $id AND user_id = $user";
-            command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$user", bobMe.Id);
-            command.ExecuteNonQuery();
-        }
+        RemovePlayer(id, bobMe.Id);
 
         Assert.True(await bobStream.EndsWithinAsync(Soon));
         await Post(alice, id, "still here");
@@ -100,6 +96,51 @@ public sealed class FeedLifecycleTests : IDisposable
         Assert.True(await stream.EndsWithinAsync(Soon));
         await using var again = await FeedStream.OpenAsync(bob, id);
         Assert.Equal(HttpStatusCode.Unauthorized, again.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("lock")]
+    [InlineData("remove")]
+    public async Task A_user_who_loses_access_is_cut_off_even_while_the_chat_keeps_going(string how)
+    {
+        var (id, admin, alice, bob, bobMe) = await Table();
+        await using var stream = await FeedStream.OpenAsync(bob, id);
+        using var quiet = new CancellationTokenSource();
+        // A message every 20 ms, well inside the 100 ms keep-alive: the stream is never idle.
+        var chatter = Task.Run(async () =>
+        {
+            for (var i = 0; !quiet.IsCancellationRequested; i++)
+            {
+                await Post(alice, id, $"chatter {i}");
+                await Task.Delay(20);
+            }
+        });
+        Assert.Equal("ooc", (await stream.NextAsync())!.Type);
+
+        if (how == "lock")
+        {
+            (await admin.PostAsync($"/api/admin/users/{bobMe.Id}/lock", null)).EnsureSuccessStatusCode();
+        }
+        else
+        {
+            RemovePlayer(id, bobMe.Id);
+        }
+        var ended = await stream.DrainUntilEndAsync(TimeSpan.FromSeconds(2));
+        await quiet.CancelAsync();
+        await chatter;
+
+        Assert.True(ended, "the stream kept running while events arrived");
+    }
+
+    private void RemovePlayer(long adventureId, long userId)
+    {
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM adventure_players WHERE adventure_id = $id AND user_id = $user";
+        command.Parameters.AddWithValue("$id", adventureId);
+        command.Parameters.AddWithValue("$user", userId);
+        command.ExecuteNonQuery();
     }
 
     [Fact]

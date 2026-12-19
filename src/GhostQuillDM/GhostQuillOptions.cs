@@ -34,6 +34,12 @@ public sealed class GhostQuillOptions
     /// </summary>
     public TimeSpan FeedKeepAlive { get; set; } = TimeSpan.FromSeconds(15);
 
+    /// <summary>Adventure streams one user may hold open at once (all adventures and tabs together).</summary>
+    public int MaxStreamsPerUser { get; set; } = 8;
+
+    /// <summary>OOC chat messages per minute and user (all adventures together).</summary>
+    public int OocMessagesPerMinute { get; set; } = 30;
+
     /// <summary>Optional folder to serve the web UI from instead of the embedded copy (for live UI editing during development).</summary>
     public string? WwwrootDirectory { get; set; }
 

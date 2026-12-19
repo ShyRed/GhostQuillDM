@@ -239,8 +239,10 @@
   "ooc.status.live": "Live",
   "ooc.status.reconnecting": "Reconnecting…",
   "ooc.status.gone": "No access",
+  "ooc.status.failed": "Disconnected",
   "error.invalid_ooc_message": "Please write a message.",
   "error.ooc_message_too_long": "The message is too long (at most 2,000 characters).",
   "error.adventure_finished": "This adventure is finished.",
-  "error.invalid_event_id": "The stream position is invalid. Reload the page."
+  "error.invalid_event_id": "The stream position is invalid. Reload the page.",
+  "error.too_many_streams": "You have too many adventure tabs open. Close one and try again."
 }

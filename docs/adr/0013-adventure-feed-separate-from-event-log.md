@@ -1,20 +1,58 @@
 # The adventure feed is its own append-only stream, separate from the event log, replayed by event id
 
-Everything the host and players see happen in an adventure reaches the browser as **feed events** on one SSE stream per adventure (`GET /api/adventures/{id}/events`, ADR-0008). Each persisted feed event is a row in `feed_events` with an increasing id, an event name and a self-contained JSON payload that is never changed afterwards. That id is the SSE event id, so a reconnecting `EventSource` sends it back as `Last-Event-ID` and gets every persisted event after it with one range query.
+Everything the host and players see happen in an adventure reaches the browser as **feed events** on one SSE stream per adventure (`GET /api/adventures/{id}/events`, ADR-0008). Each persisted feed event is a row in `feed_events` with:
+- an increasing id;
+- an event name;
+- a self-contained JSON payload that is never changed afterwards;
+- optionally the key of the live text it finishes.
 
-The feed is not the event log of rounds (ADR-0001). OOC chat lives only in the feed, and the DM's prompts are built from the event log tables only, never from `feed_events`, so the DM cannot see OOC chat (spec §5). When later tickets store an action or a DM turn, the command writes the event log row and also appends a feed event carrying what the browser needs; corrections (an edited or regenerated DM turn) are new feed events, never updates of old ones.
+That id is the SSE event id. A reconnecting `EventSource` sends it back as `Last-Event-ID` and gets every persisted event after it with one range query.
 
-We chose this over one table that is both event log and feed, because the event log needs structure the turn engine queries (rounds, actions per player, edit windows, finality), while the feed needs only "everything after id N, in order". Copying a DM turn's text into a feed event costs some storage; small self-hosted groups can afford it, and in return replay never joins or re-renders anything and cannot show a different text than was streamed at the time.
+The feed is not the event log of rounds (ADR-0001). OOC chat lives only in the feed. The DM's prompts are built from the event log tables only, never from `feed_events`, so the DM cannot see OOC chat (spec §5). When later tickets store an action or a DM turn, the command writes the event log row and also appends a feed event carrying what the browser needs. Corrections (an edited or regenerated DM turn) are new feed events, never updates of old ones.
+
+We chose this over one table that is both event log and feed. The event log needs structure the turn engine queries: rounds, actions per player, edit windows, finality. The feed needs only "everything after id N, in order". Copying a DM turn's text into a feed event costs some storage, which small self-hosted groups can afford. In return, replay never joins or re-renders anything, and cannot show a different text than was streamed at the time.
+
+## Persisted and live-only events
+
+- **Persisted** events have an id above 0 and carry an SSE `id:`.
+- **Live-only** events have no id, so a client's Last-Event-ID always names a persisted event. They are:
+  - the keep-alive `ping`;
+  - the `reset` notice (below);
+  - the snapshot and deltas of a **live text**: text still being produced, such as a streaming DM turn.
+- A live text has a key, e.g. `turn:42`:
+  - `FeedHub.StartLive` starts it, with a function that turns the text so far into a snapshot event.
+  - `FeedHub.AppendLive` adds text and sends its delta in one step.
+  - The persisted event with the finished text names the key in `live_key` and ends the live text when it is published.
+  - `FeedHub.EndLive` drops a live text that ends without a result (a failed turn's partial text is discarded, spec §5).
 
 ## Rules for producers (later tickets follow these)
 
-- Append feed events only inside the adventure's command (ADR-0010), after the change is committed, then publish them to the open streams. Ids then reach every stream in order.
-- **Persisted** events carry an `id:`. **Live-only** events carry none, so a client's Last-Event-ID always names a persisted event: keep-alive `ping` events, and the token deltas of a DM turn that is still streaming.
-- A client that connects while a DM turn streams gets the replay first, then one live-only snapshot of the turn's text so far, then the remaining deltas. To leave no gap, the hub takes the snapshot and registers the stream in one step. The finished turn arrives as a persisted event with the full text, which replaces whatever was streamed. A turn that fails leaves no persisted text (spec §5).
-- Payloads are self-contained: names as they were at the time (e.g. the OOC author's username), no references the browser has to resolve.
+- **Append in the command's transaction, publish after the commit:**
+  - Use `FeedStore.AppendAsync(connection, transaction, …)` inside the adventure's command (ADR-0010), so the event log row and its feed event commit together.
+  - Then call `FeedHub.Publish` after the commit, still inside the command. Ids then reach every stream in order.
+- **Delta and snapshot payloads carry the live text's identity** (e.g. the turn id), and so does the finished event's payload. The client then replaces the streamed text with the final one, and ignores live events for a text it already has in final form.
+- **Coalesce deltas** (about every 100 ms rather than per token).
+- Payloads are self-contained: names as they were at the time (e.g. the OOC author's username), and no references the browser has to resolve.
+
+## Rules for the stream
+
+1. Subscribe to the hub. This queues a snapshot of every live text in progress, and from then on the subscription receives every new event.
+2. Check access again (a delete may have run in between), and send a `ping` so the response starts.
+3. If the cursor lies beyond every id this database ever handed out (`sqlite_sequence`), send `reset` and replay from 0. This happens when the database was restored or replaced while a tab stayed open; the client then drops what it shows.
+4. Replay the persisted events after the cursor from the database, in pages, and note the live texts their events finish.
+5. Then go live:
+   - Persisted events at or below the last id sent are skipped, so nothing is doubled.
+   - Live events of a live text already finished are skipped. This covers a turn that finished during the replay, whose stale snapshot and deltas still sit in the subscription.
+   - Other live events pass.
+6. Every keep-alive interval (default 15 s, `GhostQuill:FeedKeepAlive`), on a fixed schedule however busy the adventure is, the stream checks that the session is still valid and the user still the host or a player. If not, the stream ends. It sends a `ping` only if nothing else went out in that interval.
 
 ## Consequences
 
-- A stream that falls too far behind, or misses events for any other reason, is simply ended. The client reconnects and replays from the database, so the in-memory fan-out never needs to be reliable.
-- A stream checks on every keep-alive (default every 15 s, `GhostQuill:FeedKeepAlive`) that the session is still valid and the user still the host or a player, and ends if not. A user who is taken out of an adventure, locked or deleted therefore stops receiving events within one keep-alive, and their reconnect gets 404 or 401. Deleting an adventure ends its streams at once.
-- Without a cursor the whole feed replays. Once stories grow long (#8 onwards), the feed screen should load older history by paging and open the stream with `?after=`.
+- **Falling behind:**
+  - A stream that falls more than 256 persisted events behind is ended, and its client reconnects and replays from the database.
+  - Live-only events are counted separately (limit 2048), so a long streaming turn does not cut off a slow phone. A stream ended for live events gets a fresh snapshot when it reconnects.
+  - The in-memory fan-out therefore never needs to be reliable.
+- **Losing access:** a user who is taken out of an adventure, locked or deleted stops receiving events within one keep-alive interval, and their reconnect gets 404 or 401. Deleting an adventure ends its streams at once.
+- **Limits:** one user may hold at most `GhostQuill:MaxStreamsPerUser` streams (default 8; more get 429 `too_many_streams`), and post at most `GhostQuill:OocMessagesPerMinute` OOC messages (default 30). Over plain HTTP/1.1 a browser allows only 6 connections per server, so every open feed tab takes one of them. Behind an HTTP/2 reverse proxy this limit does not apply.
+- **Replay without a cursor:** the whole feed replays. Once stories grow long (#8 onwards), the feed screen should load older history by paging and open the stream with `?after=`.
+- **Shutdown:** shutdown ends every subscription at once. A stream that is in the middle of a long replay, or blocked writing to a client that does not read, notices only when that finishes. The host's shutdown timeout bounds this.

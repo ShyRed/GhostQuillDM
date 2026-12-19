@@ -294,7 +294,7 @@ a.adventure-title:hover { color: var(--accent); }
 .conn::before { content: "●"; margin-right: 0.35em; }
 .conn-live { color: var(--success); }
 .conn-reconnecting, .conn-connecting { color: var(--info); }
-.conn-gone { color: var(--danger); }
+.conn-gone, .conn-failed { color: var(--danger); }
 
 .ooc-list {
   list-style: none;

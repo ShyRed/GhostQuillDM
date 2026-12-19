@@ -3,6 +3,8 @@
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure API, the adventure
 # stream with OOC chat and Last-Event-ID replay, and Kestrel HTTPS from configuration. Needs bash, curl, python and openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
+# On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
+unset MSYS2_ARG_CONV_EXCL
 
 BIN="$1"
 PORT="${SMOKE_PORT:-5181}"
@@ -143,6 +145,7 @@ wait_for grep -q 'first-ooc' "$FEED" || { cat "$FEED" >&2; fail "OOC message did
 wait "$FEED_PID" || true
 cat "$FEED"
 grep -q 'event: ooc' "$FEED" || fail "no ooc event on the stream"
+grep -q 'retry: 2000' "$FEED" || fail "no SSE retry field"
 grep -q "id: ${FIRST_ID}" "$FEED" || fail "ooc event without its id"
 grep -q '"author":"smoke"' "$FEED" || fail "ooc author missing"
 curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d '{"text":"second-ooc"}' "$URL/api/adventures/${ADVENTURE_ID}/ooc" >/dev/null

@@ -86,6 +86,65 @@ public sealed class AdventureCommandQueueTests
         Assert.Equal(["first", "last"], ran);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_command_that_runs_another_command_fails_at_once_instead_of_hanging(long innerAdventure)
+    {
+        var queue = new AdventureCommandQueue();
+
+        var nested = queue.RunAsync(1, () => queue.RunAsync(innerAdventure, () => Task.FromResult(0)));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => nested.WaitAsync(Timeout));
+        Assert.Contains("another command", error.Message, StringComparison.Ordinal);
+        Assert.Equal(5, await queue.RunAsync(1, () => Task.FromResult(5)).WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task Work_a_command_started_in_the_background_may_queue_a_command_once_that_command_finished()
+    {
+        var queue = new AdventureCommandQueue();
+        var commandDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int>? background = null;
+
+        await queue.RunAsync(1, () =>
+        {
+            background = Task.Run(async () =>
+            {
+                await commandDone.Task;
+                return await queue.RunAsync(1, () => Task.FromResult(7));
+            });
+            return Task.CompletedTask;
+        });
+        commandDone.SetResult();
+
+        Assert.Equal(7, await background!.WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task An_adventure_s_lane_is_dropped_once_its_last_command_is_done_even_if_that_one_was_cancelled()
+    {
+        var queue = new AdventureCommandQueue();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = new CancellationTokenSource();
+        var running = queue.RunAsync(1, () => gate.Task);
+        var cancelled = queue.RunAsync(1, () => Task.CompletedTask, cancel.Token);
+        await queue.RunAsync(2, () => Task.CompletedTask);
+
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        Assert.Equal(1, queue.LaneCount);
+        gate.SetResult();
+        await running;
+
+        var deadline = DateTime.UtcNow + Timeout;
+        while (queue.LaneCount > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(0, queue.LaneCount);
+    }
+
     private static void InterlockedMax(ref int target, int value)
     {
         int current;

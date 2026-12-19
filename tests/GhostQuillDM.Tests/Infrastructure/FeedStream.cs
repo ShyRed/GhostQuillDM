@@ -89,7 +89,32 @@ public sealed class FeedStream : IAsyncDisposable
         try
         {
             var next = await NextAsync(wait);
-            return next is null ? true : throw new InvalidOperationException($"Unexpected event {next.Type}: {next.Data}");
+            if (next is not null)
+            {
+                throw new InvalidOperationException($"Unexpected event {next.Type}: {next.Data}");
+            }
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Reads (and discards) events until the server ends the stream; false if it is still open after <paramref name="wait"/>.</summary>
+    public async Task<bool> DrainUntilEndAsync(TimeSpan wait)
+    {
+        var deadline = DateTime.UtcNow + wait;
+        try
+        {
+            while (await NextAsync(deadline - DateTime.UtcNow) is not null)
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
         catch (TimeoutException)
         {

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace GhostQuillDM.Adventures;
 
 /// <summary>
@@ -9,7 +11,9 @@ namespace GhostQuillDM.Adventures;
 /// <item>The caller's token cancels only the wait: a command cancelled before its turn never runs, and once started a command
 /// runs to the end. Keep commands short (a few database statements in one transaction); slow work such as LLM calls runs
 /// outside the queue and hands its result to a later command.</item>
-/// <item>A command must not wait for another command of its own adventure: that waits forever.</item>
+/// <item>A command cannot run another command, of its own adventure (that would wait forever) or of another one (two such
+/// commands could wait for each other): <see cref="RunAsync{T}"/> throws <see cref="InvalidOperationException"/> instead. Work a
+/// command starts in the background (e.g. streaming a DM turn) may queue commands once that command has finished.</item>
 /// </list>
 /// The queue lives in memory and keeps nothing durable. An adventure's lane exists only while it has commands, so deleting an
 /// adventure needs no clean-up here: the delete is itself a command, and commands behind it find the adventure gone.
@@ -19,9 +23,33 @@ public sealed class AdventureCommandQueue
     private readonly Lock _lock = new();
     private readonly Dictionary<long, Lane> _lanes = [];
 
+    /// <summary>
+    /// The running command's marker, seen by everything that command calls. Its value turns false when the command ends, so
+    /// work the command started in the background may queue commands once the command is done.
+    /// </summary>
+    private readonly AsyncLocal<StrongBox<bool>?> _running = new();
+
+    /// <summary>Adventures with commands queued or running (for tests).</summary>
+    internal int LaneCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _lanes.Count;
+            }
+        }
+    }
+
     /// <summary>Waits for the adventure's earlier commands, then runs this one.</summary>
     public async Task<T> RunAsync<T>(long adventureId, Func<Task<T>> command, CancellationToken ct = default)
     {
+        if (_running.Value?.Value == true)
+        {
+            throw new InvalidOperationException(
+                $"A command of an adventure tried to run another command (adventure {adventureId}). Commands must not nest: "
+                + "do the work in the running command, or queue the next command after it finished.");
+        }
         var (lane, previous, done) = Enter(adventureId);
         try
         {
@@ -34,12 +62,16 @@ public sealed class AdventureCommandQueue
                 TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             throw;
         }
+        // Setting an AsyncLocal inside an async method stays in its flow: the caller is unaffected.
+        var running = new StrongBox<bool>(true);
+        _running.Value = running;
         try
         {
             return await command();
         }
         finally
         {
+            running.Value = false;
             Leave(adventureId, lane, done);
         }
     }

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using GhostQuillDM.Adventures;
+using GhostQuillDM.Feed;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,7 +16,8 @@ public sealed record OocPosted(long EventId);
 public sealed class FeedTests : IDisposable
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
-    private readonly TestApp _app = new();
+    // OOC rate limiting has its own tests; here it would only get in the way of the concurrency tests.
+    private readonly TestApp _app = new(settings: new Dictionary<string, string> { ["GhostQuill:OocMessagesPerMinute"] = "100000" });
 
     public void Dispose() => _app.Dispose();
 
@@ -160,6 +162,8 @@ public sealed class FeedTests : IDisposable
     {
         { "", "invalid_ooc_message" },
         { "   \n ", "invalid_ooc_message" },
+        { "\u200B\u200B \u2060", "invalid_ooc_message" },
+        { "\u202E\u2066", "invalid_ooc_message" },
         { new string('x', 2001), "ooc_message_too_long" },
         { "bell\u0007", "invalid_characters" },
     };
@@ -190,6 +194,17 @@ public sealed class FeedTests : IDisposable
         Assert.Equal("Line one\nLine two\t!", Ooc(events[0]).Text);
         Assert.Equal(longest, Ooc(events[1]).Text);
         Assert.Equal(("alice", aliceMe.Id), (Ooc(events[0]).Author, Ooc(events[0]).AuthorId));
+    }
+
+    [Fact]
+    public async Task Bidirectional_overrides_are_removed_so_a_message_cannot_display_reversed()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+
+        await PostOk(alice, id, "I say \u202Eyes\u202C, you say \u2067no\u2069 👨‍👩‍👧");
+
+        Assert.Equal("I say yes, you say no 👨‍👩‍👧", Ooc((await stream.NextAsync())!).Text);
     }
 
     [Fact]
@@ -351,6 +366,92 @@ public sealed class FeedTests : IDisposable
         using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
         connection.Open();
         Assert.Equal(["feed_events"], TablesContaining(connection, "OOC-ONLY-7f3a"));
+    }
+
+    [Fact]
+    public async Task A_cursor_beyond_every_id_this_server_handed_out_resets_the_client_and_replays_everything()
+    {
+        var (id, _, alice, _, bob, _) = await Table();
+        await PostOk(alice, id, "one");
+
+        // E.g. a tab that was open before the database was restored from an older backup.
+        await using var stream = await FeedStream.OpenAsync(bob, id, lastEventId: "9223372036854775807");
+        var reset = (await stream.NextAsync())!;
+        var replayed = (await stream.NextAsync())!;
+        await PostOk(alice, id, "two");
+        var live = (await stream.NextAsync())!;
+
+        Assert.Equal(("reset", null), (reset.Type, reset.Id));
+        Assert.Equal("one", Ooc(replayed).Text);
+        Assert.Equal("two", Ooc(live).Text);
+    }
+
+    [Fact]
+    public async Task Live_only_events_reach_streams_without_an_id_and_a_late_stream_starts_from_a_snapshot()
+    {
+        var (id, _, alice, _, bob, _) = await Table();
+        var hub = _app.Services.GetRequiredService<FeedHub>();
+        await using var early = await FeedStream.OpenAsync(alice, id);
+        hub.StartLive(id, "turn:1", text => new FeedEvent(0, "dm_snapshot", JsonSerializer.Serialize(text), "turn:1"));
+        hub.AppendLive(id, "turn:1", "The door ", new FeedEvent(0, "dm_delta", "\"The door \"", "turn:1"));
+        var firstDelta = (await early.NextAsync())!;
+
+        await using var late = await FeedStream.OpenAsync(bob, id);
+        var snapshot = (await late.NextAsync())!;
+        hub.AppendLive(id, "turn:1", "creaks.", new FeedEvent(0, "dm_delta", "\"creaks.\"", "turn:1"));
+        var final = await _app.Services.GetRequiredService<FeedStore>()
+            .AppendAsync(id, "dm_turn", "\"The door creaks.\"", DateTimeOffset.UtcNow, "turn:1");
+        hub.Publish(id, final);
+
+        Assert.Equal(("dm_delta", null, "\"The door \""), (firstDelta.Type, firstDelta.Id, firstDelta.Data));
+        Assert.Equal(["dm_delta", "dm_turn"], (await early.NextAsync(2)).Select(e => e.Type));
+        Assert.Equal(("dm_snapshot", null, "\"The door \""), (snapshot.Type, snapshot.Id, snapshot.Data));
+        var rest = await late.NextAsync(2);
+        Assert.Equal(["dm_delta", "dm_turn"], rest.Select(e => e.Type));
+        Assert.Equal(Id(final.Id), rest[1].Id);
+        await using var after = await FeedStream.OpenAsync(bob, id);
+        Assert.Equal("dm_turn", (await after.NextAsync())!.Type);
+        Assert.True(await after.QuietForAsync(TimeSpan.FromMilliseconds(200)));
+    }
+
+    [Fact]
+    public async Task A_live_text_that_finished_while_the_stream_replayed_is_not_shown_again_after_its_final_event()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var hub = _app.Services.GetRequiredService<FeedHub>();
+        hub.StartLive(id, "turn:2", text => new FeedEvent(0, "dm_snapshot", JsonSerializer.Serialize(text), "turn:2"));
+        hub.AppendLive(id, "turn:2", "Almost", new FeedEvent(0, "dm_delta", "\"Almost\"", "turn:2"));
+        // The finished turn is committed, but not yet published, when the stream subscribes and replays.
+        var final = await _app.Services.GetRequiredService<FeedStore>()
+            .AppendAsync(id, "dm_turn", "\"Almost done.\"", DateTimeOffset.UtcNow, "turn:2");
+
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+        var replayed = (await stream.NextAsync())!;
+        hub.Publish(id, final);
+
+        Assert.Equal(("dm_turn", Id(final.Id)), (replayed.Type, replayed.Id));
+        Assert.True(await stream.QuietForAsync(TimeSpan.FromMilliseconds(200)), "a stale snapshot or delta followed the final turn");
+    }
+
+    [Fact]
+    public async Task A_feed_event_appended_in_a_rolled_back_transaction_never_appears()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var db = _app.Services.GetRequiredService<GhostQuillDM.Data.Db>();
+
+        await using (var connection = await db.OpenAsync())
+        {
+            await using var rolledBack = connection.BeginTransaction();
+            await FeedStore.AppendAsync(connection, rolledBack, id, "ooc", "{\"text\":\"gone\"}", DateTimeOffset.UtcNow);
+            await rolledBack.RollbackAsync();
+            await using var committed = connection.BeginTransaction();
+            await FeedStore.AppendAsync(connection, committed, id, "ooc", "{\"text\":\"kept\"}", DateTimeOffset.UtcNow);
+            await committed.CommitAsync();
+        }
+
+        await using var stream = await FeedStream.OpenAsync(alice, id);
+        Assert.Equal("{\"text\":\"kept\"}", (await stream.NextAsync())!.Data);
+        Assert.True(await stream.QuietForAsync(TimeSpan.FromMilliseconds(200)));
     }
 
     /// <summary>The tables with a column value containing <paramref name="needle"/>.</summary>

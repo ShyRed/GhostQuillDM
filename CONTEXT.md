@@ -149,8 +149,12 @@ _Avoid_: Table talk, chat log
 Everything the host and players see happen in an adventure, in order (OOC chat messages, later actions, DM turns and phase changes), which a browser that lost its connection catches up on.
 _Avoid_: Event log (that is the DM's source of truth), timeline, chat log
 
+**Feed event**:
+One thing that happens in an adventure feed. A **stored** feed event is kept for good and caught up on after a lost connection; a **live-only** feed event (a keep-alive, or a piece of a DM turn still being written) is only seen by whoever is connected at the time.
+_Avoid_: Message, notification
+
 **Command**:
-One change to an adventure, handled strictly one after another with the adventure's other commands.
+One change to an adventure, handled strictly one after another with the adventure's other commands. Changes to a user (locking, deleting) are not commands of the adventures they play in.
 _Avoid_: Job (that is LLM work), request
 
 ### Memory

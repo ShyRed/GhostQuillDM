@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using GhostQuillDM.Accounts;
@@ -22,7 +23,14 @@ public static class FeedErrors
     public const string OocMessageTooLong = "ooc_message_too_long";
     public const string AdventureFinished = "adventure_finished";
     public const string InvalidEventId = "invalid_event_id";
+    public const string TooManyStreams = "too_many_streams";
 }
+
+/// <summary>
+/// An opened adventure stream. <see cref="Slot"/> counts toward the user's stream limit: it is released when the stream ends, and
+/// the caller disposes it when the request ends as well, in case the stream was never read.
+/// </summary>
+public sealed record FeedFollow(IAsyncEnumerable<FeedEvent> Events, IDisposable Slot);
 
 /// <summary>
 /// The adventure feed (docs/spec.md §5 and §8, ADR-0013): following an adventure's stream with replay, and OOC chat.
@@ -40,11 +48,14 @@ public sealed class FeedService(
 {
     public const int MaxOocLength = 2000;
 
+    private readonly Lock _slotsLock = new();
+    private readonly Dictionary<long, int> _openStreams = [];
+
     /// <summary>Posts an OOC message as a command of the adventure; it reaches every open stream of the adventure.</summary>
     public async Task<Outcome<FeedEvent>> PostOocAsync(long userId, long adventureId, string? text, CancellationToken ct = default)
     {
-        var message = text?.Trim();
-        if (string.IsNullOrEmpty(message))
+        var message = OocText.Clean(text);
+        if (!OocText.HasVisibleText(message))
         {
             return Outcome<FeedEvent>.Fail(Failure.Invalid, FeedErrors.InvalidOocMessage);
         }
@@ -78,32 +89,66 @@ public sealed class FeedService(
     }
 
     /// <summary>
-    /// Opens the adventure's stream: first every persisted event after <paramref name="afterId"/> (0 for all), from the database,
-    /// then new events as they are appended, each exactly once and in id order. While nothing happens the stream sends
-    /// <see cref="FeedEvent.KeepAlive"/>, and before each it checks that the session (<paramref name="securityStamp"/>) is still
-    /// valid and the user still the host or a player; if not, the stream ends.
+    /// Opens the adventure's stream (ADR-0013):
+    /// <list type="number">
+    /// <item>a snapshot of every live text in progress is queued, then the persisted events after <paramref name="afterId"/> (0 for
+    /// all) are replayed from the database; a cursor beyond every id this database handed out replays everything after a
+    /// <see cref="FeedEvent.Reset"/>;</item>
+    /// <item>then new events follow as they happen, persisted ones exactly once and in id order. A live text whose finished event
+    /// was already replayed is skipped.</item>
+    /// </list>
+    /// Every keep-alive interval, however busy the adventure is, the stream checks that the session
+    /// (<paramref name="securityStamp"/>) is still valid and the user still the host or a player, and ends if not; it sends
+    /// <see cref="FeedEvent.KeepAlive"/> if nothing else went out in that interval.
+    /// A user may hold at most <c>GhostQuill:MaxStreamsPerUser</c> streams at once (TooMany beyond that).
     /// </summary>
-    public async Task<Outcome<IAsyncEnumerable<FeedEvent>>> FollowAsync(long userId, string? securityStamp, long adventureId, long afterId,
-        CancellationToken ct = default) =>
-        await MayFollowAsync(userId, securityStamp, adventureId, ct)
-            ? Outcome<IAsyncEnumerable<FeedEvent>>.Ok(Stream(userId, securityStamp, adventureId, afterId, ct))
-            : Outcome<IAsyncEnumerable<FeedEvent>>.NotFound();
+    public async Task<Outcome<FeedFollow>> FollowAsync(long userId, string? securityStamp, long adventureId, long afterId,
+        CancellationToken ct = default)
+    {
+        if (!await MayFollowAsync(userId, securityStamp, adventureId, ct))
+        {
+            return Outcome<FeedFollow>.NotFound();
+        }
+        if (TryTakeSlot(userId) is not { } slot)
+        {
+            return Outcome<FeedFollow>.Fail(Failure.TooMany, FeedErrors.TooManyStreams);
+        }
+        return Outcome<FeedFollow>.Ok(new FeedFollow(Stream(userId, securityStamp, adventureId, afterId, slot, ct), slot));
+    }
 
-    private async IAsyncEnumerable<FeedEvent> Stream(long userId, string? securityStamp, long adventureId, long afterId,
+    private async IAsyncEnumerable<FeedEvent> Stream(long userId, string? securityStamp, long adventureId, long afterId, Slot slot,
         [EnumeratorCancellation] CancellationToken ct)
     {
+        // The slot is released when the stream ends, and again (without effect) when the request ends, in case it never started.
+        using var ownSlot = slot;
         // Subscribe before reading the database: an event committed meanwhile shows up in both and is skipped the second time.
         using var subscription = hub.Subscribe(adventureId);
+        // Check again now that the subscription exists: a delete that ran in between closed the adventure's streams without it.
+        if (!await MayFollowAsync(userId, securityStamp, adventureId, ct))
+        {
+            yield break;
+        }
         // Something to send at once, so the response starts (EventSource reports "open") even when there is nothing to replay.
         yield return FeedEvent.KeepAlive;
 
         var last = afterId;
+        if (afterId > await store.NewestIdAsync(ct))
+        {
+            yield return FeedEvent.Reset;
+            last = 0;
+        }
+        // Live texts whose finished event has been sent: their snapshot and deltas are stale.
+        var finished = new HashSet<string>(StringComparer.Ordinal);
         List<FeedEvent> page;
         do
         {
             page = await store.ReadAfterAsync(adventureId, last, ct);
             foreach (var replayed in page)
             {
+                if (replayed.LiveKey is { } key)
+                {
+                    finished.Add(key);
+                }
                 yield return replayed;
                 last = replayed.Id;
             }
@@ -111,46 +156,67 @@ public sealed class FeedService(
         while (page.Count == FeedStore.PageSize);
 
         var keepAlive = options.Value.FeedKeepAlive;
-        while (true)
+        var nextCheck = clock.GetUtcNow() + keepAlive;
+        var sentSinceCheck = false;
+        while (await WaitAsync(subscription, nextCheck - clock.GetUtcNow(), ct))
         {
-            switch (await WaitAsync(subscription, keepAlive, ct))
+            // On a fixed schedule, not only when the stream is idle: a busy adventure would otherwise never be re-checked.
+            if (clock.GetUtcNow() >= nextCheck)
             {
-                case Wake.Ended:
+                if (!await MayFollowAsync(userId, securityStamp, adventureId, ct))
+                {
                     yield break;
-                case Wake.Idle:
-                    if (!await MayFollowAsync(userId, securityStamp, adventureId, ct))
-                    {
-                        yield break;
-                    }
+                }
+                if (!sentSinceCheck)
+                {
                     yield return FeedEvent.KeepAlive;
-                    break;
-                default:
-                    while (subscription.Events.TryRead(out var live))
+                }
+                sentSinceCheck = false;
+                nextCheck = clock.GetUtcNow() + keepAlive;
+            }
+            while (subscription.TryRead(out var next))
+            {
+                if (next.IsLive)
+                {
+                    if (next.LiveKey is { } key && finished.Contains(key))
                     {
-                        if (live.Id > last)
-                        {
-                            yield return live;
-                            last = live.Id;
-                        }
+                        continue;
                     }
-                    break;
+                }
+                else
+                {
+                    if (next.Id <= last)
+                    {
+                        continue;
+                    }
+                    last = next.Id;
+                    if (next.LiveKey is { } key)
+                    {
+                        finished.Add(key);
+                    }
+                }
+                yield return next;
+                sentSinceCheck = true;
             }
         }
     }
 
-    private enum Wake { Ready, Idle, Ended }
-
-    private static async Task<Wake> WaitAsync(FeedHub.Subscription subscription, TimeSpan keepAlive, CancellationToken ct)
+    /// <summary>Waits until an event is ready or <paramref name="timeout"/> passes; false once the hub has ended the stream.</summary>
+    private static async Task<bool> WaitAsync(FeedHub.Subscription subscription, TimeSpan timeout, CancellationToken ct)
     {
+        if (timeout <= TimeSpan.Zero)
+        {
+            return true;
+        }
         using var tick = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        tick.CancelAfter(keepAlive);
+        tick.CancelAfter(timeout);
         try
         {
-            return await subscription.Events.WaitToReadAsync(tick.Token) ? Wake.Ready : Wake.Ended;
+            return await subscription.WaitToReadAsync(tick.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return Wake.Idle;
+            return true;
         }
     }
 
@@ -163,4 +229,62 @@ public sealed class FeedService(
         }
         return await adventures.RoleAsync(adventureId, userId, ct) is AdventureRole.Host or AdventureRole.Player;
     }
+
+    private Slot? TryTakeSlot(long userId)
+    {
+        lock (_slotsLock)
+        {
+            var open = _openStreams.GetValueOrDefault(userId);
+            if (open >= options.Value.MaxStreamsPerUser)
+            {
+                return null;
+            }
+            _openStreams[userId] = open + 1;
+            return new Slot(this, userId);
+        }
+    }
+
+    private void ReleaseSlot(long userId)
+    {
+        lock (_slotsLock)
+        {
+            if (_openStreams.TryGetValue(userId, out var open) && open > 1)
+            {
+                _openStreams[userId] = open - 1;
+            }
+            else
+            {
+                _openStreams.Remove(userId);
+            }
+        }
+    }
+
+    /// <summary>One of a user's open streams; disposing it more than once releases it once.</summary>
+    private sealed class Slot(FeedService owner, long userId) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                owner.ReleaseSlot(userId);
+            }
+        }
+    }
+}
+
+/// <summary>Cleaning OOC message text (docs/spec.md §5).</summary>
+internal static class OocText
+{
+    /// <summary>
+    /// Trims the text and removes bidirectional embedding, override and isolate controls (U+202A–U+202E, U+2066–U+2069), which
+    /// could make one player's message display reversed or bleed into the next one.
+    /// </summary>
+    public static string Clean(string? text) =>
+        string.Concat((text ?? "").Where(c => c is not ((>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069')))).Trim();
+
+    /// <summary>False for text made only of white space and invisible format characters (e.g. zero-width spaces).</summary>
+    public static bool HasVisibleText(string text) =>
+        text.Any(c => !char.IsWhiteSpace(c) && CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.Format);
 }

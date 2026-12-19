@@ -5,7 +5,7 @@ using GhostQuillDM.Feed;
 namespace GhostQuillDM.Adventures;
 
 /// <summary>Why an adventure operation was refused; the web layer maps it to a status code.</summary>
-public enum Failure { None, NotFound, NotHost, Invalid, Conflict }
+public enum Failure { None, NotFound, NotHost, Invalid, Conflict, TooMany }
 
 public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null)
 {
@@ -131,8 +131,9 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return Outcome<(long, string)>.Fail(Failure.NotFound, AdventureErrors.InvalidInviteCode);
         }
-        // The command looks the code up again: the host may have replaced it while this request waited.
-        var (result, id, title) = await queue.RunAsync(adventureId, () => store.RequestJoinAsync(normalized, userId, clock.GetUtcNow()), ct);
+        // The command checks the code again, for this adventure only: the host may have replaced it while this request waited.
+        var (result, id, title) = await queue.RunAsync(adventureId,
+            () => store.RequestJoinAsync(adventureId, normalized, userId, clock.GetUtcNow()), ct);
         return result switch
         {
             AdventureStore.JoinResult.Requested or AdventureStore.JoinResult.AlreadyRequested => Outcome<(long, string)>.Ok((id, title)),
