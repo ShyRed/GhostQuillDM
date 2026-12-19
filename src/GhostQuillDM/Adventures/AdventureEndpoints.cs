@@ -102,12 +102,12 @@ public static class AdventureEndpoints
     private static Results<NoContent, JsonHttpResult<ApiError>> ToNoContent(Outcome<bool> outcome) =>
         outcome.Failure == Failure.None ? TypedResults.NoContent() : Problem(outcome);
 
-    private static JsonHttpResult<ApiError> Problem<T>(Outcome<T> outcome)
+    internal static JsonHttpResult<ApiError> Problem<T>(Outcome<T> outcome)
     {
         var status = outcome.Failure switch
         {
             Failure.NotFound => StatusCodes.Status404NotFound,
-            Failure.NotHost => StatusCodes.Status403Forbidden,
+            Failure.NotHost or Failure.Forbidden => StatusCodes.Status403Forbidden,
             Failure.Conflict => StatusCodes.Status409Conflict,
             _ => StatusCodes.Status400BadRequest,
         };
@@ -115,5 +115,5 @@ public static class AdventureEndpoints
     }
 
     // The Active policy guarantees a signed-in user with an id claim.
-    private static long UserId(HttpContext http) => AccountService.UserId(http.User)!.Value;
+    internal static long UserId(HttpContext http) => AccountService.UserId(http.User)!.Value;
 }

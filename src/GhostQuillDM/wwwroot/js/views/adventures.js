@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, language, t } from '../i18n.js';
+import { charactersPanel, signed } from './characters.js';
 
 const LANGUAGES = ['de', 'en'];
 
@@ -104,9 +105,10 @@ export function joinView() {
 
 /** One adventure in Setup: the host configures and manages players; players see the settings. */
 export async function adventureView(app, id) {
-  const [adventure, providers] = await Promise.all([
+  const [adventure, providers, characters] = await Promise.all([
     api('GET', `/api/adventures/${id}`),
     api('GET', '/api/adventures/providers'),
+    api('GET', `/api/adventures/${id}/characters`),
   ]);
   const isHost = adventure.role === 'host';
   const root = el('div', { class: 'stack' });
@@ -143,7 +145,7 @@ export async function adventureView(app, id) {
   if (isHost) {
     root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
-  root.append(playersPanel(adventure));
+  root.append(charactersPanel(adventure, characters, app.me), playersPanel(adventure));
   root.append(isHost ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
   if (isHost) {
     root.append(el('section', { class: 'card danger-zone' },
@@ -210,8 +212,6 @@ function playersPanel(adventure) {
     el('small', { class: 'hint' }, t('adventures.hostPlaysHint')));
 }
 
-const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
-
 function providerName(providers, id) {
   return providers.find((p) => p.id === id)?.name ?? t('adventures.noProvider');
 }
@@ -230,7 +230,8 @@ function settingsSummary(adventure, providers) {
       row(t('adventures.field.deathMode'), t(`adventures.death.${adventure.deathMode}`)),
       row(t('adventures.field.attributes'),
         `${adventure.attributes.join(', ')} (${signed(adventure.attributeMin)} … ${signed(adventure.attributeMax)})`),
-      row(t('adventures.field.maxPlayers'), String(adventure.maxPlayers))));
+      row(t('adventures.field.maxPlayers'), String(adventure.maxPlayers)),
+      row(t('adventures.field.maxHp'), String(adventure.maxHp))));
 }
 
 function settingsForm(adventure, providers, reload) {
@@ -251,6 +252,7 @@ function settingsForm(adventure, providers, reload) {
   const min = input('attributeMin', { type: 'number', min: -10, max: 10, value: adventure.attributeMin });
   const max = input('attributeMax', { type: 'number', min: -10, max: 10, value: adventure.attributeMax });
   const maxPlayers = input('maxPlayers', { type: 'number', min: 1, max: adventure.maxPlayersLimit, value: adventure.maxPlayers });
+  const maxHp = input('maxHp', { type: 'number', min: 1, max: 100, value: adventure.maxHp });
 
   const attributeList = el('div', { class: 'attribute-list' });
   const addAttribute = (name = '') => {
@@ -275,6 +277,7 @@ function settingsForm(adventure, providers, reload) {
       field(t('adventures.field.provider'), provider, providers.length === 0 ? t('adventures.noProvidersHint') : null),
       field(t('adventures.field.deathMode'), deathMode, t('adventures.deathHint')),
       field(t('adventures.field.maxPlayers'), maxPlayers, t('adventures.maxPlayersHint', { max: adventure.maxPlayersLimit })),
+      field(t('adventures.field.maxHp'), maxHp, t('adventures.maxHpHint')),
       field(t('adventures.field.language'), el('input', { value: t(`adventures.language.${adventure.language}`), disabled: true }),
         t('adventures.languageFixed'))),
     el('fieldset', { class: 'fieldset' },
@@ -298,6 +301,7 @@ function settingsForm(adventure, providers, reload) {
       deathMode: deathMode.value,
       attributes: [...attributeList.querySelectorAll('input')].map((i) => i.value).filter((v) => v.trim() !== ''),
       attributeMin: number(min), attributeMax: number(max), maxPlayers: number(maxPlayers),
+      maxHp: number(maxHp),
     };
     try {
       await api('PUT', `/api/adventures/${adventure.id}`, body);

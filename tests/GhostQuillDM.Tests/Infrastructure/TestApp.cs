@@ -33,6 +33,32 @@ public sealed class TestApp(
     /// <summary>A browser-like client with its own cookie jar (one per simulated user).</summary>
     public HttpClient Browser() => CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true, AllowAutoRedirect = false });
 
+    /// <summary>Moves an adventure to another state directly, for states no API reaches yet.</summary>
+    public void SetState(long adventureId, string state)
+    {
+        using var connection = new SqliteConnection($"Data Source={DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE adventures SET state = $state WHERE id = $id";
+        command.Parameters.AddWithValue("$state", state);
+        command.Parameters.AddWithValue("$id", adventureId);
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>Counts the rows of a table (a constant name), for effects no API can observe.</summary>
+    public long Count(string table)
+    {
+        if (!table.All(c => char.IsAsciiLetterLower(c) || c == '_'))
+        {
+            throw new ArgumentException("Not a table name.", nameof(table));
+        }
+        using var connection = new SqliteConnection($"Data Source={DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*) FROM {table}";
+        return (long)command.ExecuteScalar()!;
+    }
+
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
