@@ -68,7 +68,7 @@ public sealed class UserStore(Db db, TimeProvider clock)
         }
 
         var isFirst = count == 0;
-        if (!isFirst && !await GetRegistrationOpenAsync(connection, transaction, ct))
+        if (!isFirst && !await SettingsStore.ReadRegistrationOpenAsync(connection, transaction, ct))
         {
             return (CreateResult.RegistrationClosed, null);
         }
@@ -158,23 +158,6 @@ public sealed class UserStore(Db db, TimeProvider clock)
 
     public Task<bool> SetLanguageAsync(long id, string language, CancellationToken ct = default) =>
         ExecuteAsync("UPDATE users SET ui_language = $lang WHERE id = $id", ct, ("$id", id), ("$lang", language));
-
-    public async Task<bool> GetRegistrationOpenAsync(CancellationToken ct = default)
-    {
-        await using var connection = await db.OpenAsync(ct);
-        return await GetRegistrationOpenAsync(connection, null, ct);
-    }
-
-    public Task SetRegistrationOpenAsync(bool open, CancellationToken ct = default) =>
-        ExecuteAsync(
-            "INSERT INTO settings (key, value) VALUES ('registration_open', $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            ct, ("$v", open ? "true" : "false"));
-
-    private static async Task<bool> GetRegistrationOpenAsync(SqliteConnection connection, SqliteTransaction? transaction, CancellationToken ct)
-    {
-        await using var command = connection.Command("SELECT value FROM settings WHERE key = 'registration_open'", transaction);
-        return await command.ExecuteScalarAsync(ct) is not string value || value == "true";
-    }
 
     private async Task<bool> ExecuteAsync(string sql, CancellationToken ct, params (string Name, object? Value)[] parameters)
     {

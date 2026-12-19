@@ -70,6 +70,7 @@ builder.Services.AddRateLimiter(o =>
             PermitLimit = options.AuthRequestsPerMinute,
             Window = TimeSpan.FromMinutes(1),
         }));
+    o.AddJoinRateLimit(options.JoinRequestsPerMinute);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));

@@ -6,8 +6,11 @@ public enum AdventureState { Setup, Active, Paused, Finished }
 
 public enum DeathMode { Heroic, Deadly }
 
-/// <summary>What a user is to one adventure. Everyone but <see cref="None"/> and <see cref="Pending"/> is a participant.</summary>
-public enum AdventureRole { None, Pending, Player, Host }
+/// <summary>
+/// What a user is to one adventure. <see cref="Host"/> and <see cref="Player"/> are its players (the host is always one);
+/// <see cref="Requested"/> means the user has a join request waiting.
+/// </summary>
+public enum AdventureRole { None, Requested, Player, Host }
 
 /// <summary>Everything the host configures in Setup (docs/spec.md §3), except the adventure language, which is fixed at creation.</summary>
 public sealed record AdventureSettings(
@@ -34,8 +37,11 @@ public sealed record Adventure(
     string InviteCode,
     DateTimeOffset CreatedAt);
 
-/// <summary>A player (the host included) or a pending join request.</summary>
-public sealed record Member(long UserId, string Username, bool IsPending, DateTimeOffset RequestedAt);
+/// <summary>A player of an adventure (the host included).</summary>
+public sealed record Player(long UserId, string Username, DateTimeOffset JoinedAt);
+
+/// <summary>A join request waiting for the host.</summary>
+public sealed record JoinRequest(long UserId, string Username, DateTimeOffset RequestedAt);
 
 /// <summary>An adventure as one user sees it in their adventure list.</summary>
 public sealed record AdventureSummary(
@@ -47,7 +53,7 @@ public sealed record AdventureSummary(
     string HostName,
     int PlayerCount,
     int MaxPlayers,
-    int PendingRequests,
+    int JoinRequestCount,
     DateTimeOffset CreatedAt);
 
 public static class AdventureText
@@ -72,6 +78,10 @@ public static class AdventureText
 
     public static string ToDb(this DeathMode mode) => mode == DeathMode.Deadly ? "deadly" : "heroic";
 
+    /// <summary>Reads a stored death mode; anything else means the database is corrupt.</summary>
+    public static DeathMode ReadDeathMode(string value) =>
+        ParseDeathMode(value) ?? throw new InvalidDataException($"Unknown death mode '{value}'.");
+
     public static DeathMode? ParseDeathMode(string? value) => value switch
     {
         "heroic" => DeathMode.Heroic,
@@ -79,12 +89,21 @@ public static class AdventureText
         _ => null,
     };
 
+    /// <summary>Role names as both the API and the role queries in <see cref="AdventureStore"/> spell them.</summary>
     public static string ToApi(this AdventureRole role) => role switch
     {
         AdventureRole.Host => "host",
         AdventureRole.Player => "player",
-        AdventureRole.Pending => "pending",
+        AdventureRole.Requested => "requested",
         _ => "none",
+    };
+
+    public static AdventureRole ParseRole(string? value) => value switch
+    {
+        "host" => AdventureRole.Host,
+        "player" => AdventureRole.Player,
+        "requested" => AdventureRole.Requested,
+        _ => AdventureRole.None,
     };
 }
 
@@ -99,7 +118,6 @@ public static class AdventureRules
     public const int MaxAttributes = 12;
     public const int AttributeLimit = 10;     // attribute values lie within −10…+10
     public const int DefaultMaxPlayers = 4;
-    public const int DefaultMaxPlayersCeiling = 6;
     public const int CeilingLimit = 20;       // highest ceiling an admin may set
 
     /// <summary>The spec's example attributes, in the adventure language, so a host can start right away.</summary>
@@ -108,15 +126,27 @@ public static class AdventureRules
         : ["Strength", "Agility", "Wits", "Charm"];
 
     public static bool IsValidTitle(string? title) =>
-        !string.IsNullOrWhiteSpace(title) && title.Trim().Length <= TitleMax;
+        !string.IsNullOrWhiteSpace(title) && title.Trim().Length <= TitleMax && IsCleanLine(title);
+
+    /// <summary>One line of text: no control characters at all (they would end up in DM prompts and on screen).</summary>
+    public static bool IsCleanLine(string? text) => text is null || !text.Any(char.IsControl);
+
+    /// <summary>Free text: line breaks and tabs are fine, other control characters (NUL, escape, bell, …) are not.</summary>
+    public static bool IsCleanText(string? text) => text is null || !text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'));
 
     public static bool IsValidCeiling(int ceiling) => ceiling is >= 1 and <= CeilingLimit;
+
+    /// <summary>
+    /// The highest max players the host may save: the ceiling, or the adventure's current value if an admin has since
+    /// lowered the ceiling below it (keeping a value is never a reason to lock the host out of the setup form).
+    /// </summary>
+    public static int MaxPlayersLimit(int ceiling, int currentMaxPlayers) => Math.Max(ceiling, currentMaxPlayers);
 
     /// <summary>
     /// Checks the host's settings and normalizes them (trimmed text, trimmed attribute names).
     /// Returns an error code, or null and the settings to store.
     /// </summary>
-    public static (string? Error, AdventureSettings? Settings) Check(AdventureSettingsInput input, int maxPlayersCeiling)
+    public static (string? Error, AdventureSettings? Settings) Check(AdventureSettingsInput input, int maxPlayersLimit)
     {
         if (!IsValidTitle(input.Title))
         {
@@ -135,13 +165,18 @@ public static class AdventureRules
         {
             return (tooLong.Error, null);
         }
+        if (!IsCleanLine(input.Genre) || !IsCleanLine(input.Tone)
+            || !IsCleanText(input.Premise) || !IsCleanText(input.Lines) || !IsCleanText(input.Veils))
+        {
+            return (AdventureErrors.InvalidCharacters, null);
+        }
         if (AdventureText.ParseDeathMode(input.DeathMode) is not { } deathMode)
         {
             return (AdventureErrors.InvalidDeathMode, null);
         }
         var attributes = input.Attributes?.Select(Clean).ToList() ?? [];
         if (attributes.Count is 0 or > MaxAttributes
-            || attributes.Exists(a => a.Length is 0 or > AttributeNameMax)
+            || attributes.Exists(a => a.Length is 0 or > AttributeNameMax || !IsCleanLine(a))
             || attributes.Distinct(StringComparer.OrdinalIgnoreCase).Count() != attributes.Count)
         {
             return (AdventureErrors.InvalidAttributes, null);
@@ -151,7 +186,7 @@ public static class AdventureRules
         {
             return (AdventureErrors.InvalidAttributeRange, null);
         }
-        if (input.MaxPlayers is not { } maxPlayers || maxPlayers < 1 || maxPlayers > maxPlayersCeiling)
+        if (input.MaxPlayers is not { } maxPlayers || maxPlayers < 1 || maxPlayers > maxPlayersLimit)
         {
             return (AdventureErrors.InvalidMaxPlayers, null);
         }

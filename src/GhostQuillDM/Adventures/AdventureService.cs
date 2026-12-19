@@ -12,14 +12,22 @@ public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.Non
 
     public static Outcome<T> Fail(Failure failure, string error) => new(default, failure, error);
 
-    /// <summary>Non-participants learn nothing about an adventure, not even that it exists.</summary>
+    /// <summary>Users who are not players learn nothing about an adventure, not even that it exists.</summary>
     public static Outcome<T> NotFound() => Fail(Failure.NotFound, ErrorCodes.NotFound);
 
     public static Outcome<T> NotHost() => Fail(Failure.NotHost, AdventureErrors.NotHost);
 }
 
-/// <summary>One adventure with the viewer's role, its players and join requests.</summary>
-public sealed record AdventureDetails(Adventure Adventure, AdventureRole Role, IReadOnlyList<Member> Members, int MaxPlayersCeiling);
+/// <summary>
+/// One adventure with the viewer's role, its players and join requests. <see cref="MaxPlayersLimit"/> is the highest
+/// max players the host may save now (<see cref="AdventureRules.MaxPlayersLimit"/>).
+/// </summary>
+public sealed record AdventureDetails(
+    Adventure Adventure,
+    AdventureRole Role,
+    IReadOnlyList<Player> Players,
+    IReadOnlyList<JoinRequest> JoinRequests,
+    int MaxPlayersLimit);
 
 /// <summary>
 /// Creating, configuring, inviting, joining and deleting adventures (docs/spec.md §3). Free of HTTP: every method takes the
@@ -27,9 +35,6 @@ public sealed record AdventureDetails(Adventure Adventure, AdventureRole Role, I
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TimeProvider clock)
 {
-    public Task<int> MaxPlayersCeilingAsync(CancellationToken ct = default) =>
-        settings.GetIntAsync(SettingsStore.MaxPlayersCeiling, AdventureRules.DefaultMaxPlayersCeiling, ct);
-
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
         if (!AdventureRules.IsValidTitle(title))
@@ -40,7 +45,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.InvalidAdventureLanguage);
         }
-        var maxPlayers = Math.Min(AdventureRules.DefaultMaxPlayers, await MaxPlayersCeilingAsync(ct));
+        var maxPlayers = Math.Min(AdventureRules.DefaultMaxPlayers, await settings.GetMaxPlayersCeilingAsync(ct));
         var id = await store.CreateAsync(userId, title!.Trim(), language!, maxPlayers, AdventureRules.DefaultAttributes(language!),
             clock.GetUtcNow(), ct);
         return await GetAsync(userId, id, ct);
@@ -49,17 +54,20 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
     public async Task<List<AdventureSummary>> ListAsync(long userId, CancellationToken ct = default) =>
         await store.ListForUserAsync(userId, ct);
 
+    /// <summary>The adventure as one of its players sees it; everyone else, a user with a join request included, gets NotFound.</summary>
     public async Task<Outcome<AdventureDetails>> GetAsync(long userId, long id, CancellationToken ct = default)
     {
         var role = await store.RoleAsync(id, userId, ct);
-        if (role is AdventureRole.None or AdventureRole.Pending || await store.GetAsync(id, ct) is not { } adventure)
+        if (role is not (AdventureRole.Host or AdventureRole.Player) || await store.GetAsync(id, ct) is not { } adventure)
         {
             return Outcome<AdventureDetails>.NotFound();
         }
-        var members = await store.MembersAsync(id, ct);
-        return Outcome<AdventureDetails>.Ok(new AdventureDetails(adventure, role, members, await MaxPlayersCeilingAsync(ct)));
+        var limit = AdventureRules.MaxPlayersLimit(await settings.GetMaxPlayersCeilingAsync(ct), adventure.Settings.MaxPlayers);
+        return Outcome<AdventureDetails>.Ok(new AdventureDetails(
+            adventure, role, await store.PlayersAsync(id, ct), await store.JoinRequestsAsync(id, ct), limit));
     }
 
+    /// <summary>The host replaces the settings; only in Setup, and never changing the adventure language.</summary>
     public async Task<Outcome<AdventureDetails>> UpdateSettingsAsync(long userId, long id, AdventureSettingsInput input, CancellationToken ct = default)
     {
         var current = await GetAsync(userId, id, ct);
@@ -71,11 +79,15 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return Outcome<AdventureDetails>.NotHost();
         }
+        if (details.Adventure.State != AdventureState.Setup)
+        {
+            return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.NotInSetup);
+        }
         if (input.Language is not null && input.Language != details.Adventure.Language)
         {
             return Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.AdventureLanguageFixed);
         }
-        var (error, checkedSettings) = AdventureRules.Check(input, details.MaxPlayersCeiling);
+        var (error, checkedSettings) = AdventureRules.Check(input, details.MaxPlayersLimit);
         if (error is not null)
         {
             return Outcome<AdventureDetails>.Fail(Failure.Invalid, error);
@@ -85,6 +97,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             AdventureStore.UpdateResult.Done => await GetAsync(userId, id, ct),
             AdventureStore.UpdateResult.UnknownProvider => Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider),
             AdventureStore.UpdateResult.BelowPlayers => Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.MaxPlayersBelowPlayers),
+            AdventureStore.UpdateResult.NotInSetup => Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.NotInSetup),
             _ => Outcome<AdventureDetails>.NotFound(),
         };
     }
@@ -101,7 +114,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             : Outcome<string>.NotFound();
     }
 
-    /// <summary>Asks to join by invite code. Asking again while a request is pending is not an error.</summary>
+    /// <summary>Creates a join request by invite code. Asking again while a request waits is not an error.</summary>
     public async Task<Outcome<(long AdventureId, string Title)>> JoinAsync(long userId, string? code, CancellationToken ct = default)
     {
         if (InviteCodes.Normalize(code) is not { } normalized)
@@ -111,8 +124,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         var (result, id, title) = await store.RequestJoinAsync(normalized, userId, clock.GetUtcNow(), ct);
         return result switch
         {
-            AdventureStore.JoinResult.Requested or AdventureStore.JoinResult.AlreadyPending => Outcome<(long, string)>.Ok((id, title)),
-            AdventureStore.JoinResult.AlreadyJoined => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AlreadyJoined),
+            AdventureStore.JoinResult.Requested or AdventureStore.JoinResult.AlreadyRequested => Outcome<(long, string)>.Ok((id, title)),
+            AdventureStore.JoinResult.AlreadyPlayer => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AlreadyJoined),
             AdventureStore.JoinResult.Full => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
             _ => Outcome<(long, string)>.Fail(Failure.NotFound, AdventureErrors.InvalidInviteCode),
         };
@@ -129,7 +142,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return await store.RejectAsync(id, requesterId, ct) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
         }
-        return await store.ApproveAsync(id, requesterId, ct) switch
+        return await store.ApproveAsync(id, requesterId, clock.GetUtcNow(), ct) switch
         {
             AdventureStore.DecideResult.Done => Outcome<bool>.Ok(true),
             AdventureStore.DecideResult.Full => Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
@@ -150,7 +163,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
 
     public Task<List<AdventureSummary>> ListAllAsync(CancellationToken ct = default) => store.ListAllAsync(ct);
 
-    /// <summary>An admin deletes any adventure, whether or not they take part in it.</summary>
+    /// <summary>An admin deletes any adventure, whether or not they play in it.</summary>
     public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => store.DeleteAsync(id, ct);
 
     private async Task<Outcome<T>> RequireHostAsync<T>(long userId, long id, CancellationToken ct) =>

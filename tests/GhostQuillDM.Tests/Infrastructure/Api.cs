@@ -85,8 +85,9 @@ public sealed record AdventureView(
     long Id, string Title, string State, string Language, string Role, UserRef Host,
     string Premise, string Genre, string Tone, string Lines, string Veils, long? ProviderId, string DeathMode,
     List<string> Attributes, int AttributeMin, int AttributeMax, int MaxPlayers, string? InviteCode,
-    List<UserRef> Players, List<UserRef>? JoinRequests);
-public sealed record AdventureListItem(long Id, string Title, string State, string Language, string Role, string HostName, int PlayerCount, int MaxPlayers, int? PendingRequests);
+    List<UserRef> Players, List<JoinRequestRow>? JoinRequests);
+public sealed record JoinRequestRow(long UserId, string Username);
+public sealed record AdventureListItem(long Id, string Title, string State, string Language, string Role, string HostName, int PlayerCount, int MaxPlayers, int? JoinRequestCount);
 public sealed record AdminAdventureRow(long Id, string Title, string State, string HostName, int PlayerCount);
 public sealed record JoinResult(long AdventureId, string Title, string Status);
 

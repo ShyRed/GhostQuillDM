@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Adventures;
 
-/// <summary>Reads and writes adventures, their attribute lists and their members (players and join requests).</summary>
+/// <summary>Reads and writes adventures, their attribute lists, their players and their join requests.</summary>
 public sealed class AdventureStore(Db db)
 {
     private const string Columns =
@@ -13,9 +13,17 @@ public sealed class AdventureStore(Db db)
         a.provider_id, a.death_mode, a.attribute_min, a.attribute_max, a.max_players, a.invite_code, a.created_at
         """;
 
-    /// <summary>Counts an adventure's players (the host included); used inside guarded statements.</summary>
-    private const string PlayerCount =
-        "(SELECT COUNT(*) FROM adventure_members m WHERE m.adventure_id = a.id AND m.status = 'player')";
+    /// <summary>Counts the players of adventure <c>a</c> (the host included); used inside guarded statements.</summary>
+    private const string PlayerCount = "(SELECT COUNT(*) FROM adventure_players p WHERE p.adventure_id = a.id)";
+
+    /// <summary>The role of user <c>$user</c> in adventure <c>a</c>, spelled as <see cref="AdventureText.ParseRole"/> reads it.</summary>
+    private const string Role =
+        """
+        CASE WHEN a.host_id = $user THEN 'host'
+             WHEN EXISTS (SELECT 1 FROM adventure_players p WHERE p.adventure_id = a.id AND p.user_id = $user) THEN 'player'
+             WHEN EXISTS (SELECT 1 FROM join_requests r WHERE r.adventure_id = a.id AND r.user_id = $user) THEN 'requested'
+        END
+        """;
 
     public async Task<long> CreateAsync(long hostId, string title, string language, int maxPlayers, IReadOnlyList<string> attributes,
         DateTimeOffset now, CancellationToken ct = default)
@@ -40,13 +48,14 @@ public sealed class AdventureStore(Db db)
             id = (long)(await insert.ExecuteScalarAsync(ct))!;
         }
         await InsertAttributesAsync(connection, transaction, id, attributes, ct);
-        await using (var member = connection.Command(
-            "INSERT INTO adventure_members (adventure_id, user_id, status, requested_at) VALUES ($id, $user, 'player', $now)", transaction)
+        // The host is always one of the players.
+        await using (var player = connection.Command(
+            "INSERT INTO adventure_players (adventure_id, user_id, joined_at) VALUES ($id, $user, $now)", transaction)
             .With("$id", id)
             .With("$user", hostId)
             .With("$now", Timestamp(now)))
         {
-            await member.ExecuteNonQueryAsync(ct);
+            await player.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
         return id;
@@ -82,55 +91,61 @@ public sealed class AdventureStore(Db db)
     public async Task<AdventureRole> RoleAsync(long adventureId, long userId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
-            """
-            SELECT CASE WHEN a.host_id = $user THEN 'host' ELSE m.status END
-            FROM adventures a LEFT JOIN adventure_members m ON m.adventure_id = a.id AND m.user_id = $user
-            WHERE a.id = $id
-            """).With("$id", adventureId).With("$user", userId);
-        return await command.ExecuteScalarAsync(ct) switch
-        {
-            "host" => AdventureRole.Host,
-            "player" => AdventureRole.Player,
-            "pending" => AdventureRole.Pending,
-            _ => AdventureRole.None,
-        };
+        await using var command = connection.Command($"SELECT {Role} FROM adventures a WHERE a.id = $id")
+            .With("$id", adventureId).With("$user", userId);
+        return AdventureText.ParseRole(await command.ExecuteScalarAsync(ct) as string);
     }
 
-    /// <summary>Players and join requests, oldest first.</summary>
-    public async Task<List<Member>> MembersAsync(long adventureId, CancellationToken ct = default)
+    /// <summary>The players, in the order they joined (the host first).</summary>
+    public async Task<List<Player>> PlayersAsync(long adventureId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command(
             """
-            SELECT m.user_id, u.username, m.status, m.requested_at
-            FROM adventure_members m JOIN users u ON u.id = m.user_id
-            WHERE m.adventure_id = $id
-            ORDER BY m.requested_at, m.user_id
+            SELECT p.user_id, u.username, p.joined_at
+            FROM adventure_players p JOIN users u ON u.id = p.user_id
+            WHERE p.adventure_id = $id
+            ORDER BY p.joined_at, p.user_id
             """).With("$id", adventureId);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var members = new List<Member>();
+        var players = new List<Player>();
         while (await reader.ReadAsync(ct))
         {
-            members.Add(new Member(reader.GetInt64(0), reader.GetString(1), reader.GetString(2) == "pending", ParseTime(reader.GetString(3))));
+            players.Add(new Player(reader.GetInt64(0), reader.GetString(1), ParseTime(reader.GetString(2))));
         }
-        return members;
+        return players;
     }
 
-    /// <summary>Adventures the user hosts, plays in, or has asked to join; newest first.</summary>
+    /// <summary>The waiting join requests, oldest first.</summary>
+    public async Task<List<JoinRequest>> JoinRequestsAsync(long adventureId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(
+            """
+            SELECT r.user_id, u.username, r.requested_at
+            FROM join_requests r JOIN users u ON u.id = r.user_id
+            WHERE r.adventure_id = $id
+            ORDER BY r.requested_at, r.user_id
+            """).With("$id", adventureId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var requests = new List<JoinRequest>();
+        while (await reader.ReadAsync(ct))
+        {
+            requests.Add(new JoinRequest(reader.GetInt64(0), reader.GetString(1), ParseTime(reader.GetString(2))));
+        }
+        return requests;
+    }
+
+    /// <summary>Adventures the user plays in (as host or player) or has a join request for; newest first.</summary>
     public async Task<List<AdventureSummary>> ListForUserAsync(long userId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command(
             $"""
-            SELECT a.id, a.title, a.state, a.language,
-                   CASE WHEN a.host_id = $user THEN 'host' ELSE me.status END,
-                   u.username, {PlayerCount}, a.max_players,
-                   (SELECT COUNT(*) FROM adventure_members p WHERE p.adventure_id = a.id AND p.status = 'pending'),
-                   a.created_at
-            FROM adventures a
-            JOIN adventure_members me ON me.adventure_id = a.id AND me.user_id = $user
-            JOIN users u ON u.id = a.host_id
+            SELECT a.id, a.title, a.state, a.language, {Role} AS role, u.username, {PlayerCount}, a.max_players,
+                   (SELECT COUNT(*) FROM join_requests r WHERE r.adventure_id = a.id), a.created_at
+            FROM adventures a JOIN users u ON u.id = a.host_id
+            WHERE role IS NOT NULL
             ORDER BY a.created_at DESC, a.id DESC
             """).With("$user", userId);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -142,11 +157,11 @@ public sealed class AdventureStore(Db db)
                 Title: reader.GetString(1),
                 State: AdventureText.ParseState(reader.GetString(2)),
                 Language: reader.GetString(3),
-                Role: reader.GetString(4) switch { "host" => AdventureRole.Host, "player" => AdventureRole.Player, _ => AdventureRole.Pending },
+                Role: AdventureText.ParseRole(reader.GetString(4)),
                 HostName: reader.GetString(5),
                 PlayerCount: reader.GetInt32(6),
                 MaxPlayers: reader.GetInt32(7),
-                PendingRequests: reader.GetInt32(8),
+                JoinRequestCount: reader.GetInt32(8),
                 CreatedAt: ParseTime(reader.GetString(9))));
         }
         return list;
@@ -175,17 +190,17 @@ public sealed class AdventureStore(Db db)
                 HostName: reader.GetString(4),
                 PlayerCount: reader.GetInt32(5),
                 MaxPlayers: reader.GetInt32(6),
-                PendingRequests: 0,
+                JoinRequestCount: 0,
                 CreatedAt: ParseTime(reader.GetString(7))));
         }
         return list;
     }
 
-    public enum UpdateResult { Done, NotFound, UnknownProvider, BelowPlayers }
+    public enum UpdateResult { Done, NotFound, NotInSetup, UnknownProvider, BelowPlayers }
 
     /// <summary>
-    /// Replaces the settings. Max players may not drop below the current number of players; the check runs inside the
-    /// UPDATE, so a join approved at the same moment cannot slip past it.
+    /// Replaces the settings, only while the adventure is in Setup. Max players may not drop below the current number
+    /// of players; both checks run inside the UPDATE, so an approval or a start at the same moment cannot slip past them.
     /// </summary>
     public async Task<UpdateResult> UpdateSettingsAsync(long id, AdventureSettings s, CancellationToken ct = default)
     {
@@ -203,7 +218,7 @@ public sealed class AdventureStore(Db db)
             $"""
             UPDATE adventures AS a SET title = $title, premise = $premise, genre = $genre, tone = $tone, lines = $lines, veils = $veils,
                 provider_id = $provider, death_mode = $death, attribute_min = $min, attribute_max = $max, max_players = $players
-            WHERE a.id = $id AND {PlayerCount} <= $players
+            WHERE a.id = $id AND a.state = 'setup' AND {PlayerCount} <= $players
             """, transaction)
             .With("$id", id)
             .With("$title", s.Title)
@@ -220,8 +235,13 @@ public sealed class AdventureStore(Db db)
         {
             if (await update.ExecuteNonQueryAsync(ct) == 0)
             {
-                await using var exists = connection.Command("SELECT 1 FROM adventures WHERE id = $id", transaction).With("$id", id);
-                return await exists.ExecuteScalarAsync(ct) is null ? UpdateResult.NotFound : UpdateResult.BelowPlayers;
+                await using var state = connection.Command("SELECT state FROM adventures WHERE id = $id", transaction).With("$id", id);
+                return await state.ExecuteScalarAsync(ct) switch
+                {
+                    null => UpdateResult.NotFound,
+                    "setup" => UpdateResult.BelowPlayers,
+                    _ => UpdateResult.NotInSetup,
+                };
             }
         }
         await using (var clear = connection.Command("DELETE FROM adventure_attributes WHERE adventure_id = $id", transaction).With("$id", id))
@@ -243,9 +263,9 @@ public sealed class AdventureStore(Db db)
         return await command.ExecuteNonQueryAsync(ct) > 0 ? code : null;
     }
 
-    public enum JoinResult { Requested, AlreadyPending, AlreadyJoined, Full, InvalidCode }
+    public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode }
 
-    /// <summary>Asks to join the adventure with this (normalized) invite code.</summary>
+    /// <summary>Creates a join request for the adventure with this (normalized) invite code.</summary>
     public async Task<(JoinResult Result, long AdventureId, string Title)> RequestJoinAsync(string code, long userId, DateTimeOffset now,
         CancellationToken ct = default)
     {
@@ -254,13 +274,10 @@ public sealed class AdventureStore(Db db)
         long id;
         string title;
         bool full;
-        string? status;
+        AdventureRole role;
         await using (var find = connection.Command(
-            $"""
-            SELECT a.id, a.title, {PlayerCount} >= a.max_players,
-                   (SELECT m.status FROM adventure_members m WHERE m.adventure_id = a.id AND m.user_id = $user)
-            FROM adventures a WHERE a.invite_code = $code
-            """, transaction).With("$code", code).With("$user", userId))
+            $"SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role} FROM adventures a WHERE a.invite_code = $code", transaction)
+            .With("$code", code).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             if (!await reader.ReadAsync(ct))
@@ -270,21 +287,21 @@ public sealed class AdventureStore(Db db)
             id = reader.GetInt64(0);
             title = reader.GetString(1);
             full = reader.GetBoolean(2);
-            status = reader.GetNullableString(3);
+            role = AdventureText.ParseRole(reader.GetNullableString(3));
         }
-        switch (status)
+        switch (role)
         {
-            case "player":
-                return (JoinResult.AlreadyJoined, id, title);
-            case "pending":
-                return (JoinResult.AlreadyPending, id, title);
+            case AdventureRole.Host or AdventureRole.Player:
+                return (JoinResult.AlreadyPlayer, id, title);
+            case AdventureRole.Requested:
+                return (JoinResult.AlreadyRequested, id, title);
         }
         if (full)
         {
             return (JoinResult.Full, id, title);
         }
         await using (var insert = connection.Command(
-            "INSERT INTO adventure_members (adventure_id, user_id, status, requested_at) VALUES ($id, $user, 'pending', $now)", transaction)
+            "INSERT INTO join_requests (adventure_id, user_id, requested_at) VALUES ($id, $user, $now)", transaction)
             .With("$id", id).With("$user", userId).With("$now", Timestamp(now)))
         {
             await insert.ExecuteNonQueryAsync(ct);
@@ -295,32 +312,45 @@ public sealed class AdventureStore(Db db)
 
     public enum DecideResult { Done, NoRequest, Full }
 
-    /// <summary>Turns a join request into a player, only while a seat is free (checked inside the UPDATE).</summary>
-    public async Task<DecideResult> ApproveAsync(long adventureId, long userId, CancellationToken ct = default)
+    /// <summary>
+    /// Turns a join request into a player, only while the adventure has room. The free-place check runs inside the
+    /// INSERT, and the request is removed in the same write transaction, so two approvals cannot both take the last place.
+    /// </summary>
+    public async Task<DecideResult> ApproveAsync(long adventureId, long userId, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        int added;
+        await using (var insert = connection.Command(
             $"""
-            UPDATE adventure_members SET status = 'player'
-            WHERE adventure_id = $id AND user_id = $user AND status = 'pending'
-              AND (SELECT {PlayerCount} < a.max_players FROM adventures a WHERE a.id = $id)
-            """).With("$id", adventureId).With("$user", userId);
-        if (await command.ExecuteNonQueryAsync(ct) > 0)
+            INSERT INTO adventure_players (adventure_id, user_id, joined_at)
+            SELECT r.adventure_id, r.user_id, $now FROM join_requests r JOIN adventures a ON a.id = r.adventure_id
+            WHERE r.adventure_id = $id AND r.user_id = $user AND {PlayerCount} < a.max_players
+            """, transaction).With("$id", adventureId).With("$user", userId).With("$now", Timestamp(now)))
         {
-            return DecideResult.Done;
+            added = await insert.ExecuteNonQueryAsync(ct);
         }
-        await using var pending = connection.Command(
-            "SELECT 1 FROM adventure_members WHERE adventure_id = $id AND user_id = $user AND status = 'pending'")
-            .With("$id", adventureId).With("$user", userId);
-        return await pending.ExecuteScalarAsync(ct) is null ? DecideResult.NoRequest : DecideResult.Full;
+        await using (var delete = connection.Command(
+            "DELETE FROM join_requests WHERE adventure_id = $id AND user_id = $user", transaction)
+            .With("$id", adventureId).With("$user", userId))
+        {
+            var removed = await delete.ExecuteNonQueryAsync(ct);
+            if (added == 0)
+            {
+                // Nothing approved: keep the request (if there was one) and report why.
+                await transaction.RollbackAsync(ct);
+                return removed == 0 ? DecideResult.NoRequest : DecideResult.Full;
+            }
+        }
+        await transaction.CommitAsync(ct);
+        return DecideResult.Done;
     }
 
     /// <summary>Removes a join request; the user may ask again with a valid code.</summary>
     public async Task<bool> RejectAsync(long adventureId, long userId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
-            "DELETE FROM adventure_members WHERE adventure_id = $id AND user_id = $user AND status = 'pending'")
+        await using var command = connection.Command("DELETE FROM join_requests WHERE adventure_id = $id AND user_id = $user")
             .With("$id", adventureId).With("$user", userId);
         return await command.ExecuteNonQueryAsync(ct) > 0;
     }
@@ -363,7 +393,7 @@ public sealed class AdventureStore(Db db)
             Lines: r.GetString(9),
             Veils: r.GetString(10),
             ProviderId: r.IsDBNull(11) ? null : r.GetInt64(11),
-            DeathMode: r.GetString(12) == "deadly" ? DeathMode.Deadly : DeathMode.Heroic,
+            DeathMode: AdventureText.ReadDeathMode(r.GetString(12)),
             Attributes: [],
             AttributeMin: r.GetInt32(13),
             AttributeMax: r.GetInt32(14),

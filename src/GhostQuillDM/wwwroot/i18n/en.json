@@ -105,7 +105,7 @@
   "adventures.back": "Back to the list",
   "adventures.role.host": "Host",
   "adventures.role.player": "Player",
-  "adventures.role.pending": "Waiting for approval",
+  "adventures.role.requested": "Waiting for approval",
   "adventures.state.setup": "Setup",
   "adventures.state.active": "Active",
   "adventures.state.paused": "Paused",
@@ -217,5 +217,7 @@
   "error.already_joined": "You are already in this adventure.",
   "error.adventure_full": "This adventure is full.",
   "error.not_host": "Only the host can do that.",
-  "error.invalid_max_players_ceiling": "The ceiling must be between 1 and 20."
+  "error.invalid_max_players_ceiling": "The ceiling must be between 1 and 20.",
+  "error.invalid_characters": "Text may not contain control characters.",
+  "error.not_in_setup": "Settings can only change while the adventure is in setup."
 }

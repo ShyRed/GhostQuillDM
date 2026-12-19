@@ -1,6 +1,8 @@
 -- Adventures, their players and join requests (docs/spec.md §3)
+-- AUTOINCREMENT: an id is never handed out again after a delete, so links, queues and streams keyed by it cannot
+-- end up at a different adventure.
 CREATE TABLE adventures (
-    id               INTEGER PRIMARY KEY,
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
     host_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     title            TEXT    NOT NULL,
     state            TEXT    NOT NULL DEFAULT 'setup' CHECK (state IN ('setup', 'active', 'paused', 'finished')),
@@ -28,15 +30,23 @@ CREATE TABLE adventure_attributes (
     PRIMARY KEY (adventure_id, position)
 );
 
--- Players (the host included) and pending join requests
-CREATE TABLE adventure_members (
+-- Players, the host included
+CREATE TABLE adventure_players (
     adventure_id INTEGER NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    status       TEXT    NOT NULL CHECK (status IN ('pending', 'player')),
+    joined_at    TEXT    NOT NULL,
+    PRIMARY KEY (adventure_id, user_id)
+);
+CREATE INDEX adventure_players_user ON adventure_players (user_id);
+
+-- Join requests waiting for the host; approving one moves the user to adventure_players
+CREATE TABLE join_requests (
+    adventure_id INTEGER NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     requested_at TEXT    NOT NULL,
     PRIMARY KEY (adventure_id, user_id)
 );
-CREATE INDEX adventure_members_user ON adventure_members (user_id);
+CREATE INDEX join_requests_user ON join_requests (user_id);
 
--- Highest max players a host may choose (admin setting)
-INSERT INTO settings (key, value) VALUES ('max_players_ceiling', '6');
+-- The max players ceiling lives in `settings` under 'max_players_ceiling'; without a row it is
+-- SettingsStore.DefaultMaxPlayersCeiling.

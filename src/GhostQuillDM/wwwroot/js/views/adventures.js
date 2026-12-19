@@ -9,7 +9,7 @@ function badge(kind, text) {
 }
 
 function roleBadge(role) {
-  return badge(role === 'pending' ? 'pending' : 'active', t(`adventures.role.${role}`));
+  return badge(role === 'requested' ? 'pending' : 'active', t(`adventures.role.${role}`));
 }
 
 /** Home: the adventures the user hosts, plays in, or waits to join. */
@@ -24,12 +24,12 @@ export async function adventureListView(app) {
         el('span', {}, t(`adventures.language.${a.language}`)),
         el('span', {}, t('adventures.players', { count: a.playerCount, max: a.maxPlayers })),
         a.role !== 'host' ? el('span', {}, t('adventures.hostedBy', { name: a.hostName })) : null,
-        a.pendingRequests ? badge('pending', t('adventures.requestsWaiting', { count: a.pendingRequests })) : null);
-      const title = a.role === 'pending'
+        a.joinRequestCount ? badge('pending', t('adventures.requestsWaiting', { count: a.joinRequestCount })) : null);
+      const title = a.role === 'requested'
         ? el('span', { class: 'adventure-title' }, a.title)
         : el('a', { class: 'adventure-title', href: `#/adventures/${a.id}` }, a.title);
       return el('li', { class: 'card adventure-item' }, title, meta,
-        a.role === 'pending' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null);
+        a.role === 'requested' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null);
     }));
 
   return el('div', { class: 'stack' },
@@ -144,7 +144,7 @@ export async function adventureView(app, id) {
     root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
   root.append(playersPanel(adventure));
-  root.append(isHost ? settingsForm(adventure, providers, run) : settingsSummary(adventure, providers));
+  root.append(isHost ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
   if (isHost) {
     root.append(el('section', { class: 'card danger-zone' },
       el('h2', {}, t('adventures.deleteTitle')),
@@ -191,10 +191,10 @@ function requestsPanel(adventure, run) {
         el('span', {}, el('strong', {}, r.username), el('small', { class: 'muted' }, ` · ${formatDate(r.requestedAt)}`)),
         el('span', { class: 'row-actions' },
           el('button', { type: 'button', class: 'btn btn-small btn-primary', disabled: full, onclick: () => run(
-            () => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.id}/approve`), t('adventures.approved', { name: r.username })) },
+            () => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/approve`), t('adventures.approved', { name: r.username })) },
           t('adventures.approve')),
           el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
-            () => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.id}/reject`), t('adventures.rejected', { name: r.username })) },
+            () => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/reject`), t('adventures.rejected', { name: r.username })) },
           t('adventures.reject')))))),
     full && requests.length > 0 ? el('small', { class: 'hint' }, t('adventures.fullHint')) : null);
 }
@@ -230,7 +230,7 @@ function settingsSummary(adventure, providers) {
       row(t('adventures.field.maxPlayers'), String(adventure.maxPlayers))));
 }
 
-function settingsForm(adventure, providers, run) {
+function settingsForm(adventure, providers, reload) {
   const formStatus = el('div');
   const input = (name, attrs = {}) => el('input', { name, ...attrs });
   const area = (name, value, max, rows = 3) => el('textarea', { name, rows, maxlength: max }, value);
@@ -247,7 +247,7 @@ function settingsForm(adventure, providers, run) {
     ['heroic', 'deadly'].map((mode) => el('option', { value: mode, selected: mode === adventure.deathMode }, t(`adventures.death.${mode}`))));
   const min = input('attributeMin', { type: 'number', min: -10, max: 10, value: adventure.attributeMin });
   const max = input('attributeMax', { type: 'number', min: -10, max: 10, value: adventure.attributeMax });
-  const maxPlayers = input('maxPlayers', { type: 'number', min: 1, max: adventure.maxPlayersCeiling, value: adventure.maxPlayers });
+  const maxPlayers = input('maxPlayers', { type: 'number', min: 1, max: adventure.maxPlayersLimit, value: adventure.maxPlayers });
 
   const attributeList = el('div', { class: 'attribute-list' });
   const addAttribute = (name = '') => {
@@ -271,7 +271,7 @@ function settingsForm(adventure, providers, run) {
       field(t('adventures.field.veils'), veils, t('adventures.veilsHint')),
       field(t('adventures.field.provider'), provider, providers.length === 0 ? t('adventures.noProvidersHint') : null),
       field(t('adventures.field.deathMode'), deathMode, t('adventures.deathHint')),
-      field(t('adventures.field.maxPlayers'), maxPlayers, t('adventures.maxPlayersHint', { max: adventure.maxPlayersCeiling })),
+      field(t('adventures.field.maxPlayers'), maxPlayers, t('adventures.maxPlayersHint', { max: adventure.maxPlayersLimit })),
       field(t('adventures.field.language'), el('input', { value: t(`adventures.language.${adventure.language}`), disabled: true }),
         t('adventures.languageFixed'))),
     el('fieldset', { class: 'fieldset' },
@@ -298,7 +298,7 @@ function settingsForm(adventure, providers, run) {
     };
     try {
       await api('PUT', `/api/adventures/${adventure.id}`, body);
-      await run(async () => {}, t('adventures.saved'));
+      await reload(t('adventures.saved'));
     } catch (error) {
       formStatus.replaceChildren(message('error', errorText(error.code)));
     }

@@ -32,10 +32,10 @@ public static class AccountEndpoints
         admin.MapPut("/settings", PutSettings);
     }
 
-    private static async Task<Ok<RegistrationInfo>> GetRegistration(UserStore users, CancellationToken ct)
+    private static async Task<Ok<RegistrationInfo>> GetRegistration(UserStore users, SettingsStore settings, CancellationToken ct)
     {
         var count = await users.CountAsync(ct);
-        return TypedResults.Ok(new RegistrationInfo(Open: count == 0 || await users.GetRegistrationOpenAsync(ct), FirstUser: count == 0));
+        return TypedResults.Ok(new RegistrationInfo(Open: count == 0 || await settings.GetRegistrationOpenAsync(ct), FirstUser: count == 0));
     }
 
     private static async Task<Results<Created<MeResponse>, BadRequest<ApiError>, Conflict<ApiError>, JsonHttpResult<ApiError>>> Register(
@@ -159,25 +159,18 @@ public static class AccountEndpoints
         return ToResult(await users.DeleteAsync(id, ct));
     }
 
-    private static async Task<Ok<ServerSettings>> GetSettings(UserStore users, AdventureService adventures, CancellationToken ct) =>
-        TypedResults.Ok(new ServerSettings(await users.GetRegistrationOpenAsync(ct), await adventures.MaxPlayersCeilingAsync(ct)));
+    private static async Task<Ok<ServerSettings>> GetSettings(SettingsStore settings, CancellationToken ct) =>
+        TypedResults.Ok(ServerSettings.From(await settings.GetAsync(ct)));
 
+    /// <summary>A partial update: fields left out keep their value. Both settings change in one transaction.</summary>
     private static async Task<Results<Ok<ServerSettings>, BadRequest<ApiError>>> PutSettings(
-        ServerSettingsInput input, UserStore users, AdventureService adventures, SettingsStore settings, CancellationToken ct)
+        ServerSettingsInput input, SettingsStore settings, CancellationToken ct)
     {
-        if (input.MaxPlayersCeiling is { } ceiling)
+        if (input.MaxPlayersCeiling is { } ceiling && !AdventureRules.IsValidCeiling(ceiling))
         {
-            if (!AdventureRules.IsValidCeiling(ceiling))
-            {
-                return TypedResults.BadRequest(new ApiError(AdventureErrors.InvalidMaxPlayersCeiling));
-            }
-            await settings.SetIntAsync(SettingsStore.MaxPlayersCeiling, ceiling, ct);
+            return TypedResults.BadRequest(new ApiError(AdventureErrors.InvalidMaxPlayersCeiling));
         }
-        if (input.RegistrationOpen is { } open)
-        {
-            await users.SetRegistrationOpenAsync(open, ct);
-        }
-        return TypedResults.Ok((await GetSettings(users, adventures, ct)).Value!);
+        return TypedResults.Ok(ServerSettings.From(await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, ct)));
     }
 
     private static Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>> ToResult(UserStore.ChangeResult result) => result switch

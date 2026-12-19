@@ -22,6 +22,8 @@ public static class AdventureErrors
     public const string AdventureFull = "adventure_full";
     public const string NotHost = "not_host";
     public const string InvalidMaxPlayersCeiling = "invalid_max_players_ceiling";
+    public const string InvalidCharacters = "invalid_characters";
+    public const string NotInSetup = "not_in_setup";
 }
 
 public sealed record CreateAdventureRequest(string? Title, string? Language);
@@ -44,9 +46,12 @@ public sealed record AdventureSettingsInput(
 
 public sealed record UserRef(long Id, string Username);
 
-public sealed record JoinRequestView(long Id, string Username, DateTimeOffset RequestedAt);
+public sealed record JoinRequestView(long UserId, string Username, DateTimeOffset RequestedAt);
 
-/// <summary>One adventure as a participant sees it. The invite code and join requests are only sent to the host.</summary>
+/// <summary>
+/// One adventure as its players see it. The invite code and join requests are only sent to the host.
+/// <see cref="MaxPlayersLimit"/> is the highest max players the host may save now (see <see cref="AdventureRules.MaxPlayersLimit"/>).
+/// </summary>
 public sealed record AdventureResponse(
     long Id,
     string Title,
@@ -65,7 +70,7 @@ public sealed record AdventureResponse(
     int AttributeMin,
     int AttributeMax,
     int MaxPlayers,
-    int MaxPlayersCeiling,
+    int MaxPlayersLimit,
     string? InviteCode,
     List<UserRef> Players,
     List<JoinRequestView>? JoinRequests,
@@ -79,10 +84,10 @@ public sealed record AdventureResponse(
         return new AdventureResponse(
             a.Id, s.Title, a.State.ToDb(), a.Language, d.Role.ToApi(), new UserRef(a.HostId, a.HostName),
             s.Premise, s.Genre, s.Tone, s.Lines, s.Veils, s.ProviderId, s.DeathMode.ToDb(),
-            [.. s.Attributes], s.AttributeMin, s.AttributeMax, s.MaxPlayers, d.MaxPlayersCeiling,
+            [.. s.Attributes], s.AttributeMin, s.AttributeMax, s.MaxPlayers, d.MaxPlayersLimit,
             isHost ? InviteCodes.Display(a.InviteCode) : null,
-            d.Members.Where(m => !m.IsPending).Select(m => new UserRef(m.UserId, m.Username)).ToList(),
-            isHost ? d.Members.Where(m => m.IsPending).Select(m => new JoinRequestView(m.UserId, m.Username, m.RequestedAt)).ToList() : null,
+            d.Players.Select(p => new UserRef(p.UserId, p.Username)).ToList(),
+            isHost ? d.JoinRequests.Select(r => new JoinRequestView(r.UserId, r.Username, r.RequestedAt)).ToList() : null,
             a.CreatedAt);
     }
 }
@@ -96,12 +101,12 @@ public sealed record AdventureListItem(
     string HostName,
     int PlayerCount,
     int MaxPlayers,
-    int? PendingRequests,
+    int? JoinRequestCount,
     DateTimeOffset CreatedAt)
 {
     public static AdventureListItem From(AdventureSummary s) => new(
         s.Id, s.Title, s.State.ToDb(), s.Language, s.Role.ToApi(), s.HostName, s.PlayerCount, s.MaxPlayers,
-        s.Role == AdventureRole.Host ? s.PendingRequests : null, s.CreatedAt);
+        s.Role == AdventureRole.Host ? s.JoinRequestCount : null, s.CreatedAt);
 }
 
 public sealed record JoinByCodeRequest(string? Code);

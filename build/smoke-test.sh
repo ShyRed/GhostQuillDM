@@ -122,7 +122,7 @@ PLAYER_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/player.json")"
 curl -fsS -b "$JAR" -X POST "$URL/api/admin/users/${PLAYER_ID}/unlock" >/dev/null
 curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"code\":\"${CODE}\"}" "$URL/api/adventures/join" | tee "$WORK/join.json"
 echo
-grep -q '"status":"pending"' "$WORK/join.json" || fail "join request not pending"
+grep -q '"status":"requested"' "$WORK/join.json" || fail "join request not created"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/join-requests/${PLAYER_ID}/approve" >/dev/null
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures" | tee "$WORK/list.json"
 echo

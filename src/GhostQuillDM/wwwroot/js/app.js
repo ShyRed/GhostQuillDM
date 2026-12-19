@@ -13,9 +13,8 @@ const nav = document.getElementById('nav');
 const langSelect = document.getElementById('lang');
 const themeButton = document.getElementById('theme');
 
-const homeView = adventureListView;
 const ROUTES = {
-  '/': homeView,
+  '/': adventureListView,
   '/adventures/new': newAdventureView,
   '/join': joinView,
   '/account': accountView,
@@ -101,8 +100,8 @@ async function render() {
     if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
     else if (app.me.status !== 'active') view = pendingView(app);
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
-    else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = await homeView(app);
-    else view = await (ROUTES[path] ?? paramRoute(path) ?? homeView)(app);
+    else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = await adventureListView(app);
+    else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
   } catch (error) {
     if (seq !== renderSeq) return;
     if (error.status === 401) { app.me = null; return render(); }

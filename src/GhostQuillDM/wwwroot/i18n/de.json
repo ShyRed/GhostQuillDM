@@ -105,7 +105,7 @@
   "adventures.back": "Zurück zur Liste",
   "adventures.role.host": "Host",
   "adventures.role.player": "Spieler",
-  "adventures.role.pending": "Wartet auf Bestätigung",
+  "adventures.role.requested": "Wartet auf Bestätigung",
   "adventures.state.setup": "Vorbereitung",
   "adventures.state.active": "Läuft",
   "adventures.state.paused": "Pausiert",
@@ -217,5 +217,7 @@
   "error.already_joined": "Du bist schon in diesem Abenteuer.",
   "error.adventure_full": "Dieses Abenteuer ist voll.",
   "error.not_host": "Das darf nur der Host.",
-  "error.invalid_max_players_ceiling": "Die Obergrenze muss zwischen 1 und 20 liegen."
+  "error.invalid_max_players_ceiling": "Die Obergrenze muss zwischen 1 und 20 liegen.",
+  "error.invalid_characters": "Der Text darf keine Steuerzeichen enthalten.",
+  "error.not_in_setup": "Einstellungen lassen sich nur in der Vorbereitung ändern."
 }

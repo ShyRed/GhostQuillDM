@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Tests;
 
@@ -122,6 +123,10 @@ public sealed class AdventureTests : IDisposable
         { "maxPlayers", 7, "invalid_max_players" },
         { "maxPlayers", null, "invalid_max_players" },
         { "language", "de", "adventure_language_fixed" },
+        { "title", "Crown\u0000", "invalid_title" },
+        { "genre", "Dark\u0007fantasy", "invalid_characters" },
+        { "premise", "Line one\u001bLine two", "invalid_characters" },
+        { "attributes", new[] { "Mi\u0000ght" }, "invalid_attributes" },
     };
 
     [Theory]
@@ -174,11 +179,13 @@ public sealed class AdventureTests : IDisposable
         var eight = await alice.PutAsJsonAsync($"/api/adventures/{created.Id}", With("maxPlayers", 8));
         var nine = await alice.PutAsJsonAsync($"/api/adventures/{created.Id}", With("maxPlayers", 9));
         var badCeiling = await admin.PutAsJsonAsync("/api/admin/settings", new { maxPlayersCeiling = 0 });
+        var tooHighCeiling = await admin.PutAsJsonAsync("/api/admin/settings", new { maxPlayersCeiling = 21 });
         var forbidden = await alice.PutAsJsonAsync("/api/admin/settings", new { maxPlayersCeiling = 20 });
 
         Assert.Equal(HttpStatusCode.OK, eight.StatusCode);
         Assert.Equal("invalid_max_players", await nine.ErrorCode());
         Assert.Equal("invalid_max_players_ceiling", await badCeiling.ErrorCode());
+        Assert.Equal("invalid_max_players_ceiling", await tooHighCeiling.ErrorCode());
         Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var settings = await admin.GetFromJsonAsync<Dictionary<string, object>>("/api/admin/settings");
         Assert.Equal("8", settings!["maxPlayersCeiling"].ToString());
@@ -248,10 +255,10 @@ public sealed class AdventureTests : IDisposable
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var join = (await response.Content.ReadFromJsonAsync<JoinResult>())!;
-        Assert.Equal((adventure.Id, adventure.Title, "pending"), (join.AdventureId, join.Title, join.Status));
+        Assert.Equal((adventure.Id, adventure.Title, "requested"), (join.AdventureId, join.Title, join.Status));
         var requests = (await alice.GetAdventure(adventure.Id)).JoinRequests!;
-        Assert.Equal([(bobMe.Id, "bob")], requests.Select(r => (r.Id, r.Username)));
-        // Pending users are not participants yet.
+        Assert.Equal([(bobMe.Id, "bob")], requests.Select(r => (r.UserId, r.Username)));
+        // A join request alone does not make a player.
         Assert.Equal(HttpStatusCode.NotFound, (await bob.GetAsync($"/api/adventures/{adventure.Id}")).StatusCode);
 
         var approve = await alice.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{bobMe.Id}/approve", null);
@@ -389,17 +396,17 @@ public sealed class AdventureTests : IDisposable
         var alices = (await alice.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!;
 
         Assert.Equal(
-            [(waiting.Id, "pending", "alice"), (played.Id, "player", "alice"), (hosted.Id, "host", "bob")],
+            [(waiting.Id, "requested", "alice"), (played.Id, "player", "alice"), (hosted.Id, "host", "bob")],
             bobs.Select(a => (a.Id, a.Role, a.HostName)));
-        Assert.All(bobs.Where(a => a.Role != "host"), a => Assert.Null(a.PendingRequests));
+        Assert.All(bobs.Where(a => a.Role != "host"), a => Assert.Null(a.JoinRequestCount));
         var alicesWaiting = alices.Single(a => a.Id == waiting.Id);
-        Assert.Equal((1, 1, 4), (alicesWaiting.PendingRequests, alicesWaiting.PlayerCount, alicesWaiting.MaxPlayers));
+        Assert.Equal((1, 1, 4), (alicesWaiting.JoinRequestCount, alicesWaiting.PlayerCount, alicesWaiting.MaxPlayers));
         Assert.Equal(2, alices.Single(a => a.Id == played.Id).PlayerCount);
         Assert.Equal(3, alices.Count);
     }
 
     [Fact]
-    public async Task Non_participants_get_404_on_every_endpoint_of_another_adventure()
+    public async Task Users_who_are_not_players_get_404_on_every_endpoint_of_another_adventure()
     {
         var (admin, _) = await _app.Admin();
         var (alice, _) = await _app.ActiveUser(admin, "alice");
@@ -409,7 +416,7 @@ public sealed class AdventureTests : IDisposable
         await Join(bob, adventure.InviteCode);
         var id = adventure.Id;
 
-        // The admin is no participant either: they can delete any adventure, but not read or run it.
+        // The admin is not a player either: they can delete any adventure, but not read or run it.
         foreach (var client in new[] { mallory, admin })
         {
             HttpResponseMessage[] attempts =
@@ -435,12 +442,12 @@ public sealed class AdventureTests : IDisposable
     public async Task Users_who_are_not_unlocked_cannot_use_adventures()
     {
         var (admin, _) = await _app.Admin();
-        var pending = _app.Browser();
-        await pending.RegisterOk("newbie");
+        var locked = _app.Browser();
+        await locked.RegisterOk("newbie");
         var anonymous = _app.Browser();
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await pending.CreateAdventure()).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await pending.GetAsync("/api/adventures")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await locked.CreateAdventure()).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await locked.GetAsync("/api/adventures")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/adventures")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsJsonAsync("/api/adventures/join", new { code = "ABCD-EFGH" })).StatusCode);
         Assert.Empty((await admin.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!);
@@ -484,7 +491,7 @@ public sealed class AdventureTests : IDisposable
     }
 
     [Fact]
-    public async Task Deleting_a_user_removes_their_adventures_and_their_seats()
+    public async Task Deleting_a_user_removes_the_adventures_they_host_and_takes_them_out_of_others()
     {
         var (admin, _) = await _app.Admin();
         var (alice, aliceMe) = await _app.ActiveUser(admin, "alice");
@@ -499,5 +506,119 @@ public sealed class AdventureTests : IDisposable
         var remaining = (await admin.GetFromJsonAsync<List<AdminAdventureRow>>("/api/admin/adventures"))!;
         Assert.Equal([bobs.Id], remaining.Select(a => a.Id));
         Assert.Equal([bobMe.Id], (await bob.GetAdventure(bobs.Id)).Players.Select(p => p.Id));
+    }
+
+    [Fact]
+    public async Task Multi_line_text_keeps_its_line_breaks()
+    {
+        var (admin, _) = await _app.Admin();
+        var created = await admin.CreateAdventureOk();
+
+        var response = await admin.PutAsJsonAsync($"/api/adventures/{created.Id}", With("premise", "First line\r\n\tSecond line"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("First line\r\n\tSecond line", (await admin.GetAdventure(created.Id)).Premise);
+    }
+
+    [Fact]
+    public async Task A_lowered_ceiling_does_not_lock_the_host_out_of_the_setup_form()
+    {
+        var (admin, _) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var (carol, carolMe) = await _app.ActiveUser(admin, "carol");
+        var adventure = await admin.CreateAdventureOk();
+        (await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", With("maxPlayers", 3))).EnsureSuccessStatusCode();
+        foreach (var (client, me) in new[] { (bob, bobMe), (carol, carolMe) })
+        {
+            await Join(client, adventure.InviteCode);
+            await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{me.Id}/approve", null);
+        }
+
+        (await admin.PutAsJsonAsync("/api/admin/settings", new { maxPlayersCeiling = 2 })).EnsureSuccessStatusCode();
+        var keepThree = await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", With("maxPlayers", 3));
+        var raiseToFour = await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", With("maxPlayers", 4));
+
+        // Keeping the value the adventure already has stays allowed; going higher than both it and the ceiling does not.
+        Assert.Equal(HttpStatusCode.OK, keepThree.StatusCode);
+        Assert.Equal("invalid_max_players", await raiseToFour.ErrorCode());
+        Assert.Equal(3, (await admin.GetAdventure(adventure.Id)).MaxPlayers);
+    }
+
+    [Fact]
+    public async Task A_rejected_user_may_ask_again()
+    {
+        var (admin, _) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var adventure = await admin.CreateAdventureOk();
+        await Join(bob, adventure.InviteCode);
+        await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{bobMe.Id}/reject", null);
+
+        var again = await Join(bob, adventure.InviteCode);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal([bobMe.Id], (await admin.GetAdventure(adventure.Id)).JoinRequests!.Select(r => r.UserId));
+    }
+
+    [Fact]
+    public async Task Adventure_ids_are_never_reused_after_a_delete()
+    {
+        var (admin, _) = await _app.Admin();
+        var first = await admin.CreateAdventureOk();
+        (await admin.DeleteAsync($"/api/adventures/{first.Id}")).EnsureSuccessStatusCode();
+
+        var second = await admin.CreateAdventureOk();
+
+        Assert.True(second.Id > first.Id);
+    }
+
+    [Fact]
+    public async Task Settings_can_only_change_while_the_adventure_is_in_setup()
+    {
+        var (admin, _) = await _app.Admin();
+        var adventure = await admin.CreateAdventureOk();
+        // No API starts an adventure yet (#8), so move it out of Setup directly.
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE adventures SET state = 'active' WHERE id = $id";
+            command.Parameters.AddWithValue("$id", adventure.Id);
+            command.ExecuteNonQuery();
+        }
+
+        var response = await admin.PutAsJsonAsync($"/api/adventures/{adventure.Id}", Settings());
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("not_in_setup", await response.ErrorCode());
+    }
+}
+
+public sealed class JoinRateLimitTests : IDisposable
+{
+    private readonly TestApp _app = new(authRequestsPerMinute: 5, settings: new Dictionary<string, string>
+    {
+        ["GhostQuill:JoinRequestsPerMinute"] = "3",
+    });
+
+    public void Dispose() => _app.Dispose();
+
+    [Fact]
+    public async Task Join_attempts_are_limited_per_user_without_touching_sign_in()
+    {
+        var (admin, _) = await _app.Admin();
+        var (bob, _) = await _app.ActiveUser(admin, "bob");
+        var (carol, _) = await _app.ActiveUser(admin, "carol");
+
+        var bobs = new List<HttpStatusCode>();
+        for (var i = 0; i < 4; i++)
+        {
+            bobs.Add((await bob.PostAsJsonAsync("/api/adventures/join", new { code = "ABCD-EFGH" })).StatusCode);
+        }
+        var carols = await carol.PostAsJsonAsync("/api/adventures/join", new { code = "ABCD-EFGH" });
+        var login = await _app.Browser().Login("carol");
+
+        Assert.Equal([HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.NotFound, HttpStatusCode.TooManyRequests], bobs);
+        Assert.Equal(HttpStatusCode.NotFound, carols.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
     }
 }

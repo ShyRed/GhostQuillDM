@@ -14,6 +14,9 @@ public sealed class GhostQuillOptions
     /// <summary>Requests per minute and client IP allowed on sign-in and registration.</summary>
     public int AuthRequestsPerMinute { get; set; } = 20;
 
+    /// <summary>Join requests (invite code attempts) per minute and signed-in user.</summary>
+    public int JoinRequestsPerMinute { get; set; } = 10;
+
     /// <summary>
     /// Reverse proxies whose X-Forwarded-For/-Proto headers are trusted, as a comma-separated list of
     /// IP addresses and CIDR networks (e.g. "172.16.0.0/12" for a proxy container). Loopback is always trusted.
