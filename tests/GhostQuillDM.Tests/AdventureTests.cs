@@ -247,7 +247,7 @@ public sealed class AdventureTests : IDisposable
     public async Task A_valid_code_creates_a_pending_join_request_that_the_host_approves()
     {
         var (admin, _) = await _app.Admin();
-        var (alice, aliceMe) = await _app.ActiveUser(admin, "alice");
+        var (alice, _) = await _app.ActiveUser(admin, "alice");
         var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
         var adventure = await alice.CreateAdventureOk();
 
