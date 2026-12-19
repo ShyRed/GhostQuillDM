@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GhostQuillDM.Tests;
 
@@ -14,7 +16,7 @@ public sealed class ProviderTests : IDisposable
 
     public void Dispose() => _app.Dispose();
 
-    private static object Input(string baseUrl, string? apiKey = SecretKey, bool clearApiKey = false) => new
+    private static object Input(string baseUrl, string? apiKey = SecretKey, bool clearApiKey = false, int maxParallel = 2) => new
     {
         name = "Local",
         baseUrl,
@@ -23,12 +25,12 @@ public sealed class ProviderTests : IDisposable
         narrationModel = "qwen3:8b",
         utilityModel = default(string),
         contextSize = 16384,
-        maxParallel = 2,
+        maxParallel,
     };
 
-    private static async Task<ProviderRow> Create(HttpClient admin, string baseUrl, string? apiKey = SecretKey)
+    private static async Task<ProviderRow> Create(HttpClient admin, string baseUrl, string? apiKey = SecretKey, int maxParallel = 2)
     {
-        var response = await admin.PostAsJsonAsync("/api/admin/providers", Input(baseUrl, apiKey));
+        var response = await admin.PostAsJsonAsync("/api/admin/providers", Input(baseUrl, apiKey, maxParallel: maxParallel));
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<ProviderRow>())!;
     }
@@ -120,6 +122,80 @@ public sealed class ProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task Test_streams_wait_for_a_free_slot_of_the_providers_job_queue()
+    {
+        var probe = new ConcurrencyProbe(fullAt: 1);
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl, maxParallel: 1);
+
+        var runs = await TestStreams(admin, provider.Id, count: 2);
+
+        Assert.All(runs, events => Assert.Equal(["delta", "done"], events.Select(e => e.Type)));
+        Assert.Equal(2, llm.Requests.Count);
+        Assert.Equal(1, probe.Peak);
+    }
+
+    [Fact]
+    public async Task Saving_a_provider_applies_its_new_max_parallel_at_once()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl, maxParallel: 1);
+        await TestStreams(admin, provider.Id, count: 1); // The queue now knows the provider with max parallel 1.
+
+        (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", Input(llm.BaseUrl, maxParallel: 2))).EnsureSuccessStatusCode();
+        var probe = new ConcurrencyProbe(fullAt: 2);
+        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
+        await TestStreams(admin, provider.Id, count: 2);
+
+        Assert.Equal(2, probe.Peak);
+    }
+
+    [Fact]
+    public async Task A_new_provider_that_reuses_a_deleted_providers_id_does_not_inherit_its_queue()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var deleted = await Create(admin, llm.BaseUrl, maxParallel: 1);
+        await TestStreams(admin, deleted.Id, count: 1); // The queue now knows the provider with max parallel 1.
+        (await admin.DeleteAsync($"/api/admin/providers/{deleted.Id}")).EnsureSuccessStatusCode();
+
+        var reused = await Create(admin, llm.BaseUrl, maxParallel: 2);
+        var probe = new ConcurrencyProbe(fullAt: 2);
+        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
+        await TestStreams(admin, reused.Id, count: 2);
+
+        Assert.Equal(deleted.Id, reused.Id); // SQLite hands out the id again; that is the case this test guards.
+        Assert.Equal(2, probe.Peak);
+    }
+
+    [Fact]
+    public async Task Creating_a_provider_applies_its_max_parallel_even_if_the_queue_already_met_its_id()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var deleted = await Create(admin, llm.BaseUrl, maxParallel: 1);
+        (await admin.DeleteAsync($"/api/admin/providers/{deleted.Id}")).EnsureSuccessStatusCode();
+        // A job that looked up the provider before it was deleted reaches the queue afterwards,
+        // so the queue meets the id again while no provider (and no stored limit) exists for it.
+        var queue = _app.Services.GetRequiredService<LlmJobQueue>();
+        await queue.RunAsync(new LlmJob(deleted.Id, LlmJobPriority.Background), _ => Task.FromResult(0));
+
+        var created = await Create(admin, llm.BaseUrl, maxParallel: 2);
+        var probe = new ConcurrencyProbe(fullAt: 2);
+        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
+        await TestStreams(admin, created.Id, count: 2);
+
+        Assert.Equal(deleted.Id, created.Id); // SQLite hands out the id again; that is the case this test guards.
+        Assert.Equal(2, probe.Peak);
+    }
+
+    private static Task<List<SseEvent>[]> TestStreams(HttpClient admin, long providerId, int count) =>
+        Task.WhenAll(Enumerable.Range(0, count).Select(async _ =>
+            await (await admin.GetAsync($"/api/admin/providers/{providerId}/test-stream")).ReadEvents()));
+
+    [Fact]
     public async Task Requests_carry_a_content_length_because_some_local_servers_reject_chunked_bodies()
     {
         await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream("[DONE]"));
@@ -174,7 +250,7 @@ public sealed class ProviderTests : IDisposable
     [Fact]
     public async Task A_connection_dropped_mid_reply_is_reported_as_connection_lost()
     {
-        var delivered = new TaskCompletionSource();
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.StreamThenDrop(delivered.Task, FakeLlmServer.Delta("Once upon ")));
         var (admin, _) = await _app.Admin();
         var provider = await Create(admin, llm.BaseUrl);

@@ -28,7 +28,23 @@ public sealed class FakeLlmServer : IAsyncDisposable
     /// <summary>Base URL as an admin would enter it (with the /v1 version path).</summary>
     public string BaseUrl { get; }
 
-    public List<CapturedRequest> Requests { get; } = [];
+    private readonly Lock _requestsLock = new();
+    private readonly List<CapturedRequest> _requests = [];
+
+    /// <summary>The requests received so far (a snapshot; requests may arrive concurrently).</summary>
+    public IReadOnlyList<CapturedRequest> Requests
+    {
+        get
+        {
+            lock (_requestsLock)
+            {
+                return [.. _requests];
+            }
+        }
+    }
+
+    /// <summary>How the server answers the next requests; a test may switch it between steps.</summary>
+    public Func<HttpContext, Task> Script { get; set; } = _ => Task.CompletedTask;
 
     public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script)
     {
@@ -40,17 +56,25 @@ public sealed class FakeLlmServer : IAsyncDisposable
         app.MapPost("/v1/chat/completions", async context =>
         {
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.Body);
-            server!.Requests.Add(new CapturedRequest(
+            server!.Record(new CapturedRequest(
                 context.Request.Headers.Authorization.ToString() is { Length: > 0 } auth ? auth : null,
                 context.Request.ContentLength,
                 context.Request.Headers.TransferEncoding.ToString() is { Length: > 0 } te ? te : null,
                 body));
-            await script(context);
+            await server.Script(context);
         });
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
-        server = new FakeLlmServer(app, address + "/v1");
+        server = new FakeLlmServer(app, address + "/v1") { Script = script };
         return server;
+    }
+
+    private void Record(CapturedRequest request)
+    {
+        lock (_requestsLock)
+        {
+            _requests.Add(request);
+        }
     }
 
     public static Func<HttpContext, Task> Stream(params object[] events) => async context =>
@@ -61,6 +85,21 @@ public sealed class FakeLlmServer : IAsyncDisposable
             await context.Response.WriteAsync($"data: {data}\n\n");
             await context.Response.Body.FlushAsync();
         }
+    };
+
+    /// <summary>
+    /// Counts the request with <paramref name="probe"/> and holds it until the probe is full (the expected number of
+    /// requests are in at once) plus a short grace period in which any request too many would show up, then sends the events.
+    /// The count drops before the reply, so the client cannot start its next call while this one still counts.
+    /// </summary>
+    public static Func<HttpContext, Task> StreamCounted(ConcurrencyProbe probe, params object[] events) => async context =>
+    {
+        using (probe.Enter())
+        {
+            await Task.WhenAny(probe.Full, Task.Delay(TimeSpan.FromSeconds(10)));
+            await Task.Delay(TimeSpan.FromMilliseconds(100));
+        }
+        await Stream(events)(context);
     };
 
     /// <summary>

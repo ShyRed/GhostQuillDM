@@ -58,6 +58,8 @@ builder.Services.AddSingleton<FeedStore>();
 builder.Services.AddSingleton<FeedHub>();
 builder.Services.AddSingleton<FeedService>();
 builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
+builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
+builder.Services.AddSingleton<LlmGateway>();
 
 builder.Services.AddDataProtection()
     .SetApplicationName("GhostQuillDM")

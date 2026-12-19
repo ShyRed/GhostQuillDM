@@ -15,6 +15,9 @@ public sealed record Provider(
     int ContextSize,
     int MaxParallel);
 
+/// <summary>One model of a provider, and which provider's job queue its calls wait in.</summary>
+public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint);
+
 public sealed record ProviderInput(
     string? Name,
     string? BaseUrl,
@@ -62,7 +65,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     }
 
     /// <summary>The narration model endpoint with its decrypted API key, for making calls.</summary>
-    public async Task<LlmEndpoint?> GetNarrationEndpointAsync(long id, CancellationToken ct = default)
+    public async Task<LlmTarget?> GetNarrationTargetAsync(long id, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model FROM providers WHERE id = $id")
@@ -73,7 +76,16 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
             return null;
         }
         var protectedKey = reader.GetNullableString(1);
-        return new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
+        var endpoint = new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
+        return new LlmTarget(id, endpoint);
+    }
+
+    /// <summary>The provider's max parallel calls, read by the job queue when it first meets the provider.</summary>
+    public async Task<int?> GetMaxParallelAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("SELECT max_parallel FROM providers WHERE id = $id").With("$id", id);
+        return await command.ExecuteScalarAsync(ct) is long maxParallel ? (int)maxParallel : null;
     }
 
     public async Task<Provider> CreateAsync(ProviderInput input, CancellationToken ct = default)
