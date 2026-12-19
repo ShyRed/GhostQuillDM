@@ -16,4 +16,5 @@ public static class ErrorCodes
     public const string NotFound = "not_found";
     public const string CannotChangeSelf = "cannot_change_self";
     public const string InvalidProvider = "invalid_provider";
+    public const string LastAdmin = "last_admin";
 }

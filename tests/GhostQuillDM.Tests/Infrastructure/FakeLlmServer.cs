@@ -64,6 +64,22 @@ public sealed class FakeLlmServer : IAsyncDisposable
         }
     };
 
+    /// <summary>Sends the events, then drops the connection without finishing the reply (a crashed provider).</summary>
+    public static Func<HttpContext, Task> StreamThenDrop(params object[] events) => async context =>
+    {
+        await Stream(events)(context);
+        context.Abort();
+    };
+
+    /// <summary>Sends the events, then goes silent without closing the connection (a hung provider).</summary>
+    public static Func<HttpContext, Task> StreamThenStall(params object[] events) => async context =>
+    {
+        await Stream(events)(context);
+        await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
+    };
+
+    public static object Finish() => new { choices = new[] { new { index = 0, delta = new { content = (string?)null }, finish_reason = "stop" } } };
+
     public static object Delta(string text) => new { choices = new[] { new { index = 0, delta = new { content = text } } } };
 
     public static object Usage(int prompt, int completion) =>

@@ -7,7 +7,6 @@ using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Web;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
@@ -21,6 +20,8 @@ if (args.Contains("--self-check"))
 }
 
 var builder = WebApplication.CreateSlimBuilder(args);
+// The slim builder leaves out HTTPS endpoint configuration; add it back so Kestrel certificates can be configured.
+builder.WebHost.UseKestrelHttpsConfiguration();
 
 // appsettings.json next to the executable is the base layer, so the server can be started from any folder.
 // Settings in the working folder, environment variables and arguments still override it.
@@ -47,13 +48,13 @@ builder.Services.AddSingleton(new Db(Path.Combine(dataDirectory, "ghostquill.db"
 builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<AccountService>();
 builder.Services.AddSingleton<ProviderStore>();
-builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient()));
+builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
 
 builder.Services.AddDataProtection()
     .SetApplicationName("GhostQuillDM")
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(dataDirectory, "keys")));
 
-builder.Services.AddGhostQuillAuth();
+builder.Services.AddGhostQuillAuth(options.AlwaysSecureCookies);
 
 builder.Services.AddRateLimiter(o =>
 {
@@ -67,15 +68,19 @@ builder.Services.AddRateLimiter(o =>
         }));
 });
 
-builder.Services.Configure<ForwardedHeadersOptions>(o =>
-    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto);
+builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));
 
 var app = builder.Build();
 
 Migrator.Migrate(app.Services.GetRequiredService<Db>());
+if (await app.Services.GetRequiredService<UserStore>().CountAsync() == 0)
+{
+    app.Logger.LogWarning("No users yet: the first person to register becomes the admin. Register before exposing this server.");
+}
 
 app.UseForwardedHeaders();
 app.UseSecurityHeaders();
+app.UseCrossOriginGuard();
 app.UseWebUi(app.Services.GetRequiredService<IOptions<GhostQuillOptions>>().Value);
 app.UseAuthentication();
 app.UseAuthorization();

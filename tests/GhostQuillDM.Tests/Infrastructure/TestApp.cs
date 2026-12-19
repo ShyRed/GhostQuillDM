@@ -6,7 +6,10 @@ using Microsoft.Data.Sqlite;
 namespace GhostQuillDM.Tests.Infrastructure;
 
 /// <summary>The real server in memory, with its own empty data directory per instance.</summary>
-public sealed class TestApp(int authRequestsPerMinute = 10_000, string? dataDirectory = null) : WebApplicationFactory<Program>
+public sealed class TestApp(
+    int authRequestsPerMinute = 10_000,
+    string? dataDirectory = null,
+    IReadOnlyDictionary<string, string>? settings = null) : WebApplicationFactory<Program>
 {
     private readonly bool _ownsDirectory = dataDirectory is null;
 
@@ -21,6 +24,10 @@ public sealed class TestApp(int authRequestsPerMinute = 10_000, string? dataDire
         // Cheap hashes keep the suite fast; production uses 210,000 iterations.
         builder.UseSetting("GhostQuill:PasswordIterations", "1000");
         builder.UseSetting("GhostQuill:AuthRequestsPerMinute", authRequestsPerMinute.ToString(CultureInfo.InvariantCulture));
+        foreach (var (key, value) in settings ?? new Dictionary<string, string>())
+        {
+            builder.UseSetting(key, value);
+        }
     }
 
     /// <summary>A browser-like client with its own cookie jar (one per simulated user).</summary>

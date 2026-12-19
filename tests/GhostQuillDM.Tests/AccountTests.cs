@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GhostQuillDM.Tests;
 
@@ -72,6 +73,53 @@ public sealed class AccountTests : IDisposable
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(expected, await response.ErrorCode());
+    }
+
+    [Theory]
+    [InlineData("J\u043Erg")]      // Cyrillic "о" inside a Latin name: a look-alike of "Jorg"
+    [InlineData("p\u0430ypal")]    // Cyrillic "а"
+    public async Task Usernames_mixing_latin_and_cyrillic_are_rejected(string username)
+    {
+        var response = await _app.Browser().Register(username);
+
+        Assert.Equal("invalid_username", await response.ErrorCode());
+    }
+
+    [Theory]
+    [InlineData("Jörg_Straße")]
+    [InlineData("Иван")]
+    public async Task Usernames_in_a_single_script_are_fine(string username)
+    {
+        await _app.Browser().RegisterOk(username);
+    }
+
+    [Fact]
+    public async Task The_last_active_admin_cannot_be_demoted_locked_or_deleted()
+    {
+        // Through the API an admin can never remove the last admin (that would be themselves), but two admins
+        // acting at the same moment could. The store enforces the rule inside each statement.
+        var (_, me) = await _app.Admin();
+        var users = _app.Services.GetRequiredService<GhostQuillDM.Accounts.UserStore>();
+
+        Assert.Equal(GhostQuillDM.Accounts.UserStore.ChangeResult.LastAdmin, await users.SetAdminAsync(me.Id, false));
+        Assert.Equal(GhostQuillDM.Accounts.UserStore.ChangeResult.LastAdmin, await users.LockAsync(me.Id));
+        Assert.Equal(GhostQuillDM.Accounts.UserStore.ChangeResult.LastAdmin, await users.DeleteAsync(me.Id));
+        Assert.Equal(GhostQuillDM.Accounts.UserStore.ChangeResult.NotFound, await users.LockAsync(9999));
+        Assert.True((await users.FindByIdAsync(me.Id))!.IsAdmin);
+    }
+
+    [Fact]
+    public async Task Another_admin_can_be_demoted_while_one_remains()
+    {
+        var (admin, _) = await _app.Admin();
+        var second = _app.Browser();
+        var me = await second.RegisterOk("mira");
+        await admin.PostAsync($"/api/admin/users/{me.Id}/unlock", null);
+        await admin.PostAsJsonAsync($"/api/admin/users/{me.Id}/admin", new { isAdmin = true });
+
+        var demote = await admin.PostAsJsonAsync($"/api/admin/users/{me.Id}/admin", new { isAdmin = false });
+
+        Assert.Equal(HttpStatusCode.NoContent, demote.StatusCode);
     }
 
     [Fact]

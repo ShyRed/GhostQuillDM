@@ -25,8 +25,22 @@ public static class Migrator
             current = (long)version.ExecuteScalar()!;
         }
 
+        var scripts = Scripts().ToList();
+        var duplicate = scripts.GroupBy(s => s.Number).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate is not null)
+        {
+            throw new InvalidOperationException($"Two migration scripts share the number {duplicate.Key}.");
+        }
+        var newest = scripts.Count == 0 ? 0 : scripts[^1].Number;
+        if (current > newest)
+        {
+            // An older GhostQuillDM on a database written by a newer one would corrupt data silently.
+            throw new InvalidOperationException(
+                $"The database is at schema version {current}, but this GhostQuillDM only knows up to {newest}. Use a newer version.");
+        }
+
         var applied = 0;
-        foreach (var (number, resource) in Scripts().Where(s => s.Number > current))
+        foreach (var (number, resource) in scripts.Where(s => s.Number > current))
         {
             using var transaction = connection.BeginTransaction();
             using (var script = connection.Command(ReadScript(resource), transaction))

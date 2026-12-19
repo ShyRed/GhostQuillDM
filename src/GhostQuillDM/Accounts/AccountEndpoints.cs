@@ -112,7 +112,7 @@ public static class AccountEndpoints
         TypedResults.Ok((await users.ListAsync(ct)).Select(UserSummary.From).ToList());
 
     private static async Task<Results<NoContent, NotFound<ApiError>>> Unlock(long id, UserStore users, CancellationToken ct) =>
-        await users.SetStatusAsync(id, UserStatus.Active, ct) ? TypedResults.NoContent() : NotFoundError();
+        await users.ActivateAsync(id, ct) == UserStore.ChangeResult.Done ? TypedResults.NoContent() : NotFoundError();
 
     private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>>> Lock(long id, HttpContext http, UserStore users, CancellationToken ct)
     {
@@ -120,7 +120,7 @@ public static class AccountEndpoints
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.CannotChangeSelf));
         }
-        return await users.SetStatusAsync(id, UserStatus.Locked, ct) ? TypedResults.NoContent() : NotFoundError();
+        return ToResult(await users.LockAsync(id, ct));
     }
 
     private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>>> SetAdmin(
@@ -131,7 +131,7 @@ public static class AccountEndpoints
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.CannotChangeSelf));
         }
-        return await users.SetAdminAsync(id, request.IsAdmin, ct) ? TypedResults.NoContent() : NotFoundError();
+        return ToResult(await users.SetAdminAsync(id, request.IsAdmin, ct));
     }
 
     private static async Task<Results<Ok<TemporaryPasswordResponse>, NotFound<ApiError>, BadRequest<ApiError>>> ResetPassword(
@@ -154,7 +154,7 @@ public static class AccountEndpoints
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.CannotChangeSelf));
         }
-        return await users.DeleteAsync(id, ct) ? TypedResults.NoContent() : NotFoundError();
+        return ToResult(await users.DeleteAsync(id, ct));
     }
 
     private static async Task<Ok<ServerSettings>> GetSettings(UserStore users, CancellationToken ct) =>
@@ -165,6 +165,13 @@ public static class AccountEndpoints
         await users.SetRegistrationOpenAsync(settings.RegistrationOpen, ct);
         return TypedResults.Ok(settings);
     }
+
+    private static Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>> ToResult(UserStore.ChangeResult result) => result switch
+    {
+        UserStore.ChangeResult.Done => TypedResults.NoContent(),
+        UserStore.ChangeResult.NotFound => NotFoundError(),
+        _ => TypedResults.BadRequest(new ApiError(ErrorCodes.LastAdmin)),
+    };
 
     private static NotFound<ApiError> NotFoundError() => TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, cookie sign-in,
-# Data Protection keys surviving a restart, and the embedded UI. Usage: build/smoke-test.sh <path-to-binary>
+# Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
+# Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, and Kestrel HTTPS
+# from configuration. Needs bash, curl, python and openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 
 BIN="$1"
@@ -37,6 +38,15 @@ start() {
 
 stop() { kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""; }
 
+# Waits until a command succeeds (up to ~10 s), e.g. a port starting to answer on a slow runner.
+wait_for() {
+  for _ in $(seq 1 50); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+
 echo "== self-check"
 "$BIN" --self-check | tee "$WORK/self-check.json"
 grep -q '"nativeAot":true' "$WORK/self-check.json" || fail "binary is not native AOT"
@@ -64,12 +74,17 @@ echo
 grep -q '"nativeAot":true' "$WORK/diag.json" || fail "server is not running native AOT"
 grep -q '"allPassed":true' "$WORK/diag.json" || fail "server-side checks failed"
 
+echo "== cross-origin requests are rejected"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST -H 'Sec-Fetch-Site: cross-site' "$URL/api/admin/users/1/lock")"
+[[ "$STATUS" == "403" ]] || fail "cross-site POST returned $STATUS instead of 403"
+
 echo "== LLM stream relayed over SSE"
 PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || fail "python is needed for the fake LLM server"
 "$PYTHON" "$HERE/fake-llm.py" "$LLM_PORT" &
 LLM_PID=$!
-sleep 1
+wait_for curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
+  || fail "fake LLM server did not start"
 curl -fsS -b "$JAR" -H 'Content-Type: application/json' \
   -d "{\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"apiKey\":\"smoke-key\",\"narrationModel\":\"fake-7b\"}" \
   "$URL/api/admin/providers" >"$WORK/provider.json"
@@ -81,5 +96,20 @@ grep -q 'event: usage' "$WORK/stream.txt" || fail "no usage event"
 grep -q 'event: done' "$WORK/stream.txt" || fail "stream did not finish"
 curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER_ID}/test-stream?prompt=fail" | tee "$WORK/stream-error.txt"
 grep -q '"error":"provider_error"' "$WORK/stream-error.txt" || fail "error inside the stream not reported"
+
+echo "== Kestrel HTTPS from configuration"
+stop
+HTTPS_PORT="${SMOKE_HTTPS_PORT:-5182}"
+MSYS2_ARG_CONV_EXCL="/CN" openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+  -keyout "$WORK/key.pem" -out "$WORK/cert.pem" >/dev/null 2>&1 || fail "openssl could not create a test certificate"
+(
+  unset Urls
+  export Kestrel__Endpoints__Https__Url="https://127.0.0.1:${HTTPS_PORT}"
+  export Kestrel__Endpoints__Https__Certificate__Path="$WORK/cert.pem"
+  export Kestrel__Endpoints__Https__Certificate__KeyPath="$WORK/key.pem"
+  exec "$BIN"
+) >"$WORK/https.log" 2>&1 &
+PID=$!
+wait_for curl -fsSk "https://127.0.0.1:${HTTPS_PORT}/health" || { cat "$WORK/https.log" >&2; fail "HTTPS endpoint did not answer"; }
 
 echo "SMOKE OK"

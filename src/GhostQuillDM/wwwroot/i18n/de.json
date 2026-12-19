@@ -114,5 +114,10 @@
   "error.provider_error": "Der Anbieter hat einen Fehler gemeldet.",
   "error.malformed_stream": "Der Anbieter hat unlesbare Daten gesendet.",
   "error.connection_failed": "Der Anbieter ist nicht erreichbar.",
-  "error.timeout": "Der Anbieter hat nicht rechtzeitig geantwortet."
+  "error.timeout": "Der Anbieter hat nicht rechtzeitig geantwortet.",
+  "error.cross_origin_request": "Diese Anfrage kam von einer anderen Website und wurde blockiert.",
+  "error.last_admin": "Der Server muss mindestens einen aktiven Admin behalten.",
+  "error.connection_lost": "Die Verbindung zum Anbieter ist abgebrochen, bevor die Antwort fertig war.",
+  "error.prompt_too_long": "Der Test-Prompt ist zu lang (höchstens 2.000 Zeichen).",
+  "error.api_key_unreadable": "Der gespeicherte API-Schlüssel lässt sich nicht entschlüsseln. Sind die Schlüssel des Servers verloren gegangen? Bitte gib ihn neu ein."
 }

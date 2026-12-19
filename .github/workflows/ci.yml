@@ -14,8 +14,8 @@ jobs:
     name: Tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - run: dotnet test GhostQuillDM.slnx -c Release
@@ -38,8 +38,8 @@ jobs:
             exe: GhostQuillDM
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Install native toolchain
@@ -51,7 +51,7 @@ jobs:
       - name: Smoke test the native binary
         shell: bash
         run: build/smoke-test.sh artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ghostquilldm-${{ matrix.rid }}
           path: |

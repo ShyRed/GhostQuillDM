@@ -69,6 +69,23 @@ public sealed class PlatformTests : IDisposable
     }
 
     [Fact]
+    public async Task An_older_binary_refuses_a_database_from_a_newer_version()
+    {
+        await _app.Admin();
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA user_version = 999";
+            command.ExecuteNonQuery();
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() => Migrator.Migrate(new Db(_app.DatabasePath)));
+
+        Assert.Contains("schema version 999", error.Message);
+    }
+
+    [Fact]
     public async Task Migrations_are_applied_once_and_tracked_in_user_version()
     {
         await _app.Admin(); // starts the server, which migrates

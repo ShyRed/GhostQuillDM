@@ -13,10 +13,22 @@ export function initialLanguage() {
   return (navigator.language || 'en').toLowerCase().startsWith('de') ? 'de' : 'en';
 }
 
+async function load(lang) {
+  const response = await fetch(`i18n/${lang}.json`, { cache: 'no-cache' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
 export async function setLanguage(lang) {
   current = SUPPORTED.includes(lang) ? lang : 'en';
-  const response = await fetch(`i18n/${current}.json`, { cache: 'no-cache' });
-  dictionary = await response.json();
+  try {
+    dictionary = await load(current);
+  } catch {
+    // Keep whatever dictionary is loaded (or show raw keys) rather than a blank page.
+    if (current !== 'en' && Object.keys(dictionary).length === 0) {
+      try { dictionary = await load('en'); current = 'en'; } catch { /* show keys */ }
+    }
+  }
   document.documentElement.lang = current;
   try { localStorage.setItem('gq.lang', current); } catch { /* storage unavailable */ }
 }

@@ -72,8 +72,12 @@ function renderNav() {
     el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')));
 }
 
+let renderSeq = 0;
+
 async function render() {
+  const seq = ++renderSeq;
   if (app.current?.cleanup) app.current.cleanup();
+  app.current = null;
   renderNav();
   const path = route();
   let view;
@@ -84,8 +88,14 @@ async function render() {
     else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = homeView(app);
     else view = await (ROUTES[path] ?? homeView)(app);
   } catch (error) {
+    if (seq !== renderSeq) return;
     if (error.status === 401) { app.me = null; return render(); }
     view = message('error', errorText(error.code));
+  }
+  // A newer render started while this one was loading: drop this view (and stop anything it started).
+  if (seq !== renderSeq) {
+    view.cleanup?.();
+    return;
   }
   app.current = view;
   main.replaceChildren(view);

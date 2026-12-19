@@ -1,5 +1,6 @@
 using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using GhostQuillDM.Accounts;
 using Microsoft.AspNetCore.Http.HttpResults;
 
@@ -11,6 +12,9 @@ public sealed record StreamEvent(string? Text = null, TokenUsage? Usage = null, 
 public static class ProviderEndpoints
 {
     private const string DefaultTestPrompt = "Introduce yourself as a Dungeon Master in two sentences.";
+
+    /// <summary>The test prompt travels in the query string (EventSource can only GET), so keep it short.</summary>
+    internal const int MaxTestPromptChars = 2000;
 
     public static void MapProviderEndpoints(this IEndpointRouteBuilder app)
     {
@@ -54,13 +58,33 @@ public static class ProviderEndpoints
     private static async Task<Results<ServerSentEventsResult<StreamEvent>, NotFound<ApiError>>> TestStream(
         long id, string? prompt, ProviderStore store, LlmClient llm, CancellationToken ct)
     {
-        var endpoint = await store.GetNarrationEndpointAsync(id, ct);
+        if (prompt?.Length > MaxTestPromptChars)
+        {
+            return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "prompt_too_long")));
+        }
+
+        LlmEndpoint? endpoint;
+        try
+        {
+            endpoint = await store.GetNarrationEndpointAsync(id, ct);
+        }
+        catch (CryptographicException)
+        {
+            // The Data Protection keys that encrypted the API key are gone (e.g. the keys folder was not restored).
+            return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "api_key_unreadable")));
+        }
         if (endpoint is null)
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         ChatMessage[] messages = [new("user", string.IsNullOrWhiteSpace(prompt) ? DefaultTestPrompt : prompt)];
         return TypedResults.ServerSentEvents(Relay(llm, endpoint, messages, ct));
+    }
+
+    private static async IAsyncEnumerable<SseItem<StreamEvent>> Single(StreamEvent error)
+    {
+        await Task.CompletedTask;
+        yield return new SseItem<StreamEvent>(error, "error");
     }
 
     internal static async IAsyncEnumerable<SseItem<StreamEvent>> Relay(
@@ -90,10 +114,6 @@ public static class ProviderEndpoints
             catch (HttpRequestException ex)
             {
                 next = new SseItem<StreamEvent>(new StreamEvent(Error: "connection_failed", Message: ex.Message), "error");
-            }
-            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-            {
-                next = new SseItem<StreamEvent>(new StreamEvent(Error: "timeout", Message: "The provider did not answer in time."), "error");
             }
 
             yield return next;

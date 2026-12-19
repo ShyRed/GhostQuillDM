@@ -123,21 +123,41 @@ public sealed class UserStore(Db db, TimeProvider clock)
                 : "UPDATE users SET password_hash = $hash, must_change_password = $must WHERE id = $id",
             ct, ("$id", id), ("$hash", passwordHash), ("$must", mustChange), ("$stamp", NewStamp()));
 
-    public Task<bool> SetStatusAsync(long id, UserStatus status, CancellationToken ct = default) =>
-        ExecuteAsync(
-            status == UserStatus.Locked
-                ? "UPDATE users SET status = $status, security_stamp = $stamp WHERE id = $id"
-                : "UPDATE users SET status = $status WHERE id = $id",
-            ct, ("$id", id), ("$status", status.ToDb()), ("$stamp", NewStamp()));
+    public enum ChangeResult { Done, NotFound, LastAdmin }
 
-    public Task<bool> SetAdminAsync(long id, bool isAdmin, CancellationToken ct = default) =>
-        ExecuteAsync("UPDATE users SET is_admin = $admin WHERE id = $id", ct, ("$id", id), ("$admin", isAdmin));
+    /// <summary>
+    /// Appended to changes that can take admin rights away: they only apply if another active admin remains.
+    /// Evaluated inside the single UPDATE/DELETE statement, so two admins acting at once cannot both succeed.
+    /// </summary>
+    private const string KeepsAnAdmin =
+        " AND (is_admin = 0 OR status <> 'active' OR (SELECT COUNT(*) FROM users WHERE is_admin = 1 AND status = 'active' AND id <> $id) > 0)";
+
+    /// <summary>Unlocks a pending or locked user.</summary>
+    public async Task<ChangeResult> ActivateAsync(long id, CancellationToken ct = default) =>
+        await ExecuteAsync("UPDATE users SET status = 'active' WHERE id = $id", ct, ("$id", id)) ? ChangeResult.Done : ChangeResult.NotFound;
+
+    /// <summary>Locks a user and ends their sessions.</summary>
+    public Task<ChangeResult> LockAsync(long id, CancellationToken ct = default) =>
+        GuardedAsync("UPDATE users SET status = 'locked', security_stamp = $stamp WHERE id = $id" + KeepsAnAdmin, id, ct, ("$stamp", NewStamp()));
+
+    public async Task<ChangeResult> SetAdminAsync(long id, bool isAdmin, CancellationToken ct = default) => isAdmin
+        ? await ExecuteAsync("UPDATE users SET is_admin = 1 WHERE id = $id", ct, ("$id", id)) ? ChangeResult.Done : ChangeResult.NotFound
+        : await GuardedAsync("UPDATE users SET is_admin = 0 WHERE id = $id" + KeepsAnAdmin, id, ct);
+
+    public Task<ChangeResult> DeleteAsync(long id, CancellationToken ct = default) =>
+        GuardedAsync("DELETE FROM users WHERE id = $id" + KeepsAnAdmin, id, ct);
+
+    private async Task<ChangeResult> GuardedAsync(string sql, long id, CancellationToken ct, params (string Name, object? Value)[] extra)
+    {
+        if (await ExecuteAsync(sql, ct, [("$id", id), .. extra]))
+        {
+            return ChangeResult.Done;
+        }
+        return await FindByIdAsync(id, ct) is null ? ChangeResult.NotFound : ChangeResult.LastAdmin;
+    }
 
     public Task<bool> SetLanguageAsync(long id, string language, CancellationToken ct = default) =>
         ExecuteAsync("UPDATE users SET ui_language = $lang WHERE id = $id", ct, ("$id", id), ("$lang", language));
-
-    public Task<bool> DeleteAsync(long id, CancellationToken ct = default) =>
-        ExecuteAsync("DELETE FROM users WHERE id = $id", ct, ("$id", id));
 
     public async Task<bool> GetRegistrationOpenAsync(CancellationToken ct = default)
     {

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Tests;
@@ -161,6 +162,109 @@ public sealed class ProviderTests : IDisposable
         var error = JsonDocument.Parse(Assert.Single(events).Data).RootElement;
         Assert.Equal("http_error", error.GetProperty("error").GetString());
         Assert.Equal("HTTP 404: model 'qwen3:8b' not found", error.GetProperty("message").GetString());
+    }
+
+    private async Task<JsonElement> SingleError(HttpClient admin, long providerId, string query = "")
+    {
+        var events = await (await admin.GetAsync($"/api/admin/providers/{providerId}/test-stream{query}")).ReadEvents();
+        Assert.Equal("error", events[^1].Type);
+        return JsonDocument.Parse(events[^1].Data).RootElement;
+    }
+
+    [Fact]
+    public async Task A_connection_dropped_mid_reply_is_reported_as_connection_lost()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.StreamThenDrop(FakeLlmServer.Delta("Once upon ")));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "error"], events.Select(e => e.Type));
+        Assert.Equal("connection_lost", JsonDocument.Parse(events[1].Data).RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_stream_that_ends_without_finishing_is_reported_as_connection_lost()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Once upon ")));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        Assert.Equal("connection_lost", (await SingleError(admin, provider.Id)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_finish_reason_without_done_marker_counts_as_complete()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), FakeLlmServer.Finish()));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "done"], events.Select(e => e.Type));
+    }
+
+    [Fact]
+    public async Task A_reply_that_is_not_an_event_stream_is_reported_as_malformed()
+    {
+        // A server that ignores "stream": true and answers with a single JSON document.
+        await using var llm = await FakeLlmServer.StartAsync(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("""{"choices":[{"index":0,"message":{"role":"assistant","content":"Hi"}}]}""");
+        });
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var error = await SingleError(admin, provider.Id);
+
+        Assert.Equal("malformed_stream", error.GetProperty("error").GetString());
+        Assert.StartsWith("Expected an event stream but got application/json", error.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task A_stalled_stream_times_out()
+    {
+        using var app = new TestApp(settings: new Dictionary<string, string> { ["GhostQuill:LlmIdleTimeout"] = "00:00:01" });
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.StreamThenStall(FakeLlmServer.Delta("Once ")));
+        var (admin, _) = await app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var started = DateTime.UtcNow;
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "error"], events.Select(e => e.Type));
+        Assert.Equal("timeout", JsonDocument.Parse(events[1].Data).RootElement.GetProperty("error").GetString());
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public async Task An_api_key_that_cannot_be_decrypted_is_reported_clearly()
+    {
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, "http://127.0.0.1:9/v1");
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE providers SET api_key_protected = 'CfDJ8-not-a-valid-payload'";
+            command.ExecuteNonQuery();
+        }
+
+        Assert.Equal("api_key_unreadable", (await SingleError(admin, provider.Id)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Overlong_test_prompts_are_refused()
+    {
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, "http://127.0.0.1:9/v1");
+
+        var error = await SingleError(admin, provider.Id, "?prompt=" + new string('x', 2001));
+
+        Assert.Equal("prompt_too_long", error.GetProperty("error").GetString());
     }
 
     [Fact]

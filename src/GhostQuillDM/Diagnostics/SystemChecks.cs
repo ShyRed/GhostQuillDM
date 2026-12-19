@@ -54,9 +54,11 @@ public static class SystemChecks
         {
             Execute(connection, "CREATE VIRTUAL TABLE fts_words USING fts5(body, tokenize = 'unicode61 remove_diacritics 2')");
             Execute(connection, $"INSERT INTO fts_words (body) VALUES ('{GermanSentence}')");
-            // "nordlich" without the umlaut and "DRACHENHOHLE" in upper case must both find the sentence.
-            var found = Count(connection, "SELECT COUNT(*) FROM fts_words WHERE fts_words MATCH 'nordlich AND DRACHENHOHLE'");
-            return new CheckResult(name, found == 1, found == 1 ? null : "Folded search found nothing.");
+            // Without the umlaut, and with an upper-case umlaut: both must find the sentence.
+            var withoutUmlaut = Count(connection, "SELECT COUNT(*) FROM fts_words WHERE fts_words MATCH 'nordlich'");
+            var upperUmlaut = Count(connection, "SELECT COUNT(*) FROM fts_words WHERE fts_words MATCH 'DRACHENHÖHLE'");
+            var passed = withoutUmlaut == 1 && upperUmlaut == 1;
+            return new CheckResult(name, passed, passed ? null : $"Folded search: 'nordlich' {withoutUmlaut}, 'DRACHENHÖHLE' {upperUmlaut}.");
         }
         catch (SqliteException ex)
         {
@@ -71,9 +73,11 @@ public static class SystemChecks
         {
             Execute(connection, "CREATE VIRTUAL TABLE fts_trigram USING fts5(body, tokenize = 'trigram')");
             Execute(connection, $"INSERT INTO fts_trigram (body) VALUES ('{GermanSentence}')");
-            // "höhle" is only part of the compound word "Drachenhöhle".
-            var found = Count(connection, "SELECT COUNT(*) FROM fts_trigram WHERE fts_trigram MATCH 'höhle'");
-            return new CheckResult(name, found == 1, found == 1 ? null : "Substring search found nothing.");
+            // "höhle" is only part of the compound word "Drachenhöhle"; it must match in any case.
+            var lower = Count(connection, "SELECT COUNT(*) FROM fts_trigram WHERE fts_trigram MATCH 'höhle'");
+            var upper = Count(connection, "SELECT COUNT(*) FROM fts_trigram WHERE fts_trigram MATCH 'HÖHLE'");
+            var passed = lower == 1 && upper == 1;
+            return new CheckResult(name, passed, passed ? null : $"Substring search: 'höhle' {lower}, 'HÖHLE' {upper}.");
         }
         catch (SqliteException ex)
         {

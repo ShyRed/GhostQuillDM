@@ -12,7 +12,7 @@ public static class Policies
 
 public static class AuthSetup
 {
-    public static IServiceCollection AddGhostQuillAuth(this IServiceCollection services)
+    public static IServiceCollection AddGhostQuillAuth(this IServiceCollection services, bool alwaysSecureCookies = false)
     {
         services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(o =>
@@ -20,7 +20,8 @@ public static class AuthSetup
                 o.Cookie.Name = "gq_session";
                 o.Cookie.HttpOnly = true;
                 o.Cookie.SameSite = SameSiteMode.Lax;
-                o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                // Secure whenever the request (or, via trusted forwarded headers, the user's connection) is HTTPS.
+                o.Cookie.SecurePolicy = alwaysSecureCookies ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
                 o.ExpireTimeSpan = TimeSpan.FromDays(14);
                 o.SlidingExpiration = true;
                 o.Events.OnValidatePrincipal = AccountService.ValidatePrincipalAsync;

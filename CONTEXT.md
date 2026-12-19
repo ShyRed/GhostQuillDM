@@ -15,7 +15,7 @@ A user who has registered but not yet been unlocked by an admin; they can sign i
 _Avoid_: Unverified user, inactive user
 
 **Locked user**:
-A previously unlocked user whom an admin has barred from signing in.
+A user whom an admin has barred from signing in.
 _Avoid_: Banned user, disabled user
 
 **Admin**:
@@ -182,7 +182,7 @@ _Avoid_: Summarizer, memory agent
 Whether a memory or card note is **public** (players may see it) or **DM-only** (secret).
 
 **Codex**:
-The player-facing journal of an adventure's public memory: characters, places, quests, and chapter summaries.
+The player-facing record of an adventure's public memory: characters, places, quests, and chapter summaries.
 _Avoid_: Wiki, journal, lore book
 
 **Pinned**:

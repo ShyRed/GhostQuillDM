@@ -41,7 +41,32 @@ public sealed class AccountService
         }
         var trimmed = username.Trim();
         return trimmed.Length is >= 3 and <= 32
-            && trimmed.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.');
+            && trimmed.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.')
+            && !MixesScripts(trimmed);
+    }
+
+    /// <summary>
+    /// True when letters from Latin, Greek and Cyrillic are mixed, which allows look-alike names
+    /// (Cyrillic "о" in "Jоrg" impersonating "Jorg"). Names written entirely in one script are fine.
+    /// </summary>
+    internal static bool MixesScripts(string name)
+    {
+        var scripts = 0;
+        foreach (var c in name)
+        {
+            if (!char.IsLetter(c))
+            {
+                continue;
+            }
+            scripts |= c switch
+            {
+                <= '\u024F' => 1,                    // Latin, including umlauts and ß
+                >= '\u0370' and <= '\u03FF' => 2,   // Greek
+                >= '\u0400' and <= '\u052F' => 4,   // Cyrillic
+                _ => 8,
+            };
+        }
+        return scripts is not (0 or 1 or 2 or 4 or 8);
     }
 
     public static bool IsValidPassword(string? password) =>

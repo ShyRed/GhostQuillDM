@@ -114,5 +114,10 @@
   "error.provider_error": "The provider reported an error.",
   "error.malformed_stream": "The provider sent unreadable data.",
   "error.connection_failed": "The provider cannot be reached.",
-  "error.timeout": "The provider did not answer in time."
+  "error.timeout": "The provider did not answer in time.",
+  "error.cross_origin_request": "This request came from another site and was blocked.",
+  "error.last_admin": "The server must keep at least one active admin.",
+  "error.connection_lost": "The connection to the provider broke before the reply was complete.",
+  "error.prompt_too_long": "The test prompt is too long (at most 2,000 characters).",
+  "error.api_key_unreadable": "The stored API key cannot be decrypted. Were the server's keys lost? Enter the key again."
 }

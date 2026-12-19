@@ -108,7 +108,7 @@ One complete template set per adventure language (instructions in that language)
 
 ## 7. LLM providers
 
-- Admins configure one or more **providers** in the UI: base URL, API key, narration model, utility model (defaults to the narration model), context size per model, max parallel calls, and an optional embeddings endpoint (URL, model, dimension). The embeddings endpoint is separate because llama.cpp needs its own instance for it.
+- Admins configure one or more **providers** in the UI: base URL, API key, narration model, utility model (defaults to the narration model), context size, max parallel calls, and an optional embeddings endpoint (URL, model, dimension). The embeddings endpoint is separate because llama.cpp needs its own instance for it. The walking skeleton stores one context size per provider and no embeddings endpoint yet; a separate utility-model context size and the embeddings fields arrive with the memory milestone.
 - The host picks a provider per adventure.
 - **Minimum supported models**: local ~7–8B and up with at least 8k context (16k recommended). The utility model must support JSON-schema structured output; tool calling is never required.
 - **Job queue** per provider with a concurrency limit. DM turns take priority over background jobs (Archivist, condensing, summaries). Jobs within one adventure run in order.
@@ -117,7 +117,7 @@ One complete template set per adventure language (instructions in that language)
 
 ## 8. Web UI
 
-- Plain HTML, CSS and ES modules with small web components; no build step; embedded in the executable ([ADR-0005](adr/0005-native-aot-minimal-apis-and-buildless-frontend.md)).
+- Plain HTML, CSS and ES modules (web components only where they help); no build step; embedded in the executable ([ADR-0005](adr/0005-native-aot-minimal-apis-and-buildless-frontend.md)).
 - Mobile-first and responsive. Light and dark themes follow the OS, with a user override.
 - **UI language** per user (browser default, can be changed): German and English via client-side JSON dictionaries. The API returns error codes.
 - DM turns and actions render a sanitized Markdown subset (bold, italic, lists, quotes). No raw HTML and no images.
@@ -128,7 +128,7 @@ One complete template set per adventure language (instructions in that language)
 ## 9. Security
 
 - Cookie auth on our own user table ([ADR-0012](adr/0012-cookie-auth-own-user-table.md)).
-- JSON-only endpoints, plus the antiforgery and cross-origin protections built into .NET 11.
+- JSON-only endpoints, and a cross-origin guard: every `/api` request whose Fetch Metadata (`Sec-Fetch-Site`) or, failing that, `Origin` header shows another origin is rejected. The SameSite=Lax cookie alone would still be sent from sibling subdomains.
 - Provider API keys are encrypted at rest with ASP.NET Core Data Protection, keys persisted in the data directory. This protects a leaked database file, not a compromised server.
 
 ## 10. Technical stack
@@ -137,14 +137,15 @@ One complete template set per adventure language (instructions in that language)
 - Real-time: Server-Sent Events for server pushes, JSON POST for actions ([ADR-0008](adr/0008-sse-and-post-not-signalr.md)).
 - Data: SQLite (WAL) via hand-written ADO.NET on Microsoft.Data.Sqlite; embedded numbered SQL migrations tracked with `user_version`; FTS5 for retrieval ([ADR-0006](adr/0006-handwritten-ado-net-over-sqlite.md)).
 - LLM: own thin OpenAI-compatible client covering streamed chat, JSON-schema chat with fallback chain, and embeddings ([ADR-0007](adr/0007-own-thin-llm-client.md)).
-- `InvariantGlobalization=true` (to be confirmed in the walking skeleton).
+- `InvariantGlobalization=true` (verified, see §15).
 - **Code layout**: one app project `src/GhostQuillDM` with feature folders (Accounts, Adventures, Turns, Memory, Llm, Admin, wwwroot) and `tests/GhostQuillDM.Tests`. Game and memory logic stays free of HTTP so it can be tested without the web host.
 
 ## 11. Operations
 
-- One executable plus the native SQLite library. It listens on HTTP on a configurable port and is meant to sit behind a reverse proxy; Kestrel HTTPS with a certificate file is optional.
+- One executable plus the native SQLite library. It listens on HTTP on a configurable port and is meant to sit behind a reverse proxy; Kestrel HTTPS with a certificate file (`Kestrel:Endpoints:Https`) is optional.
+- Reverse proxies other than loopback must be listed in `GhostQuill:TrustedProxies` (IPs or CIDR networks, e.g. `172.16.0.0/12` for a proxy container). Only then are `X-Forwarded-For/-Proto` honoured, so the session cookie becomes `Secure` and rate limits apply per client instead of per proxy. `GhostQuill:AlwaysSecureCookies` forces `Secure` regardless.
 - Configuration: `appsettings.json` next to the executable plus environment variables. A configurable data directory holds the SQLite database and Data Protection keys.
-- Backup: copy the database file, or use the admin's "backup now" button (SQLite online backup).
+- Backup: copy the database file, or use the admin's "backup now" button (SQLite online backup). The `keys` folder next to it decrypts the stored API keys: keep it out of backups that might leak, and back it up separately, or the API keys must be re-entered after a restore.
 - Export per adventure: Markdown (readable story log) and JSON (full data).
 
 ## 12. Testing and CI
@@ -154,7 +155,7 @@ One complete template set per adventure language (instructions in that language)
 - Test-first where it fits: turn engine, memory budgeting, Archivist patch validation.
 - **Memory test harness** (manual or scheduled, not CI): scripted long adventures in DE and EN with probe questions, scored per model, including language-drift checks.
 - **GitHub Actions**:
-  - Each platform is built on its own OS: windows-latest → win-x64, ubuntu-latest → linux-x64, Ubuntu ARM runner → linux-arm64.
+  - Each platform is built on its own OS, on pinned runner images: windows-2025 → win-x64, ubuntu-24.04 → linux-x64, ubuntu-24.04-arm → linux-arm64.
   - AOT publish with every trim/AOT warning treated as an error, then a smoke test of the published binary.
   - CodeQL analysis.
   - Tag pushes create a GitHub Release with the binaries, plus a Docker image (distroless/chiseled base) on GHCR.
@@ -182,8 +183,9 @@ Public lobby, private actions and whispers, DM tool use for strong models, DM ro
 Checked inside the Native AOT binary (`GhostQuillDM --self-check` and `build/smoke-test.sh`, run in CI on every platform):
 
 - Cookie auth and Data Protection publish under AOT with zero warnings, and sessions survive a restart.
+- Kestrel HTTPS from configuration (PEM certificate) starts and serves, and cross-origin API requests are rejected.
 - Case-insensitive German matching (Ä/ä, JÖRG/jörg) works with `InvariantGlobalization=true`, so libicu is not needed.
-- The bundled SQLite (3.53) includes FTS5 with `unicode61 remove_diacritics 2` and the trigram tokenizer (which finds "höhle" inside "Drachenhöhle").
-- Streaming from an OpenAI-compatible server over SSE works, including errors inside an HTTP 200 stream.
+- The bundled SQLite (3.53) includes FTS5 with `unicode61 remove_diacritics 2` ("nordlich" and "DRACHENHÖHLE" both match) and the trigram tokenizer ("höhle" and "HÖHLE" match inside "Drachenhöhle").
+- Streaming from an OpenAI-compatible server over SSE works. Failures are classified as error events: errors inside an HTTP 200 stream, connections that break mid-reply, replies that are not event streams, and replies that stall past the idle timeout.
 
 Still open: behaviour of real local servers (llama.cpp, Ollama, LM Studio) with `usage` and `response_format: json_schema`, which matters for the memory milestone. One finding so far: requests must carry a `Content-Length` (no chunked bodies), because simple servers reject chunked uploads.

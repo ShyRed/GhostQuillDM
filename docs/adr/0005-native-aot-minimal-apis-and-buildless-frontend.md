@@ -1,6 +1,6 @@
 # Native AOT: Minimal APIs and a plain, build-free web frontend
 
-The server is a Native AOT, fully trimmed executable on .NET 11. That rules out MVC, Razor Pages, Blazor, ASP.NET Core Identity and EF Core (whose AOT support is "highly experimental"). The server is Minimal APIs with System.Text.Json source generation. The UI is plain HTML, CSS and ES modules (small web components, no SPA framework and no Node build step), embedded in the executable and served through `ManifestEmbeddedFileProvider`.
+The server is a Native AOT, fully trimmed executable on .NET 11. That rules out MVC, Razor Pages, Blazor, ASP.NET Core Identity and EF Core (whose AOT support is "highly experimental"). The server is Minimal APIs with System.Text.Json source generation. The UI is plain HTML, CSS and ES modules (web components only where they help, no SPA framework and no Node build step), embedded in the executable and served through `ManifestEmbeddedFileProvider`.
 
 We rejected server-rendered HTML (needs a source-generated template library under AOT) and a SPA with a build step (adds a Node toolchain to an otherwise single-binary project). See `docs/research/aot-stack.md`.
 
