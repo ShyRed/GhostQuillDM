@@ -163,11 +163,20 @@ public sealed class ArchivistTests : IAsyncDisposable
             () => _app.Scalar("SELECT COUNT(*) FROM call_log WHERE purpose = 'archivist' AND round = 1 AND json_mode = 'json_schema' AND outcome = 'ok'") == 1,
             "the Archivist's call in the call log");
 
-        // The next round sees the open thread by its number.
+        // The next round sees the open thread by its number, and resolves it by that number.
+        table.Llm.Archivist = Completion(Json(new
+        {
+            round_summary = "Mira learned who rang the bell.", summary_importance = 5, facts = Array.Empty<object>(),
+            thread_changes = new object[] { new { op = "resolve", thread = $"#{thread.Id}", note = "The harbourmaster confessed." } }, scene_ended = false,
+        }));
         await table.WaitForPhaseAsync(3, "players");
         await table.ActOk(table.Bob, 3, "Mira listens.");
-        await table.Admin.WaitForArchivedAsync(table.Id, 2);
+        var resolved = await table.Admin.WaitForArchivedAsync(table.Id, 2);
         Assert.Contains($"#{thread.Id} Who rang the bell?: Someone rang the drowned bell at night.", UserOf(Assert.Single(RequestsFor(table, 2))));
+        var history = Assert.Single(resolved.Threads);
+        Assert.Equal("resolved", history.Status);
+        Assert.Equal([(1, "open", "Someone rang the drowned bell at night."), (2, "resolve", "The harbourmaster confessed.")],
+            history.Entries.Select(e => (e.Round, e.Change, e.Note)));
     }
 
     [Fact]
