@@ -13,6 +13,12 @@ Set FAKE_LLM_CONDENSE_DELAY (seconds) to make condensing slow, for trying a turn
 FAKE_LLM_FAIL_DELAY (seconds) to hold a failing reply's partial text on screen before its error.
 A DM prompt sent again unchanged (the host regenerating a turn, #10) gets a reply that ends in "(version N)" / "(Fassung N)", so the
 new version can be told from the old one.
+Mechanical tags (#13): a DM turn whose prompt holds a marker ends with tag lines for the first character the round's actions name (they
+stream word by word, so a tag is split across deltas): "tag-hp-3" / "tag-hp+2" gives [[hp: Name | -3]] / [[hp: Name | +2]],
+"tag-item-rope" [[item+: Name | rope]], "tag-cond-poisoned" [[condition+: Name | poisoned]], "tag-check-Agility-13"
+[[check: Name | Agility | 13]], and "tag-broken" a tag that does not parse ([[hp Name -1]]), which the server hands to the utility model:
+asked to extract tags, this server answers with [[hp: Name | -1]] for every broken hp tag it is shown. A DM turn whose prompt holds a
+rolled check (#13) says "read-roll" at its end, so a test can see that the DM read the roll.
 """
 import hashlib
 import threading
@@ -85,6 +91,29 @@ def should_fail(prompt, seen):
     return "fail" in prompt
 
 
+def is_extracting(messages):
+    system = messages[0].get("content", "") if messages else ""
+    return "mechanical tag lines" in system or "mechanische Tag-Zeilen" in system
+
+
+def extracted_for(prompt):
+    """The tags a broken DM turn meant: every [[hp Name -N]] it holds, in the fixed format."""
+    lines = [f"[[hp: {name} | -{amount}]]" for name, amount in re.findall(r"\[\[hp ([^\]\n]+?) -(\d+)\]\]", prompt)]
+    return "\n".join(lines) or "NONE"
+
+
+def tags_for(prompt):
+    """The tag lines the markers in a DM prompt ask for (see above), for the first character the round's actions name."""
+    name = (re.findall(r'<action character="([^"]*)">', prompt) or ["?"])[0]
+    lines = [f"[[hp: {name} | {sign}{amount}]]" for sign, amount in re.findall(r"tag-hp([+-])(\d+)", prompt)]
+    lines += [f"[[item+: {name} | {item}]]" for item in re.findall(r"tag-item-(\w+)", prompt)]
+    lines += [f"[[condition+: {name} | {cond}]]" for cond in re.findall(r"tag-cond-(\w+)", prompt)]
+    lines += [f"[[check: {name} | {attr} | {difficulty}]]" for attr, difficulty in re.findall(r"tag-check-(\w+)-(\d+)", prompt)]
+    if "tag-broken" in prompt:
+        lines.append(f"[[hp {name} -1]]")
+    return lines
+
+
 def is_condensing(messages):
     system = (messages[0].get("content", "") if messages else "").lower()
     return "condense" in system or "verdicht" in system
@@ -139,8 +168,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.05)
 
-        seen = 0 if is_condensing(messages) else times_seen(messages)
-        if is_condensing(messages):
+        seen = 0 if is_condensing(messages) or is_extracting(messages) else times_seen(messages)
+        if is_extracting(messages):
+            text = extracted_for(prompt)
+        elif is_condensing(messages):
             time.sleep(CONDENSE_DELAY)
             text = condensed_for(prompt)
         elif should_fail(prompt, seen):
@@ -154,10 +185,15 @@ class Handler(BaseHTTPRequestHandler):
             text = REPLIES[reply_for(prompt)].replace("{names}", names_in(prompt))
             if "condensed-by-fake-llm" in prompt:
                 text += " read-condensed"
+            if re.search(r"(rolled|gewürfelt) \d+, [+-]\d+ = -?\d+", prompt):
+                text += " read-roll"
             written = times_written(messages)
             if written > 1:
                 german = reply_for(prompt).endswith("-de")
                 text += f" ({'Fassung' if german else 'version'} {written})"
+            tags = tags_for(prompt) if reply_for(prompt).startswith("turn-") else []
+            if tags:
+                text += "\n\n" + "\n".join(tags)
         for word in text.split(" "):
             send({"choices": [{"index": 0, "delta": {"content": word + " "}}]})
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
