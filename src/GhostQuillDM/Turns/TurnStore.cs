@@ -201,6 +201,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
                 await read.ExecuteNonQueryAsync(ct);
             }
         }
+        var tags = await ResolveAsync(connection, transaction, job.AdventureId, mechanics?.Tags ?? [], ct);
         await using (var update = connection.Command(
             """
             UPDATE dm_turns SET status = 'done', text = $text, prompt_tokens = $prompt, completion_tokens = $completion,
@@ -209,7 +210,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             """, transaction)
             .With("$id", job.DmTurnId)
             .With("$text", text)
-            .With("$mechanics", MechanicsJson(mechanics?.Tags ?? []))
+            .With("$mechanics", MechanicsJson(tags))
             .With("$mechanicsError", mechanics?.Error)
             .With("$finish", finishReason)
             .With("$prompt", usage?.PromptTokens)
@@ -523,6 +524,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         {
             return (RoundStore.PlayResult.Changed, null);
         }
+        var resolved = await ResolveAsync(connection, transaction, adventureId, tags, ct);
         int attempt;
         await using (var insert = connection.Command(
             """
@@ -530,7 +532,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             SELECT $round, MAX(attempt) + 1, 'done', 'edited', $text, $now, $now, $mechanics FROM dm_turns WHERE round_id = $round
             RETURNING attempt
             """, transaction).With("$round", latest.RoundId).With("$text", text).With("$now", AdventureStore.Timestamp(now))
-            .With("$mechanics", MechanicsJson(tags)))
+            .With("$mechanics", MechanicsJson(resolved)))
         {
             attempt = (int)(long)(await insert.ExecuteScalarAsync(ct))!;
         }
@@ -691,6 +693,21 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         await using var update = connection.Command("UPDATE adventures SET state = $state WHERE id = $id", transaction)
             .With("$id", adventureId).With("$state", state.ToDb());
         await update.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// The tags with the character each names resolved (#13): the character with a player of that name now, ignoring case, or none. Stored
+    /// with the attempt, so the hook and the next round's check requests find the character by id however it is renamed later.
+    /// </summary>
+    private static async Task<List<MechanicalTag>> ResolveAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        IReadOnlyList<MechanicalTag> tags, CancellationToken ct)
+    {
+        if (tags.Count == 0)
+        {
+            return [];
+        }
+        var characters = await MechanicsCharacter.ListAsync(connection, transaction, adventureId, ct);
+        return [.. tags.Select(t => t with { CharacterId = MechanicsCharacter.Named(characters, t.Character)?.Id })];
     }
 
     /// <summary>Mechanical tags as stored in <c>dm_turns.mechanics</c>.</summary>

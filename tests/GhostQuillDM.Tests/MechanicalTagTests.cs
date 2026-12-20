@@ -42,7 +42,7 @@ public sealed class MechanicalTagTests
     [Theory]
     [InlineData("[[HP : Mira | +2]]", "hp", 2)]
     [InlineData("[[hp: Mira | −4]]", "hp", -4)]
-    [InlineData("[hp: Mira | -1]", "hp", -1)]
+    [InlineData("[[hp: Mira | –1]]", "hp", -1)]
     [InlineData("[[ condition + : Mira | blessed ]]", "condition+", 0)]
     public void Small_variations_of_the_format_still_parse(string line, string kind, int amount)
     {
@@ -59,16 +59,15 @@ public sealed class MechanicalTagTests
     }
 
     [Theory]
-    [InlineData("Narration.\n[[hp Mira -3]]")]
     [InlineData("Narration.\n[[hp: Mira | lots]]")]
     [InlineData("Narration.\n[[hp: Mira | 3]]")]
     [InlineData("Narration.\n[[check: Mira | Agility]]")]
     [InlineData("Narration.\n[[check: Mira | Agility | hard]]")]
-    [InlineData("Narration.\n[[teleport: Mira | home]]")]
     [InlineData("Narration.\n[[item+: Mira | ]]")]
     [InlineData("Narration.\n[[hp: Mira | -3")]
     [InlineData("Narration.\n[[hp: Mi")]
-    [InlineData("Narration.\n[hp: Mira | -3\nMore narration.")]
+    [InlineData("Narration.\n[[hp: Mira | -3\nMore narration.")]
+    [InlineData("Narration.\n[[item+: Mira | rope] and more")]
     public void Something_tag_like_that_does_not_parse_or_a_turn_ending_mid_tag_is_malformed_and_hidden(string text)
     {
         var parsed = MechanicalTags.Parse(text);
@@ -84,6 +83,10 @@ public sealed class MechanicalTagTests
     [InlineData("A note reads: [Cool water, 3 coins].")]
     [InlineData("The bracket at the end [")]
     [InlineData("Ice [I mean it] cracks.")]
+    [InlineData("The sign on the door says [[Closed]].")]
+    [InlineData("[Check: the lock holds] and [hp: 3] are the DM's own notes.")]
+    [InlineData("A broken [[hp Mira -3]] is no tag: only [[keyword: starts one.")]
+    [InlineData("[[teleport: Mira | home]]")]
     public void Brackets_in_ordinary_narration_are_left_alone(string text)
     {
         var parsed = MechanicalTags.Parse(text);
@@ -117,11 +120,33 @@ public sealed class MechanicalTagTests
         var filter = new TagFilter();
 
         Assert.Equal("She ", filter.Push("She ["));
-        Assert.Equal("", filter.Push("c"));
-        Assert.Equal("[cool] grin.", filter.Push("ool] grin."));
-        Assert.Equal(" ", filter.Push(" [["));
-        Assert.Equal("", filter.Push("hp: Mira | -1]]"));
+        Assert.Equal("", filter.Push("["));
+        Assert.Equal("", filter.Push("hp: Mi"));
+        Assert.Equal(" waves.", filter.Push("ra | -1]] waves."));
+        Assert.Equal(" ", filter.Push(" [[c"));
+        Assert.Equal("[[cool]] grin.", filter.Push("ool]] grin."));
+        Assert.Equal(" ", filter.Push(" [[h"));
+        // The text ends in what can only be the start of a tag: it stays hidden, and counts as a tag cut off.
         Assert.Equal("", filter.Finish());
+        Assert.False(filter.Spans[^1].Closed);
+    }
+
+    [Fact]
+    public void A_tag_ends_at_its_last_closing_bracket_so_brackets_inside_it_stay_in_its_text()
+    {
+        var parsed = MechanicalTags.Parse("Mira finds it.\n[[item+: Mira | map [old]]]");
+
+        Assert.Equal("Mira finds it.", parsed.Narration);
+        Assert.Equal("map [old]", Assert.Single(parsed.Tags).Text);
+    }
+
+    [Fact]
+    public void Removing_tags_changes_nothing_else_in_the_narration_not_even_trailing_spaces()
+    {
+        var parsed = MechanicalTags.Parse("A hard break  \nfollows.\n\n[[hp: Mira | -1]]\n\nThe end.  \n[[item+: Mira | rope]]");
+
+        Assert.Equal("A hard break  \nfollows.\n\nThe end.  ", parsed.Narration);
+        Assert.Equal(2, parsed.Tags.Count);
     }
 
     [Fact]

@@ -269,4 +269,49 @@ public sealed class MigrationTests : IDisposable
         }
         return [.. ids];
     }
+
+    [Fact]
+    public async Task Migration_0011_gives_names_look_alikes_for_reserved_characters_numbers_duplicates_and_leaves_played_turns_without_mechanics()
+    {
+        // A populated database from just before #13 (whatever migration came last before 0011).
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number < 11))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'One', 'en', 6, 'CODE0001', '2026-12-01T00:00:00Z', 'active'),
+                       (2, 1, 'Two', 'en', 6, 'CODE0002', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO characters (id, adventure_id, user_id, name, hp, max_hp, created_at, updated_at) VALUES
+                    (1, 1, NULL, 'Mal[[hp: Alice | -10]]', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (2, 1, NULL, 'Eve|n "the" <bold>', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (3, 1, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (4, 1, NULL, 'mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (5, 1, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (6, 2, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (round_id, attempt, status, text, created_at) VALUES (1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
+        string Name(int id) => app.Text($"SELECT name FROM characters WHERE id = {id}")!;
+        Assert.Equal("Mal［［hp: Alice ¦ -10］］", Name(1));
+        Assert.Equal("Eve¦n ”the” ‹bold›", Name(2));
+        Assert.Equal(("Mira", "mira (2)", "Mira (3)", "Mira"), (Name(3), Name(4), Name(5), Name(6)));
+        Assert.Equal(("[]", 0L), (app.Text("SELECT mechanics FROM dm_turns"), app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE mechanics_error IS NOT NULL")));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM characters WHERE dead = 1"));
+    }
 }

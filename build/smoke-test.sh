@@ -350,11 +350,12 @@ curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action7.jso
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":8,"phase":"players"' && break; sleep 0.2; done
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | tee "$WORK/round8.json"
 echo
-grep -q '"myChecks":\[{"index":0,"attribute":"Witz","difficulty":12}\]' "$WORK/round8.json" || fail "the player has no Roll for the check request"
+grep -q '"myChecks":\[{"id":"[0-9]*-0","index":0,"attribute":"Witz","difficulty":12}\]' "$WORK/round8.json" || fail "the player has no Roll for the check request"
+CHECK_ID="$(sed -E 's/.*"myChecks":\[\{"id":"([0-9]+-0)".*/\1/' "$WORK/round8.json")"
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"mechanics":"\[\[hp: J' || fail "the host does not see the open turn's tags"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":10,"maxHp":10' \
   || fail "a tag applied before the turn was final"
-curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d '{"round":8,"check":0}' "$URL/api/adventures/${ADVENTURE_ID}/roll" | tee "$WORK/rolled.json"
+curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"round\":8,\"check\":\"${CHECK_ID}\"}" "$URL/api/adventures/${ADVENTURE_ID}/roll" | tee "$WORK/rolled.json"
 echo
 "$PYTHON" - "$WORK/rolled.json" <<'PY' || fail "the server's roll is wrong"
 import json, sys
@@ -362,7 +363,7 @@ roll = json.load(open(sys.argv[1], encoding="utf-8"))["myChecks"][0]["roll"]
 assert 1 <= roll["die"] <= 20 and roll["modifier"] == 2 and roll["total"] == roll["die"] + 2 and roll["success"] == (roll["total"] >= 12), roll
 print("roll ok", roll)
 PY
-curl -s -b "$PLAYER_JAR" "${JSON[@]}" -d '{"round":8,"check":0}' "$URL/api/adventures/${ADVENTURE_ID}/roll" | grep -q '"error":"already_rolled"' \
+curl -s -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"round\":8,\"check\":\"${CHECK_ID}\"}" "$URL/api/adventures/${ADVENTURE_ID}/roll" | grep -q '"error":"already_rolled"' \
   || fail "a check could be rolled twice"
 # Rolling closed round 7's edit window: its mechanics apply.
 for _ in $(seq 1 50); do grep -q 'event: mechanics_applied' "$TAGS" && break; sleep 0.2; done

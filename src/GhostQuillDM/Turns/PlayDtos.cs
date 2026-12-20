@@ -73,6 +73,9 @@ public static class PlayErrors
     /// <summary>The user's character died in a deadly adventure (#13): it can no longer act, and holds back for the rest of the adventure.</summary>
     public const string CharacterDead = "character_dead";
 
+    /// <summary>The user's character is Down (0 HP in a heroic adventure, #13): it cannot act or roll until it is healed, and holds back meanwhile.</summary>
+    public const string CharacterDown = "character_down";
+
     /// <summary>The roll names no check request of the turn before that asks the user's character to roll in this round.</summary>
     public const string NoCheck = "no_check";
 
@@ -177,9 +180,9 @@ public sealed record EditWindowView(int Round, int Attempt, string Kind, string?
 
 /// <summary>
 /// A character of the round as everyone may see it: who has acted, never what (until the DM turn starts); <see cref="Dead"/> once it died in
-/// a deadly adventure (#13), so it holds back and is not waited for.
+/// a deadly adventure, <see cref="Down"/> while it is at 0 HP in a heroic one (#13): it holds back and is not waited for.
 /// </summary>
-public sealed record PhaseCharacter(long? Id, string Name, string? Player, bool Acted, bool Dead = false);
+public sealed record PhaseCharacter(long? Id, string Name, string? Player, bool Acted, bool Dead = false, bool Down = false);
 
 /// <summary>
 /// An action's condensed version as its author sees it: its <see cref="State"/> (<see cref="CondensedStates"/>), the
@@ -197,7 +200,8 @@ public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt, CondensedA
 /// others' once the DM turn starts, in the feed. <see cref="ActionMaxLength"/> is the safety cap in Unicode code points;
 /// <see cref="ActionReadLimit"/>, during the player phase, about how many characters of an action the DM reads at least (a longer
 /// one is cut in the prompt, never in the event log). <see cref="EditWindow"/> is the latest DM turn while the host may still
-/// regenerate or edit it. <see cref="MyCharacterDead"/>: the viewer's character died (deadly, #13) and can no longer act.
+/// regenerate or edit it. <see cref="MyCharacterDead"/>: the viewer's character died (deadly, #13) and can no longer act;
+/// <see cref="MyCharacterDown"/>: it is Down (heroic, 0 HP) and cannot act until it is healed.
 /// <see cref="MyChecks"/>: the check requests of the turn before that ask the viewer's character to roll in this round, with the server's roll
 /// once made; the viewer's own, until the DM turn starts reveals every roll.
 /// </summary>
@@ -213,7 +217,8 @@ public sealed record RoundResponse(
     int? ActionReadLimit = null,
     EditWindowView? EditWindow = null,
     bool MyCharacterDead = false,
-    List<CheckView>? MyChecks = null);
+    List<CheckView>? MyChecks = null,
+    bool MyCharacterDown = false);
 
 /// <summary>
 /// Payload of an <see cref="TurnEventTypes.ActionSubmitted"/> event: a character submitted its action for the round. No text:

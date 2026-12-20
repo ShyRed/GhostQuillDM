@@ -16,6 +16,15 @@ namespace GhostQuillDM.Turns;
 /// inside a command: the turn is written by <see cref="TurnRunner"/> in the background.
 /// Until the DM turn starts, an action's text reaches only its author; everyone else learns only that the character has acted.
 /// </summary>
+/// <summary>
+/// Starts the newest round's DM turn when every character that can act has acted (#13): after a "turn final" job made a character Down or
+/// dead. Call it from inside a command of the adventure.
+/// </summary>
+public interface IRoundStarter
+{
+    Task StartIfEveryoneActedAsync(long adventureId);
+}
+
 public sealed class PlayService(
     AdventureStore adventures,
     RoundStore rounds,
@@ -30,7 +39,7 @@ public sealed class PlayService(
     AdventureCommandQueue queue,
     IDice dice,
     TimeProvider clock,
-    IOptions<GhostQuillOptions> options)
+    IOptions<GhostQuillOptions> options) : IRoundStarter
 {
     /// <summary>The longest text the host may give a DM turn, in code points: several times the longest reply at the default token cap.</summary>
     public const int DmTurnMax = 20_000;
@@ -177,17 +186,8 @@ public sealed class PlayService(
         {
             if (final is not null)
             {
+                // The mechanics may make the one character still to act Down or dead (#13); their job then starts the turn itself.
                 await finality.RunDueAsync(id);
-                if (start is null)
-                {
-                    // The mechanics may have killed the one character still to act (#13): then the round is complete now.
-                    var (events, started) = await rounds.StartIfEveryoneActedAsync(id, clock.GetUtcNow());
-                    foreach (var appended in events)
-                    {
-                        hub.Publish(id, appended);
-                    }
-                    start = started;
-                }
             }
         }
         finally
@@ -213,17 +213,18 @@ public sealed class PlayService(
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
         }
-        if (request.Check is not (>= 0 and <= int.MaxValue and var check))
+        if (string.IsNullOrWhiteSpace(request.Check) || request.Check.Length > 64)
         {
             return Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.NoCheck);
         }
+        var check = request.Check;
         return await queue.RunAsync(id, async () =>
         {
             if (await adventures.RoleAsync(id, userId) is not (AdventureRole.Host or AdventureRole.Player))
             {
                 return Outcome<RoundResponse>.NotFound();
             }
-            var (result, events, final) = await rounds.RollAsync(id, userId, (int)number, (int)check, dice, clock.GetUtcNow());
+            var (result, events, final) = await rounds.RollAsync(id, userId, (int)number, check, dice, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done)
             {
                 return Refused(result);
@@ -235,6 +236,20 @@ public sealed class PlayService(
             await FinalThenTurnAsync(id, final, null);
             return await GetRoundAsync(userId, id);
         }, ct);
+    }
+
+    /// <inheritdoc/>
+    public async Task StartIfEveryoneActedAsync(long adventureId)
+    {
+        var (events, start) = await rounds.StartIfEveryoneActedAsync(adventureId, clock.GetUtcNow());
+        foreach (var appended in events)
+        {
+            hub.Publish(adventureId, appended);
+        }
+        if (start is not null)
+        {
+            await BeginTurnAsync(adventureId, start);
+        }
     }
 
     /// <summary>
@@ -389,13 +404,7 @@ public sealed class PlayService(
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidAttempt);
         }
         var text = WithoutBidiControls(request.Text ?? "");
-        // The host may write tags too; they are parsed like the DM's, but a broken one is refused rather than extracted (no LLM call here).
-        var parsed = MechanicalTags.Parse(text);
-        if (parsed.Malformed)
-        {
-            return Outcome<RoundResponse>.Fail(Failure.Invalid, MechanicsErrors.InvalidTag);
-        }
-        if (!OocText.HasVisibleText(parsed.Narration))
+        if (!OocText.HasVisibleText(text))
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidDmTurn);
         }
@@ -412,6 +421,16 @@ public sealed class PlayService(
             if (await RequireHostAsync(userId, id) is { } refused)
             {
                 return refused;
+            }
+            // The host may write tags too; they are parsed like the DM's, but a broken one is refused rather than extracted (no LLM call here).
+            var parsed = MechanicalTags.Parse(text);
+            if (parsed.Malformed)
+            {
+                return Outcome<RoundResponse>.Fail(Failure.Invalid, MechanicsErrors.InvalidTag);
+            }
+            if (!OocText.HasVisibleText(parsed.Narration))
+            {
+                return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidDmTurn);
             }
             var (result, appended) = await turns.EditAsync(id, (int)number, (int)basedOn, parsed.Narration, parsed.Tags, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done || appended is null)
@@ -502,6 +521,7 @@ public sealed class PlayService(
         RoundStore.PlayResult.Final => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnFinal),
         RoundStore.PlayResult.Changed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnChanged),
         RoundStore.PlayResult.CharacterDead => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.CharacterDead),
+        RoundStore.PlayResult.CharacterDown => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.CharacterDown),
         RoundStore.PlayResult.NoCheck => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.NoCheck),
         RoundStore.PlayResult.AlreadyRolled => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.AlreadyRolled),
         _ => Outcome<RoundResponse>.NotFound(),

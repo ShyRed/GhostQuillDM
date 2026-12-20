@@ -9,7 +9,7 @@ namespace GhostQuillDM.Tests;
 /// </summary>
 public sealed class StoryPanelTests : IDisposable
 {
-    private const string FakeDom =
+    internal const string FakeDom =
         """
         class Node {
           constructor() { this.childNodes = []; this.parentNode = null; }
@@ -38,7 +38,7 @@ public sealed class StoryPanelTests : IDisposable
           constructor(tag) {
             super();
             this.tag = tag; this.attributes = {}; this.listeners = {}; this.classes = new Set();
-            this.hidden = false; this.value = ''; this.disabled = false; this.title = ''; this.dataset = {};
+            this.hidden = false; this.value = ''; this.disabled = false; this.title = ''; this.dataset = {}; this.style = {};
           }
           set className(value) { this.classes = new Set(String(value).split(/\s+/).filter(Boolean)); }
           get className() { return [...this.classes].join(' '); }
@@ -182,13 +182,20 @@ public sealed class StoryPanelTests : IDisposable
             visible(story.node)
             """).AsString();
         var draft = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
-        var loaded = _engine.Evaluate("button(story, 'story.editLoadNew').dispatch('click'); find(story.node, (n) => n.tag === 'textarea').value").AsString();
+        // Loading asks the server again for the new version's own tags (the window last fetched may still describe the old version).
+        _engine.Execute("""
+            globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => 'application/json' },
+              json: async () => ({ editWindow: { round: 1, attempt: 2, kind: 'regenerated', mechanics: '[[hp: Mira | -1]]' } }) });
+            button(story, 'story.editLoadNew').dispatch('click');
+            """);
+        _engine.Advanced.ProcessTasks();
+        var loaded = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
         var after = _engine.Evaluate("visible(story.node)").AsString();
 
         Assert.Equal("OLD-TEXT", editing);
         Assert.Contains("story.editChanged", warned);
         Assert.Equal("OLD-TEXT", draft);
-        Assert.Equal("NEW-TEXT", loaded);
+        Assert.Equal("NEW-TEXT\n\n[[hp: Mira | -1]]", loaded);
         Assert.DoesNotContain("story.editChanged", after);
     }
 

@@ -16,8 +16,8 @@ new version can be told from the old one.
 Mechanical tags (#13): a DM turn whose prompt holds a marker ends with tag lines for the first character the round's actions name (they
 stream word by word, so a tag is split across deltas): "tag-hp-3" / "tag-hp+2" gives [[hp: Name | -3]] / [[hp: Name | +2]],
 "tag-item-rope" [[item+: Name | rope]], "tag-cond-poisoned" [[condition+: Name | poisoned]], "tag-check-Agility-13"
-[[check: Name | Agility | 13]], and "tag-broken" a tag that does not parse ([[hp Name -1]]), which the server hands to the utility model:
-asked to extract tags, this server answers with [[hp: Name | -1]] for every broken hp tag it is shown. A DM turn whose prompt holds a
+[[check: Name | Agility | 13]], and "tag-broken" a tag that does not parse ([[hp: Name | minus 1]]), which the server hands to the utility
+model: asked to rewrite broken tags, this server answers with [[hp: Name | -N]] for every broken "minus N" hp tag it is shown. A DM turn whose prompt holds a
 rolled check (#13) says "read-roll" at its end, so a test can see that the DM read the roll.
 """
 import hashlib
@@ -95,12 +95,12 @@ def should_fail(prompt, seen):
 
 def is_extracting(messages):
     system = messages[0].get("content", "") if messages else ""
-    return "mechanical tag lines" in system or "mechanische Tag-Zeilen" in system
+    return "mechanical tag lines" in system or "mechanischen Tag-Zeilen" in system
 
 
 def extracted_for(prompt):
-    """The tags a broken DM turn meant: every [[hp Name -N]] it holds, in the fixed format."""
-    lines = [f"[[hp: {name} | -{amount}]]" for name, amount in re.findall(r"\[\[hp ([^\]\n]+?) -(\d+)\]\]", prompt)]
+    """The tags a broken DM turn meant: every [[hp: Name | minus N]] it holds, in the fixed format."""
+    lines = [f"[[hp: {name} | -{amount}]]" for name, amount in re.findall(r"\[\[hp: ([^|\]\n]+?) \| minus (\d+)\]\]", prompt)]
     return "\n".join(lines) or "NONE"
 
 
@@ -112,7 +112,7 @@ def tags_for(prompt):
     lines += [f"[[condition+: {name} | {cond}]]" for cond in re.findall(r"tag-cond-(\w+)", prompt)]
     lines += [f"[[check: {name} | {attr} | {difficulty}]]" for attr, difficulty in re.findall(r"tag-check-(\w+)-(\d+)", prompt)]
     if "tag-broken" in prompt:
-        lines.append(f"[[hp {name} -1]]")
+        lines.append(f"[[hp: {name} | minus 1]]")
     return lines
 
 

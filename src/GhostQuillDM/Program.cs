@@ -77,6 +77,7 @@ builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
+builder.Services.AddSingleton<IRoundStarter>(sp => sp.GetRequiredService<PlayService>());
 builder.Services.AddSingleton<LifecycleService>();
 builder.Services.AddSingleton<BackupService>();
 

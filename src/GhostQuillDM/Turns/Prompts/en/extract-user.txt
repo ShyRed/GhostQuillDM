@@ -2,4 +2,9 @@
 {{text}}
 </dm-turn>
 
-Write the mechanical tag lines of this turn now.
+The broken tag lines:
+<broken-tags>
+{{broken}}
+</broken-tags>
+
+Rewrite the broken tag lines in the fixed format now.

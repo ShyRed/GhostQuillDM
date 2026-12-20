@@ -32,7 +32,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     public enum PlayResult
     {
         Done, NotFound, Finished, NotActive, NoCharacter, DmTurnStarted, InvalidRound, NotCondensed, CondensedTooLong, Regenerating, Final, Changed,
-        CharacterDead, NoCheck, AlreadyRolled,
+        CharacterDead, CharacterDown, NoCheck, AlreadyRolled,
     }
 
     /// <summary>The columns <see cref="Revealed"/> reads, in its order.</summary>
@@ -62,7 +62,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         }
         long characterId;
         string name;
-        await using (var find = connection.Command("SELECT id, name, dead FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+        await using (var find = connection.Command("SELECT id, name, dead, hp FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
             .With("$id", adventureId).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
@@ -70,10 +70,10 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             {
                 return (PlayResult.NoCharacter, events, null, null, null);
             }
-            if (reader.GetBoolean(2))
+            // Out of action (#13): dead in a deadly adventure, Down at 0 HP in a heroic one; it holds back until healed (Down) or for good.
+            if (OutOfAction(reader.GetBoolean(2), reader.GetInt32(3)) is { } outOfAction)
             {
-                // Dead in a deadly adventure (#13): it holds back for the rest of the adventure.
-                return (PlayResult.CharacterDead, events, null, null, null);
+                return (outOfAction, events, null, null, null);
             }
             characterId = reader.GetInt64(0);
             name = reader.GetString(1);
@@ -116,8 +116,12 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         return (PlayResult.Done, events, start, condense, final);
     }
 
+    /// <summary>Why a character cannot act or roll (#13): dead, or Down at 0 HP (only a heroic adventure leaves one alive at 0 HP); null if it can.</summary>
+    private static PlayResult? OutOfAction(bool dead, int hp) => dead ? PlayResult.CharacterDead : hp <= 0 ? PlayResult.CharacterDown : null;
+
     /// <summary>
-    /// Whether every character with a player that can act has an action in the round: dead characters (#13) hold back and are not waited for.
+    /// Whether every character with a player that can act has an action in the round: dead and Down characters (#13) hold back and are not
+    /// waited for.
     /// </summary>
     private static async Task<bool> EveryoneActedAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, long roundId,
         CancellationToken ct)
@@ -125,7 +129,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         await using var waiting = connection.Command(
             """
             SELECT COUNT(*) FROM characters c
-            WHERE c.adventure_id = $id AND c.user_id IS NOT NULL AND c.dead = 0
+            WHERE c.adventure_id = $id AND c.user_id IS NOT NULL AND c.dead = 0 AND c.hp > 0
               AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id)
             """, transaction).With("$id", adventureId).With("$round", roundId);
         return (long)(await waiting.ExecuteScalarAsync(ct))! == 0;
@@ -495,7 +499,8 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         var finished = await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct) == PlayResult.Finished;
         long? myCharacterId = null;
         var myCharacterDead = false;
-        await using (var mine = connection.Command("SELECT id, dead FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+        var myCharacterDown = false;
+        await using (var mine = connection.Command("SELECT id, dead, hp FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
             .With("$id", adventureId).With("$user", userId))
         await using (var reader = await mine.ExecuteReaderAsync(ct))
         {
@@ -503,12 +508,14 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             {
                 myCharacterId = reader.GetInt64(0);
                 myCharacterDead = reader.GetBoolean(1);
+                myCharacterDown = !myCharacterDead && reader.GetInt32(2) <= 0;
             }
         }
         var current = await CurrentAsync(connection, transaction, adventureId, ct);
         if (current is null)
         {
-            return new RoundResponse(null, null, Phases.None, null, [], myCharacterId, null, actionMaxLength, MyCharacterDead: myCharacterDead);
+            return new RoundResponse(null, null, Phases.None, null, [], myCharacterId, null, actionMaxLength, MyCharacterDead: myCharacterDead,
+                MyCharacterDown: myCharacterDown);
         }
         // Only the host sees the tags the turn will apply once final (ADR-0019), and whether they could not be read.
         var editWindow = !finished && await TurnStore.LatestTurnAsync(connection, transaction, adventureId, ct) is { Final: false } latest
@@ -519,13 +526,14 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         // During the player phase: who acts in it now. Afterwards: the round's actions as recorded when its DM turn started.
         await using var list = connection.Command(current.Phase is Phases.Players or Phases.Regenerating
             ? """
-              SELECT c.id, c.name, u.username, EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id), c.dead
+              SELECT c.id, c.name, u.username, EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id), c.dead,
+                     c.dead = 0 AND c.hp <= 0
               FROM characters c JOIN users u ON u.id = c.user_id
               WHERE c.adventure_id = $id
               ORDER BY c.id
               """
             : """
-              SELECT a.character_id, a.character_name, u.username, a.kind = 'action', COALESCE(c.dead, 0)
+              SELECT a.character_id, a.character_name, u.username, a.kind = 'action', COALESCE(c.dead, 0), COALESCE(c.dead = 0 AND c.hp <= 0, 0)
               FROM actions a LEFT JOIN characters c ON c.id = a.character_id LEFT JOIN users u ON u.id = c.user_id
               WHERE a.round_id = $round
               ORDER BY a.character_id IS NULL, a.character_id, a.id
@@ -536,7 +544,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             while (await reader.ReadAsync(ct))
             {
                 characters.Add(new PhaseCharacter(reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.GetString(1), reader.GetNullableString(2),
-                    reader.GetInt64(3) != 0, reader.GetBoolean(4)));
+                    reader.GetInt64(3) != 0, reader.GetBoolean(4), reader.GetBoolean(5)));
             }
         }
         OwnAction? own = null;
@@ -563,7 +571,8 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
                 .Select(c => c.View).ToList()
             : [];
         return new RoundResponse(current.RoundId, current.Round, finished ? Phases.Finished : current.Phase, current.Error, characters,
-            myCharacterId, own, actionMaxLength, EditWindow: editWindow, MyCharacterDead: myCharacterDead, MyChecks: myChecks.Count > 0 ? myChecks : null);
+            myCharacterId, own, actionMaxLength, EditWindow: editWindow, MyCharacterDead: myCharacterDead, MyChecks: myChecks.Count > 0 ? myChecks : null,
+            MyCharacterDown: myCharacterDown);
     }
 
     /// <summary>
@@ -614,10 +623,10 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         for (var index = 0; index < requests.Count; index++)
         {
             var request = requests[index];
-            if (MechanicsCharacter.Named(characters, request.Character) is { } character && character.Attribute(request.Attribute!) is { } attribute)
+            if (characters.Find(c => c.Id == request.CharacterId) is { } character && character.Attribute(request.Attribute!) is { } attribute)
             {
                 checks.Add(new RoundCheck(index, turnId, character.Id, character.Name, attribute.Name, attribute.Value, request.Difficulty!.Value,
-                    rolls.GetValueOrDefault(index)));
+                    rolls.GetValueOrDefault(index), character.Dead ? CheckUnable.Dead : character.Hp <= 0 ? CheckUnable.Down : null));
             }
         }
         return checks;
@@ -639,7 +648,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     /// for a check request that does not ask this character (<see cref="PlayResult.NoCheck"/>) and for one rolled already
     /// (<see cref="PlayResult.AlreadyRolled"/>).
     /// </summary>
-    public async Task<(PlayResult Result, List<FeedEvent> Events, TurnFinal? Final)> RollAsync(long adventureId, long userId, int round, int check,
+    public async Task<(PlayResult Result, List<FeedEvent> Events, TurnFinal? Final)> RollAsync(long adventureId, long userId, int round, string check,
         IDice dice, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
@@ -651,7 +660,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             return (refusal, events, null);
         }
         long characterId;
-        await using (var find = connection.Command("SELECT id, dead FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+        await using (var find = connection.Command("SELECT id, dead, hp FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
             .With("$id", adventureId).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
@@ -659,9 +668,9 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             {
                 return (PlayResult.NoCharacter, events, null);
             }
-            if (reader.GetBoolean(1))
+            if (OutOfAction(reader.GetBoolean(1), reader.GetInt32(2)) is { } outOfAction)
             {
-                return (PlayResult.CharacterDead, events, null);
+                return (outOfAction, events, null);
             }
             characterId = reader.GetInt64(0);
         }
@@ -679,7 +688,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             return (PlayResult.InvalidRound, events, null);
         }
         if ((await ChecksOfRoundAsync(connection, transaction, adventureId, current.RoundId, current.Round, ct))
-            .Find(c => c.Index == check && c.CharacterId == characterId) is not { } request)
+            .Find(c => c.Id == check && c.CharacterId == characterId) is not { } request)
         {
             return (PlayResult.NoCheck, events, null);
         }

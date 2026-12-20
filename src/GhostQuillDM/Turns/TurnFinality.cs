@@ -46,6 +46,7 @@ public readonly record struct TurnFinalRun(long JobId, int Attempt);
 public sealed record TurnFinalJob(TurnFinalRun Run, SqliteConnection Connection, SqliteTransaction Transaction)
 {
     private readonly List<FeedEvent> _published = [];
+    private readonly List<Func<Task>> _afterCommit = [];
 
     /// <summary>Which try of the job this run is, from 1.</summary>
     public int Attempt => Run.Attempt;
@@ -56,7 +57,16 @@ public sealed record TurnFinalJob(TurnFinalRun Run, SqliteConnection Connection,
     /// </summary>
     public void Publish(FeedEvent appended) => _published.Add(appended);
 
+    /// <summary>
+    /// Work to run once the job's mark has committed, still inside the adventure's command (it must not run another command): e.g. starting
+    /// the round's DM turn when the hook's changes mean nobody is waited for any more. Run on whichever pass the job succeeds, a retry or a
+    /// restart's included; a failure is logged, never thrown.
+    /// </summary>
+    public void AfterCommit(Func<Task> work) => _afterCommit.Add(work);
+
     internal IReadOnlyList<FeedEvent> Published => _published;
+
+    internal IReadOnlyList<Func<Task>> AfterCommitWork => _afterCommit;
 }
 
 /// <summary>
@@ -437,6 +447,7 @@ public sealed class TurnFinality(
                 {
                     hub.Publish(due.AdventureId, appended);
                 }
+                await AfterCommitAsync(due, job);
                 return true;
             }
             if (run.IsCompletedSuccessfully)
@@ -451,6 +462,23 @@ public sealed class TurnFinality(
             }
         }
         return await RecordFailureAsync(due.Run, "pending", error, ct);
+    }
+
+    /// <summary>Runs a committed job's after-commit work (<see cref="TurnFinalJob.AfterCommit"/>); a failure is logged with its type only.</summary>
+    private async Task AfterCommitAsync(Candidate due, TurnFinalJob job)
+    {
+        foreach (var work in job.AfterCommitWork)
+        {
+            try
+            {
+                await work();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError("The after-commit work of turn final hook {Hook} for adventure {Adventure} threw {Exception}.", due.Hook, due.AdventureId,
+                    ex.GetType().Name);
+            }
+        }
     }
 
     /// <summary>

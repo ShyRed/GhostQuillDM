@@ -52,6 +52,9 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("already_rolled")]
     [InlineData("invalid_mechanical_tag")]
     [InlineData("mechanics_unreadable")]
+    [InlineData("character_down")]
+    [InlineData("character_name_reserved")]
+    [InlineData("character_name_taken")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;

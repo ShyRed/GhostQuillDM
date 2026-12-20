@@ -2,7 +2,9 @@ import { api, ApiError } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
-import { signed } from './characters.js';
+
+/** A roll's modifier with its sign, a zero included (+0), and a real minus sign. */
+const modifier = (n) => (n < 0 ? `−${-n}` : `+${n}`);
 
 const MAX_OOC_LENGTH = 2000;
 const RETRY_MIN_MS = 1000;
@@ -418,9 +420,19 @@ export function storyPanel(adventure) {
     function warnChanged() {
       if (!turn.good || turn.good.attempt === base) return;
       const load = el('button', { type: 'button', class: 'btn btn-small' }, t('story.editLoadNew'));
-      load.addEventListener('click', () => {
-        base = turn.good.attempt;
-        text.value = [turn.good.text, editWindow?.round === turn.round ? editWindow.mechanics : null].filter(Boolean).join('\n\n');
+      load.addEventListener('click', async () => {
+        const attempt = turn.good.attempt;
+        // The new version's own tags: the window as last fetched may still describe the version before it, so ask again.
+        let tags = null;
+        try {
+          const fresh = await api('GET', `/api/adventures/${adventure.id}/round`);
+          if (fresh.editWindow?.round === turn.round && fresh.editWindow.attempt === attempt) tags = fresh.editWindow.mechanics ?? null;
+        } catch (error) {
+          errors.replaceChildren(message('error', errorText(error.code)));
+          return;
+        }
+        base = attempt;
+        text.value = [turn.good.text, tags].filter(Boolean).join('\n\n');
         changed.replaceChildren();
         errors.replaceChildren();
         count();
@@ -469,8 +481,9 @@ export function storyPanel(adventure) {
     turn.checks.replaceChildren(...checks.map((check) => el('li', { class: check.roll ? `turn-check ${check.roll.success ? 'success' : 'failure'}` : 'turn-check' },
       check.roll
         ? t(check.roll.success ? 'story.checks.success' : 'story.checks.failure', { name: check.characterName, attribute: check.attribute,
-          difficulty: check.difficulty, die: check.roll.die, modifier: signed(check.roll.modifier), total: check.roll.total })
-        : t('story.checks.unrolled', { name: check.characterName, attribute: check.attribute, difficulty: check.difficulty }))));
+          difficulty: check.difficulty, die: check.roll.die, modifier: modifier(check.roll.modifier), total: check.roll.total })
+        : t(check.unable ? `story.checks.${check.unable}` : 'story.checks.unrolled',
+          { name: check.characterName, attribute: check.attribute, difficulty: check.difficulty }))));
   }
 
   /** What a final turn's mechanics changed on the character sheets (#13), once it is final. */
@@ -751,7 +764,7 @@ export function storyPanel(adventure) {
  * the host's control to start the DM turn now. It reads the round from the server whenever the stream reports a change, so each
  * user gets only what they may see.
  */
-function phasePanel(adventure, onRound) {
+export function phasePanel(adventure, onRound) {
   const id = adventure.id;
   const isHost = adventure.role === 'host';
   let state = adventure.state;
@@ -874,7 +887,7 @@ function phasePanel(adventure, onRound) {
         return el('li', { class: `phase-check rolled ${check.roll.success ? 'success' : 'failure'}` },
           el('span', {}, asked),
           el('strong', { class: 'phase-check-result', role: 'status' }, t(check.roll.success ? 'phase.checks.success' : 'phase.checks.failure', {
-            die: check.roll.die, modifier: signed(check.roll.modifier), total: check.roll.total, difficulty: check.difficulty })));
+            die: check.roll.die, modifier: modifier(check.roll.modifier), total: check.roll.total, difficulty: check.difficulty })));
       }
       const roll = el('button', { type: 'button', class: 'btn btn-primary' }, t('phase.checks.roll'));
       roll.addEventListener('click', () => sendRoll(check, roll));
@@ -886,7 +899,7 @@ function phasePanel(adventure, onRound) {
     button.disabled = true;
     checksErrors.replaceChildren();
     try {
-      round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.index });
+      round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.id });
       render();
     } catch (error) {
       checksErrors.replaceChildren(message('error', errorText(error.code)));
@@ -908,6 +921,7 @@ function phasePanel(adventure, onRound) {
 
   function badgeFor(character) {
     if (character.dead) return el('span', { class: 'badge badge-warning' }, t('characters.dead'));
+    if (character.down) return el('span', { class: 'badge badge-warning' }, t('characters.down'));
     if (character.acted) return el('span', { class: 'badge badge-active' }, t('phase.acted'));
     if (round.phase === 'players' || round.phase === 'regenerating') return el('span', { class: 'badge badge-pending' }, t('phase.notActed'));
     return el('span', { class: 'badge' }, t('phase.holdingBack'));
@@ -930,12 +944,13 @@ function phasePanel(adventure, onRound) {
     if (round.characters.length === 0) people.replaceChildren(el('li', { class: 'muted' }, t('phase.nobody')));
 
     // Fields without a value are left out of the JSON: a missing character is undefined, not null.
-    const dead = round.myCharacterDead === true;
-    const canAct = playing() && round.myCharacterId != null && !dead;
-    deadNote.hidden = !(dead && playing());
+    // A dead or Down character (#13) cannot act or roll: it holds back, and its player is told why.
+    const out = round.myCharacterDead === true ? 'dead' : round.myCharacterDown === true ? 'down' : null;
+    const canAct = playing() && round.myCharacterId != null && !out;
+    deadNote.hidden = !(out && playing());
     if (!deadNote.hidden) {
       const mine = round.characters.find((c) => c.id === round.myCharacterId);
-      deadNote.textContent = t('phase.dead', { name: mine?.name ?? '' });
+      deadNote.textContent = t(`phase.${out}`, { name: mine?.name ?? '' });
     }
     renderChecks(canAct);
     form.hidden = !canAct;
@@ -1084,7 +1099,7 @@ function phasePanel(adventure, onRound) {
  * The characters at the table (#13): HP, Down or dead, conditions and inventory from their sheets, fetched again when a final turn's
  * mechanics change them, so everyone sees the sheets update at final. Each name opens the full sheet.
  */
-function partyPanel(app, adventure) {
+export function partyPanel(app, adventure) {
   const id = adventure.id;
   const list = el('ul', { class: 'party-list' });
   const errors = el('div');

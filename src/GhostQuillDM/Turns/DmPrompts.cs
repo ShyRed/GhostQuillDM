@@ -26,9 +26,10 @@ public sealed record PromptCharacter(
 
 /// <summary>
 /// A check request of the round as the DM reads it in the round's prompt (#13): who was asked to roll which attribute against which
-/// difficulty, and the server's roll if the player pressed Roll (<see cref="Die"/> null: not rolled).
+/// difficulty, and the server's roll if the player pressed Roll (<see cref="Die"/> null: not rolled; <see cref="Unable"/>, a
+/// <see cref="CheckUnable"/>, when the character was dead or Down and could not).
 /// </summary>
-public sealed record CheckOutcome(string CharacterName, string Attribute, int Difficulty, int? Die = null, int Modifier = 0)
+public sealed record CheckOutcome(string CharacterName, string Attribute, int Difficulty, int? Die = null, int Modifier = 0, string? Unable = null)
 {
     public int Total => (Die ?? 0) + Modifier;
 
@@ -444,14 +445,20 @@ public static class DmPrompts
     private static string Checks(string language, IReadOnlyList<CheckOutcome> checks) =>
         checks.Count == 0
             ? PromptTemplates.Text(language, "none")
-            : string.Join("\n", checks.Select(c => PromptTemplates.Render(language, c.Die is null ? "check-unrolled" : c.Success ? "check-success" : "check-failure",
+            : string.Join("\n", checks.Select(c => PromptTemplates.Render(language, c switch
+                {
+                    { Die: not null } => c.Success ? "check-success" : "check-failure",
+                    { Unable: CheckUnable.Dead } => "check-dead",
+                    { Unable: CheckUnable.Down } => "check-down",
+                    _ => "check-unrolled",
+                },
                 new Dictionary<string, string>
                 {
                     ["name"] = UnfencedName(c.CharacterName),
                     ["attribute"] = UnfencedName(c.Attribute),
                     ["difficulty"] = c.Difficulty.ToString(CultureInfo.InvariantCulture),
                     ["die"] = (c.Die ?? 0).ToString(CultureInfo.InvariantCulture),
-                    ["modifier"] = Signed(c.Modifier),
+                    ["modifier"] = c.Modifier.ToString("+0;-0;+0", CultureInfo.InvariantCulture),
                     ["total"] = c.Total.ToString(CultureInfo.InvariantCulture),
                 })));
 
@@ -504,9 +511,11 @@ public static class DmPrompts
 
     /// <summary>
     /// Player text with its angle brackets turned into look-alikes (‹ ›), so no spelling of a tag in it, however nested, spaced or
-    /// cased, can open or close the <see cref="SheetsTag"/> or <see cref="ActionsTag"/> fence.
+    /// cased, can open or close the <see cref="SheetsTag"/> or <see cref="ActionsTag"/> fence; and with its double square brackets turned
+    /// into look-alikes (⟦ ⟧), so a mechanical tag in player text that the DM echoes can never apply (ADR-0019).
     /// </summary>
-    internal static string Unfenced(string text) => text.Replace('<', '‹').Replace('>', '›');
+    internal static string Unfenced(string text) =>
+        text.Replace('<', '‹').Replace('>', '›').Replace("[[", "⟦", StringComparison.Ordinal).Replace("]]", "⟧", StringComparison.Ordinal);
 
     /// <summary>
     /// <see cref="Unfenced"/>, and with its double quotes turned into look-alikes (”), so player text can neither leave an

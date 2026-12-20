@@ -488,5 +488,11 @@
   "story.mechanics.check": "{name} is asked to roll {attribute} (difficulty {difficulty}).",
   "story.hostMechanics.title": "Mechanics when this turn becomes final",
   "story.hostMechanics.hint": "Only you see these tag lines. Edit the turn to change them.",
-  "story.hostMechanics.unreadable": "The DM's mechanical tags could not be read, so this turn changes no character sheet. Edit the turn to add them in the fixed format."
+  "story.hostMechanics.unreadable": "The DM's mechanical tags could not be read, so this turn changes no character sheet. Edit the turn to add them in the fixed format.",
+  "error.character_name_reserved": "A character name may not contain [ ] | < > or \".",
+  "error.character_name_taken": "Another character in this adventure already has that name.",
+  "error.character_down": "Your character is down and cannot act until healed.",
+  "story.checks.dead": "{name} could not roll {attribute} (difficulty {difficulty}): dead.",
+  "story.checks.down": "{name} could not roll {attribute} (difficulty {difficulty}): down.",
+  "phase.down": "{name} is down: out of action until healed, so they hold back. You can still talk in the OOC chat."
 }

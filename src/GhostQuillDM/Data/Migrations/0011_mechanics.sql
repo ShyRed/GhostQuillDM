@@ -64,8 +64,20 @@ BEGIN
     SELECT RAISE(ABORT, 'a roll is stored verbatim');
 END;
 
+-- Deleting the adventure cascades through its rounds one at a time, and a roll also hangs off the round before its own (dm_turn_id), so
+-- the guard asks for the adventure, as rounds_never_deleted does: while it exists, no roll goes.
 CREATE TRIGGER rolls_never_deleted BEFORE DELETE ON rolls
-WHEN EXISTS (SELECT 1 FROM rounds WHERE id = OLD.round_id)
+WHEN EXISTS (SELECT 1 FROM rounds r JOIN adventures a ON a.id = r.adventure_id WHERE r.id = OLD.round_id)
 BEGIN
     SELECT RAISE(ABORT, 'the event log is never deleted');
 END;
+
+-- Character names are how tags find a character (ADR-0019): from now on a name holds none of [ ] | < > " (they could forge or break a tag
+-- or a prompt fence) and is unique in its adventure, ignoring case. Names written before get look-alikes for those characters, and a later
+-- duplicate (in the order the characters were created) gets " (2)", " (3)", … appended.
+UPDATE characters SET name = replace(replace(replace(replace(replace(replace(name, '[', '［'), ']', '］'), '|', '¦'), '<', '‹'), '>', '›'), '"', '”')
+WHERE name GLOB '*[][|<>"]*';
+
+UPDATE characters SET name = characters.name || ' (' || d.n || ')'
+FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY adventure_id, lower(name) ORDER BY id) AS n FROM characters) AS d
+WHERE d.id = characters.id AND d.n > 1;

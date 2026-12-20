@@ -19,9 +19,9 @@ public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt, Condens
 public sealed record EditWindowRow(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
     OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null, EditWindowRow? EditWindow = null, bool MyCharacterDead = false,
-    List<CheckRow>? MyChecks = null);
+    List<CheckRow>? MyChecks = null, bool MyCharacterDown = false);
 public sealed record RollRow(int Die, int Modifier, int Total, bool Success);
-public sealed record CheckRow(int Index, string Attribute, int Difficulty, RollRow? Roll = null);
+public sealed record CheckRow(string Id, int Index, string Attribute, int Difficulty, RollRow? Roll = null);
 public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
 public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text, bool Condensed = false);
 public sealed record CondensedActionRow(long? CharacterId, string CharacterName, string State, string? Text, string? Error, string? Read = null);
@@ -159,7 +159,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
     public static bool IsExtracting(System.Text.Json.JsonElement body)
     {
         var system = body.GetProperty("messages")[0].GetProperty("content").GetString() ?? "";
-        return system.Contains("mechanical tag lines", StringComparison.Ordinal) || system.Contains("mechanische Tag-Zeilen", StringComparison.Ordinal);
+        return system.Contains("mechanical tag lines", StringComparison.Ordinal) || system.Contains("mechanischen Tag-Zeilen", StringComparison.Ordinal);
     }
 
     /// <summary>The LLM requests that condensed an action, in arrival order.</summary>

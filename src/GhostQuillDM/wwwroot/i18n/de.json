@@ -488,5 +488,11 @@
   "story.mechanics.check": "{name} soll auf {attribute} würfeln (Schwierigkeit {difficulty}).",
   "story.hostMechanics.title": "Mechanik, sobald dieser Zug endgültig wird",
   "story.hostMechanics.hint": "Nur du siehst diese Tag-Zeilen. Bearbeite den Zug, um sie zu ändern.",
-  "story.hostMechanics.unreadable": "Die mechanischen Tags des DM konnten nicht gelesen werden, also ändert dieser Zug keinen Charakterbogen. Bearbeite den Zug, um sie im festen Format hinzuzufügen."
+  "story.hostMechanics.unreadable": "Die mechanischen Tags des DM konnten nicht gelesen werden, also ändert dieser Zug keinen Charakterbogen. Bearbeite den Zug, um sie im festen Format hinzuzufügen.",
+  "error.character_name_reserved": "Ein Figurenname darf weder [ ] | < > noch \" enthalten.",
+  "error.character_name_taken": "Eine andere Figur in diesem Abenteuer hat diesen Namen schon.",
+  "error.character_down": "Deine Figur ist kampfunfähig und kann erst wieder handeln, wenn sie geheilt ist.",
+  "story.checks.dead": "{name} konnte nicht auf {attribute} würfeln (Schwierigkeit {difficulty}): tot.",
+  "story.checks.down": "{name} konnte nicht auf {attribute} würfeln (Schwierigkeit {difficulty}): kampfunfähig.",
+  "phase.down": "{name} ist kampfunfähig: außer Gefecht, bis die Figur geheilt wird, und hält sich so lange zurück. Im OOC-Chat kannst du weiter mitreden."
 }

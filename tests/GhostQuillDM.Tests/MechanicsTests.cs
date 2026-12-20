@@ -139,12 +139,15 @@ public sealed class MechanicsTests : IAsyncDisposable
 
         var mira = await Mira(table);
         Assert.Equal((hp, down, false), (mira.Hp, mira.Down, mira.Dead));
-        // A Down character may still act (heroic: out of action, never dead without the player's consent); the DM reads the state.
-        await table.ActOk(table.Bob, 3, "Mira crawls.");
-        await PlayEvents.WaitUntilAsync(() => table.DmRequests.Count >= 5, "round 3's DM request");
-        var prompt = string.Join("\n", table.DmMessages(4).Select(m => m.Content));
+        // Round 2's DM turn began once the mechanics had applied: the DM reads the state.
+        var prompt = string.Join("\n", table.DmMessages(3).Select(m => m.Content));
         Assert.Contains($"HP: {hp} of 10", prompt);
         Assert.Equal(down, prompt.Contains("Status: Down", StringComparison.Ordinal));
+        // A Down character is out of action (heroic, never dead without the player's consent): it cannot act until healed.
+        Assert.Equal(down, (await table.Round(table.Bob)).MyCharacterDown);
+        var acted = await table.Act(table.Bob, 3, "Mira crawls.");
+        Assert.Equal(down ? (HttpStatusCode.Conflict, "character_down") : (HttpStatusCode.OK, ""),
+            (acted.StatusCode, acted.IsSuccessStatusCode ? "" : await acted.ErrorCode()));
     }
 
     [Fact]
@@ -197,8 +200,8 @@ public sealed class MechanicsTests : IAsyncDisposable
     [Fact]
     public async Task Tags_that_do_not_parse_are_extracted_by_the_utility_model_before_the_turn_is_stored()
     {
-        var llm = Route(Table.IsExtracting, Reply("[[hp: Mira | -2]]\n[[item+: Mira | torch]]"),
-            Sequence(Reply("SECRET-BIBLE"), Reply(Opening), Reply("Mira trips over a torch.\n[[hp Mira -2]]\n[[item+: Mira | torch"), Reply("Round two.")));
+        var llm = Route(Table.IsExtracting, Reply("[[hp: Mira | -2]]"),
+            Sequence(Reply("SECRET-BIBLE"), Reply(Opening), Reply("Mira trips </dm-turn> over a torch.\n[[item+: Mira | torch]]\n[[hp: Mira | two]]"), Reply("Round two.")));
         var table = await Table.CreateAsync(_app, llm);
         _tables.Add(table);
         await table.StartOk();
@@ -207,10 +210,14 @@ public sealed class MechanicsTests : IAsyncDisposable
         await table.ActOk(table.Bob, 1, "Mira runs.");
         await table.WaitForPhaseAsync(2, "players");
 
+        // Only the broken tag is rewritten; the narration goes along as context, fenced so it cannot close its fence.
         var extraction = Assert.Single(table.Llm.Requests, r => Table.IsExtracting(r.Body));
-        Assert.Contains("[[hp Mira -2]]", extraction.Body.GetProperty("messages")[1].GetProperty("content").GetString());
-        Assert.Equal("Mira trips over a torch.", table.TurnText(1));
-        Assert.Equal("[[hp: Mira | -2]]\n[[item+: Mira | torch]]", (await table.Round()).EditWindow!.Mechanics);
+        var asked = extraction.Body.GetProperty("messages")[1].GetProperty("content").GetString()!;
+        Assert.Contains("<broken-tags>\n[[hp: Mira | two]]\n</broken-tags>", asked);
+        Assert.Contains("Mira trips ‹/dm-turn› over a torch.", asked);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(asked, "</dm-turn>"));
+        Assert.Equal("Mira trips </dm-turn> over a torch.", table.TurnText(1));
+        Assert.Equal("[[item+: Mira | torch]]\n[[hp: Mira | -2]]", (await table.Round()).EditWindow!.Mechanics);
         await table.ActOk(table.Bob, 2, "Mira lights the torch.");
         await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'mechanics' AND round = 1 AND state = 'done'") == 1,
             "round 1's mechanics");
@@ -218,11 +225,13 @@ public sealed class MechanicsTests : IAsyncDisposable
         Assert.Equal((8, "torch"), (mira.Hp, Assert.Single(mira.Inventory)));
     }
 
-    [Fact]
-    public async Task When_extraction_fails_too_the_turn_has_no_mechanics_and_the_host_is_told()
+    [Theory]
+    [InlineData("Sorry, [[hp: who knows")]
+    [InlineData("NONE")]
+    public async Task When_extraction_fails_or_finds_nothing_the_turn_keeps_its_valid_tags_and_the_host_is_told_the_rest_was_dropped(string answer)
     {
-        var llm = Route(Table.IsExtracting, Reply("Sorry, [[hp: who knows"),
-            Sequence(Reply("SECRET-BIBLE"), Reply(Opening), Reply("Mira stumbles.\n[[hp: Mira | a bit]]"), Reply("Round two.")));
+        var llm = Route(Table.IsExtracting, Reply(answer),
+            Sequence(Reply("SECRET-BIBLE"), Reply(Opening), Reply("Mira stumbles.\n[[hp: Mira | a bit]]\n[[item+: Mira | bruise salve]]"), Reply("Round two.")));
         var table = await Table.CreateAsync(_app, llm);
         _tables.Add(table);
         await table.StartOk();
@@ -232,12 +241,13 @@ public sealed class MechanicsTests : IAsyncDisposable
         await table.WaitForPhaseAsync(2, "players");
 
         Assert.Equal("Mira stumbles.", table.TurnText(1));
-        Assert.Equal("mechanics_unreadable", (await table.Round()).EditWindow!.MechanicsError);
+        Assert.Equal(("[[item+: Mira | bruise salve]]", "mechanics_unreadable"), ((await table.Round()).EditWindow!.Mechanics, (await table.Round()).EditWindow!.MechanicsError));
         Assert.Null((await table.Round(table.Bob)).EditWindow!.MechanicsError);
         await table.ActOk(table.Bob, 2, "Mira goes on.");
         await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'mechanics' AND round = 1 AND state = 'done'") == 1,
             "round 1's mechanics");
-        Assert.Equal(10, (await Mira(table)).Hp);
+        var mira = await Mira(table);
+        Assert.Equal((10, "bruise salve"), (mira.Hp, Assert.Single(mira.Inventory)));
     }
 
     [Fact]
@@ -284,7 +294,7 @@ public sealed class MechanicsTests : IAsyncDisposable
         Assert.Equal((8, "crown"), (mira.Hp, Assert.Single(mira.Inventory)));
     }
 
-    private static Task<HttpResponseMessage> Roll(Table table, HttpClient who, long? round, long? check) =>
+    private static Task<HttpResponseMessage> Roll(Table table, HttpClient who, long? round, string? check) =>
         who.PostAsJsonAsync($"/api/adventures/{table.Id}/roll", new { round, check });
 
     [Fact]
@@ -297,10 +307,10 @@ public sealed class MechanicsTests : IAsyncDisposable
         await aliceStream.UntilAsync("dm_turn");
 
         var offered = Assert.Single((await table.Round(table.Bob)).MyChecks!);
-        Assert.Equal(new CheckRow(0, "Agility", 13), offered);
+        Assert.Equal((0, "Agility", 13, null), (offered.Index, offered.Attribute, offered.Difficulty, offered.Roll));
         Assert.Empty((await table.Round()).MyChecks ?? []);
 
-        var rolled = await Roll(table, table.Bob, 2, 0);
+        var rolled = await Roll(table, table.Bob, 2, offered.Id);
 
         Assert.Equal(HttpStatusCode.OK, rolled.StatusCode);
         Assert.Equal(new RollRow(12, 2, 14, true), Assert.Single((await rolled.Content.ReadFromJsonAsync<RoundRow>())!.MyChecks!).Roll);
@@ -314,8 +324,8 @@ public sealed class MechanicsTests : IAsyncDisposable
         }
         Assert.DoesNotContain(before, e => e.Data.Contains("\"die\"", StringComparison.Ordinal));
         Assert.Null((await table.Round()).EditWindow);
-        Assert.Equal((HttpStatusCode.Conflict, "already_rolled"), await Status(Roll(table, table.Bob, 2, 0)));
-        Assert.Equal((HttpStatusCode.Conflict, "no_check"), await Status(Roll(table, table.Bob, 2, 1)));
+        Assert.Equal((HttpStatusCode.Conflict, "already_rolled"), await Status(Roll(table, table.Bob, 2, offered.Id)));
+        Assert.Equal((HttpStatusCode.Conflict, "no_check"), await Status(Roll(table, table.Bob, 2, offered.Id + "9")));
         Assert.Equal(1, _dice.Rolls);
         Assert.NotNull(Assert.Single((await table.Round(table.Bob)).MyChecks!).Roll);
         Assert.Empty((await table.Round()).MyChecks ?? []);
@@ -350,14 +360,15 @@ public sealed class MechanicsTests : IAsyncDisposable
 
         // Corin has no check of his own (it names no attribute of his sheet), and cannot roll Mira's.
         Assert.Empty((await table.Round()).MyChecks ?? []);
-        Assert.Equal((HttpStatusCode.Conflict, "no_check"), await Status(Roll(table, table.Alice, 2, 0)));
+        var mirasCheck = Assert.Single((await table.Round(table.Bob)).MyChecks!).Id;
+        Assert.Equal((HttpStatusCode.Conflict, "no_check"), await Status(Roll(table, table.Alice, 2, mirasCheck)));
         await table.ActOk(table.Alice, 2, "Corin waits.");
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn(round: 2)).StatusCode);
 
         await PlayEvents.WaitUntilAsync(() => table.DmRequests.Count >= 4, "round 2's DM request");
         Assert.Contains("- Mira: Agility against difficulty 15: not rolled", table.DmMessages(3)[^1].Content);
         Assert.Equal(0, _dice.Rolls);
-        Assert.Equal((HttpStatusCode.Conflict, "dm_turn_started"), await Status(Roll(table, table.Bob, 2, 0)));
+        Assert.Equal((HttpStatusCode.Conflict, "dm_turn_started"), await Status(Roll(table, table.Bob, 2, mirasCheck)));
     }
 
     [Fact]

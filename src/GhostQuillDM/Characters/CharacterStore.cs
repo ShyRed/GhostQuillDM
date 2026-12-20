@@ -10,7 +10,7 @@ public sealed class CharacterStore(Db db)
     private const string AllInAdventure = "c.adventure_id = $adventure";
     private const string OneInAdventure = "c.adventure_id = $adventure AND c.id = $id";
 
-    public enum CreateResult { Created, NotPlayer, Finished, CharacterExists, InvalidAttributes, Full }
+    public enum CreateResult { Created, NotPlayer, Finished, CharacterExists, InvalidAttributes, Full, NameTaken }
 
     /// <summary>
     /// Creates the user's one character in the adventure, starting at the adventure's max HP. The attribute values are
@@ -54,6 +54,10 @@ public sealed class CharacterStore(Db db)
         if (hasCharacter)
         {
             return (CreateResult.CharacterExists, 0);
+        }
+        if (await NameTakenAsync(connection, transaction, adventureId, details.Name, null, ct))
+        {
+            return (CreateResult.NameTaken, 0);
         }
         var rules = await ReadAttributeRulesAsync(connection, transaction, adventureId, ct);
         if (CharacterRules.CheckAttributes(values, rules.Names, rules.Min, rules.Max) is not { } checkedValues)
@@ -179,7 +183,7 @@ public sealed class CharacterStore(Db db)
         return (await LoadAsync(connection, transaction, OneInAdventure, adventureId, characterId, ct)).FirstOrDefault();
     }
 
-    public enum UpdateResult { Done, NotFound, NotYours, Finished }
+    public enum UpdateResult { Done, NotFound, NotYours, Finished, NameTaken }
 
     /// <summary>Replaces the player's fields; only the character's player may, and not once the adventure is finished.</summary>
     public async Task<UpdateResult> UpdateDetailsAsync(long adventureId, long characterId, long userId, CharacterDetails details,
@@ -187,6 +191,10 @@ public sealed class CharacterStore(Db db)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
+        if (await NameTakenAsync(connection, transaction, adventureId, details.Name, characterId, ct))
+        {
+            return UpdateResult.NameTaken;
+        }
         await using (var update = connection.Command(
             """
             UPDATE characters AS c SET name = $name, concept = $concept, appearance = $appearance, background = $background, updated_at = $now
@@ -219,6 +227,26 @@ public sealed class CharacterStore(Db db)
             return UpdateResult.NotFound;
         }
         return reader.IsDBNull(0) || reader.GetInt64(0) != userId ? UpdateResult.NotYours : UpdateResult.Finished;
+    }
+
+    /// <summary>
+    /// Whether another character of the adventure (any but <paramref name="except"/>, with a player or not) already has this name, ignoring
+    /// case (#13): mechanical tags find characters by name, so names are unique in an adventure.
+    /// </summary>
+    private static async Task<bool> NameTakenAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string name,
+        long? except, CancellationToken ct)
+    {
+        await using var find = connection.Command("SELECT id, name FROM characters WHERE adventure_id = $adventure", transaction)
+            .With("$adventure", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (reader.GetInt64(0) != except && CharacterRules.SameName(reader.GetString(1), name))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>Loads the characters matching <paramref name="filter"/> (one of the constants above) with their lists.</summary>

@@ -69,16 +69,19 @@ internal sealed record MechanicsCharacter(long Id, string Name, int Hp, int MaxH
 /// character sheets, in the dispatcher's job transaction, so they apply exactly once and in round order (a database-style hook). It reads
 /// the tags of the attempt that became final, so a regeneration or edit before that leaves only the current attempt's tags.
 /// <list type="bullet">
-/// <item>Only characters with a player are changed; a tag naming anyone else (an NPC, a typo, a character whose player was deleted) is
-/// ignored, and only counted in the log (no names: they are player or provider text).</item>
+/// <item>Each tag applies to the character it named when the attempt was stored (<see cref="MechanicalTag.CharacterId"/>), so a rename
+/// meanwhile changes nothing. Only characters with a player are changed; a tag naming anyone else (an NPC, a typo, a character whose player
+/// was deleted) is ignored, and only counted in the log (no names: they are player or provider text).</item>
 /// <item>HP stays within 0 and max HP. At 0 HP a character in a heroic adventure is Down (derived from its HP); in a deadly one it dies for
 /// good. A dead character's HP no longer changes.</item>
 /// <item>A condition is added once; an item may be gained more than once. Removing one that is not there changes nothing.</item>
 /// <item>Check requests change no sheet: the next round reads them from the turn (<see cref="RoundStore"/>).</item>
 /// <item>The changes are announced to everyone with one <see cref="TurnEventTypes.MechanicsApplied"/> event, committed with the job.</item>
+/// <item>A character that goes Down or dies is no longer waited for, so once the job has committed the round may start its DM turn
+/// (<see cref="IRoundStarter"/>).</item>
 /// </list>
 /// </summary>
-public sealed class MechanicsHook(TimeProvider clock, ILogger<MechanicsHook> logger) : ITurnFinalHook
+public sealed class MechanicsHook(TimeProvider clock, IServiceProvider services, ILogger<MechanicsHook> logger) : ITurnFinalHook
 {
     public const string HookName = "mechanics";
 
@@ -114,7 +117,7 @@ public sealed class MechanicsHook(TimeProvider clock, ILogger<MechanicsHook> log
         var ignored = 0;
         foreach (var tag in tags)
         {
-            if (MechanicsCharacter.Named(characters, tag.Character) is not { } character)
+            if (characters.Find(c => c.Id == tag.CharacterId) is not { } character)
             {
                 ignored++;
                 continue;
@@ -143,6 +146,13 @@ public sealed class MechanicsHook(TimeProvider clock, ILogger<MechanicsHook> log
         {
             var data = JsonSerializer.Serialize(new MechanicsAppliedEvent(turn.RoundId, turn.Round, changes, now), AppJsonContext.Default.MechanicsAppliedEvent);
             job.Publish(await FeedStore.AppendAsync(connection, transaction, turn.AdventureId, TurnEventTypes.MechanicsApplied, data, now, null, ct));
+        }
+        if (changes.Exists(c => c.Kind == MechanicalTagKinds.Hp && c.Hp <= 0))
+        {
+            // A character went Down or died: the round no longer waits for it, so it may be complete now. Whenever this job commits (on a
+            // retry or after a restart too), the round is looked at again. Resolved lazily: the starter depends on the dispatcher.
+            var starter = services.GetRequiredService<IRoundStarter>();
+            job.AfterCommit(() => starter.StartIfEveryoneActedAsync(turn.AdventureId));
         }
         return TurnFinalResult.Done;
     }

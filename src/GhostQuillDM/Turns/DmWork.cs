@@ -191,8 +191,7 @@ public sealed class DmWork(
                 }
                 // Tags that did not parse are extracted by the utility model before the attempt is recorded (ADR-0019), so it carries its
                 // mechanics from the start; null: cancelled meanwhile, and nothing is recorded.
-                if ((turn.Malformed ? await extractor.ExtractAsync(providerId, attempt.AdventureId, language, reply.Text, cancel)
-                    : new ExtractedTags(turn.Tags, null)) is not { } mechanics)
+                if (await MechanicsOfAsync(turn, providerId, attempt.AdventureId, language, cancel) is not { } mechanics)
                 {
                     return;
                 }
@@ -213,6 +212,24 @@ public sealed class DmWork(
                 await queue.RunAsync(attempt.AdventureId, () => fail(attempt, TurnErrors.ServerError));
             }
         }
+    }
+
+    /// <summary>
+    /// The mechanics an attempt is stored with (ADR-0019): its tags that parsed, plus its broken ones as the utility model rewrote them. If
+    /// that fails, the tags that parsed stay and the attempt records <see cref="MechanicsErrors.Unreadable"/>, so the host learns that the rest
+    /// was dropped. Null when cancelled.
+    /// </summary>
+    private async Task<ExtractedTags?> MechanicsOfAsync(ParsedTurn turn, long providerId, long adventureId, string language, CancellationToken cancel)
+    {
+        if (!turn.Malformed)
+        {
+            return new ExtractedTags(turn.Tags, null);
+        }
+        if (await extractor.ExtractAsync(providerId, adventureId, language, turn.Narration, turn.Broken, cancel) is not { } extracted)
+        {
+            return null;
+        }
+        return new ExtractedTags([.. turn.Tags, .. extracted.Tags], extracted.Error);
     }
 
     /// <summary>Command: records the failed attempt and adds the automatic retry, whose event ends the failed attempt's live text.</summary>

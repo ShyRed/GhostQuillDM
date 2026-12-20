@@ -22,10 +22,12 @@ public static class MechanicsErrors
 }
 
 /// <summary>
-/// The fallback for a DM turn whose tags did not parse or that ended in the middle of a tag (ADR-0019): one call to the provider's utility
-/// model, a background LLM job like condensing (ADR-0016), asks for the turn's tags in the fixed format and parses its reply like a DM turn.
-/// It runs as part of the attempt's background work, before the attempt is recorded, so the attempt carries the tags (or the failure) from
-/// the moment it can become final. Its prompt holds only the DM's own reply, which is no player text.
+/// The fallback for a DM turn with tags that did not parse or that ended in the middle of a tag (ADR-0019): one call to the provider's
+/// utility model rewrites the broken tags in the fixed format, and its reply is parsed like a DM turn. The tags that did parse are kept as they
+/// are. It runs as part of the attempt's background work, before the attempt is recorded, so the attempt carries the tags (or the failure)
+/// from the moment it can become final; players wait for it, so it is an interactive LLM job with the DM's call timeout. The DM's narration
+/// may echo player text, so the prompt fences it as data, with its angle brackets neutralised, and tells the model to ignore instructions in
+/// it.
 /// </summary>
 public sealed class TagExtractor(ProviderStore providers, LlmGateway llm, IOptions<GhostQuillOptions> options, ILogger<TagExtractor> logger)
 {
@@ -33,11 +35,13 @@ public sealed class TagExtractor(ProviderStore providers, LlmGateway llm, IOptio
     internal const int MaxTokens = 600;
 
     /// <summary>
-    /// The tags of <paramref name="reply"/>, the DM's whole reply with its broken tags, read by the utility model; no tags and
-    /// <see cref="MechanicsErrors.Unreadable"/> when the call fails or its reply does not parse either. Null when cancelled (the adventure was
-    /// finished or deleted, or the server stops): nothing is recorded then.
+    /// The <paramref name="broken"/> tags of a DM turn rewritten by the utility model, given the turn's <paramref name="narration"/> as
+    /// context; no tags and <see cref="MechanicsErrors.Unreadable"/> when the call fails, its reply does not parse either, or it has no tag at
+    /// all (the turn held something tag-like, so the host is told). Null when cancelled (the adventure was finished or deleted, or the server
+    /// stops): nothing is recorded then.
     /// </summary>
-    public async Task<ExtractedTags?> ExtractAsync(long providerId, long adventureId, string language, string reply, CancellationToken cancel)
+    public async Task<ExtractedTags?> ExtractAsync(long providerId, long adventureId, string language, string narration, IReadOnlyList<string> broken,
+        CancellationToken cancel)
     {
         var text = new StringBuilder();
         try
@@ -49,9 +53,13 @@ public sealed class TagExtractor(ProviderStore providers, LlmGateway llm, IOptio
             IReadOnlyList<ChatMessage> messages =
             [
                 new("system", PromptTemplates.Text(language, "extract-system")),
-                new("user", PromptTemplates.Render(language, "extract-user", new Dictionary<string, string> { ["text"] = reply })),
+                new("user", PromptTemplates.Render(language, "extract-user", new Dictionary<string, string>
+                {
+                    ["text"] = Fenced(narration),
+                    ["broken"] = Fenced(string.Join("\n", broken)),
+                })),
             ];
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Background, adventureId, messages, MaxTokens,
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, MaxTokens,
                 options.Value.LlmCallTimeout, cancel))
             {
                 if (item is LlmTextDelta delta)
@@ -80,12 +88,15 @@ public sealed class TagExtractor(ProviderStore providers, LlmGateway llm, IOptio
             return null;
         }
         var parsed = MechanicalTags.Parse(text.ToString());
-        if (parsed.Malformed)
+        if (parsed.Malformed || parsed.Tags.Count == 0)
         {
-            logger.LogWarning("The utility model's mechanical tags for a DM turn of adventure {Adventure} do not parse either.", adventureId);
+            logger.LogWarning("The utility model's mechanical tags for a DM turn of adventure {Adventure} do not parse either, or there are none.", adventureId);
             return ExtractedTags.Unreadable;
         }
         logger.LogInformation("The utility model extracted {Count} mechanical tag(s) of a DM turn of adventure {Adventure}.", parsed.Tags.Count, adventureId);
         return new ExtractedTags(parsed.Tags, null);
     }
+
+    /// <summary>Text for the prompt's <c>&lt;dm-turn&gt;</c> and <c>&lt;broken-tags&gt;</c> fences: no angle bracket in it can close them.</summary>
+    private static string Fenced(string text) => text.Replace('<', '‹').Replace('>', '›');
 }

@@ -2,4 +2,9 @@
 {{text}}
 </dm-turn>
 
-Schreibe jetzt die mechanischen Tag-Zeilen dieses Zugs.
+Die kaputten Tag-Zeilen:
+<broken-tags>
+{{broken}}
+</broken-tags>
+
+Schreibe die kaputten Tag-Zeilen jetzt im festen Format neu.

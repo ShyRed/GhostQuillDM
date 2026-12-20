@@ -14,6 +14,12 @@ public static class CharacterErrors
     public const string NotYourCharacter = "not_your_character";
     public const string AdventureFinished = "adventure_finished";
     public const string AttributesFixed = "attributes_fixed";
+
+    /// <summary>The name holds a character reserved for mechanical tags and prompts: <c>[ ] | &lt; &gt; "</c> (#13).</summary>
+    public const string NameReserved = "character_name_reserved";
+
+    /// <summary>Another character of the adventure has this name already, ignoring case: names are how mechanical tags find a character (#13).</summary>
+    public const string NameTaken = "character_name_taken";
 }
 
 public sealed record AttributeValueInput(string? Name, int? Value);
