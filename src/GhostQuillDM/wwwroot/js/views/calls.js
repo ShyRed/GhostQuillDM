@@ -2,17 +2,14 @@
 // prompt and reply. Prompts and replies are shown as plain text only: they are model and player text, never Markdown or HTML here.
 import { api } from '../api.js';
 import { el, field, message } from '../dom.js';
-import { errorText, formatDate, language, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { usageFacts } from './usage.js';
 
 /** A translated label for a value the server sends (purpose, outcome), or the value itself if the UI has no text for it. */
 function label(prefix, value) {
   const key = `${prefix}.${value}`;
   const text = t(key);
   return text === key ? value : text;
-}
-
-function number(value) {
-  return new Intl.NumberFormat(language()).format(value);
 }
 
 function outcomeBadge(outcome) {
@@ -26,14 +23,14 @@ function outcomeBadge(outcome) {
 /** "1,234 in · 56 out (30 thinking)", marked as an estimate when the server sent no usage. */
 function tokens(call) {
   if (call.promptTokens == null && call.completionTokens == null) return t('calls.noTokens');
-  const text = t('calls.tokens', { prompt: number(call.promptTokens ?? 0), completion: number(call.completionTokens ?? 0) })
-    + (call.reasoningTokens ? ` ${t('calls.reasoningTokens', { reasoning: number(call.reasoningTokens) })}` : '');
+  const text = t('calls.tokens', { prompt: formatNumber(call.promptTokens ?? 0), completion: formatNumber(call.completionTokens ?? 0) })
+    + (call.reasoningTokens ? ` ${t('calls.reasoningTokens', { reasoning: formatNumber(call.reasoningTokens) })}` : '');
   return call.usageEstimated ? t('calls.estimated', { tokens: text }) : text;
 }
 
 function timing(call) {
-  const latency = t('calls.latency', { ms: number(call.latencyMs) });
-  return call.firstTokenMs == null ? latency : `${latency} · ${t('calls.firstToken', { ms: number(call.firstTokenMs) })}`;
+  const latency = t('calls.latency', { ms: formatNumber(call.latencyMs) });
+  return call.firstTokenMs == null ? latency : `${latency} · ${t('calls.firstToken', { ms: formatNumber(call.firstTokenMs) })}`;
 }
 
 function model(call) {
@@ -95,13 +92,7 @@ export async function callLogView(app, adventureId) {
     el('p', {}, el('a', { href: adventureId == null ? '#/admin/system' : '#/admin/adventures' }, t('calls.back'))),
     el('h1', {}, adventureId == null ? t('calls.otherTitle') : t('calls.title', { title: first.adventureTitle })),
     storedNotice(first.retentionDays),
-    usage ? el('dl', { class: 'facts call-facts card' },
-      el('dt', {}, t('calls.totalCalls')), el('dd', {}, number(usage.calls)),
-      el('dt', {}, t('calls.totalPrompt')), el('dd', {}, number(usage.promptTokens)),
-      el('dt', {}, t('calls.totalCompletion')), el('dd', {}, number(usage.completionTokens)),
-      el('dt', {}, t('calls.totalReasoning')), el('dd', {}, number(usage.reasoningTokens)),
-      usage.estimatedCalls ? el('dt', {}, t('calls.totalEstimated')) : null,
-      usage.estimatedCalls ? el('dd', {}, number(usage.estimatedCalls)) : null) : null,
+    usage ? el('section', { class: 'card stack' }, usageFacts(usage), el('small', { class: 'hint' }, t('calls.totalsHint'))) : null,
     first.calls.length === 0 ? el('p', { class: 'muted' }, t('calls.none')) : list,
     more,
     status);
@@ -125,9 +116,9 @@ export async function callDetailView(app, id) {
     [t('calls.requestedModel'), el('span', { class: 'mono' }, call.requestedModel)],
     [t('calls.answeringModel'), call.answeringModel ? model(call) : '—'],
     [t('calls.tokensLabel'), tokens(call)],
-    [t('calls.timing'), `${timing(call)} · ${t('calls.queued', { ms: number(detail.queuedMs) })}`],
+    [t('calls.timing'), `${timing(call)} · ${t('calls.queued', { ms: formatNumber(detail.queuedMs) })}`],
     context(call) ? [t('calls.context'), context(call)] : null,
-    detail.maxTokens != null ? [t('calls.maxTokens'), number(detail.maxTokens)] : null,
+    detail.maxTokens != null ? [t('calls.maxTokens'), formatNumber(detail.maxTokens)] : null,
     detail.finishReason ? [t('calls.finishReason'), el('span', { class: 'mono' }, detail.finishReason)] : null,
     detail.httpStatus != null ? [t('calls.httpStatus'), String(detail.httpStatus)] : null,
   ].filter(Boolean);

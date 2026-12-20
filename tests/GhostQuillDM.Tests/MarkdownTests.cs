@@ -1,3 +1,4 @@
+using GhostQuillDM.Tests.Infrastructure;
 using Jint;
 
 namespace GhostQuillDM.Tests;
@@ -9,52 +10,13 @@ namespace GhostQuillDM.Tests;
 /// </summary>
 public sealed class MarkdownTests
 {
-    /// <summary>A stand-in for the browser's DOM, serialized as tags around HTML-escaped text, so any created element shows up.</summary>
-    private const string FakeDom =
-        """
-        class Node {
-          constructor() { this.childNodes = []; }
-          append(...children) { for (const c of children) this.childNodes.push(typeof c === 'string' ? new Text(c) : c); }
-        }
-        class Text extends Node {
-          constructor(data) { super(); this.data = data; }
-          html() { return this.data.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); }
-        }
-        class Element extends Node {
-          constructor(tag) { super(); this.tag = tag; this.attrs = []; }
-          set className(value) { this.attrs.push(`class="${value}"`); }
-          setAttribute(name, value) { this.attrs.push(`${name}="${value}"`); }
-          addEventListener() { throw new Error('no handlers expected'); }
-          html() {
-            const attrs = this.attrs.length ? ' ' + this.attrs.join(' ') : '';
-            return `<${this.tag}${attrs}>${this.childNodes.map((c) => c.html()).join('')}</${this.tag}>`;
-          }
-        }
-        globalThis.Node = Node;
-        globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data) };
-        """;
-
     private static string Render(string markdown)
     {
-        using var engine = new Engine(options => options.EnableModules(WwwRoot()));
-        engine.Execute(FakeDom);
+        using var engine = new Engine(options => options.EnableModules(BrowserModules.WwwRoot()));
+        engine.Execute(BrowserModules.FakeDom);
         engine.SetValue("input", markdown);
         engine.Modules.Add("harness", "import { renderMarkdown } from './js/markdown.js'; export const html = renderMarkdown(input).html();");
         return engine.Modules.Import("harness").Get("html").AsString();
-    }
-
-    /// <summary>The source folder of the embedded web UI.</summary>
-    private static string WwwRoot()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Join(dir.FullName, "src", "GhostQuillDM", "wwwroot");
-            if (Directory.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-        throw new DirectoryNotFoundException("src/GhostQuillDM/wwwroot not found above the test output.");
     }
 
     [Fact]
