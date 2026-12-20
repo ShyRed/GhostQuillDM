@@ -390,5 +390,6 @@
   "phase.notActed": "Noch nicht gehandelt",
   "phase.readLimit": "Der DM liest bei einer so langen Handlung nur etwa die ersten {limit} Zeichen. Der ganze Text bleibt im Verlauf der Geschichte.",
   "lifecycle.providerHint": "Die einzige Einstellung, die du noch ändern kannst: Wähle einen anderen Anbieter, wenn der jetzige fehlt oder versagt. Ein DM-Zug, der schon geschrieben wird, behält seinen Anbieter.",
-  "lifecycle.providerSaved": "Anbieter gespeichert."
+  "lifecycle.providerSaved": "Anbieter gespeichert.",
+  "error.context_too_small": "Der Kontext des Anbieters ist zu klein für den DM-Prompt dieses Abenteuers. Der Host kann einen Anbieter mit größerem Kontext wählen oder die Kampagnenbibel kürzen."
 }

@@ -390,5 +390,6 @@
   "phase.notActed": "Not acted yet",
   "phase.readLimit": "The DM reads only about the first {limit} characters of an action this long. The whole text stays in the story log.",
   "lifecycle.providerHint": "The one setting you can still change: pick another provider if the current one is gone or failing. A DM turn already being written keeps its provider.",
-  "lifecycle.providerSaved": "Provider saved."
+  "lifecycle.providerSaved": "Provider saved.",
+  "error.context_too_small": "The provider's context is too small for this adventure's DM prompt. The host can pick a provider with a larger context, or shorten the campaign bible."
 }

@@ -180,7 +180,7 @@ public sealed class PromptTemplateTests
     private static void AssertFits(IReadOnlyList<Llm.ChatMessage> messages, string language, int contextSize, int maxTokens)
     {
         var perToken = DmPrompts.CharsPerToken(language);
-        var used = messages.Sum(m => m.Content.Length) + (messages.Count * Math.Ceiling(8 * perToken));
+        var used = messages.Sum(m => DmPrompts.Length(m.Content)) + (messages.Count * Math.Ceiling(8 * perToken));
         Assert.True(used <= (contextSize - maxTokens) * perToken, $"{used} characters do not fit {(contextSize - maxTokens) * perToken}.");
     }
 
@@ -256,12 +256,13 @@ public sealed class PromptTemplateTests
     {
         var history = History(2);
         var acting = new List<RevealedAction> { new(1, "Mira", false, ""), new(2, "Jörg", false, "") };
-        var limit = DmPrompts.ActionReadLimit(Input with { Language = "en" }, "Geheim: der König lebt.", 2, acting, 8192, 2048);
+        var limit = DmPrompts.ActionReadLimit(Input with { Language = "en" }, 2, acting, 8192, 2048);
 
         var messages = DmPrompts.Turn(Turn("en", history,
             [new RevealedAction(1, "Mira", false, new string('m', limit)), new RevealedAction(2, "Jörg", false, new string('j', limit))]));
 
         Assert.InRange(limit, 2000, 10_000);
+        Assert.Equal(0, limit % 100);
         Assert.Equal((limit, limit), (Body(messages[^1].Content, "Mira").Length, Body(messages[^1].Content, "Jörg").Length));
         AssertFits(messages, "en", 8192, 2048);
     }
@@ -274,8 +275,65 @@ public sealed class PromptTemplateTests
         Assert.Equal([0, 0], DmPrompts.Shares([5, 5], -3));
         Assert.Equal("ab […]", DmPrompts.CutEnd("abcdefgh", 6, "[…]"));
         Assert.Equal("[…] gh", DmPrompts.CutStart("abcdefgh", 6, "[…]"));
-        // A surrogate pair is never split.
-        Assert.Equal("a […]", DmPrompts.CutEnd("a😀😀😀", 6, "[…]"));
+        // Code points, never splitting a surrogate pair; if not even the marker fits, nothing is left.
+        Assert.Equal("a😀 […]", DmPrompts.CutEnd("a😀😀😀😀😀😀", 6, "[…]"));
+        Assert.Equal("[…] 😀😀", DmPrompts.CutStart("a😀😀😀😀😀😀", 6, "[…]"));
+        Assert.Equal("[…]", DmPrompts.CutEnd("abcdefgh", 3, "[…]"));
+        Assert.Equal("", DmPrompts.CutEnd("abcdefgh", 2, "[…]"));
+        Assert.Equal((1024, 2048), (DmPrompts.ReplyReserve(4096, 2048), DmPrompts.ReplyReserve(8192, 2048)));
+    }
+
+    [Theory]
+    [InlineData("en", 4096)]
+    [InlineData("de", 8192)]
+    [InlineData("en", 8192)]
+    public void A_huge_campaign_bible_is_cut_to_its_share_and_the_actions_still_go_in(string language, int contextSize)
+    {
+        var bible = "BIBLE-START " + new string('b', 19_970) + " BIBLE-END";
+        var reserve = DmPrompts.ReplyReserve(contextSize, 2048);
+        var input = Turn(language, History(2, narration: 800),
+            [new RevealedAction(1, "Mira", false, "Mira draws her sword."), new RevealedAction(2, "Jörg", false, "Jörg hides.")], contextSize, reserve)
+            with { Bible = bible };
+
+        Assert.True(DmPrompts.TryTurn(input, out var messages));
+
+        AssertFits(messages, language, contextSize, reserve);
+        Assert.Contains("BIBLE-START", messages[0].Content);
+        Assert.DoesNotContain("BIBLE-END", messages[0].Content);
+        Assert.Contains("Mira draws her sword.", messages[^1].Content);
+        Assert.Contains("Jörg hides.", messages[^1].Content);
+        Assert.EndsWith("END-1", messages[^2].Content);
+    }
+
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(1200)]
+    public void A_context_too_small_for_a_usable_prompt_builds_none_instead_of_dropping_the_actions(int contextSize)
+    {
+        var input = Turn("en", History(2), [new RevealedAction(1, "Mira", false, "Mira acts.")], contextSize, DmPrompts.ReplyReserve(contextSize, 2048));
+
+        Assert.False(DmPrompts.TryTurn(input, out _));
+        Assert.Throws<InvalidOperationException>(() => DmPrompts.Turn(input));
+        Assert.Equal(0, DmPrompts.ActionReadLimit(input.Adventure, 3, input.Actions, contextSize, DmPrompts.ReplyReserve(contextSize, 2048)));
+    }
+
+    [Fact]
+    public void The_read_limit_says_nothing_about_the_bible_and_actions_are_cut_in_code_points_as_the_warning_counts()
+    {
+        var acting = new List<RevealedAction> { new(1, "Mira", false, ""), new(2, "Jörg", false, "") };
+        var limit = DmPrompts.ActionReadLimit(Input with { Language = "en" }, 2, acting, 8192, 2048);
+        var emoji = string.Concat(Enumerable.Repeat("😀", limit));
+
+        var exact = DmPrompts.Turn(Turn("en", History(1), [new RevealedAction(1, "Mira", false, emoji), new RevealedAction(2, "Jörg", false, emoji)])
+            with { Bible = new string('s', 5000) });
+        var longer = DmPrompts.Turn(Turn("en", History(1), [new RevealedAction(1, "Mira", false, emoji + emoji + emoji), new RevealedAction(2, "Jörg", false, emoji + emoji + emoji)]));
+
+        // An action of exactly the shown number of code points is read whole, emoji and all, whatever the bible's length.
+        Assert.Equal(emoji, Body(exact[^1].Content, "Mira"));
+        var cut = Body(longer[^1].Content, "Mira");
+        Assert.EndsWith("[…shortened]", cut);
+        Assert.DoesNotContain(cut.EnumerateRunes(), r => r == System.Text.Rune.ReplacementChar);
+        Assert.True(DmPrompts.Length(cut) >= limit);
     }
 
     /// <summary>The text of a character's action element in a prompt.</summary>

@@ -107,16 +107,24 @@ public sealed class DmWork(
     /// Streams attempt <paramref name="job"/> at a DM turn to the feed and stores it with a new command. A failure is recorded by
     /// <paramref name="fail"/>, run as a command with the error code; whatever goes wrong, the attempt does not stay pending. Nothing is
     /// recorded once <paramref name="cancel"/> is cancelled. The prompt is built by <paramref name="prompt"/> inside the guarded part,
-    /// so a failure building it is recorded too.
+    /// so a failure building it is recorded too; no prompt (null) means the provider's context is too small for one, and the attempt
+    /// fails with <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default
+    /// <c>GhostQuill:DmMaxTokens</c>).
     /// </summary>
-    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<IReadOnlyList<ChatMessage>> prompt, Func<string, Task> fail,
-        CancellationToken cancel)
+    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<IReadOnlyList<ChatMessage>?> prompt, Func<string, Task> fail,
+        CancellationToken cancel, int? maxTokens = null)
     {
         var settled = false;
         try
         {
+            if (prompt() is not { } messages)
+            {
+                await queue.RunAsync(job.AdventureId, () => fail(TurnErrors.ContextTooSmall));
+                settled = true;
+                return;
+            }
             using var live = new LiveTurn(hub, job, clock);
-            if (await GenerateAsync(providerId, job.AdventureId, prompt(), live.Append, cancel) is not { } reply)
+            if (await GenerateAsync(providerId, job.AdventureId, messages, live.Append, cancel, maxTokens) is not { } reply)
             {
                 return;
             }
@@ -148,7 +156,7 @@ public sealed class DmWork(
     /// deleted, or the server is stopping) and nothing is to be recorded.
     /// </summary>
     public async Task<DmReply?> GenerateAsync(long providerId, long adventureId, IReadOnlyList<ChatMessage> messages, Action<string>? onText,
-        CancellationToken cancel)
+        CancellationToken cancel, int? maxTokens = null)
     {
         var text = new StringBuilder();
         TokenUsage? usage = null;
@@ -160,7 +168,7 @@ public sealed class DmWork(
                 return DmReply.Failed(TurnErrors.NoProvider);
             }
             // The time cap starts when the job leaves the provider's queue (LlmGateway): waiting behind others is no fault of this call.
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, options.Value.DmMaxTokens,
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, maxTokens ?? options.Value.DmMaxTokens,
                 options.Value.LlmCallTimeout, cancel))
             {
                 switch (item)

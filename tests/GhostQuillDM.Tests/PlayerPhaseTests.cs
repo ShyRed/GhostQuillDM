@@ -279,23 +279,26 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
         Assert.All(table.Llm.Requests, r => Assert.Equal(2048, r.Body.GetProperty("max_tokens").GetInt32()));
     }
 
-    private async Task SetContextSize(Table table, int contextSize) =>
+    internal static async Task SetContextSize(Table table, int contextSize) =>
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.PutAsJsonAsync($"/api/admin/providers/{table.ProviderId}", new
         {
             name = "fake", baseUrl = table.Llm.BaseUrl, narrationModel = "fake-7b", contextSize, maxParallel = 2,
         })).StatusCode);
 
-    private static void AssertFits(Table table, int request, int contextSize, int maxTokens = 2048)
+    /// <summary>The request's prompt fits the context less the reply it asked for (at most DmMaxTokens, at most a quarter of the context).</summary>
+    internal static void AssertFits(Table table, int request, int contextSize)
     {
+        var maxTokens = table.Llm.Requests[request].Body.GetProperty("max_tokens").GetInt32();
+        Assert.Equal(Math.Min(2048, contextSize / 4), maxTokens);
         var messages = table.Messages(request);
-        var used = messages.Sum(m => m.Content.Length) + (messages.Count * 26);
+        var used = messages.Sum(m => m.Content.EnumerateRunes().Count()) + (messages.Count * 26);
         Assert.True(used <= (contextSize - maxTokens) * 3.2, $"The prompt of {used} characters does not fit.");
     }
 
     [Fact]
     public async Task Older_rounds_that_do_not_fit_the_providers_context_size_are_left_out_but_the_newest_round_stays()
     {
-        var table = await Playing([Reply("R1-NARRATION"), Reply("Fine.")], opening: "OPENING-START " + new string('o', 3000));
+        var table = await Playing([Reply("R1-NARRATION"), Reply("Fine.")], opening: "OPENING-START " + new string('o', 8000));
         await table.ActOk(table.Bob, 1, "Mira acts.");
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         await table.WaitForPhaseAsync(2, "players");

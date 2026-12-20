@@ -42,14 +42,12 @@ public sealed class PlayService(
         {
             return Outcome<RoundResponse>.Ok(view);
         }
+        // Players may read this, so it is worked out without the secret campaign bible.
         var input = OpeningInput.From(adventure, await characters.ListAsync(id, ct));
         var acting = input.Characters.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
         var contextSize = await ContextSizeAsync(adventure.Settings.ProviderId, ct);
-        var bible = (await turns.GetBibleAsync(id, ct))?.Text ?? string.Empty;
-        return Outcome<RoundResponse>.Ok(view with
-        {
-            ActionReadLimit = DmPrompts.ActionReadLimit(input, bible, round, acting, contextSize, options.Value.DmMaxTokens),
-        });
+        var limit = DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens));
+        return Outcome<RoundResponse>.Ok(view with { ActionReadLimit = limit > 0 ? limit : null });
     }
 
     /// <summary>The length of an action as the safety cap counts it: Unicode code points, so an emoji counts once.</summary>
@@ -167,7 +165,7 @@ public sealed class PlayService(
         var adventure = await adventures.GetAsync(id) ?? throw new InvalidOperationException("The adventure is gone.");
         var providerId = adventure.Settings.ProviderId ?? 0;
         var contextSize = await ContextSizeAsync(providerId);
-        var maxTokens = options.Value.DmMaxTokens;
+        var maxTokens = DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens);
         // More than can fit by any estimate: the prompt trims further.
         var historyChars = Math.Max(0, contextSize - maxTokens) * 4;
         var input = new TurnInput(

@@ -21,6 +21,9 @@ public static class TurnErrors
     /// <summary>The call took too long: LlmClient's code for a provider that stalls, and ours for a call past its time cap.</summary>
     public const string Timeout = "timeout";
 
+    /// <summary>The provider's context cannot hold a usable DM turn prompt (checked before the call).</summary>
+    public const string ContextTooSmall = "context_too_small";
+
     /// <summary>The model's reply had no text.</summary>
     public const string EmptyReply = "empty_reply";
 

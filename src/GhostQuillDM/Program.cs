@@ -82,6 +82,9 @@ builder.Services.AddGhostQuillAuth(options.AlwaysSecureCookies);
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // An error code like every other refusal, so the browser can say why.
+    o.OnRejected = (context, ct) => new ValueTask(context.HttpContext.Response.WriteAsJsonAsync(
+        new ApiError(ErrorCodes.TooManyRequests), AppJsonContext.Default.ApiError, cancellationToken: ct));
     o.AddPolicy(AccountEndpoints.AuthRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions

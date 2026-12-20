@@ -135,6 +135,64 @@ public sealed class RoundRulesTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_huge_campaign_bible_is_cut_in_the_prompt_and_the_turn_still_reads_every_action()
+    {
+        var table = await Playing(Reply("The bible was long."));
+        var bible = "BIBLE-START " + new string('b', 19_970) + " BIBLE-END";
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/bible", new { text = bible })).StatusCode);
+        await PlayerPhaseTests.SetContextSize(table, 4096);
+        await table.ActOk(table.Bob, 1, "Mira draws her sword.");
+
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await table.WaitForPhaseAsync(2, "players");
+
+        PlayerPhaseTests.AssertFits(table, 2, 4096);
+        var messages = table.Messages(2);
+        Assert.Contains("BIBLE-START", messages[0].Content);
+        Assert.DoesNotContain("BIBLE-END", messages[0].Content);
+        Assert.Contains("Mira draws her sword.", messages[^1].Content);
+        Assert.Equal("The opening.", messages[^2].Content);
+        // The bible itself stays whole.
+        Assert.Equal(bible, (await table.Alice.GetFromJsonAsync<BibleRow>($"/api/adventures/{table.Id}/bible"))!.Text);
+    }
+
+    [Fact]
+    public async Task A_context_too_small_for_a_usable_prompt_fails_the_turn_before_any_call_and_a_bigger_one_lets_it_go_on()
+    {
+        var table = await Playing(Reply("Room at last."));
+        await using var bob = await table.Stream(table.Bob);
+        await PlayerPhaseTests.SetContextSize(table, 1024);
+        Assert.Null((await table.Round(table.Bob)).ActionReadLimit);
+        await table.ActOk(table.Bob, 1, "Mira acts.");
+
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+
+        var (failed, _) = await bob.UntilAsync("dm_turn_failed");
+        Assert.Equal("context_too_small", failed.Data<DmTurnFailedRow>().Error);
+        Assert.Equal(("failed", "context_too_small"), ((await table.Round()).Phase, (await table.Round()).Error));
+        Assert.Equal(2, table.Llm.Requests.Count);
+
+        await PlayerPhaseTests.SetContextSize(table, 8192);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        var (turn, _) = await bob.UntilAsync("dm_turn");
+        Assert.Equal((1, 2, "Room at last."), (turn.Data<DmTurnRow>().Round, turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
+    }
+
+    [Fact]
+    public async Task The_read_limit_players_see_says_nothing_about_the_secret_bible()
+    {
+        var table = await Playing();
+        var before = (await table.Round(table.Bob)).ActionReadLimit;
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/bible", new { text = new string('x', 9000) })).StatusCode);
+        var after = (await table.Round(table.Bob)).ActionReadLimit;
+
+        Assert.NotNull(before);
+        Assert.Equal(before, after);
+        Assert.Equal(0, before % 100);
+    }
+
+    [Fact]
     public async Task The_safety_cap_counts_unicode_code_points_so_an_emoji_counts_once()
     {
         var table = await Playing();
@@ -253,6 +311,8 @@ public sealed class ActionRateLimitTests : IAsyncDisposable
         }
 
         Assert.Equal([HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.TooManyRequests], statuses);
+        var refused = await table.Act(table.Bob, 1, "Edit 5");
+        Assert.Equal((HttpStatusCode.TooManyRequests, "too_many_requests"), (refused.StatusCode, await refused.ErrorCode()));
         // Another user has their own allowance.
         Assert.Equal(HttpStatusCode.OK, (await table.Act(table.Alice, 1, "Corin acts.")).StatusCode);
     }
