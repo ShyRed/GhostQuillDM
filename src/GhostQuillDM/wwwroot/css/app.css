@@ -287,6 +287,39 @@ a.adventure-title:hover { color: var(--accent); }
 }
 .story-placeholder { font: 1.05rem/1.6 var(--font-story); }
 
+/* The story (#8): DM turns in the sanitized Markdown subset, the one being written growing live */
+.story { min-width: 0; }
+.story-list { display: grid; gap: 1.1rem; }
+.turn { min-width: 0; }
+.turn-title { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.35rem; }
+.turn-body { font: 1.07rem/1.65 var(--font-story); overflow-wrap: anywhere; }
+.turn-body.streaming .md > :last-child::after {
+  content: "▍";
+  margin-left: 0.1em;
+  color: var(--accent);
+  animation: caret 1s steps(1) infinite;
+}
+@keyframes caret { 50% { opacity: 0; } }
+.story-event { margin: 0; font-size: 0.88rem; color: var(--muted); border-left: 3px solid var(--border); padding: 0.1rem 0 0.1rem 0.6rem; }
+.story-event-error { border-color: var(--danger); color: var(--text); }
+.story-event time { color: var(--muted); }
+.story-preparing { margin: 0.75rem 0 0; font: italic 1.05rem/1.6 var(--font-story); color: var(--muted); }
+.story-preparing::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.4s steps(4) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+@media (prefers-reduced-motion: reduce) {
+  .turn-body.streaming .md > :last-child::after, .story-preparing::after { animation: none; }
+}
+
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 0.8rem; }
+.md ul, .md ol { margin: 0 0 0.8rem; padding-left: 1.4rem; }
+.md li + li { margin-top: 0.2rem; }
+.md blockquote { margin: 0 0 0.8rem; padding: 0.1rem 0 0.1rem 0.9rem; border-left: 3px solid var(--accent-soft); color: var(--muted); font-style: italic; }
+.md blockquote em { font-style: normal; }
+
+.bible-text { font: 1rem/1.6 var(--font-story); padding: 0.75rem 0.9rem; border-radius: 8px; background: var(--surface-2); margin-bottom: 0.5rem; overflow-wrap: anywhere; }
+.bible-form textarea { font: 0.95rem/1.5 var(--mono); }
+
 .ooc { display: flex; flex-direction: column; min-width: 0; }
 .ooc-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: baseline; justify-content: space-between; }
 .ooc-head h2 { margin-bottom: 0.25rem; }

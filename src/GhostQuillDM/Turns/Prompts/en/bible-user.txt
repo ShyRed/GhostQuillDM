@@ -1,0 +1,11 @@
+Title: {{title}}
+Premise: {{premise}}
+Genre: {{genre}}
+Tone: {{tone}}
+Lines (never cross these): {{lines}}
+Veils (only off-screen): {{veils}}
+
+Player characters:
+{{characters}}
+
+Write the campaign bible now.

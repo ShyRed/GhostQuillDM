@@ -1,0 +1,145 @@
+using GhostQuillDM.Adventures;
+using GhostQuillDM.Feed;
+
+namespace GhostQuillDM.Turns;
+
+/// <summary>
+/// The host's control of an adventure's life (docs/spec.md §3): starting it (Setup → Active, the campaign bible and the opening
+/// narration), pausing and resuming it (Active ⇄ Paused) and finishing it (→ Finished, read-only), plus the campaign bible, which
+/// only the host may read and edit. Free of HTTP; every change runs as a command of the adventure (ADR-0010) and checks the
+/// user's role inside it.
+/// </summary>
+public sealed class LifecycleService(
+    AdventureService adventures,
+    AdventureStore adventureStore,
+    TurnStore store,
+    OpeningRunner runner,
+    FeedHub hub,
+    AdventureCommandQueue queue,
+    TimeProvider clock)
+{
+    /// <summary>The longest campaign bible the host may save.</summary>
+    public const int BibleMax = 20_000;
+
+    /// <summary>
+    /// The host starts the adventure from Setup: it becomes Active at once, and the campaign bible and then the opening narration
+    /// are generated in the background. Refused without a provider (<c>no_provider</c>), without a character that has a player
+    /// (<c>no_characters</c>) or while such a character's attribute values need updating (<c>attributes_need_updating</c>).
+    /// </summary>
+    public Task<Outcome<AdventureDetails>> StartAsync(long userId, long id, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<AdventureDetails>(userId, id);
+            if (host.Failure != Failure.None || await adventureStore.GetAsync(id) is not { } adventure)
+            {
+                return host.Failure != Failure.None ? host : Outcome<AdventureDetails>.NotFound();
+            }
+            var (result, providerId, characters, appended) = await store.StartAsync(id, clock.GetUtcNow());
+            switch (result)
+            {
+                case TurnStore.StartResult.Started when appended is not null:
+                    hub.Publish(id, appended);
+                    runner.Begin(id, providerId, OpeningInput.From(adventure, characters));
+                    return await adventures.GetAsync(userId, id);
+                case TurnStore.StartResult.NotFound:
+                    return Outcome<AdventureDetails>.NotFound();
+                default:
+                    return Outcome<AdventureDetails>.Fail(Failure.Conflict, result switch
+                    {
+                        TurnStore.StartResult.Finished => AdventureErrors.AdventureFinished,
+                        TurnStore.StartResult.NoProvider => TurnErrors.NoProvider,
+                        TurnStore.StartResult.NoCharacters => TurnErrors.NoCharacters,
+                        TurnStore.StartResult.AttributesNeedUpdating => TurnErrors.AttributesNeedUpdating,
+                        _ => AdventureErrors.NotInSetup,
+                    });
+            }
+        }, ct);
+
+    /// <summary>Active → Paused (<c>not_active</c> otherwise).</summary>
+    public Task<Outcome<AdventureDetails>> PauseAsync(long userId, long id, CancellationToken ct = default) =>
+        ChangeAsync(userId, id, [AdventureState.Active], AdventureState.Paused, TurnErrors.NotActive, ct);
+
+    /// <summary>Paused → Active (<c>not_paused</c> otherwise).</summary>
+    public Task<Outcome<AdventureDetails>> ResumeAsync(long userId, long id, CancellationToken ct = default) =>
+        ChangeAsync(userId, id, [AdventureState.Paused], AdventureState.Active, TurnErrors.NotPaused, ct);
+
+    /// <summary>Active or Paused → Finished, for good (<c>not_started</c> from Setup). Waiting join requests are dropped.</summary>
+    public Task<Outcome<AdventureDetails>> FinishAsync(long userId, long id, CancellationToken ct = default) =>
+        ChangeAsync(userId, id, [AdventureState.Active, AdventureState.Paused], AdventureState.Finished, TurnErrors.NotStarted, ct);
+
+    /// <summary>The campaign bible, for the host only (players get NotHost, everyone else NotFound).</summary>
+    public async Task<Outcome<BibleResponse>> GetBibleAsync(long userId, long id, CancellationToken ct = default)
+    {
+        var host = await RequireHostAsync<BibleResponse>(userId, id, ct);
+        if (host.Failure != Failure.None)
+        {
+            return host;
+        }
+        return Outcome<BibleResponse>.Ok(await store.GetBibleAsync(id, ct) ?? new BibleResponse("none", string.Empty, null, null));
+    }
+
+    /// <summary>The host rewrites the generated campaign bible (<c>bible_not_ready</c> before it exists or while it is generated).</summary>
+    public async Task<Outcome<BibleResponse>> UpdateBibleAsync(long userId, long id, string? text, CancellationToken ct = default)
+    {
+        var bible = text?.Trim() ?? string.Empty;
+        if (bible.Length == 0)
+        {
+            return Outcome<BibleResponse>.Fail(Failure.Invalid, TurnErrors.InvalidBible);
+        }
+        if (bible.Length > BibleMax)
+        {
+            return Outcome<BibleResponse>.Fail(Failure.Invalid, TurnErrors.BibleTooLong);
+        }
+        if (!AdventureRules.IsCleanText(bible))
+        {
+            return Outcome<BibleResponse>.Fail(Failure.Invalid, AdventureErrors.InvalidCharacters);
+        }
+        return await queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<BibleResponse>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            return await store.UpdateBibleAsync(id, bible, clock.GetUtcNow()) switch
+            {
+                TurnStore.BibleResult.Saved => await GetBibleAsync(userId, id),
+                TurnStore.BibleResult.Finished => Outcome<BibleResponse>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+                TurnStore.BibleResult.NotReady => Outcome<BibleResponse>.Fail(Failure.Conflict, TurnErrors.BibleNotReady),
+                _ => Outcome<BibleResponse>.NotFound(),
+            };
+        }, ct);
+    }
+
+    private Task<Outcome<AdventureDetails>> ChangeAsync(long userId, long id, AdventureState[] from, AdventureState to, string wrongState,
+        CancellationToken ct) =>
+        queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<AdventureDetails>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            var (result, appended) = await store.ChangeStateAsync(id, from, to, clock.GetUtcNow());
+            switch (result)
+            {
+                case TurnStore.ChangeResult.Changed when appended is not null:
+                    hub.Publish(id, appended);
+                    return await adventures.GetAsync(userId, id);
+                case TurnStore.ChangeResult.Finished:
+                    return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);
+                case TurnStore.ChangeResult.WrongState:
+                    return Outcome<AdventureDetails>.Fail(Failure.Conflict, wrongState);
+                default:
+                    return Outcome<AdventureDetails>.NotFound();
+            }
+        }, ct);
+
+    private async Task<Outcome<T>> RequireHostAsync<T>(long userId, long id, CancellationToken ct = default) =>
+        await adventureStore.RoleAsync(id, userId, ct) switch
+        {
+            AdventureRole.Host => new Outcome<T>(),
+            AdventureRole.Player => Outcome<T>.NotHost(),
+            _ => Outcome<T>.NotFound(),
+        };
+}

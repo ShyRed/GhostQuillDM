@@ -1,0 +1,11 @@
+Titel: {{title}}
+Prämisse: {{premise}}
+Genre: {{genre}}
+Ton: {{tone}}
+Lines (nie überschreiten): {{lines}}
+Veils (nur im Off): {{veils}}
+
+Spielerfiguren:
+{{characters}}
+
+Schreibe jetzt die Kampagnenbibel.

@@ -1,0 +1,1 @@
+Death mode: deadly. A character at 0 HP can die.

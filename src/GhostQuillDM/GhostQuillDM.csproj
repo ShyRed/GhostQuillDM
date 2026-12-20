@@ -21,6 +21,9 @@
     <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
     <EmbeddedResource Include="wwwroot\**" />
     <EmbeddedResource Include="Data\Migrations\*.sql" LogicalName="migrations/%(Filename)%(Extension)" />
+    <!-- DM prompt templates, one complete set per adventure language (ADR-0009): prompts/<language>/<name>.txt -->
+    <EmbeddedResource Include="Turns\Prompts\de\*.txt" LogicalName="prompts/de/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Turns\Prompts\en\*.txt" LogicalName="prompts/en/%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

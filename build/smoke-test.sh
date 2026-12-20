@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
-# adventure stream with OOC chat and Last-Event-ID replay, and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), and
+# Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -176,6 +177,31 @@ grep -q 'second-ooc' "$WORK/replay.txt" || fail "replay after Last-Event-ID miss
 if grep -q 'first-ooc' "$WORK/replay.txt"; then fail "replay after Last-Event-ID repeated an older message"; fi
 OUTSIDER="$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/adventures/${ADVENTURE_ID}/events")"
 [[ "$OUTSIDER" == "401" ]] || fail "anonymous stream request returned $OUTSIDER instead of 401"
+
+echo "== starting the adventure: campaign bible, then the opening streamed over SSE (new SSE + JSON path under AOT)"
+STORY="$WORK/story.txt"
+curl -sS -N --max-time 20 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${FIRST_ID}" >"$STORY" &
+STORY_PID=$!
+wait_for grep -q 'event: ping' "$STORY" || fail "adventure stream did not open for the start"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/start" | tee "$WORK/started.json"
+echo
+grep -q '"state":"active"' "$WORK/started.json" || fail "adventure did not become active"
+for _ in $(seq 1 100); do grep -q 'event: dm_turn$' "$STORY" && break; sleep 0.2; done
+kill "$STORY_PID" 2>/dev/null || true
+wait "$STORY_PID" 2>/dev/null || true
+cat "$STORY"
+grep -q 'event: adventure_state' "$STORY" || fail "no adventure_state event on the stream"
+grep -q 'event: dm_turn_delta' "$STORY" || fail "the opening was not streamed token by token"
+grep -q 'event: dm_turn$' "$STORY" || fail "the finished opening did not arrive"
+grep -q 'Drachenh' "$STORY" || fail "the opening's text is missing"
+# Feed payloads escape non-ASCII characters, so look for an ASCII part of the fake bible.
+if grep -q 'unter dem versunkenen' "$STORY"; then fail "the campaign bible reached a player"; fi
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/bible" | grep -q 'Der König lebt' || fail "the host cannot read the campaign bible"
+BIBLE_STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/bible")"
+[[ "$BIBLE_STATUS" == "403" ]] || fail "a player got the campaign bible ($BIBLE_STATUS)"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"
 
 echo "== Kestrel HTTPS from configuration"
 stop

@@ -1,0 +1,10 @@
+Du bist der Spielleiter eines Text-Rollenspiel-Abenteuers, das gleich beginnt. Schreibe die Kampagnenbibel: deinen geheimen Plan für das Abenteuer. Die Spielenden bekommen sie nie zu sehen.
+
+Schreibe auf Deutsch, in Markdown, mit diesen fünf Teilen, jeweils eine fette Überschriftszeile und darunter kurze Stichpunkte:
+**Schauplatz**: der Ort, seine Geschichte und was ihn besonders macht.
+**Wichtige NSCs**: drei bis sechs Personen, jeweils mit Name, Rolle, Ziel und einem Geheimnis.
+**Fraktionen**: zwei oder drei Gruppen und was sie wollen.
+**Geheimnisse**: Wahrheiten, die die Spielenden aufdecken können.
+**Grober Handlungsbogen**: wie sich die Geschichte in wenigen Schritten entwickeln könnte, offen genug, dass die Spielenden sie verändern können.
+
+Baue auf Prämisse, Genre und Ton auf, gib jeder Spielerfigur einen Grund, beteiligt zu sein, und achte die inhaltlichen Grenzen. Bleib unter 700 Wörtern.

@@ -77,15 +77,37 @@ public sealed class FakeLlmServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Streams the events in order. A <see cref="Task"/> among them is a gate: the stream waits for it (at most 10 s, so nothing
+    /// hangs) before sending the next event, so a test can look at what arrived so far.
+    /// </summary>
     public static Func<HttpContext, Task> Stream(params object[] events) => async context =>
     {
         context.Response.ContentType = "text/event-stream";
-        foreach (var data in events.Select(e => e as string ?? JsonSerializer.Serialize(e)))
+        await context.Response.Body.FlushAsync();
+        foreach (var item in events)
         {
+            if (item is Task gate)
+            {
+                await Task.WhenAny(gate, Task.Delay(TimeSpan.FromSeconds(10), context.RequestAborted));
+                continue;
+            }
+            var data = item as string ?? JsonSerializer.Serialize(item);
             await context.Response.WriteAsync($"data: {data}\n\n");
             await context.Response.Body.FlushAsync();
         }
     };
+
+    /// <summary>Answers the first request with the first script, the second with the second, and so on; later ones get the last.</summary>
+    public static Func<HttpContext, Task> Sequence(params Func<HttpContext, Task>[] scripts)
+    {
+        var next = -1;
+        return context => scripts[Math.Min(Interlocked.Increment(ref next), scripts.Length - 1)](context);
+    }
+
+    /// <summary>A complete streamed reply with the given text pieces.</summary>
+    public static Func<HttpContext, Task> Reply(params string[] pieces) =>
+        Stream([.. pieces.Select(Delta), Finish(), Usage(100, 20), "[DONE]"]);
 
     /// <summary>
     /// Counts the request with <paramref name="probe"/> and holds it until the probe is full (the expected number of

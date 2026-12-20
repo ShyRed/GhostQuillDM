@@ -6,6 +6,7 @@ using GhostQuillDM.Characters;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Turns;
 
 namespace GhostQuillDM;
 
@@ -45,4 +46,9 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(ReplaceAttributesRequest))]
 [JsonSerializable(typeof(CharacterSheetResponse))]
 [JsonSerializable(typeof(List<CharacterSheetResponse>))]
+[JsonSerializable(typeof(AdventureStateEvent))]
+[JsonSerializable(typeof(DmTurnEvent))]
+[JsonSerializable(typeof(DmTurnLive))]
+[JsonSerializable(typeof(BibleResponse))]
+[JsonSerializable(typeof(BibleUpdateRequest))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

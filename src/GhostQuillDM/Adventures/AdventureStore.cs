@@ -280,14 +280,20 @@ public sealed class AdventureStore(Db db)
         return UpdateResult.Done;
     }
 
-    /// <summary>Replaces the invite code; the old one stops working at once.</summary>
+    /// <summary>Replaces the invite code; the old one stops working at once. Not once the adventure is finished (empty string).</summary>
     public async Task<string?> RegenerateInviteCodeAsync(long id, CancellationToken ct = default)
     {
         var code = InviteCodes.New();
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command("UPDATE adventures SET invite_code = $code WHERE id = $id")
+        await using var command = connection.Command(
+            "UPDATE adventures SET invite_code = CASE WHEN state = 'finished' THEN invite_code ELSE $code END WHERE id = $id RETURNING state")
             .With("$id", id).With("$code", code);
-        return await command.ExecuteNonQueryAsync(ct) > 0 ? code : null;
+        return await command.ExecuteScalarAsync(ct) switch
+        {
+            null => null,
+            "finished" => string.Empty,
+            _ => code,
+        };
     }
 
     /// <summary>The id of the adventure with this (normalized) invite code, if any.</summary>
@@ -298,7 +304,7 @@ public sealed class AdventureStore(Db db)
         return await command.ExecuteScalarAsync(ct) as long?;
     }
 
-    public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode }
+    public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode, Finished }
 
     /// <summary>Creates a join request for adventure <paramref name="adventureId"/>, if this (normalized) invite code is still its code.</summary>
     public async Task<(JoinResult Result, long AdventureId, string Title)> RequestJoinAsync(long adventureId, string code, long userId,
@@ -308,10 +314,10 @@ public sealed class AdventureStore(Db db)
         await using var transaction = connection.BeginTransaction(deferred: false);
         long id;
         string title;
-        bool full;
+        bool full, finished;
         AdventureRole role;
         await using (var find = connection.Command(
-            $"SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role} FROM adventures a WHERE a.id = $id AND a.invite_code = $code",
+            $"SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role}, a.state = 'finished' FROM adventures a WHERE a.id = $id AND a.invite_code = $code",
             transaction)
             .With("$id", adventureId).With("$code", code).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
@@ -324,6 +330,7 @@ public sealed class AdventureStore(Db db)
             title = reader.GetString(1);
             full = reader.GetBoolean(2);
             role = AdventureText.ParseRole(reader.GetNullableString(3));
+            finished = reader.GetBoolean(4);
         }
         switch (role)
         {
@@ -331,6 +338,11 @@ public sealed class AdventureStore(Db db)
                 return (JoinResult.AlreadyPlayer, id, title);
             case AdventureRole.Requested:
                 return (JoinResult.AlreadyRequested, id, title);
+        }
+        if (finished)
+        {
+            // A finished adventure is read-only: nobody joins any more.
+            return (JoinResult.Finished, id, title);
         }
         if (full)
         {

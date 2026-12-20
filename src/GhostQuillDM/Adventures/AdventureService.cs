@@ -1,6 +1,7 @@
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
+using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Adventures;
 
@@ -21,21 +22,24 @@ public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.Non
 
 /// <summary>
 /// One adventure with the viewer's role, its players and join requests. <see cref="MaxPlayersLimit"/> is the highest
-/// max players the host may save now (<see cref="AdventureRules.MaxPlayersLimit"/>).
+/// max players the host may save now (<see cref="AdventureRules.MaxPlayersLimit"/>). <see cref="StartFailure"/> says why the
+/// last start failed, while the adventure is back in Setup because of it.
 /// </summary>
 public sealed record AdventureDetails(
     Adventure Adventure,
     AdventureRole Role,
     IReadOnlyList<Player> Players,
     IReadOnlyList<JoinRequest> JoinRequests,
-    int MaxPlayersLimit);
+    int MaxPlayersLimit,
+    StartFailure? StartFailure = null);
 
 /// <summary>
 /// Creating, configuring, inviting, joining and deleting adventures (docs/spec.md §3). Free of HTTP: every method takes the
 /// acting user's id and decides by their role in the adventure. Every change to an existing adventure runs as a command through
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
-public sealed class AdventureService(AdventureStore store, SettingsStore settings, AdventureCommandQueue queue, FeedHub feed, TimeProvider clock)
+public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, AdventureCommandQueue queue, FeedHub feed,
+    TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -66,7 +70,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         }
         var limit = AdventureRules.MaxPlayersLimit(await settings.GetMaxPlayersCeilingAsync(ct), adventure.Settings.MaxPlayers);
         return Outcome<AdventureDetails>.Ok(new AdventureDetails(
-            adventure, role, await store.PlayersAsync(id, ct), await store.JoinRequestsAsync(id, ct), limit));
+            adventure, role, await store.PlayersAsync(id, ct), await store.JoinRequestsAsync(id, ct), limit,
+            adventure.State == AdventureState.Setup ? await turns.StartFailureAsync(id, ct) : null));
     }
 
     /// <summary>The host replaces the settings; only in Setup, and never changing the adventure language.</summary>
@@ -115,9 +120,12 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             {
                 return host;
             }
-            return await store.RegenerateInviteCodeAsync(id) is { } code
-                ? Outcome<string>.Ok(InviteCodes.Display(code))
-                : Outcome<string>.NotFound();
+            return await store.RegenerateInviteCodeAsync(id) switch
+            {
+                null => Outcome<string>.NotFound(),
+                "" => Outcome<string>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+                var code => Outcome<string>.Ok(InviteCodes.Display(code)),
+            };
         }, ct);
 
     /// <summary>Creates a join request by invite code. Asking again while a request waits is not an error.</summary>
@@ -139,6 +147,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             AdventureStore.JoinResult.Requested or AdventureStore.JoinResult.AlreadyRequested => Outcome<(long, string)>.Ok((id, title)),
             AdventureStore.JoinResult.AlreadyPlayer => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AlreadyJoined),
             AdventureStore.JoinResult.Full => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
+            AdventureStore.JoinResult.Finished => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
             _ => Outcome<(long, string)>.Fail(Failure.NotFound, AdventureErrors.InvalidInviteCode),
         };
     }

@@ -1,3 +1,5 @@
+using GhostQuillDM.Turns;
+
 namespace GhostQuillDM.Adventures;
 
 /// <summary>Error codes of the adventure API; the browser translates them (ADR-0009).</summary>
@@ -25,6 +27,7 @@ public static class AdventureErrors
     public const string InvalidMaxPlayersCeiling = "invalid_max_players_ceiling";
     public const string InvalidCharacters = "invalid_characters";
     public const string NotInSetup = "not_in_setup";
+    public const string AdventureFinished = "adventure_finished";
 }
 
 public sealed record CreateAdventureRequest(string? Title, string? Language);
@@ -77,7 +80,8 @@ public sealed record AdventureResponse(
     string? InviteCode,
     List<UserRef> Players,
     List<JoinRequestView>? JoinRequests,
-    DateTimeOffset CreatedAt)
+    DateTimeOffset CreatedAt,
+    StartFailure? StartFailure)
 {
     public static AdventureResponse From(AdventureDetails d)
     {
@@ -91,7 +95,7 @@ public sealed record AdventureResponse(
             isHost ? InviteCodes.Display(a.InviteCode) : null,
             d.Players.Select(p => new UserRef(p.UserId, p.Username)).ToList(),
             isHost ? d.JoinRequests.Select(r => new JoinRequestView(r.UserId, r.Username, r.RequestedAt)).ToList() : null,
-            a.CreatedAt);
+            a.CreatedAt, d.StartFailure);
     }
 }
 
