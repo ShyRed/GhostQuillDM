@@ -1,8 +1,8 @@
 ### {{name}}
 Konzept: {{concept}}
-Aussehen: {{appearance}}
-Hintergrund: {{background}}
 Attribute: {{attributes}}
 TP: {{hp}} von {{maxHp}}
 Zustände: {{conditions}}
 Inventar: {{inventory}}
+Aussehen: {{appearance}}
+Hintergrund: {{background}}

@@ -305,6 +305,28 @@ public sealed class PromptTemplateTests
         Assert.EndsWith("END-1", messages[^2].Content);
     }
 
+    [Fact]
+    public void A_long_character_sheet_is_cut_in_its_background_and_keeps_its_game_state()
+    {
+        PromptCharacter Long(string name) => new(name, "Kartograf", "Aussehen-" + new string('a', 800) + " AUSSEHEN-ENDE",
+            "Hintergrund-" + new string('h', 3000) + " HINTERGRUND-ENDE", [new("Kraft", -1), new("Witz", 3)], 7, 10, ["vergiftet"], ["Seil"]);
+        var adventure = Input with { Characters = [Long("Jörg"), Long("Mira"), Long("Ada"), Long("Bo")] };
+        var input = new TurnInput(adventure, "Geheim.", 1, [new PastRound(0, [], "Die Flut steigt.")],
+            [new RevealedAction(1, "Jörg", false, "Jörg springt.")], 8192, 2048);
+
+        Assert.True(DmPrompts.TryTurn(input, out var messages));
+
+        var system = messages[0].Content;
+        Assert.Contains("[…gekürzt]", system);
+        Assert.DoesNotContain("HINTERGRUND-ENDE", system);
+        foreach (var name in new[] { "Jörg", "Mira", "Ada", "Bo" })
+        {
+            var sheet = system[system.IndexOf($"### {name}\n", StringComparison.Ordinal)..];
+            Assert.Contains("Konzept: Kartograf\nAttribute: Kraft -1, Witz +3\nTP: 7 von 10\nZustände: vergiftet\nInventar: Seil\n", sheet);
+        }
+        AssertFits(messages, "de", 8192, 2048);
+    }
+
     [Theory]
     [InlineData(1024)]
     [InlineData(1200)]
