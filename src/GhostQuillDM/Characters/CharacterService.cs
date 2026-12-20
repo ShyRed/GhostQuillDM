@@ -1,5 +1,6 @@
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Feed;
+using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Characters;
 
@@ -8,7 +9,8 @@ namespace GhostQuillDM.Characters;
 /// Only the adventure's host and players see its characters; everyone else gets NotFound, as for the adventure itself.
 /// Every change runs as a command of the adventure (<see cref="AdventureCommandQueue"/>, ADR-0010) and checks access inside it.
 /// </summary>
-public sealed class CharacterService(AdventureStore adventures, CharacterStore store, AdventureCommandQueue queue, FeedHub hub, TimeProvider clock)
+public sealed class CharacterService(AdventureStore adventures, CharacterStore store, AdventureCommandQueue queue, FeedHub hub, ActionCondenser condenser,
+    TimeProvider clock)
 {
     /// <summary>
     /// A player (or the host, who thereby becomes a player) builds their one character for the adventure; a player whose character is dead
@@ -29,10 +31,14 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
         {
             return Outcome<Character>.Fail(Failure.Invalid, error);
         }
-        var (result, id, appended) = await store.CreateAsync(adventureId, userId, details!, input.Attributes, clock.GetUtcNow(), ct);
+        var (result, id, appended, dropped) = await store.CreateAsync(adventureId, userId, details!, input.Attributes, clock.GetUtcNow(), ct);
         if (appended is not null)
         {
             hub.Publish(adventureId, appended);
+        }
+        foreach (var action in dropped)
+        {
+            condenser.Cancel(action);
         }
         return result switch
         {

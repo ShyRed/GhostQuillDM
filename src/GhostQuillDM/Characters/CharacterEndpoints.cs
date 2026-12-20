@@ -16,8 +16,8 @@ public static class CharacterEndpoints
         characters.MapPut("/{id:long}/attributes", ReplaceAttributes);
         characters.MapPut("/{id:long}/status", (long adventureId, long id, CharacterStatusRequest request, HttpContext http, CharacterService service,
             CancellationToken ct) => Sheet(service.SetStatusAsync(AdventureEndpoints.UserId(http), adventureId, id, request.Status, ct)));
-        characters.MapPost("/{id:long}/die", (long adventureId, long id, LetDieRequest request, HttpContext http, CharacterService service,
-            CancellationToken ct) => Sheet(service.LetDieAsync(AdventureEndpoints.UserId(http), adventureId, id, request.Confirm == true, ct)));
+        characters.MapPost("/{id:long}/die", (long adventureId, long id, LetDieRequest? request, HttpContext http, CharacterService service,
+            CancellationToken ct) => Sheet(service.LetDieAsync(AdventureEndpoints.UserId(http), adventureId, id, request?.Confirm == true, ct)));
     }
 
     private static async Task<Results<Ok<List<CharacterSheetResponse>>, JsonHttpResult<ApiError>>> List(

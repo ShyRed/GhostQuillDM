@@ -6,7 +6,7 @@ public static class CastEventTypes
     /// <summary>The host approved a join request after the start: the user is one of the players now (<see cref="PlayerJoinedEvent"/>).</summary>
     public const string PlayerJoined = "player_joined";
 
-    /// <summary>A player left or was kicked; their character, if any, is written out or an NPC (<see cref="PlayerLeftEvent"/>).</summary>
+    /// <summary>A player left, was kicked or was deleted; their character, if any, is written out or an NPC (<see cref="PlayerLeftEvent"/>).</summary>
     public const string PlayerLeft = "player_left";
 
     /// <summary>A character was built after the start (<see cref="CharacterJoinedEvent"/>); the DM introduces it in its next turn.</summary>
@@ -23,9 +23,11 @@ public sealed record PlayerJoinedEvent(long UserId, string Username, DateTimeOff
 
 /// <summary>
 /// Payload of a <see cref="CastEventTypes.PlayerLeft"/> event: <see cref="Kicked"/> by the host or left by themself. Their character (none if they
-/// had not built one) lost its player; <see cref="Status"/> says whether it is written out or an NPC.
+/// had not built one) lost its player; <see cref="Status"/> says whether it is written out or an NPC. <see cref="Deleted"/>: the player did not leave
+/// but their user was deleted.
 /// </summary>
-public sealed record PlayerLeftEvent(long UserId, string Username, bool Kicked, long? CharacterId, string? CharacterName, string? Status, DateTimeOffset At);
+public sealed record PlayerLeftEvent(long UserId, string Username, bool Kicked, long? CharacterId, string? CharacterName, string? Status, DateTimeOffset At,
+    bool Deleted = false);
 
 /// <summary>
 /// Payload of a <see cref="CastEventTypes.CharacterJoined"/> event. <see cref="Round"/>: the round whose DM turn introduces it.

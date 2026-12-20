@@ -157,6 +157,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         if (changed && await StateAsync(connection, transaction, adventureId, ct) is AdventureState.Active or AdventureState.Paused)
         {
             await SetStateAsync(connection, transaction, adventureId, AdventureState.Setup, ct);
+            // Changes to the cast during the failed start were dated to round 1; back in Setup the next opening shows them (#14).
+            await CastRounds.BackToSetupAsync(connection, transaction, adventureId, ct);
             appended = await AppendStateAsync(connection, transaction, adventureId,
                 new AdventureStateEvent("setup", now, new StartFailure(stage, error)), opening?.LiveKey, ct);
         }

@@ -119,6 +119,29 @@ public sealed class MembershipTests : IAsyncDisposable
             Assert.Equal(HttpStatusCode.NotFound, (await table.Bob.GetAsync($"/api/adventures/{table.Id}{url}")).StatusCode);
         }
         Assert.Equal("not_found", await Expect(table.Act(table.Bob, 1, "Mira comes back."), HttpStatusCode.NotFound));
+        var miraId = (await Sheet(table, "Mira")).Id;
+        var gone = new Func<Task<HttpResponseMessage>>[]
+        {
+            () => table.Bob.GetAsync($"/api/adventures/{table.Id}/usage"),
+            () => table.Bob.GetAsync($"/api/adventures/{table.Id}/bible"),
+            () => table.Bob.GetAsync($"/api/adventures/{table.Id}/rounds/0/condensed"),
+            () => table.Bob.GetAsync($"/api/adventures/{table.Id}/characters/{miraId}"),
+            () => table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/characters/{miraId}", CharacterApi.Mira()),
+            () => table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/action/condensed", new { round = 1, text = "Short." }),
+            () => table.Bob.PostAsJsonAsync($"/api/adventures/{table.Id}/roll", new { round = 1, check = check.Id }),
+            () => table.Bob.PostAsJsonAsync($"/api/adventures/{table.Id}/ooc", new { text = "Hello?" }),
+            () => SetStatus(table, miraId, "npc", table.Bob),
+            () => LetDie(table, table.Bob, miraId),
+            () => Leave(table, table.Bob),
+        };
+        foreach (var call in gone)
+        {
+            Assert.Equal("not_found", await Expect(call(), HttpStatusCode.NotFound));
+        }
+        await using (var reconnect = await FeedStream.OpenAsync(table.Bob, table.Id, lastEventId: "1"))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, reconnect.StatusCode);
+        }
         Assert.DoesNotContain(await table.Bob.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures") ?? [], a => a.Id == table.Id);
         var (left, _) = await hostStream.UntilAsync("player_left");
         Assert.Equal(new PlayerLeftRow(table.BobMe.Id, "bob", false, (await Sheet(table, "Mira")).Id, "Mira", "written_out"), left.Data<PlayerLeftRow>());
@@ -166,8 +189,11 @@ public sealed class MembershipTests : IAsyncDisposable
         (await dave.PostAsJsonAsync("/api/adventures/join", new { code = (await table.Alice.GetAdventure(table.Id)).InviteCode })).EnsureSuccessStatusCode();
         Assert.Equal("not_found", await Expect(Kick(table, daveMe.Id), HttpStatusCode.NotFound));
 
-        Assert.Equal(HttpStatusCode.NoContent, (await Kick(table, carolMe.Id)).StatusCode);
+        // Without a body a kick writes the character out and blocks nobody.
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.PostAsync($"/api/adventures/{table.Id}/players/{carolMe.Id}/kick", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await carol.GetAsync($"/api/adventures/{table.Id}")).StatusCode);
+        Assert.Equal(("written_out", "kicked"), ((await Sheet(table, "Ivo")).Status, (await Sheet(table, "Ivo")).Departure));
+        Assert.Empty((await table.Alice.GetFromJsonAsync<BlockedAdventure>($"/api/adventures/{table.Id}"))!.Blocked!);
         Assert.Equal("not_found", await Expect(Kick(table, carolMe.Id), HttpStatusCode.NotFound));
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
@@ -357,6 +383,8 @@ public sealed class MembershipTests : IAsyncDisposable
         Assert.Equal("not_your_character", await Expect(LetDie(table, table.Alice, miraId), HttpStatusCode.Forbidden));
         Assert.Equal("not_your_character", await Expect(LetDie(table, carol, miraId), HttpStatusCode.Forbidden));
         Assert.Equal("confirmation_required", await Expect(LetDie(table, table.Bob, miraId, confirm: false), HttpStatusCode.BadRequest));
+        Assert.Equal("confirmation_required", await Expect(table.Bob.PostAsync($"/api/adventures/{table.Id}/characters/{miraId}/die", null),
+            HttpStatusCode.BadRequest));
         Assert.Equal(HttpStatusCode.OK, (await LetDie(table, table.Bob, miraId)).StatusCode);
 
         var (died, _) = await stream.UntilAsync("character_died");
@@ -421,5 +449,149 @@ public sealed class MembershipTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
         await table.WaitForPhaseAsync(2, "players");
+    }
+
+    /// <summary>A start whose campaign bible waits for <paramref name="gate"/>, then fails twice (the call and its automatic retry), so the adventure returns to Setup.</summary>
+    private static Func<HttpContext, Task> FailedStartThen(Task gate, params Func<HttpContext, Task>[] after) =>
+        Sequence([async context => { await gate; await HttpError(500, "{}")(context); }, HttpError(500, "{}"), .. after]);
+
+    [Fact]
+    public async Task Cast_changes_during_a_start_that_fails_belong_to_the_next_opening_and_round_one_is_not_told_them_again()
+    {
+        var gate = new TaskCompletionSource();
+        var table = await Table.CreateAsync(_app, FailedStartThen(gate.Task, Reply("SECRET-BIBLE"), Reply(Opening), Reply("The sea answers.")));
+        _tables.Add(table);
+        var adventure = await table.Alice.GetAdventure(table.Id);
+        var (carol, carolMe) = await _app.ActiveUser(table.Admin, "carol");
+        await carol.JoinOk(table.Alice, adventure, carolMe);
+        await carol.CreateCharacterOk(table.Id, CharacterApi.Mira("Ivo"));
+        var (dave, daveMe) = await _app.ActiveUser(table.Admin, "dave");
+        await dave.JoinOk(table.Alice, adventure, daveMe);
+        await table.StartOk();
+
+        // While the bible is being written: dave builds Kael, and carol leaves.
+        await dave.CreateCharacterOk(table.Id, CharacterApi.Mira("Kael"));
+        Assert.Equal(HttpStatusCode.NoContent, (await Leave(table, carol)).StatusCode);
+        gate.SetResult();
+        Assert.Equal("setup", (await table.WaitForOpeningAsync()).State);
+
+        // Back in Setup the host may still keep Ivo as an NPC; the next opening shows Kael and the NPC, and round 1 is told nothing.
+        Assert.True((await Sheet(table, "Ivo")).DepartureOpen);
+        Assert.Equal(HttpStatusCode.OK, (await SetStatus(table, (await Sheet(table, "Ivo")).Id, "npc")).StatusCode);
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        var opening = table.DmMessages(3)[0].Content;
+        Assert.Contains("### Kael", opening);
+        Assert.Contains("<npc-sheets>\n### Ivo", opening);
+        await table.ActOk(table.Bob, 1, "Mira rows.");
+        await table.ActOk(dave, 1, "Kael rows.");
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.DoesNotContain("Changes at the table", Parts(table, 4).Instruction);
+    }
+
+    [Fact]
+    public async Task A_dead_character_whose_player_is_kicked_is_written_out_for_good_and_offers_no_npc_switch()
+    {
+        var (table, carol, carolMe) = await Playing(turns: [Reply("A wave.\n[[hp: Ivo | -10]]"), Reply("Silence."), Reply("Calm.")]);
+        await table.ActOk(table.Bob, 1, "Mira swims.");
+        await table.ActOk(carol, 1, "Ivo swims.");
+        await table.WaitForPhaseAsync(2, "players");
+        await table.ActOk(table.Bob, 2, "Mira searches.");
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM characters WHERE name = 'Ivo' AND hp = 0") == 1, "Ivo going Down");
+        Assert.Equal(HttpStatusCode.OK, (await LetDie(table, carol, (await Sheet(table, "Ivo")).Id)).StatusCode);
+        await table.WaitForPhaseAsync(3, "players");
+        await table.ActOk(table.Bob, 3, "Mira mourns.");
+        await table.WaitForPhaseAsync(4, "players");
+        Assert.Contains("Ivo's player has agreed to Ivo's death", Parts(table, 4).Instruction);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Kick(table, carolMe.Id, npc: true)).StatusCode);
+
+        var ivo = await Sheet(table, "Ivo");
+        Assert.Equal(("written_out", "kicked", true, false), (ivo.Status, ivo.Departure, ivo.Dead, ivo.DepartureOpen));
+        Assert.Equal("not_departed", await Expect(SetStatus(table, ivo.Id, "npc"), HttpStatusCode.Conflict));
+        await table.ActOk(table.Bob, 4, "Mira walks on.");
+        await table.WaitForPhaseAsync(5, "players");
+        var instruction = Parts(table, 5).Instruction;
+        Assert.Contains("Ivo is dead, and nobody plays Ivo any more", instruction);
+        Assert.DoesNotContain("goes on with a new character", instruction);
+    }
+
+    [Fact]
+    public async Task A_character_that_joins_and_becomes_an_npc_in_the_same_round_is_introduced_as_an_npc()
+    {
+        var (table, carol, _) = await Playing(turns: Reply("The sea answers."));
+        var (dave, daveMe) = await _app.ActiveUser(table.Admin, "dave");
+        await dave.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), daveMe);
+        await dave.CreateCharacterOk(table.Id, CharacterApi.Mira("Kael"));
+        Assert.Equal(HttpStatusCode.NoContent, (await Kick(table, daveMe.Id, npc: true)).StatusCode);
+
+        await table.ActOk(table.Bob, 1, "Mira rows.");
+        await table.ActOk(carol, 1, "Ivo rows.");
+        await table.WaitForPhaseAsync(2, "players");
+
+        var instruction = Parts(table, 2).Instruction;
+        Assert.Contains("Kael joins the story as a non-player character", instruction);
+        Assert.DoesNotContain("Kael is no longer a player character", instruction);
+        Assert.DoesNotContain("Kael joins the group", instruction);
+    }
+
+    [Fact]
+    public async Task A_kicked_stream_still_replaying_a_long_feed_stops_and_gets_nothing_committed_after_the_kick()
+    {
+        var (table, _, _) = await Playing();
+        // A long feed of big events: bob's replay pages through it slowly, as over a slow link, while he reads nothing.
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+                INSERT INTO feed_events (adventure_id, type, data, created_at)
+                SELECT $id, 'filler', '{"pad":"' || printf('%.20000c', 'x') || '"}', '2026-12-20T00:00:00Z' FROM n
+                """;
+            insert.Parameters.AddWithValue("$id", table.Id);
+            insert.ExecuteNonQuery();
+        }
+        await using var bobStream = await table.Stream(table.Bob);
+        Assert.NotNull(await bobStream.NextAsync());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await Kick(table, table.BobMe.Id)).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await table.Alice.PostAsJsonAsync($"/api/adventures/{table.Id}/ooc", new { text = "AFTER-KICK" })).StatusCode);
+
+        var received = new List<SseEvent>();
+        for (var next = await bobStream.NextAsync(TimeSpan.FromSeconds(20)); next is not null; next = await bobStream.NextAsync(TimeSpan.FromSeconds(20)))
+        {
+            received.Add(next);
+        }
+        Assert.DoesNotContain(received, e => e.Type is "ooc" or "player_left");
+        Assert.True(received.Count < 600, $"the replay went on after the kick ({received.Count} events)");
+    }
+
+    [Fact]
+    public async Task Deleting_a_user_is_like_leaving_in_an_adventure_under_way_and_leaves_a_finished_one_as_it_was()
+    {
+        var (table, carol, carolMe) = await Playing(turns: Reply("The sea answers."));
+        var finished = await table.Alice.CreateAdventureOk("Long Ago");
+        await carol.JoinOk(table.Alice, finished, carolMe);
+        await carol.CreateCharacterOk(finished.Id, CharacterApi.Mira("Ivo"));
+        _app.SetState(finished.Id, "finished");
+        await using var hostStream = await table.Stream(table.Alice);
+        await using var carolStream = await table.Stream(carol);
+        await table.ActOk(table.Bob, 1, "Mira rows.");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/users/{carolMe.Id}")).StatusCode);
+
+        // At once: carol's stream ends, everyone is told, and the round, which waited only for Ivo, starts.
+        Assert.True(await carolStream.DrainUntilEndAsync(TimeSpan.FromSeconds(3)));
+        var (left, _) = await hostStream.UntilAsync("player_left");
+        var payload = left.Data<PlayerLeftRow>();
+        Assert.Equal(("carol", false, "Ivo", "written_out"), (payload.Username, payload.Kicked, payload.CharacterName, payload.Status));
+        Assert.Contains("\"deleted\":true", left.Data);
+        await hostStream.UntilAsync("dm_turn_started");
+        Assert.Equal(("written_out", "deleted"), ((await Sheet(table, "Ivo")).Status, (await Sheet(table, "Ivo")).Departure));
+        // The finished adventure is read-only: its character only lost its player.
+        Assert.Equal(1, _app.Scalar(
+            "SELECT COUNT(*) FROM characters WHERE adventure_id = $id AND user_id IS NULL AND status = 'playing' AND departure IS NULL AND left_round IS NULL",
+            finished.Id));
     }
 }

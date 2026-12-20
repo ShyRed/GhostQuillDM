@@ -352,11 +352,15 @@ public sealed class MigrationTests : IDisposable
                 INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (2, 1, 1, '2026-12-01T00:00:00Z');
                 INSERT INTO actions (id, round_id, character_id, character_name, kind, text, created_at, updated_at)
                 VALUES (1, 2, 1, 'Mira', 'action', 'Mira rows.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO rolls (id, round_id, dm_turn_id, check_index, character_id, character_name, attribute, difficulty, modifier, die, total, success, rolled_at)
+                VALUES (1, 2, 1, 0, 1, 'Mira', 'Agility', 13, 2, 12, 14, 1, '2026-12-01T00:00:00Z');
                 INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (2, 2, 1, 'done', 'Waves.', '2026-12-01T00:00:00Z');
                 UPDATE rounds SET final_dm_turn_id = 2, final_at = '2026-12-01T00:00:00Z' WHERE id = 2;
                 INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (3, 1, 2, '2026-12-01T00:00:00Z');
                 INSERT INTO actions (id, round_id, character_id, character_name, kind, text, created_at, updated_at)
                 VALUES (2, 3, 1, 'Mira', 'action', 'Mira rests.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO rolls (id, round_id, dm_turn_id, check_index, character_id, character_name, attribute, difficulty, modifier, die, total, success, rolled_at)
+                VALUES (2, 3, 2, 0, 1, 'Mira', 'Agility', 13, 2, 3, 5, 0, '2026-12-01T00:00:00Z');
                 """);
         }
 
@@ -376,6 +380,9 @@ public sealed class MigrationTests : IDisposable
         // The action of the open round may go (its player left), the revealed one never.
         Assert.Contains("never deleted", Assert.Throws<SqliteException>(() => app.Scalar("DELETE FROM actions WHERE id = 1 RETURNING id")).Message);
         Assert.Equal(2, app.Scalar("DELETE FROM actions WHERE id = 2 RETURNING id"));
+        // Rolls likewise: the revealed one stays, the open round's may go.
+        Assert.Contains("never deleted", Assert.Throws<SqliteException>(() => app.Scalar("DELETE FROM rolls WHERE id = 1 RETURNING id")).Message);
+        Assert.Equal(2, app.Scalar("DELETE FROM rolls WHERE id = 2 RETURNING id"));
     }
 
     [Fact]

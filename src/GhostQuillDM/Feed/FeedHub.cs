@@ -179,8 +179,9 @@ public sealed class FeedHub(TimeProvider? clock = null)
     }
 
     /// <summary>
-    /// Ends the open streams of one user in the adventure, at once (#14: they left or were kicked). Events already queued for them are still
-    /// read; nothing later reaches them. A stream that reconnects is refused by its access check.
+    /// Ends the open streams of one user in the adventure, at once (#14: they left, were kicked or were deleted). Events already queued for them
+    /// are still read; nothing later reaches them, not even through a replay still under way (<see cref="Subscription.Closed"/>). A stream that
+    /// reconnects is refused by its access check.
     /// </summary>
     public void CloseUser(long adventureId, long userId)
     {
@@ -196,7 +197,7 @@ public sealed class FeedHub(TimeProvider? clock = null)
                 {
                     return false;
                 }
-                s.End();
+                s.Close();
                 return true;
             });
             ForgetIfEmpty(adventureId, room);
@@ -312,6 +313,7 @@ public sealed class FeedHub(TimeProvider? clock = null)
         private readonly Channel<FeedEvent> _channel = Channel.CreateUnbounded<FeedEvent>(new UnboundedChannelOptions { SingleReader = true });
         private int _persisted;
         private int _live;
+        private int _closed;
 
         internal Subscription(FeedHub hub, long adventureId, long? userId)
         {
@@ -353,6 +355,18 @@ public sealed class FeedHub(TimeProvider? clock = null)
         }
 
         internal void End() => _channel.Writer.TryComplete();
+
+        /// <summary>
+        /// The stream lost its access (<see cref="CloseUser"/>): unlike a stream that fell behind, it must not go on replaying from the database
+        /// either.
+        /// </summary>
+        public bool Closed => Volatile.Read(ref _closed) != 0;
+
+        internal void Close()
+        {
+            Volatile.Write(ref _closed, 1);
+            End();
+        }
 
         public void Dispose()
         {

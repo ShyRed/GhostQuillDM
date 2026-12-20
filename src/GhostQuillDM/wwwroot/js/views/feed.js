@@ -21,7 +21,7 @@ const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted',
   'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed', 'player_left', 'character_joined',
   'character_died']);
 // Events after which the character sheets (HP, conditions, inventory, Down or dead, who still plays) are fetched again (#13, #14).
-const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state', 'player_left', 'character_joined', 'character_died']);
+const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state', 'player_left', 'character_joined', 'character_status', 'character_died']);
 // The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
 const DM_TURN_MAX = 20000;
 const PHASE_REFRESH_MS = 150;
@@ -715,7 +715,7 @@ export function storyPanel(adventure) {
     switch (type) {
       case 'player_joined': return t('story.playerJoined', { name: data.username });
       case 'player_left': {
-        const who = t(data.kicked ? 'story.playerKicked' : 'story.playerLeft', { name: data.username });
+        const who = t(data.deleted ? 'story.playerDeleted' : data.kicked ? 'story.playerKicked' : 'story.playerLeft', { name: data.username });
         if (!data.characterName) return who;
         return `${who} ${t(data.status === 'npc' ? 'story.characterNpc' : 'story.characterWrittenOut', { name: data.characterName })}`;
       }

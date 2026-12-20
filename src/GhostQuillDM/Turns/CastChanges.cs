@@ -23,6 +23,12 @@ public static class CastChanges
     /// <summary>A dead character is written out because its player built a new one.</summary>
     public const string DeadOut = "cast-dead-out";
 
+    /// <summary>A dead character is written out because its player left or was kicked (or their user was deleted).</summary>
+    public const string DeadLeft = "cast-dead-left";
+
+    /// <summary>A character joined and became an NPC before the DM ever met it: the DM introduces it as an NPC.</summary>
+    public const string JoinedAsNpc = "cast-joined-npc";
+
     /// <summary>A Down character's player let it die: the DM narrates its death.</summary>
     public const string Died = "cast-died";
 
@@ -30,7 +36,8 @@ public static class CastChanges
     /// The changes round <paramref name="round"/>'s DM turn is told about, in the order the characters were created: those dated to that round
     /// (<see cref="CastState.JoinedRound"/>, <see cref="CastState.LeftRound"/>, <see cref="CastState.DiedRound"/>). The opening (round 0) is told
     /// nothing: it shows the cast as it is. A character that joined and lost its player in the same round was never introduced, so it is not
-    /// written out either; its death, if its player let it die in the round it leaves, is told once.
+    /// written out either, and one that became an NPC is introduced as one; its death, if its player let it die in the round it leaves, is told
+    /// once.
     /// </summary>
     public static IReadOnlyList<CastChange> For(IEnumerable<Character> characters, int round)
     {
@@ -58,11 +65,11 @@ public static class CastChanges
             }
             if (cast.Status == CharacterStatuses.Npc)
             {
-                changes.Add(new CastChange(Npc, name));
+                changes.Add(new CastChange(joinedNow ? JoinedAsNpc : Npc, name));
             }
             else if (cast.Status == CharacterStatuses.WrittenOut && !joinedNow && cast.DiedRound != round)
             {
-                changes.Add(new CastChange(character.Dead ? DeadOut : WrittenOut, name));
+                changes.Add(new CastChange(!character.Dead ? WrittenOut : cast.Departure == Departures.Dead ? DeadOut : DeadLeft, name));
             }
         }
         return changes;

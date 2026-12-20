@@ -41,7 +41,7 @@ public sealed record AdventureDetails(
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
-    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, TimeProvider clock)
+    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, UserStore users, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -247,6 +247,35 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
                 : await RemoveAsync(id, playerId, kicked: true, npc, block);
         }, ct);
 
+    /// <summary>
+    /// An admin deletes a user (spec §2). Refused while that would leave no active admin or the user hosts an adventure others take part in.
+    /// Deleting them takes them out of every adventure they play in that is not finished, fully like leaving (#14, ADR-0022): their character is
+    /// written out and their unrevealed action and rolls go with the deletion; then, in each adventure's queue, everyone is told
+    /// (<c>player_left</c>), their streams end at once, the condense jobs of the dropped actions stop, and the round's DM turn starts if everyone
+    /// left who can act has acted.
+    /// </summary>
+    public async Task<UserStore.ChangeResult> DeleteUserAsync(long userId, CancellationToken ct = default)
+    {
+        var (result, departures) = await users.DeleteWithDeparturesAsync(userId, ct);
+        foreach (var departure in departures)
+        {
+            var id = departure.AdventureId;
+            // The user is gone already: finish their leaving even if this request is cancelled now.
+            await queue.RunAsync(id, async () =>
+            {
+                var appended = await store.RecordDeletedPlayerAsync(departure, userId, clock.GetUtcNow());
+                AfterRemoval(id, userId, departure.Character?.DroppedActions ?? []);
+                if (appended is not null)
+                {
+                    feed.Publish(id, appended);
+                }
+                await rounds.StartIfEveryoneActedAsync(id);
+                return true;
+            }, CancellationToken.None);
+        }
+        return result;
+    }
+
     /// <summary>The host lets a blocked user ask to join again (#14).</summary>
     public Task<Outcome<bool>> UnblockAsync(long userId, long id, long blockedId, CancellationToken ct = default) =>
         queue.RunAsync(id, async () =>
@@ -260,8 +289,9 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         }, ct);
 
     /// <summary>
-    /// Part of a leave or kick command: takes the player out, then tells everyone, ends the player's open streams at once (the streams' own
-    /// re-check would only notice at the next keep-alive), stops the condense jobs of their dropped action, and starts the round's DM turn if
+    /// Part of a leave or kick command: takes the player out, ends the player's open streams at once (the streams' own re-check would only
+    /// notice at the next keep-alive), so not even the event about it reaches them, then tells everyone, stops the condense jobs of their dropped
+    /// action, and starts the round's DM turn if
     /// everyone left who can act has acted.
     /// </summary>
     private async Task<Outcome<bool>> RemoveAsync(long id, long userId, bool kicked, bool npc, bool block)
@@ -276,14 +306,20 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
                 _ => Outcome<bool>.NotFound(),
             };
         }
+        AfterRemoval(id, userId, removal.DroppedActions);
         feed.Publish(id, removal.Event);
+        await rounds.StartIfEveryoneActedAsync(id);
+        return Outcome<bool>.Ok(true);
+    }
+
+    /// <summary>Ends a departed player's open streams at once and stops the condense jobs of the actions they took along.</summary>
+    private void AfterRemoval(long id, long userId, IReadOnlyList<long> droppedActions)
+    {
         feed.CloseUser(id, userId);
-        foreach (var action in removal.DroppedActions)
+        foreach (var action in droppedActions)
         {
             condenser.Cancel(action);
         }
-        await rounds.StartIfEveryoneActedAsync(id);
-        return Outcome<bool>.Ok(true);
     }
 
     /// <summary>The host deletes their adventure.</summary>

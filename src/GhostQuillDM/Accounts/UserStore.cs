@@ -156,52 +156,68 @@ public sealed class UserStore(Db db, TimeProvider clock)
         + " OR EXISTS (SELECT 1 FROM join_requests r WHERE r.adventure_id = a.id)))";
 
     /// <summary>
-    /// Deletes the user, unless that would leave no active admin or they host an adventure others take part in. In the same transaction their
-    /// characters in other adventures lose their player and are written out, like a player who left (#14, ADR-0022): the DM's next turn there is
-    /// told, the host may keep the character as an NPC instead, and their unrevealed action and rolls are deleted. This runs outside those
-    /// adventures' command queues (changes to a user are not their commands), so nothing starts a round there; the next action or the host does.
+    /// A user taken out of an adventure by being deleted (#14, ADR-0022): the adventure, their username, and their character there if they had
+    /// one (written out, with the unrevealed actions it took along). The rest of leaving happens in the adventure's queue
+    /// (<c>AdventureService.DeleteUserAsync</c>).
     /// </summary>
-    public async Task<ChangeResult> DeleteAsync(long id, CancellationToken ct = default)
+    public sealed record Departure(long AdventureId, string Username, CharacterStore.Detached? Character);
+
+    /// <summary>
+    /// Deletes the user, unless that would leave no active admin or they host an adventure others take part in. In the same transaction they
+    /// leave every adventure they play in that is not finished, as a player who leaves (#14, ADR-0022): their character there loses its player
+    /// and is written out (the host may keep it as an NPC instead, and the DM's next turn is told), and their unrevealed action and rolls are
+    /// deleted. In a finished adventure, which is read-only, their character only loses its player (the foreign key). Returns those departures,
+    /// for the rest of leaving to run in each adventure's queue.
+    /// </summary>
+    public async Task<(ChangeResult Result, IReadOnlyList<Departure> Departures)> DeleteWithDeparturesAsync(long id, CancellationToken ct = default)
     {
-        if (await DeleteWithCharactersAsync(id, ct))
+        if (await DeleteLeavingAdventuresAsync(id, ct) is { } departures)
         {
-            return ChangeResult.Done;
+            return (ChangeResult.Done, departures);
         }
         if (await FindByIdAsync(id, ct) is null)
         {
-            return ChangeResult.NotFound;
+            return (ChangeResult.NotFound, []);
         }
-        return await ExecuteScalarExistsAsync("SELECT 1 WHERE 1" + HostsNoSharedAdventure, id, ct)
-            ? ChangeResult.LastAdmin
-            : ChangeResult.HostsAdventures;
+        return (await ExecuteScalarExistsAsync("SELECT 1 WHERE 1" + HostsNoSharedAdventure, id, ct) ? ChangeResult.LastAdmin : ChangeResult.HostsAdventures,
+            []);
     }
 
-    private async Task<bool> DeleteWithCharactersAsync(long id, CancellationToken ct)
+    /// <inheritdoc cref="DeleteWithDeparturesAsync"/>
+    public async Task<ChangeResult> DeleteAsync(long id, CancellationToken ct = default) => (await DeleteWithDeparturesAsync(id, ct)).Result;
+
+    private async Task<List<Departure>?> DeleteLeavingAdventuresAsync(long id, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        var adventures = new List<long>();
-        await using (var find = connection.Command("SELECT adventure_id FROM characters WHERE user_id = $id", transaction).With("$id", id))
+        var adventures = new List<(long Id, string Username)>();
+        await using (var find = connection.Command(
+            """
+            SELECT p.adventure_id, u.username FROM adventure_players p JOIN adventures a ON a.id = p.adventure_id JOIN users u ON u.id = p.user_id
+            WHERE p.user_id = $id AND a.host_id <> $id AND a.state <> 'finished'
+            """, transaction).With("$id", id))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
             {
-                adventures.Add(reader.GetInt64(0));
+                adventures.Add((reader.GetInt64(0), reader.GetString(1)));
             }
         }
-        foreach (var adventure in adventures)
+        var departures = new List<Departure>();
+        foreach (var (adventure, username) in adventures)
         {
-            await CharacterStore.DetachAsync(connection, transaction, adventure, id, CharacterStatuses.WrittenOut, Departures.Deleted, clock.GetUtcNow(), ct);
+            departures.Add(new Departure(adventure, username, await CharacterStore.DetachAsync(connection, transaction, adventure, id,
+                CharacterStatuses.WrittenOut, Departures.Deleted, clock.GetUtcNow(), ct)));
         }
         await using var delete = connection.Command("DELETE FROM users WHERE id = $id" + KeepsAnAdmin + HostsNoSharedAdventure, transaction).With("$id", id);
         if (await delete.ExecuteNonQueryAsync(ct) == 0)
         {
             // Refused: the characters stay as they were.
             await transaction.RollbackAsync(ct);
-            return false;
+            return null;
         }
         await transaction.CommitAsync(ct);
-        return true;
+        return departures;
     }
 
     private async Task<bool> ExecuteScalarExistsAsync(string sql, long id, CancellationToken ct)

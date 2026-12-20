@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using GhostQuillDM.Accounts;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
@@ -529,6 +530,30 @@ public sealed class AdventureStore(Db db)
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, CastEventTypes.PlayerLeft, data, now, null, ct);
         await transaction.CommitAsync(ct);
         return (RemoveResult.Done, new Removal(appended, detached?.DroppedActions ?? []));
+    }
+
+    /// <summary>
+    /// Tells the adventure that one of its players was deleted (#14): their departure (<see cref="UserStore.Departure"/>) was recorded with the
+    /// deletion, outside the adventure's queue; this appends its <see cref="CastEventTypes.PlayerLeft"/> event from inside the queue, so streams see
+    /// the feed in id order. Null when the adventure is gone or finished meanwhile.
+    /// </summary>
+    public async Task<FeedEvent?> RecordDeletedPlayerAsync(UserStore.Departure departure, long userId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        await using (var find = connection.Command("SELECT state FROM adventures WHERE id = $adventure", transaction).With("$adventure", departure.AdventureId))
+        {
+            if (await find.ExecuteScalarAsync(ct) is not string state || AdventureText.ParseState(state) == AdventureState.Finished)
+            {
+                return null;
+            }
+        }
+        var character = departure.Character;
+        var data = JsonSerializer.Serialize(new PlayerLeftEvent(userId, departure.Username, false, character?.CharacterId, character?.Name, character?.Status,
+            now, Deleted: true), AppJsonContext.Default.PlayerLeftEvent);
+        var appended = await FeedStore.AppendAsync(connection, transaction, departure.AdventureId, CastEventTypes.PlayerLeft, data, now, null, ct);
+        await transaction.CommitAsync(ct);
+        return appended;
     }
 
     /// <summary>The users the host kicked and blocked from asking to join again (#14), in the order they were blocked.</summary>

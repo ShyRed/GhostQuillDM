@@ -20,9 +20,11 @@ public sealed class CharacterStore(Db db)
     /// at the same moment cannot slip past the check. Creating the host's character makes the host one of the players,
     /// which fails while the adventure is full. A user whose character is dead builds a new one (#14): the dead one is written out in the
     /// same transaction. The character joins in the round whose DM turn has not started (<see cref="CastRounds.NextTurnRound"/>), which
-    /// introduces it; after the start a <see cref="CastEventTypes.CharacterJoined"/> event tells everyone (publish it after the commit).
+    /// introduces it; after the start a <see cref="CastEventTypes.CharacterJoined"/> event tells everyone (publish it after the commit). Dropped: the
+    /// dead character's unrevealed actions, deleted with it (it may have acted in the open round before the mechanics killed it), whose condense
+    /// jobs are to stop.
     /// </summary>
-    public async Task<(CreateResult Result, long Id, FeedEvent? Event)> CreateAsync(long adventureId, long userId, CharacterDetails details,
+    public async Task<(CreateResult Result, long Id, FeedEvent? Event, IReadOnlyList<long> Dropped)> CreateAsync(long adventureId, long userId, CharacterDetails details,
         IReadOnlyList<AttributeValueInput>? values, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
@@ -43,7 +45,7 @@ public sealed class CharacterStore(Db db)
         {
             if (!await reader.ReadAsync(ct))
             {
-                return (CreateResult.NotPlayer, 0, null);
+                return (CreateResult.NotPlayer, 0, null, []);
             }
             isHost = reader.GetBoolean(0);
             state = reader.GetString(1);
@@ -53,29 +55,29 @@ public sealed class CharacterStore(Db db)
         }
         if (!isHost && !isPlayer)
         {
-            return (CreateResult.NotPlayer, 0, null);
+            return (CreateResult.NotPlayer, 0, null, []);
         }
         if (AdventureText.ParseState(state) == AdventureState.Finished)
         {
-            return (CreateResult.Finished, 0, null);
+            return (CreateResult.Finished, 0, null, []);
         }
         // One current character per player; a dead one makes room for a new one (#14).
         if (currentId is not null && !currentDead)
         {
-            return (CreateResult.CharacterExists, 0, null);
+            return (CreateResult.CharacterExists, 0, null, []);
         }
         if (await NameTakenAsync(connection, transaction, adventureId, details.Name, null, ct))
         {
-            return (CreateResult.NameTaken, 0, null);
+            return (CreateResult.NameTaken, 0, null, []);
         }
         var rules = await ReadAttributeRulesAsync(connection, transaction, adventureId, ct);
         if (CharacterRules.CheckAttributes(values, rules.Names, rules.Min, rules.Max) is not { } checkedValues)
         {
-            return (CreateResult.InvalidAttributes, 0, null);
+            return (CreateResult.InvalidAttributes, 0, null, []);
         }
         if (isHost && !isPlayer && !await AdventureStore.AddHostAsPlayerAsync(connection, transaction, adventureId, now, ct))
         {
-            return (CreateResult.Full, 0, null);
+            return (CreateResult.Full, 0, null, []);
         }
         var replaced = currentId is not null
             ? await DetachAsync(connection, transaction, adventureId, userId, CharacterStatuses.WrittenOut, Departures.Dead, now, ct)
@@ -117,7 +119,7 @@ public sealed class CharacterStore(Db db)
             appended = await FeedStore.AppendAsync(connection, transaction, adventureId, CastEventTypes.CharacterJoined, data, now, null, ct);
         }
         await transaction.CommitAsync(ct);
-        return (CreateResult.Created, id, appended);
+        return (CreateResult.Created, id, appended, replaced?.DroppedActions ?? []);
     }
 
     /// <summary>A character that lost its player (<see cref="DetachAsync"/>): which, and the unrevealed actions it took along.</summary>
@@ -511,7 +513,7 @@ public sealed class CharacterStore(Db db)
                    c.hp, c.max_hp, c.notes, c.created_at, c.updated_at, c.dead,
                    (SELECT a.death_mode FROM adventures a WHERE a.id = c.adventure_id) = 'heroic',
                    c.status, c.former_user_id, f.username, c.departure, c.joined_round, c.left_round, c.died_round,
-                   COALESCE(c.status <> 'playing' AND c.departure IN ('left', 'kicked', 'deleted') AND c.left_round = {CastRounds.NextTurnRound}
+                   COALESCE(c.status <> 'playing' AND c.dead = 0 AND c.departure IN ('left', 'kicked', 'deleted') AND c.left_round = {CastRounds.NextTurnRound}
                        AND (SELECT a.state FROM adventures a WHERE a.id = c.adventure_id) <> 'finished', 0)
             FROM characters c LEFT JOIN users u ON u.id = c.user_id LEFT JOIN users f ON f.id = c.former_user_id
             WHERE {filter}
@@ -649,4 +651,21 @@ internal static class CastRounds
                      FROM rounds nr WHERE nr.adventure_id = na.id ORDER BY nr.number DESC LIMIT 1), 1)) END
          FROM adventures na WHERE na.id = $adventure)
         """;
+
+    /// <summary>
+    /// A start that failed returned the adventure to Setup (#14): the changes to the cast made while it ran were dated to round 1, which never
+    /// opened. They date to the opening again (0), which shows the cast as it is when it is written and is told nothing, so round 1 is not told
+    /// them a second time, and the host may still switch a departed character between written out and NPC. Inside the caller's transaction.
+    /// </summary>
+    public static async Task BackToSetupAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    {
+        await using var update = connection.Command(
+            """
+            UPDATE characters SET joined_round = CASE WHEN joined_round > 0 THEN 0 ELSE joined_round END,
+                left_round = CASE WHEN left_round > 0 THEN 0 ELSE left_round END,
+                died_round = CASE WHEN died_round > 0 THEN 0 ELSE died_round END
+            WHERE adventure_id = $adventure AND (joined_round > 0 OR left_round > 0 OR died_round > 0)
+            """, transaction).With("$adventure", adventureId);
+        await update.ExecuteNonQueryAsync(ct);
+    }
 }

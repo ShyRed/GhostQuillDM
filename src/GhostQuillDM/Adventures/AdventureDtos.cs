@@ -136,7 +136,10 @@ public sealed record AdventureListItem(
 
 public sealed record JoinByCodeRequest(string? Code);
 
-/// <summary>The host kicks a player (#14): their character becomes an NPC if <see cref="Npc"/> (else it is written out); <see cref="Block"/> stops them asking again.</summary>
+/// <summary>
+/// The host kicks a player (#14): their character becomes an NPC if <see cref="Npc"/> (else it is written out); <see cref="Block"/> stops them asking
+/// again. Without a body: written out, not blocked.
+/// </summary>
 public sealed record KickRequest(bool? Npc, bool? Block);
 
 /// <summary>The host's choice of provider (<c>PUT /api/adventures/{id}/provider</c>), allowed after the start too.</summary>

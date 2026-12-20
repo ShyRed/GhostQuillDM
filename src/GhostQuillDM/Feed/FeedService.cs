@@ -146,6 +146,11 @@ public sealed class FeedService(
             page = await store.ReadAfterAsync(adventureId, last, ct);
             foreach (var replayed in page)
             {
+                // The user lost their access meanwhile (#14): nothing committed after that may reach them, not even from the database.
+                if (subscription.Closed)
+                {
+                    yield break;
+                }
                 if (replayed.LiveKey is { } key)
                 {
                     finished.Add(key);

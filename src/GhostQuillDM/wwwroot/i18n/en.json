@@ -640,10 +640,10 @@
   "characters.letDie": "Let my character die",
   "characters.letDieConfirm": "Really let {name} die?",
   "characters.letDieHint": "Down characters never die without their player's consent. If you agree, your character dies for good and you can build a new one.",
-  "characters.letDieDone": "{name} has died. The DM narrates it in the next turn.",
+  "characters.letDieDone": "{name} has died. The DM narrates it in a coming turn.",
   "story.playerJoined": "{name} joined the adventure.",
   "story.playerLeft": "{name} left the adventure.",
-  "story.playerKicked": "{name} was removed from the adventure.",
+  "story.playerKicked": "{name} was kicked out of the adventure.",
   "story.characterWrittenOut": "{name} is written out of the story.",
   "story.characterNpc": "{name} stays in the story as an NPC.",
   "story.characterJoined": "{name} joins the party, played by {player}.",
@@ -653,8 +653,9 @@
   "error.cannot_kick_host": "The host cannot kick themself.",
   "error.join_blocked": "The host has blocked you from asking to join this adventure again.",
   "error.invalid_character_status": "A departed player's character is either written out or kept as an NPC.",
-  "error.not_departed": "This character still has its player.",
+  "error.not_departed": "There is nothing to decide for this character: it still has its player, or it died.",
   "error.departure_settled": "The DM's turn has started: whether this character is written out or an NPC can no longer change.",
   "error.character_not_down": "Only a character that is down can be let die.",
-  "error.confirmation_required": "Please confirm first."
+  "error.confirmation_required": "Please confirm first.",
+  "story.playerDeleted": "{name} is no longer on this server."
 }
