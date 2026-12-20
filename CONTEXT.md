@@ -132,7 +132,7 @@ _Avoid_: DM response, reply
 One try at writing a round's DM turn: the first generation, a retry or a regeneration. The round's DM turn is its newest finished attempt; a failed attempt keeps only its error. After a failed attempt the host can start the round's DM turn again.
 
 **Action**:
-What one player's character does in a round, written in free text of any length. Its player can edit it until the round's DM turn starts, but not withdraw it. Its text stays with its author until then; then everyone sees every action of the round, and they are final. Until condensed actions exist, the DM's prompt cuts an action longer than its share; the event log keeps it whole.
+What one player's character does in a round, written in free text of any length. Its player can edit it until the round's DM turn starts, but not withdraw it. Its text stays with its author until then; then everyone sees every action of the round, and they are final. An action longer than the DM reads gets a condensed action; the event log keeps it whole.
 _Avoid_: Move, post, turn
 
 **Player phase**:
@@ -152,8 +152,12 @@ A DM turn is final once its edit window closes; only final turns change game sta
 The period after a DM turn during which the host may regenerate or edit it; it closes when the first action of the next round arrives.
 
 **Condensed action**:
-A shorter version of a long action that the DM reads in place of the original, shown to its author for correction.
+A shorter version of a long action that the DM reads in place of the original. The utility model writes it when the action is submitted or edited; its author sees it and may rewrite it (then it is **author-written** and never condensed again), until the DM turn starts. If condensing fails, the DM reads the start of the full action. It belongs to one version of the action's text: editing the text discards it and condenses again.
 _Avoid_: Summary (that word is for memory)
+
+**Read limit**:
+About how many characters of an action the DM reads at least in a round: its share of the prompt if every character with a player writes at length. An action longer than it is condensed.
+_Avoid_: Quota, budget (that is the whole prompt's)
 
 **OOC chat**:
 Out-of-character talk between the host and players that the DM never sees. It is part of the adventure feed, never of the event log.
