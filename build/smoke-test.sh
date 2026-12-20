@@ -244,7 +244,8 @@ grep -q '"purpose":"opening"' "$WORK/calls.json" || fail "the opening's call is 
 grep -q '"purpose":"dm_turn","providerId":[0-9]*,"providerName":"fake","requestedModel":"fake-7b","answeringModel":"fake-7b","modelSubstituted":false,"round":2' "$WORK/calls.json" \
   || fail "round 2's DM turn is not in the call log with its models"
 grep -q '"usage":{"calls":[4-9],"promptTokens":[0-9]*' "$WORK/calls.json" || fail "the adventure's token totals are missing"
-CALL_ID="$(sed -E 's/.*"calls":\[\{"id":([0-9]+).*/\1/' "$WORK/calls.json")"
+# The newest DM turn's call (an Archivist pass gives way to the turn, so its call may be newer still, #17).
+CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn"))' "$WORK/calls.json")"
 curl -fsS -b "$JAR" "$URL/api/admin/calls/${CALL_ID}" | tee "$WORK/call.json"
 echo
 grep -q '"messages":\[{"role":"system"' "$WORK/call.json" || fail "the call's prompt is not stored"
