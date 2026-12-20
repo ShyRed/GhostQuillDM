@@ -1,4 +1,5 @@
 using System.Net;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Tests.Infrastructure;
 using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http;
@@ -22,6 +23,7 @@ public sealed class DmRetryTests : IAsyncDisposable
     {
         ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
         ["GhostQuill:LlmCallTimeout"] = "00:00:05",
+        ["GhostQuill:LlmRetryDelay"] = "00:00:00.300",
     });
 
     public async ValueTask DisposeAsync()
@@ -136,6 +138,60 @@ public sealed class DmRetryTests : IAsyncDisposable
         Assert.DoesNotContain(before, e => e.Type == "dm_turn_retrying");
         Assert.Equal([(1, "failed", code, false)], Attempts(1));
         Assert.Equal(3, table.Llm.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(503, null, 300)]
+    [InlineData(429, null, 300)]
+    [InlineData(429, "1", 1000)]
+    [InlineData(503, "1", 1000)]
+    public async Task A_busy_provider_is_retried_after_the_wait_it_asked_for_or_a_default_one(int status, string? retryAfter, int waitMs)
+    {
+        var table = await Round1(HttpError(status, """{"error":{"message":"busy"}}""", retryAfter), Reply("After the wait."));
+
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await table.WaitForPhaseAsync(2, "players");
+
+        var requests = table.Llm.Requests;
+        Assert.Equal(4, requests.Count);
+        Assert.True(requests[3].At - requests[2].At >= TimeSpan.FromMilliseconds(waitMs - 20),
+            $"The retry came {(requests[3].At - requests[2].At).TotalMilliseconds} ms after the failure.");
+        Assert.Equal("After the wait.", table.TurnText(1));
+    }
+
+    [Fact]
+    public void The_wait_before_a_retry_honours_retry_after_for_429_and_503_only_and_at_most_a_minute()
+    {
+        var fallback = TimeSpan.FromSeconds(5);
+        static LlmException Http(int status, TimeSpan? retryAfter = null) => new(LlmErrors.HttpError, "x", status) { RetryAfter = retryAfter };
+
+        Assert.Equal(fallback, LlmFailures.RetryDelay(Http(429), fallback));
+        Assert.Equal(TimeSpan.FromSeconds(12), LlmFailures.RetryDelay(Http(503, TimeSpan.FromSeconds(12)), fallback));
+        Assert.Equal(TimeSpan.FromSeconds(60), LlmFailures.RetryDelay(Http(429, TimeSpan.FromHours(1)), fallback));
+        Assert.Equal(TimeSpan.Zero, LlmFailures.RetryDelay(Http(500, TimeSpan.FromSeconds(12)), fallback));
+        Assert.Equal(TimeSpan.Zero, LlmFailures.RetryDelay(new LlmException(LlmErrors.ConnectionLost, "x"), fallback));
+    }
+
+    [Fact]
+    public async Task A_turn_whose_first_attempt_was_under_way_at_the_pause_is_retried_while_paused()
+    {
+        // Paused while attempt 1 streams; it then fails, and its automatic retry starts and finishes while Paused: pausing never stops a
+        // turn that was under way.
+        var gate = new TaskCompletionSource();
+        var table = await Round1(Stream(Delta("Begun before the pause "), gate.Task, StreamError("model crashed")), Reply("Retried while paused."));
+        await using var bob = await table.Stream(table.Bob);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await bob.UntilAsync("dm_turn_delta");
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
+        gate.SetResult();
+
+        var (retrying, _) = await bob.UntilAsync("dm_turn_retrying");
+        var (turn, _) = await bob.UntilAsync("dm_turn");
+        Assert.Equal(2, retrying.Data<DmTurnRetryingRow>().Attempt);
+        Assert.Equal((2, "Retried while paused.", true), (turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text, turn.Data<DmTurnRow>().AutoRetry));
+        Assert.Equal("paused", (await table.Adventure()).State);
+        Assert.Equal(4, table.Llm.Requests.Count);
     }
 
     [Fact]

@@ -8,12 +8,13 @@ using Microsoft.Extensions.Options;
 namespace GhostQuillDM.Turns;
 
 /// <summary>
-/// A model's reply: its text, usage and why it stopped (<c>length</c>: cut off by max_tokens), or the error code it failed with and
-/// whether that failure is <see cref="Transient"/> (worth one automatic retry, #11).
+/// A model's reply: its text, usage and why it stopped (<c>length</c>: cut off by max_tokens), or the error code it failed with, whether
+/// that failure is <see cref="Transient"/> (worth one automatic retry, #11, <see cref="LlmFailures"/>) and how long to wait before it.
 /// </summary>
-public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReason, string? Error, bool Transient = false)
+public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReason, string? Error, bool Transient = false, TimeSpan RetryDelay = default)
 {
-    public static DmReply Failed(string error, bool transient = false) => new(string.Empty, null, null, error, transient);
+    public static DmReply Failed(string error, bool transient = false, TimeSpan retryDelay = default) =>
+        new(string.Empty, null, null, error, transient, retryDelay);
 }
 
 /// <summary>The messages of a DM turn's prompt, and what it shows of each of the round's actions (recorded with the attempt).</summary>
@@ -120,9 +121,11 @@ public sealed class DmWork(
     /// <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default <c>GhostQuill:DmMaxTokens</c>). What
     /// the prompt shows of each action is stored with the finished attempt.
     /// <list type="bullet">
-    /// <item>A call that fails with a transient error (<see cref="IsTransient"/>) is tried once more by itself (#11): a command records the
-    /// failed attempt and adds the retry (<see cref="TurnStore.RetryTurnAsync"/>), whose event ends the failed attempt's live text, and the
-    /// same prompt streams again under the retry's own live key.</item>
+    /// <item>A call that fails with a transient error (<see cref="LlmFailures.IsTransient"/>) is tried once more by itself (#11): a command
+    /// records the failed attempt and adds the retry (<see cref="TurnStore.RetryTurnAsync"/>), whose event ends the failed attempt's live
+    /// text, and the same prompt streams again under the retry's own live key, after the wait a busy provider asked for
+    /// (<see cref="LlmFailures.RetryDelay"/>). The retry may start while the adventure is Paused: the turn was under way at the pause, and
+    /// pausing never stops a turn under way.</item>
     /// <item>A failure that is not retried, or the retry's, is recorded by <paramref name="fail"/>, run as a command with the attempt and
     /// the error code; whatever goes wrong, the attempt does not stay pending.</item>
     /// <item>Nothing is recorded once <paramref name="cancel"/> is cancelled.</item>
@@ -161,6 +164,11 @@ public sealed class DmWork(
                         return;
                     }
                     current = next;
+                    if (reply.RetryDelay > TimeSpan.Zero)
+                    {
+                        // A finish or delete meanwhile cancels the wait like the call: nothing more is recorded.
+                        await Task.Delay(reply.RetryDelay, clock, cancel);
+                    }
                     continue;
                 }
                 await queue.RunAsync(attempt.AdventureId, () => reply.Error is { } failure ? fail(attempt, failure) : RecordTurnAsync(attempt, reply, built.Reads));
@@ -192,19 +200,6 @@ public sealed class DmWork(
         }
         return next;
     }
-
-    /// <summary>
-    /// Whether a failed DM call is worth one automatic retry (#11): a timeout, a failed or lost connection, an unreadable stream, an empty
-    /// reply, an error the provider reported inside its stream, or HTTP 5xx or 429. Not an HTTP 4xx otherwise, which would fail the same way
-    /// again, nor our own codes (no provider, an unreadable API key, a server error).
-    /// </summary>
-    public static bool IsTransient(string code, int? status) => code switch
-    {
-        TurnErrors.Timeout or TurnErrors.ConnectionFailed or TurnErrors.EmptyReply => true,
-        "connection_lost" or "malformed_stream" or "provider_error" => true,
-        "http_error" => status is >= 500 or 429,
-        _ => false,
-    };
 
     /// <summary>Command: stores the finished turn; its feed event ends the live text everywhere.</summary>
     private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads)
@@ -255,7 +250,7 @@ public sealed class DmWork(
         {
             // Only the code: the provider's message is remote text and stays out of the log.
             logger.LogWarning("The DM's call for adventure {Adventure} failed: {Code}", adventureId, ex.Code);
-            return DmReply.Failed(ex.Code, IsTransient(ex.Code, ex.Status));
+            return DmReply.Failed(ex.Code, LlmFailures.IsTransient(ex), LlmFailures.RetryDelay(ex, options.Value.LlmRetryDelay));
         }
         catch (HttpRequestException)
         {
@@ -272,7 +267,13 @@ public sealed class DmWork(
             return null;
         }
         var reply = text.ToString();
-        return string.IsNullOrWhiteSpace(reply) ? DmReply.Failed(TurnErrors.EmptyReply, transient: true) : new DmReply(reply, usage, finishReason, null);
+        if (!string.IsNullOrWhiteSpace(reply))
+        {
+            return new DmReply(reply, usage, finishReason, null);
+        }
+        // No text at all: a passing hiccup, unless the model reached its token cap first (a reasoning model that spent it thinking), which
+        // would end the same way again.
+        return finishReason == "length" ? DmReply.Failed(TurnErrors.EmptyReplyCutOff) : DmReply.Failed(TurnErrors.EmptyReply, transient: true);
     }
 
     /// <summary>Logs background work that failed in a way its own clean-up could not record.</summary>

@@ -355,6 +355,7 @@
   "error.invalid_bible": "Die Kampagnenbibel darf nicht leer sein.",
   "error.bible_too_long": "Die Kampagnenbibel ist zu lang (höchstens 20.000 Zeichen).",
   "error.empty_reply": "Das Modell hat ohne Text geantwortet.",
+  "error.empty_reply_cut_off": "Das Modell hat sein Token-Limit aufgebraucht, bevor es Text geschrieben hat (ein Reasoning-Modell braucht ein höheres GhostQuill:DmMaxTokens).",
   "error.interrupted": "Der Server wurde neu gestartet, bevor das fertig war.",
   "users.actionMaxLength": "Längste Handlung (Zeichen)",
   "users.actionMaxLengthHint": "Eine Obergrenze für eine einzelne Spielerhandlung, gegen versehentlich riesige Einfügungen (1.000–100.000; Standard 20.000).",

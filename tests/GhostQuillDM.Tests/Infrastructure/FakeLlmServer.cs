@@ -9,7 +9,11 @@ using Microsoft.Extensions.Logging;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
-public sealed record CapturedRequest(string? Authorization, long? ContentLength, string? TransferEncoding, JsonElement Body);
+public sealed record CapturedRequest(string? Authorization, long? ContentLength, string? TransferEncoding, JsonElement Body)
+{
+    /// <summary>When the request arrived.</summary>
+    public DateTime At { get; } = DateTime.UtcNow;
+}
 
 /// <summary>
 /// A scripted OpenAI-compatible server on a real port, so the app's HTTP client is exercised for real.
@@ -213,6 +217,8 @@ public sealed class FakeLlmServer : IAsyncDisposable
         "http_500" => HttpError(500, """{"error":{"message":"model not loaded"}}"""),
         "http_503" => HttpError(503, "Service Unavailable"),
         "http_429" => HttpError(429, """{"error":{"message":"slow down"}}"""),
+        "http_429_quota" => HttpError(429, """{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"""),
+        "http_408" => HttpError(408, "Request Timeout"),
         "http_400" => HttpError(400, """{"error":{"message":"bad request"}}"""),
         "http_401" => HttpError(401, """{"error":{"message":"invalid api key"}}"""),
         "http_404" => HttpError(404, """{"error":{"message":"no such model"}}"""),
@@ -225,6 +231,10 @@ public sealed class FakeLlmServer : IAsyncDisposable
         "unreadable_event" => Stream(Delta("Partial "), "{not json"),
         "stalls" => StreamThenStall(Delta("Partial ")),
         "empty" => Stream(Finish(), "[DONE]"),
+        // A reasoning model that spent its whole token cap thinking: no text, cut off by max_tokens.
+        "empty_cut_off" => Stream(Finish("length"), "[DONE]"),
+        // Busy all along, past the whole-call cap (needs a cap of a few seconds): never silent long enough to stall.
+        "past_the_call_cap" => Endless(TimeSpan.FromMilliseconds(200)),
         _ => throw new ArgumentOutOfRangeException(nameof(how)),
     };
 
@@ -234,6 +244,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
         { "http_500", "http_error" },
         { "http_503", "http_error" },
         { "http_429", "http_error" },
+        { "http_408", "http_error" },
         { "error_in_200_stream", "provider_error" },
         { "refused", "connection_failed" },
         { "cut_off", "connection_lost" },
@@ -244,17 +255,27 @@ public sealed class FakeLlmServer : IAsyncDisposable
         { "empty", "empty_reply" },
     };
 
-    /// <summary>Failures that would fail the same way again, so the DM does not retry them.</summary>
+    /// <summary>
+    /// Failures that would fail the same way again, so the DM does not retry them (<c>past_the_call_cap</c> needs a call cap of a few
+    /// seconds): a retry would only double the wait.
+    /// </summary>
     public static TheoryData<string, string> DeterministicFailures() => new()
     {
         { "http_400", "http_error" },
         { "http_401", "http_error" },
         { "http_404", "http_error" },
+        { "http_429_quota", "http_error" },
+        { "empty_cut_off", "empty_reply_cut_off" },
+        { "past_the_call_cap", "timeout" },
     };
 
-    public static Func<HttpContext, Task> HttpError(int status, string body) => async context =>
+    public static Func<HttpContext, Task> HttpError(int status, string body, string? retryAfter = null) => async context =>
     {
         context.Response.StatusCode = status;
+        if (retryAfter is not null)
+        {
+            context.Response.Headers.RetryAfter = retryAfter;
+        }
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(body);
     };

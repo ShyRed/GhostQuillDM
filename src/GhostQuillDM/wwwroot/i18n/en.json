@@ -355,6 +355,7 @@
   "error.invalid_bible": "The campaign bible cannot be empty.",
   "error.bible_too_long": "The campaign bible is too long (at most 20,000 characters).",
   "error.empty_reply": "The model answered with no text.",
+  "error.empty_reply_cut_off": "The model used up its token limit before writing any text (a reasoning model needs a higher GhostQuill:DmMaxTokens).",
   "error.interrupted": "The server restarted before this was finished.",
   "users.actionMaxLength": "Longest action (characters)",
   "users.actionMaxLengthHint": "A safety cap on one player action, against runaway pastes (1,000–100,000; default 20,000).",

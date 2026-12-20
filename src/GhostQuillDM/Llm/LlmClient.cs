@@ -16,6 +16,28 @@ public sealed record LlmUsage(TokenUsage Usage) : LlmStreamEvent;
 /// <summary>Why the model stopped, e.g. <c>stop</c>, or <c>length</c> when the reply hit <c>max_tokens</c>.</summary>
 public sealed record LlmFinish(string Reason) : LlmStreamEvent;
 
+/// <summary>The error codes of <see cref="LlmClient"/> and <see cref="LlmGateway"/>.</summary>
+public static class LlmErrors
+{
+    /// <summary>The provider answered with an HTTP error status (<see cref="LlmException.Status"/>).</summary>
+    public const string HttpError = "http_error";
+
+    /// <summary>The provider reported an error inside its stream (llama.cpp does so inside an HTTP 200).</summary>
+    public const string ProviderError = "provider_error";
+
+    /// <summary>The reply was not an event stream, or held an unreadable event.</summary>
+    public const string MalformedStream = "malformed_stream";
+
+    /// <summary>The stream broke or ended before the reply was complete.</summary>
+    public const string ConnectionLost = "connection_lost";
+
+    /// <summary>The provider cannot be reached at all.</summary>
+    public const string ConnectionFailed = "connection_failed";
+
+    /// <summary>The provider stalled (<see cref="LlmException.Stalled"/>), took too long to answer, or the call ran past its time cap.</summary>
+    public const string Timeout = "timeout";
+}
+
 /// <summary>The provider failed: bad HTTP status, an error inside the stream, or unreadable data.</summary>
 public sealed class LlmException(string code, string message, int? status = null) : Exception(message)
 {
@@ -23,6 +45,15 @@ public sealed class LlmException(string code, string message, int? status = null
 
     /// <summary>The HTTP status of an <c>http_error</c>, otherwise null.</summary>
     public int? Status { get; } = status;
+
+    /// <summary>How long an <c>http_error</c> asked the caller to wait (its <c>Retry-After</c> header), if it said.</summary>
+    public TimeSpan? RetryAfter { get; init; }
+
+    /// <summary>The provider's own error code (or type) from an <c>http_error</c>'s body, e.g. <c>insufficient_quota</c>; never shown or logged.</summary>
+    public string? ProviderCode { get; init; }
+
+    /// <summary>A <c>timeout</c> because the stream went silent for the idle timeout, rather than a call past its time cap.</summary>
+    public bool Stalled { get; init; }
 }
 
 /// <summary>
@@ -66,13 +97,18 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         using var response = await SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
-            throw new LlmException("http_error", await DescribeErrorAsync(response, ct), (int)response.StatusCode);
+            var (message, providerCode) = await DescribeErrorAsync(response, ct);
+            throw new LlmException(LlmErrors.HttpError, message, (int)response.StatusCode)
+            {
+                RetryAfter = RetryAfterOf(response),
+                ProviderCode = providerCode,
+            };
         }
         var mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
             // E.g. a server that ignores "stream": true and answers with one JSON document.
-            throw new LlmException("malformed_stream",
+            throw new LlmException(LlmErrors.MalformedStream,
                 $"Expected an event stream but got {mediaType ?? "no content type"}: {await SnippetAsync(response, ct)}");
         }
 
@@ -98,7 +134,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
             var chunk = ParseChunk(data);
             if (chunk.Error is { } error)
             {
-                throw new LlmException("provider_error", error.Message ?? "The provider reported an error.");
+                throw new LlmException(LlmErrors.ProviderError, error.Message ?? "The provider reported an error.");
             }
             foreach (var choice in chunk.Choices ?? [])
             {
@@ -121,7 +157,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         // The connection closed cleanly but neither [DONE] nor a finish reason arrived: the reply is cut off.
         if (!finished)
         {
-            throw new LlmException("connection_lost", "The provider's stream ended before the reply was complete.");
+            throw new LlmException(LlmErrors.ConnectionLost, "The provider's stream ended before the reply was complete.");
         }
     }
 
@@ -136,7 +172,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new LlmException("timeout", "The provider did not start answering in time.");
+            throw new LlmException(LlmErrors.Timeout, "The provider did not start answering in time.");
         }
     }
 
@@ -148,12 +184,12 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         }
         catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw new LlmException("timeout", $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
+            throw new LlmException(LlmErrors.Timeout, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.") { Stalled = true };
         }
         catch (IOException ex)
         {
             // HttpIOException and socket errors: the provider crashed or the connection broke mid-reply.
-            throw new LlmException("connection_lost", $"The connection to the provider broke: {ex.Message}");
+            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}");
         }
     }
 
@@ -162,11 +198,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         try
         {
             return JsonSerializer.Deserialize(data, OpenAiJsonContext.Default.ChatCompletionChunk)
-                ?? throw new LlmException("malformed_stream", "Empty event in the provider's stream.");
+                ?? throw new LlmException(LlmErrors.MalformedStream, "Empty event in the provider's stream.");
         }
         catch (JsonException ex)
         {
-            throw new LlmException("malformed_stream", $"Unreadable event in the provider's stream: {ex.Message}");
+            throw new LlmException(LlmErrors.MalformedStream, $"Unreadable event in the provider's stream: {ex.Message}");
         }
     }
 
@@ -176,19 +212,29 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         return text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text;
     }
 
-    private static async Task<string> DescribeErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>The error's message for the exception, and the provider's own error code (or type) if its body is an OpenAI-style error.</summary>
+    private static async Task<(string Message, string? ProviderCode)> DescribeErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
         var text = await response.Content.ReadAsStringAsync(ct);
-        string? message = null;
+        WireError? error = null;
         try
         {
-            message = JsonSerializer.Deserialize(text, OpenAiJsonContext.Default.WireErrorEnvelope)?.Error?.Message;
+            error = JsonSerializer.Deserialize(text, OpenAiJsonContext.Default.WireErrorEnvelope)?.Error;
         }
         catch (JsonException)
         {
-            // Not JSON; fall back to the raw text.
+            // Not JSON (or not an error object); fall back to the raw text.
         }
-        message ??= text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text;
-        return $"HTTP {(int)response.StatusCode}: {message}";
+        var message = error?.Message ?? (text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text);
+        var code = error?.Code is { ValueKind: JsonValueKind.String } named ? named.GetString() : null;
+        return ($"HTTP {(int)response.StatusCode}: {message}", code ?? error?.Type);
     }
+
+    /// <summary>How long the response's <c>Retry-After</c> header asks to wait (seconds, or a date), never less than nothing.</summary>
+    private static TimeSpan? RetryAfterOf(HttpResponseMessage response) => response.Headers.RetryAfter switch
+    {
+        { Delta: { } delta } => delta < TimeSpan.Zero ? TimeSpan.Zero : delta,
+        { Date: { } date } => date - DateTimeOffset.UtcNow is var wait && wait > TimeSpan.Zero ? wait : TimeSpan.Zero,
+        _ => null,
+    };
 }

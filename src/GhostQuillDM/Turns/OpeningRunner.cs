@@ -44,6 +44,10 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
                 // Tried once more by itself (#11). The bible is DM-only and has no attempts, so only the log records the first failure;
                 // a finish meanwhile cancels the retry like the first call.
                 logger.LogInformation("The campaign bible of adventure {Adventure} is tried once more after {Code}.", adventureId, first);
+                if (reply.RetryDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(reply.RetryDelay, clock, cancel);
+                }
                 if (await work.GenerateAsync(providerId, adventureId, DmPrompts.Bible(input), onText: null, cancel) is not { } again)
                 {
                     return;
@@ -60,6 +64,10 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
                 await OpeningAsync(opening, providerId, input, reply.Text, cancel);
             }
             settled = true;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            // Finished or deleted while waiting to retry: nothing is recorded (the finish records the drop itself).
         }
         finally
         {

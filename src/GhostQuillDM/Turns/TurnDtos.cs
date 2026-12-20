@@ -1,3 +1,5 @@
+using GhostQuillDM.Llm;
+
 namespace GhostQuillDM.Turns;
 
 /// <summary>Error codes of starting and running an adventure; the browser translates them (ADR-0009).</summary>
@@ -16,16 +18,22 @@ public static class TurnErrors
     // Why generating the bible or a DM turn failed, besides the codes of LlmClient (provider_error, http_error, connection_failed,
     // connection_lost, malformed_stream, timeout).
     /// <summary>The provider cannot be reached (LlmClient's own code for a failed connection).</summary>
-    public const string ConnectionFailed = "connection_failed";
+    public const string ConnectionFailed = LlmErrors.ConnectionFailed;
 
     /// <summary>The call took too long: LlmClient's code for a provider that stalls, and ours for a call past its time cap.</summary>
-    public const string Timeout = "timeout";
+    public const string Timeout = LlmErrors.Timeout;
 
     /// <summary>The provider's context cannot hold a usable DM turn prompt (checked before the call).</summary>
     public const string ContextTooSmall = "context_too_small";
 
     /// <summary>The model's reply had no text.</summary>
     public const string EmptyReply = "empty_reply";
+
+    /// <summary>
+    /// The model's reply had no text because it reached its token cap first (finish reason <c>length</c>): typically a reasoning model
+    /// that spent <c>GhostQuill:DmMaxTokens</c> thinking. Not retried: it would end the same way.
+    /// </summary>
+    public const string EmptyReplyCutOff = "empty_reply_cut_off";
 
     /// <summary>The server stopped while the work was under way (found at the next start).</summary>
     public const string Interrupted = "interrupted";
