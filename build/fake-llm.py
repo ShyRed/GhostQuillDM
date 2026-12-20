@@ -82,6 +82,8 @@ def take_failure():
 
 def should_fail(prompt, seen):
     """Whether a DM request fails: by the markers in its prompt (see above; seen: how often it was asked for), or by /fail-next."""
+    # A failed roll (#13) reads "...: failure" in the DM's prompt; it is no marker.
+    prompt = re.sub(r": failure\b", "", prompt)
     if take_failure():
         return True
     if "fail-twice" in prompt:

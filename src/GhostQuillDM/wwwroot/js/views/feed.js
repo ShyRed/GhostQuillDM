@@ -310,12 +310,14 @@ export function storyPanel(adventure) {
       turn.mechanics.replaceChildren();
       return;
     }
-    turn.mechanics.replaceChildren(
+    // replaceChildren would show a null as text: only the parts there are.
+    turn.mechanics.replaceChildren(...[
       unreadable ? message('error', t('story.hostMechanics.unreadable')) : null,
       lines ? el('details', { class: 'host-mechanics' },
         el('summary', {}, t('story.hostMechanics.title')),
         el('pre', { class: 'host-mechanics-lines' }, lines),
-        el('small', { class: 'hint' }, t('story.hostMechanics.hint'))) : null);
+        el('small', { class: 'hint' }, t('story.hostMechanics.hint'))) : null,
+    ].filter(Boolean));
   }
 
   /**
