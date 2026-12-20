@@ -211,7 +211,8 @@ export function storyPanel(adventure) {
   /**
    * roundId → { round, attempt, settled, text, kind, good, regenerating, retrying, editing, actions, body, label, controls, badge, note }.
    * `settled`: the text shown is a finished attempt's; `good`: the round's DM turn (its newest finished attempt), shown again if a
-   * regeneration fails; `retrying`: the DM is starting over by itself and its retry has not streamed yet.
+   * regeneration fails; `retrying`: the DM is starting over by itself and its retry has not streamed yet; `retryable`: a regeneration
+   * failed and the host may retry it (`retryButton` while that is possible now).
    */
   const turns = new Map();
 
@@ -252,7 +253,7 @@ export function storyPanel(adventure) {
       list.append(el('article', { class: 'turn', 'aria-label': title },
         el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, body, label, controls, note));
       turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false,
-        editing: false, editor: null, actions, body, label, controls, badge, note, frame: 0 };
+        retryable: false, retryButton: null, editing: false, editor: null, actions, body, label, controls, badge, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
@@ -283,12 +284,24 @@ export function storyPanel(adventure) {
         showSettled(turn);
         turn.note.replaceChildren(message('error', t('story.editClosed')));
       }
-      if (turn.retryButton && (state !== 'active' || (windowKnown && !open))) {
-        // Retrying a regeneration needs the window open and the adventure active, as regenerating does.
-        turn.retryButton.remove();
-        turn.retryButton = null;
-      }
+      renderRetry(turn, open);
       renderControls(turn, open);
+    }
+  }
+
+  /**
+   * The host's Retry after a failed regeneration: shown while the turn can be regenerated (the adventure active, the window open or not yet
+   * known, nothing being rewritten), so it comes back after a pause and goes once the turn is final.
+   */
+  function renderRetry(turn, open) {
+    const canRetry = isHost && turn.retryable && turn.regenerating === null && state === 'active' && (open || !windowKnown);
+    if (canRetry && !turn.retryButton) {
+      turn.retryButton = el('button', { type: 'button', class: 'btn btn-small btn-primary' }, t('story.retry'));
+      turn.retryButton.addEventListener('click', () => regenerateTurn(turn));
+      turn.note.append(turn.retryButton);
+    } else if (!canRetry && turn.retryButton) {
+      turn.retryButton.remove();
+      turn.retryButton = null;
     }
   }
 
@@ -310,6 +323,7 @@ export function storyPanel(adventure) {
   async function regenerateTurn(turn) {
     turn.note.replaceChildren();
     turn.retryButton = null;
+    turn.retryable = false;
     try {
       // The dm_turn_regenerating event and the new version's live text follow through the stream, as for everyone.
       await api('POST', `/api/adventures/${adventure.id}/turn/regenerate`, { round: turn.round });
@@ -513,6 +527,8 @@ export function storyPanel(adventure) {
     turn.good = { attempt: data.attempt, text: data.text, kind: data.kind ?? 'generated', autoRetry: data.autoRetry === true };
     turn.regenerating = null;
     turn.retrying = false;
+    turn.retryable = false;
+    turn.retryButton = null;
     showSettled(turn);
     if (turn.editing) turn.editor?.warnChanged();
   }
@@ -551,12 +567,9 @@ export function storyPanel(adventure) {
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
       el('span', {}, isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer')),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
-    if (isHost && state === 'active') {
-      const retry = el('button', { type: 'button', class: 'btn btn-small btn-primary' }, t('story.retry'));
-      retry.addEventListener('click', () => regenerateTurn(turn));
-      turn.note.append(retry);
-      turn.retryButton = retry;
-    }
+    // The note was replaced: renderWindow adds the host's Retry to it while the turn can be regenerated.
+    turn.retryButton = null;
+    turn.retryable = true;
   }
 
   /**
@@ -620,6 +633,8 @@ export function storyPanel(adventure) {
       } else if (type === 'dm_turn_regenerating') {
         const turn = turnFor(data);
         turn.regenerating = data.attempt;
+        turn.retryable = false;
+        turn.retryButton = null;
         turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
       } else if (type === 'dm_turn_retrying') {
         const turn = turnFor(data);

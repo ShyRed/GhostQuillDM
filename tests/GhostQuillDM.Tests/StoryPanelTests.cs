@@ -280,6 +280,25 @@ public sealed class StoryPanelTests : IDisposable
         Assert.Equal(retry, _engine.Evaluate("button(story, 'story.retry') !== null").AsBoolean());
     }
 
+    [Fact]
+    public void The_retry_of_a_failed_regeneration_follows_the_adventure_state_and_the_edit_window()
+    {
+        Story("host",
+            $"[{Written}['dm_turn_failed', {{ roundId: 7, round: 1, attempt: 2, error: 'timeout', regeneration: true, autoRetry: true, at: '2026-12-20T10:02:00Z' }}]]",
+            "story.setEditWindow({ round: 1, attempt: 1, kind: 'generated' });");
+        bool HasRetry() => _engine.Evaluate("button(story, 'story.retry') !== null").AsBoolean();
+
+        var active = HasRetry();
+        _engine.Execute("story.handle('adventure_state', { state: 'paused', at: '2026-12-20T10:03:00Z' });");
+        var paused = HasRetry();
+        _engine.Execute("story.handle('adventure_state', { state: 'active', at: '2026-12-20T10:04:00Z' });");
+        var resumed = HasRetry();
+        _engine.Execute("story.handle('dm_turn_final', { roundId: 7, round: 1, attempt: 1, at: '2026-12-20T10:05:00Z' }); story.setEditWindow(null);");
+        var final = HasRetry();
+
+        Assert.Equal((true, false, true, false), (active, paused, resumed, final));
+    }
+
     private const string RevealedThenRetrying =
         """
         ['dm_turn_started', { roundId: 9, round: 3, attempt: 1, forced: false, at: '2026-12-20T10:00:00Z',
