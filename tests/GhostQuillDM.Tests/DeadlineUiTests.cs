@@ -87,7 +87,7 @@ public sealed class DeadlineUiTests : IDisposable
     {
         var round = """
             { roundId: 8, round: 2, phase: 'players', characters: [{ id: 3, name: 'Mira', player: 'bob', acted: false }], myCharacterId: 3,
-              actionMaxLength: 20000, deadline: { at: '2026-12-20T18:00:00Z', remainingMs: 7500000, paused: false } }
+              actionMaxLength: 20000, deadline: { at: '2026-12-20T18:00:00Z', remainingMs: 7500000, state: 'running' } }
             """;
         _engine.Execute($$"""
             setLanguage('en').then(() => {
@@ -102,11 +102,31 @@ public sealed class DeadlineUiTests : IDisposable
         Assert.Equal("The turn deadline has passed: the DM turn starts now.", Line());
 
         _engine.Execute("""
-            answers['/api/adventures/1/round'] = { ...answers['/api/adventures/1/round'], deadline: { at: '2026-12-20T18:00:00Z', remainingMs: 2400000, paused: true } };
+            answers['/api/adventures/1/round'] = { ...answers['/api/adventures/1/round'], deadline: { at: '2026-12-20T18:00:00Z', remainingMs: 2400000, state: 'paused' } };
             panel.refreshSoon(); for (const callback of timers.splice(0)) callback();
             """);
         _engine.Advanced.ProcessTasks();
         Assert.Equal("The turn deadline stands still while the adventure is paused. Once it is resumed, the DM turn starts en:always:40 minute.", Line());
+
+        Show("{ at: '2026-12-20T18:00:00Z', remainingMs: 180000, state: 'regenerating' }");
+        Assert.Equal("The turn deadline stands still while the DM rewrites the last turn. Once the new version is there, the DM turn starts en:always:3 minute.",
+            Line());
+        // Regenerating stands still: no ticking moves it, however late it gets.
+        _engine.Execute("Date.now = ((start) => () => start + 86400000)(Date.now()); tick();");
+        Assert.EndsWith("en:always:3 minute.", Line());
+
+        Show("{ at: '2026-12-20T18:00:00Z', remainingMs: 0, state: 'waiting' }");
+        Assert.Equal("The turn deadline has passed, but nobody has acted yet: the DM turn starts with the first action.", Line());
+    }
+
+    /// <summary>The panel fetches the round again, which now has <paramref name="deadline"/>.</summary>
+    private void Show(string deadline)
+    {
+        _engine.Execute($$"""
+            answers['/api/adventures/1/round'] = { ...answers['/api/adventures/1/round'], deadline: {{deadline}} };
+            panel.refreshSoon(); for (const callback of timers.splice(0)) callback();
+            """);
+        _engine.Advanced.ProcessTasks();
     }
 
     private string Line() => _engine.Evaluate("find(panel.node, (n) => n.classes?.has('deadline')).textContent").AsString();

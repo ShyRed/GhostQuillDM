@@ -87,7 +87,7 @@ public sealed class LifecycleService(
     public async Task<Outcome<AdventureDetails>> SetTurnDeadlineAsync(long userId, long id, long? seconds, CancellationToken ct = default)
     {
         if (seconds is { } value
-            && (value < options.Value.TurnDeadlineMinimum.TotalSeconds || value > TurnDeadlineStore.Maximum.TotalSeconds))
+            && (value < TurnDeadlines.Minimum(options.Value).TotalSeconds || value > TurnDeadlineStore.Maximum.TotalSeconds))
         {
             return Outcome<AdventureDetails>.Fail(Failure.Invalid, DeadlineErrors.InvalidTurnDeadline);
         }

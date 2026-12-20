@@ -150,11 +150,19 @@ if (resumedFinals > 0)
 }
 
 // Turn deadlines (#12) live in the database; their timers are set again, and a deadline that passed while the server was down starts its turn now.
-var deadlines = await app.Services.GetRequiredService<TurnDeadlines>().ResumeAsync();
+var turnDeadlines = app.Services.GetRequiredService<TurnDeadlines>();
+if (options.TurnDeadlineMinimum < TimeSpan.FromMinutes(5))
+{
+    app.Logger.LogWarning("GhostQuill:TurnDeadlineMinimum is {Minimum}, below 5 minutes: hosts may set very short turn deadlines. Lower it only for tests.",
+        TurnDeadlines.Minimum(options));
+}
+var deadlines = await turnDeadlines.ResumeAsync();
 if (deadlines > 0)
 {
     app.Logger.LogInformation("Turn deadlines of {Count} adventure(s) are scheduled.", deadlines);
 }
+// Once the server begins to stop, no deadline starts a turn: it could not be written, and the deadline fires again after the restart.
+app.Lifetime.ApplicationStopping.Register(turnDeadlines.Stop);
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.
 var feedHub = app.Services.GetRequiredService<FeedHub>();

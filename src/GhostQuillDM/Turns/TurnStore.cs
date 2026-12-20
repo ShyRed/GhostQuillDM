@@ -222,6 +222,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
                 return null;
             }
         }
+        // After a regeneration the next round's phase is open already; its deadline clock stood still meanwhile and runs again (#12).
+        await TurnDeadlineStore.RegenerationSettledAsync(connection, transaction, job.DmTurnId, now, ct);
         // The next round's row is its player phase opening (after a regeneration it is open already, and stays as it is).
         await using (var next = connection.Command(
             "INSERT INTO rounds (adventure_id, number, created_at) VALUES ($id, $next, $now) ON CONFLICT (adventure_id, number) DO NOTHING",
@@ -677,10 +679,18 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
     private static async Task<bool> FailAttemptAsync(SqliteConnection connection, SqliteTransaction transaction, long dmTurnId, string error,
         DateTimeOffset now, CancellationToken ct)
     {
-        await using var update = connection.Command(
+        await using (var update = connection.Command(
             "UPDATE dm_turns SET status = 'failed', error = $error, finished_at = $now WHERE id = $id AND status = 'pending'", transaction)
-            .With("$id", dmTurnId).With("$error", error).With("$now", AdventureStore.Timestamp(now));
-        return await update.ExecuteNonQueryAsync(ct) > 0;
+            .With("$id", dmTurnId).With("$error", error).With("$now", AdventureStore.Timestamp(now)))
+        {
+            if (await update.ExecuteNonQueryAsync(ct) == 0)
+            {
+                return false;
+            }
+        }
+        // A regeneration stopped the next round's deadline clock while it ran (#12); it runs again from now.
+        await TurnDeadlineStore.RegenerationSettledAsync(connection, transaction, dmTurnId, now, ct);
+        return true;
     }
 
     private static async Task<AdventureState?> StateAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)

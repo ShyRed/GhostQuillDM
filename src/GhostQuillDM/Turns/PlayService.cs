@@ -160,7 +160,10 @@ public sealed class PlayService(
                 return Outcome<RoundResponse>.NotFound();
             }
             var limit = await ReadLimitAsync(adventure, round);
-            var (result, events, start, condense, final) = await rounds.SubmitAsync(id, userId, round, text, limit, clock.GetUtcNow());
+            var now = clock.GetUtcNow();
+            // Past the round's turn deadline (#12) this action starts the DM turn: it is the first, or the deadline is just about to fire.
+            var deadlinePassed = await deadlineStore.CurrentAsync(id, now) is { } deadline && deadline.Round == round && deadline.Passed(now);
+            var (result, events, start, condense, final) = await rounds.SubmitAsync(id, userId, round, text, limit, now, deadlinePassed);
             if (result != RoundStore.PlayResult.Done)
             {
                 return Refused(result);
@@ -497,10 +500,26 @@ public sealed class PlayService(
         }
         finally
         {
-            if (!handedOver && await turns.FailTurnAsync(start.Job, TurnErrors.ServerError, clock.GetUtcNow()) is { } failed)
+            if (!handedOver)
             {
-                hub.Publish(id, failed);
+                await FailHandOverAsync(id, start.Job);
             }
+        }
+    }
+
+    /// <summary>
+    /// Records an attempt that could not be handed to the runner as failed. After a failed regeneration the next round's player phase goes on,
+    /// and with it its turn deadline (#12), which the start of the regeneration had stopped.
+    /// </summary>
+    private async Task FailHandOverAsync(long id, TurnJob job)
+    {
+        if (await turns.FailTurnAsync(job, TurnErrors.ServerError, clock.GetUtcNow()) is { } failed)
+        {
+            hub.Publish(id, failed);
+        }
+        if (job.Regeneration)
+        {
+            await deadlines.ScheduleAsync(id);
         }
     }
 

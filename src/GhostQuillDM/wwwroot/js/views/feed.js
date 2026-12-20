@@ -12,10 +12,10 @@ const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
 const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline'];
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed'];
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline']);
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed']);
 // Events after which the character sheets (HP, conditions, inventory, Down or dead) are fetched again (#13).
 const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state']);
 // The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
@@ -707,6 +707,10 @@ export function storyPanel(adventure) {
     keepScrolled(() => {
       if (type === 'turn_deadline') {
         deadlineEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
+        return;
+      }
+      if (type === 'turn_deadline_passed') {
+        deadlineEvent(t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round }), data.at);
         return;
       }
       if (type === 'adventure_state') {

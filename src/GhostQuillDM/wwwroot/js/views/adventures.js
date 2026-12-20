@@ -261,7 +261,17 @@ function usagePanel(id) {
  * it), and the time left in the round's player phase, counting down live.
  */
 function deadlinePanel(adventure, round, run) {
-  const line = deadlineLine();
+  // The page has no feed: when the countdown reaches zero, and every minute, it asks for the round again (the turn may have started, or the
+  // deadline found nobody acting), until the page is left.
+  const refresh = async () => {
+    if (!section.isConnected) return;
+    try {
+      line.update((await api('GET', `/api/adventures/${adventure.id}/round`)).deadline ?? null);
+    } catch {
+      // Keep what is shown; the next refresh tries again.
+    }
+  };
+  const line = deadlineLine(() => setTimeout(refresh, 2000));
   const section = el('section', { class: 'card deadline-panel' },
     el('h2', {}, t('deadline.title')),
     el('p', { class: 'muted' }, adventure.turnDeadlineSeconds == null
@@ -270,6 +280,9 @@ function deadlinePanel(adventure, round, run) {
     line.node,
     run ? deadlineForm(adventure, run) : null);
   line.update(adventure.state === 'setup' ? null : round.deadline ?? null);
+  if (adventure.state !== 'setup') {
+    const poll = setInterval(() => (section.isConnected ? refresh() : clearInterval(poll)), 60_000);
+  }
   return section;
 }
 

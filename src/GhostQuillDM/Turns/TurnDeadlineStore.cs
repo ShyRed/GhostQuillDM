@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
@@ -9,40 +10,68 @@ namespace GhostQuillDM.Turns;
 /// <summary>Error codes of turn deadlines (#12); the browser translates them (ADR-0009).</summary>
 public static class DeadlineErrors
 {
-    /// <summary>The turn deadline lies outside the allowed range (5 minutes to 14 days).</summary>
+    /// <summary>The turn deadline lies outside the allowed range (the server's minimum, 5 minutes by default, to 14 days).</summary>
     public const string InvalidTurnDeadline = "invalid_turn_deadline";
 }
 
-/// <summary>The host sets the adventure's turn deadline in seconds (<c>PUT /api/adventures/{id}/turn-deadline</c>), or clears it with null.</summary>
-public sealed record TurnDeadlineRequest(long? Seconds);
+/// <summary>
+/// The host sets the adventure's turn deadline in seconds (<c>PUT /api/adventures/{id}/turn-deadline</c>), or clears it with an explicit
+/// <c>"seconds": null</c>. A body without <c>seconds</c> is malformed (400), so a client that drops the field never clears it by accident.
+/// </summary>
+public sealed record TurnDeadlineRequest([property: JsonRequired] long? Seconds);
+
+/// <summary>Where the newest round's turn deadline is (<see cref="TurnDeadlineView.State"/>).</summary>
+public static class DeadlineStates
+{
+    /// <summary>Its clock runs; when it reaches zero the DM turn starts (if anyone has acted).</summary>
+    public const string Running = "running";
+
+    /// <summary>The adventure is Paused: the clock stands still until it is resumed.</summary>
+    public const string Paused = "paused";
+
+    /// <summary>The DM turn before is being regenerated: the players cannot act, so the clock stands still until the new version is there.</summary>
+    public const string Regenerating = "regenerating";
+
+    /// <summary>It passed while nobody had acted: no DM turn started, and the round's first action starts it.</summary>
+    public const string Waiting = "waiting";
+}
 
 /// <summary>
-/// The newest round's turn deadline as everyone in the adventure sees it (<see cref="RoundResponse.Deadline"/>): when it passes, and how
-/// much time is left (milliseconds, so the browser counts down from its own clock). While the adventure is <see cref="Paused"/>, the clock
-/// stands still: <see cref="RemainingMs"/> is what is left once it is resumed, and <see cref="At"/> when the deadline would pass if it were
-/// resumed now.
+/// The newest round's turn deadline as everyone in the adventure sees it (<see cref="RoundResponse.Deadline"/>): when it passes, how much
+/// time is left (milliseconds, so the browser counts down from its own clock) and its <see cref="State"/> (<see cref="DeadlineStates"/>).
+/// While the clock stands still (Paused, regenerating), <see cref="RemainingMs"/> is what is left once it runs again, and <see cref="At"/>
+/// when the deadline would pass if it ran again now.
 /// </summary>
-public sealed record TurnDeadlineView(DateTimeOffset At, long RemainingMs, bool Paused);
+public sealed record TurnDeadlineView(DateTimeOffset At, long RemainingMs, string State);
 
 /// <summary>Payload of a <see cref="TurnEventTypes.TurnDeadline"/> event: the host set the turn deadline to <see cref="Seconds"/>, or cleared it (null).</summary>
 public sealed record TurnDeadlineEvent(long? Seconds, DateTimeOffset At);
 
 /// <summary>
-/// The turn deadline of the newest round's player phase (#12): it passes at <see cref="At"/>; <see cref="Remaining"/> is the time left
-/// (none once it passed). <see cref="Running"/> when its clock runs: the adventure is Active and the players may act, so the deadline can
-/// start the DM turn. It does not run while the adventure is <see cref="Paused"/> or while the turn before is regenerated (the players cannot
-/// act then; a deadline that passes meanwhile starts the turn once the regeneration has ended).
+/// Payload of a <see cref="TurnEventTypes.TurnDeadlinePassed"/> event: round <see cref="Round"/>'s turn deadline passed while nobody had acted, so no
+/// DM turn started; the round's first action starts it, or the host does.
 /// </summary>
-public sealed record PhaseDeadline(long RoundId, int Round, DateTimeOffset At, TimeSpan Remaining, bool Paused, bool Running)
+public sealed record TurnDeadlinePassedEvent(long RoundId, int Round, DateTimeOffset At);
+
+/// <summary>
+/// The turn deadline of the newest round's player phase (#12): it passes at <see cref="At"/>; <see cref="Remaining"/> is the time left (none
+/// once it passed); <see cref="State"/> as in <see cref="DeadlineStates"/>. <see cref="Running"/> when a timer must watch it: the adventure is
+/// Active and the players may act, and the server has not already found it passed with nobody having acted.
+/// </summary>
+public sealed record PhaseDeadline(long RoundId, int Round, DateTimeOffset At, TimeSpan Remaining, string State, bool Running)
 {
-    public TurnDeadlineView View => new(At, (long)Remaining.TotalMilliseconds, Paused);
+    public TurnDeadlineView View => new(At, (long)Remaining.TotalMilliseconds, State);
+
+    /// <summary>Whether it has passed while its clock runs: the DM turn starts now if anyone has acted.</summary>
+    public bool Passed(DateTimeOffset now) => State is DeadlineStates.Running or DeadlineStates.Waiting && At <= now;
 }
 
 /// <summary>
 /// Reads and writes turn deadlines (#12): the host's setting per adventure (<c>adventures.turn_deadline_seconds</c>) and the clock of each
 /// player phase. A phase's deadline passes at the moment its round's row was opened (<c>rounds.created_at</c>, when the DM turn before was
-/// stored) plus the setting, plus the time the phase stood still while the adventure was Paused (<c>rounds.paused_ms</c>). Pausing records
-/// when (<c>adventures.paused_at</c>); resuming adds the time since then to the newest round, so the phase gets back the time it had left.
+/// stored) plus the setting, plus the time the phase stood still (<c>rounds.paused_ms</c>): while the adventure was Paused (pausing records
+/// when, <c>adventures.paused_at</c>, and resuming adds the time since then) and while the DM turn before was regenerated (each regeneration
+/// attempt adds its time when it settles). So the phase always gets back the time it had left when its clock stopped.
 /// </summary>
 public sealed class TurnDeadlineStore(Db db)
 {
@@ -76,34 +105,52 @@ public sealed class TurnDeadlineStore(Db db)
         {
             return null;
         }
-        await using var phase = connection.Command("SELECT created_at, paused_ms FROM rounds WHERE id = $round", transaction)
-            .With("$round", current.RoundId);
+        // The regeneration under way (its pending attempt on the round before) stops the clock from when that attempt began.
+        await using var phase = connection.Command(
+            """
+            SELECT r.created_at, r.paused_ms, r.deadline_passed_at IS NOT NULL,
+                   EXISTS (SELECT 1 FROM actions a WHERE a.round_id = r.id AND a.kind = 'action'),
+                   (SELECT d.created_at FROM rounds p JOIN dm_turns d ON d.round_id = p.id
+                    WHERE p.adventure_id = r.adventure_id AND p.number = r.number - 1 AND d.status = 'pending')
+            FROM rounds r WHERE r.id = $round
+            """, transaction).With("$round", current.RoundId);
         await using var row = await phase.ExecuteReaderAsync(ct);
-        await row.ReadAsync(ct);
-        var paused = state == AdventureState.Paused;
-        return Compute(current, TimeSpan.FromSeconds(deadline), AdventureStore.ParseTime(row.GetString(0)), row.GetInt64(1), paused ? pausedAt ?? now : null,
-            now);
+        if (!await row.ReadAsync(ct))
+        {
+            return null;
+        }
+        var clock = new PhaseClock(AdventureStore.ParseTime(row.GetString(0)), TimeSpan.FromSeconds(deadline), row.GetInt64(1),
+            state == AdventureState.Paused ? pausedAt ?? now : null,
+            current.Phase == Phases.Regenerating && row.GetNullableString(4) is { } regenerating ? AdventureStore.ParseTime(regenerating) : null);
+        return clock.Deadline(current.RoundId, current.Round, Acted: row.GetBoolean(3), Noticed: row.GetBoolean(2), now);
     }
 
     /// <summary>
-    /// The deadline of a phase that opened at <paramref name="opened"/> and stood still for <paramref name="pausedMs"/> milliseconds so far;
-    /// <paramref name="pausedAt"/>: when the current pause began, if the adventure is Paused (a phase that opened during the pause has stood
-    /// still only since it opened).
+    /// A phase's clock: it opened at <see cref="Opened"/> and has stood still for <see cref="PausedMs"/> so far; it stands still now since
+    /// <see cref="PausedAt"/> (the adventure is Paused) and/or <see cref="RegeneratingSince"/> (the turn before is being regenerated).
     /// </summary>
-    private static PhaseDeadline Compute(RoundStore.Current current, TimeSpan deadline, DateTimeOffset opened, long pausedMs, DateTimeOffset? pausedAt,
-        DateTimeOffset now)
+    private sealed record PhaseClock(DateTimeOffset Opened, TimeSpan Length, long PausedMs, DateTimeOffset? PausedAt, DateTimeOffset? RegeneratingSince)
     {
-        var at = opened + deadline + TimeSpan.FromMilliseconds(pausedMs);
-        if (pausedAt is { } since)
+        public PhaseDeadline Deadline(long roundId, int round, bool Acted, bool Noticed, DateTimeOffset now)
         {
-            var left = at - (since > opened ? since : opened);
-            left = left > TimeSpan.Zero ? left : TimeSpan.Zero;
-            return new PhaseDeadline(current.RoundId, current.Round, now + left, left, Paused: true, Running: false);
+            var at = Opened + Length + TimeSpan.FromMilliseconds(PausedMs);
+            // Standing still since the earliest of the two, but never before the phase opened (it may have opened during the pause).
+            if (Earliest(PausedAt, RegeneratingSince) is { } since)
+            {
+                var left = Positive(at - (since > Opened ? since : Opened));
+                return new PhaseDeadline(roundId, round, now + left, left, PausedAt is not null ? DeadlineStates.Paused : DeadlineStates.Regenerating,
+                    Running: false);
+            }
+            var remaining = Positive(at - now);
+            var waiting = remaining == TimeSpan.Zero && !Acted;
+            return new PhaseDeadline(roundId, round, at, remaining, waiting ? DeadlineStates.Waiting : DeadlineStates.Running,
+                Running: !(waiting && Noticed));
         }
-        var remaining = at - now;
-        return new PhaseDeadline(current.RoundId, current.Round, at, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Paused: false,
-            Running: current.Phase == Phases.Players);
+
+        private static DateTimeOffset? Earliest(DateTimeOffset? a, DateTimeOffset? b) => a is null ? b : b is null ? a : a < b ? a : b;
     }
+
+    private static TimeSpan Positive(TimeSpan span) => span > TimeSpan.Zero ? span : TimeSpan.Zero;
 
     /// <summary>
     /// Sets the adventure's turn deadline (null clears it) and announces a change with a <see cref="TurnEventTypes.TurnDeadline"/> event (returned
@@ -157,39 +204,70 @@ public sealed class TurnDeadlineStore(Db db)
     /// <summary>
     /// Part of the transaction that changes the adventure's state from <paramref name="from"/> to <paramref name="to"/>: pausing stops the
     /// deadline's clock (it remembers when), and leaving Paused adds the time it stood still to the newest round's phase, so the phase gets
-    /// back the time it had left when the pause began.
+    /// back the time it had left when the pause began. While the turn before is still being regenerated, the regeneration adds that time
+    /// when it settles (<see cref="RegenerationSettledAsync"/>), so it is not counted twice.
     /// </summary>
     internal static async Task ChangeClockAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, AdventureState from,
         AdventureState to, DateTimeOffset now, CancellationToken ct)
     {
         if (from == AdventureState.Paused && to != AdventureState.Paused)
         {
-            string? pausedAt;
-            await using (var find = connection.Command("SELECT paused_at FROM adventures WHERE id = $id", transaction).With("$id", adventureId))
+            await using var round = connection.Command(
+                """
+                SELECT r.id, r.created_at, a.paused_at,
+                       EXISTS (SELECT 1 FROM rounds p JOIN dm_turns d ON d.round_id = p.id
+                               WHERE p.adventure_id = r.adventure_id AND p.number = r.number - 1 AND d.status = 'pending')
+                FROM rounds r JOIN adventures a ON a.id = r.adventure_id
+                WHERE r.adventure_id = $id ORDER BY r.number DESC LIMIT 1
+                """, transaction).With("$id", adventureId);
+            await using var reader = await round.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct) && reader.GetNullableString(2) is { } pausedAt && !reader.GetBoolean(3))
             {
-                pausedAt = await find.ExecuteScalarAsync(ct) as string;
-            }
-            await using (var round = connection.Command(
-                "SELECT id, created_at FROM rounds WHERE adventure_id = $id ORDER BY number DESC LIMIT 1", transaction).With("$id", adventureId))
-            await using (var reader = await round.ExecuteReaderAsync(ct))
-            {
-                if (pausedAt is not null && await reader.ReadAsync(ct))
-                {
-                    var roundId = reader.GetInt64(0);
-                    var opened = AdventureStore.ParseTime(reader.GetString(1));
-                    var since = AdventureStore.ParseTime(pausedAt);
-                    var stood = now - (since > opened ? since : opened);
-                    if (stood > TimeSpan.Zero)
-                    {
-                        await using var shift = connection.Command("UPDATE rounds SET paused_ms = paused_ms + $ms WHERE id = $round", transaction)
-                            .With("$round", roundId).With("$ms", (long)stood.TotalMilliseconds);
-                        await shift.ExecuteNonQueryAsync(ct);
-                    }
-                }
+                await ShiftAsync(connection, transaction, reader.GetInt64(0), AdventureStore.ParseTime(reader.GetString(1)),
+                    AdventureStore.ParseTime(pausedAt), now, ct);
             }
         }
         await using var mark = connection.Command("UPDATE adventures SET paused_at = $at WHERE id = $id", transaction)
             .With("$id", adventureId).With("$at", to == AdventureState.Paused ? AdventureStore.Timestamp(now) : null);
         await mark.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Part of the transaction that settles attempt <paramref name="dmTurnId"/> (stored or failed): if it was a regeneration, the next round's
+    /// phase stood still while it ran (the players could not act), so that time is added to the phase's clock, up to when a pause began if
+    /// the adventure is Paused now (resuming adds the rest).
+    /// </summary>
+    internal static async Task RegenerationSettledAsync(SqliteConnection connection, SqliteTransaction transaction, long dmTurnId, DateTimeOffset now,
+        CancellationToken ct)
+    {
+        await using var find = connection.Command(
+            """
+            SELECT n.id, n.created_at, d.created_at, CASE WHEN a.state = 'paused' THEN a.paused_at END
+            FROM dm_turns d JOIN rounds p ON p.id = d.round_id JOIN adventures a ON a.id = p.adventure_id
+            JOIN rounds n ON n.adventure_id = p.adventure_id AND n.number = p.number + 1
+            WHERE d.id = $turn AND d.kind = 'regenerated'
+            """, transaction).With("$turn", dmTurnId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return;
+        }
+        var until = reader.GetNullableString(3) is { } pausedAt && AdventureStore.ParseTime(pausedAt) is var paused && paused < now ? paused : now;
+        await ShiftAsync(connection, transaction, reader.GetInt64(0), AdventureStore.ParseTime(reader.GetString(1)),
+            AdventureStore.ParseTime(reader.GetString(2)), until, ct);
+    }
+
+    /// <summary>Adds the time from <paramref name="since"/> (but not before the phase <paramref name="opened"/>) to <paramref name="until"/> to the round's stood-still time.</summary>
+    private static async Task ShiftAsync(SqliteConnection connection, SqliteTransaction transaction, long roundId, DateTimeOffset opened,
+        DateTimeOffset since, DateTimeOffset until, CancellationToken ct)
+    {
+        var stood = until - (since > opened ? since : opened);
+        if (stood <= TimeSpan.Zero)
+        {
+            return;
+        }
+        await using var shift = connection.Command("UPDATE rounds SET paused_ms = paused_ms + $ms WHERE id = $round", transaction)
+            .With("$round", roundId).With("$ms", (long)stood.TotalMilliseconds);
+        await shift.ExecuteNonQueryAsync(ct);
     }
 }

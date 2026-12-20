@@ -27,15 +27,18 @@ export function formatRemaining(ms) {
 }
 
 /**
- * A live line with the round's turn deadline (deadline: the round view's { at, remainingMs, paused }), counting down from the browser's own
- * clock. update() shows another deadline (or none); stop() ends the ticking, which also ends by itself once the line has left the page.
+ * A live line with the round's turn deadline (deadline: the round view's { at, remainingMs, state }), counting down from the browser's own
+ * clock while it runs. Its clock stands still while the adventure is paused or the turn before is regenerated ("paused", "regenerating"),
+ * and "waiting" means it passed with nobody acting, so the first action starts the DM turn. update() shows another deadline (or none);
+ * stop() ends the ticking, which also ends by itself once the line has left the page. onPassed runs once when the countdown reaches zero.
  */
-export function deadlineLine() {
+export function deadlineLine(onPassed) {
   const node = el('p', { class: 'deadline', role: 'timer', hidden: true });
   let target = null;
-  let paused = false;
+  let state = 'running';
   let ticker = null;
   let attached = false;
+  let passed = false;
 
   function stop() {
     if (ticker === null) return;
@@ -50,15 +53,22 @@ export function deadlineLine() {
       return;
     }
     if (target === null) return;
-    const left = paused ? target : target - Date.now();
-    if (paused) {
-      node.textContent = t('deadline.paused', { remaining: formatRemaining(left) });
+    const running = state === 'running';
+    const left = running ? target - Date.now() : target;
+    if (state === 'waiting') {
+      node.textContent = t('deadline.waiting');
+    } else if (!running) {
+      node.textContent = t(`deadline.${state === 'regenerating' ? 'regenerating' : 'paused'}`, { remaining: formatRemaining(left) });
     } else if (left <= 0) {
       node.textContent = t('deadline.passed');
+      if (!passed) {
+        passed = true;
+        onPassed?.();
+      }
     } else {
       node.textContent = t('deadline.remaining', { remaining: formatRemaining(left), time: formatTime(new Date(target).toISOString()) });
     }
-    node.classList.toggle('deadline-soon', !paused && left < 5 * 60 * 1000);
+    node.classList.toggle('deadline-soon', running && left < 5 * 60 * 1000);
   }
 
   return {
@@ -70,11 +80,12 @@ export function deadlineLine() {
         target = null;
         return;
       }
-      paused = deadline.paused === true;
-      // Paused: the time left stands still. Running: counted from this browser's clock, so a skewed clock does not matter.
-      target = paused ? deadline.remainingMs : Date.now() + deadline.remainingMs;
+      state = deadline.state ?? 'running';
+      passed = false;
+      // Standing still: the time left as it is. Running: counted from this browser's clock, so a skewed clock does not matter.
+      target = state === 'running' ? Date.now() + deadline.remainingMs : deadline.remainingMs;
       show();
-      if (!paused) ticker = setInterval(show, 1000);
+      if (state === 'running') ticker = setInterval(show, 1000);
     },
     stop,
   };

@@ -599,12 +599,16 @@
   "deadline.saved": "Zugfrist gespeichert.",
   "deadline.cleared": "Zugfrist entfernt.",
   "deadline.noneHint": "Keine Zugfrist: Der DM-Zug beginnt, sobald alle gehandelt haben oder der Host ihn startet.",
-  "deadline.setHint": "Jede Spielerphase dauert höchstens {duration}. Dann beginnt der DM-Zug, und wer nicht gehandelt hat, hält sich zurück.",
+  "deadline.setHint": "Jede Spielerphase dauert höchstens {duration}. Dann beginnt der DM-Zug, und wer nicht gehandelt hat, hält sich zurück. Hat bis dahin niemand gehandelt, beginnt der DM-Zug mit der ersten Handlung.",
   "deadline.remaining": "Zugfrist: Der DM-Zug beginnt {remaining} ({time}).",
   "deadline.paused": "Die Zugfrist steht still, solange das Abenteuer pausiert. Nach dem Fortsetzen beginnt der DM-Zug {remaining}.",
   "deadline.passed": "Die Zugfrist ist abgelaufen: Der DM-Zug beginnt jetzt.",
   "story.deadlineSet": "Der Host hat die Zugfrist auf {duration} gesetzt.",
   "story.deadlineCleared": "Der Host hat die Zugfrist entfernt.",
   "story.deadlinePassed": "Die Zugfrist von Runde {number} ist abgelaufen.",
-  "error.invalid_turn_deadline": "Eine Zugfrist muss zwischen 5 Minuten und 14 Tagen liegen."
+  "error.invalid_turn_deadline": "Diese Zugfrist ist zu kurz oder zu lang. Sie darf höchstens 14 Tage betragen.",
+  "deadline.regenerating": "Die Zugfrist steht still, während der DM den letzten Zug neu schreibt. Sobald die neue Fassung da ist, beginnt der DM-Zug {remaining}.",
+  "deadline.waiting": "Die Zugfrist ist abgelaufen, aber noch niemand hat gehandelt: Der DM-Zug beginnt mit der ersten Handlung.",
+  "story.deadlineWaiting": "Die Zugfrist von Runde {number} ist abgelaufen, ohne dass jemand gehandelt hat: Der DM-Zug beginnt mit der ersten Handlung.",
+  "story.deadlineWaitingHost": "Die Zugfrist von Runde {number} ist abgelaufen, ohne dass jemand gehandelt hat: Der DM-Zug beginnt mit der ersten Handlung oder wenn du ihn startest."
 }

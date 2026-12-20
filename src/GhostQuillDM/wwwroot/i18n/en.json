@@ -599,12 +599,16 @@
   "deadline.saved": "Turn deadline saved.",
   "deadline.cleared": "Turn deadline removed.",
   "deadline.noneHint": "No turn deadline: the DM turn starts once everyone has acted, or when the host starts it.",
-  "deadline.setHint": "Each player phase lasts at most {duration}. Then the DM turn starts, and whoever has not acted holds back.",
+  "deadline.setHint": "Each player phase lasts at most {duration}. Then the DM turn starts, and whoever has not acted holds back. If nobody has acted by then, the DM turn starts with the first action.",
   "deadline.remaining": "Turn deadline: the DM turn starts {remaining} ({time}).",
   "deadline.paused": "The turn deadline stands still while the adventure is paused. Once it is resumed, the DM turn starts {remaining}.",
   "deadline.passed": "The turn deadline has passed: the DM turn starts now.",
   "story.deadlineSet": "The host set the turn deadline to {duration}.",
   "story.deadlineCleared": "The host removed the turn deadline.",
   "story.deadlinePassed": "The turn deadline of round {number} has passed.",
-  "error.invalid_turn_deadline": "A turn deadline must be between 5 minutes and 14 days."
+  "error.invalid_turn_deadline": "That turn deadline is too short or too long. It can be at most 14 days.",
+  "deadline.regenerating": "The turn deadline stands still while the DM rewrites the last turn. Once the new version is there, the DM turn starts {remaining}.",
+  "deadline.waiting": "The turn deadline has passed, but nobody has acted yet: the DM turn starts with the first action.",
+  "story.deadlineWaiting": "The turn deadline of round {number} has passed with no action yet: the DM turn starts with the first action.",
+  "story.deadlineWaitingHost": "The turn deadline of round {number} has passed with no action yet: the DM turn starts with the first action, or when you start it."
 }

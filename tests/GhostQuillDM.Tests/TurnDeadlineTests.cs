@@ -1,11 +1,13 @@
 using System.Net;
 using System.Net.Http.Json;
 using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
 using GhostQuillDM.Tests.Infrastructure;
 using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 
@@ -13,11 +15,15 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// Turn deadlines (#12, docs/spec.md §5): an optional time per player phase, set by the host, after which the DM turn starts as if the
-/// host had forced it. Driven by a fake clock: the server's timers fire only when the test moves it.
+/// host had forced it, provided anyone has acted. Driven by a fake clock: the server's timers fire only when the test moves it (the same
+/// clock times LLM calls, so a test never moves it past the 10-minute call timeout while a call is under way).
 /// </summary>
 public sealed class TurnDeadlineTests : IDisposable
 {
     private const string Opening = "The tide turns.";
+    private const string RoundOneDone =
+        "SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = 1 AND d.status = 'done'";
+    private const string RoundOneAttempts = "SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = 1";
     private readonly FakeTimeProvider _clock = new(DateTimeOffset.UtcNow);
     private readonly string _directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
     private readonly TestApp _app;
@@ -57,12 +63,26 @@ public sealed class TurnDeadlineTests : IDisposable
 
     private Task<Table> PlayingAsync(params string[] turns) => PlayingAsync([.. turns.Select(t => Reply(t))]);
 
-    private static async Task<DmTurnStartedRow> RevealAsync(Table table)
+    private static async Task<DmTurnStartedRow> RevealAsync(Table table, int round = 1)
     {
         await using var stream = await table.Stream(table.Bob);
-        var (started, _) = await stream.UntilAsync("dm_turn_started");
-        return started.Data<DmTurnStartedRow>();
+        while (true)
+        {
+            var (started, _) = await stream.UntilAsync("dm_turn_started");
+            var reveal = started.Data<DmTurnStartedRow>();
+            if (reveal.Round == round)
+            {
+                return reveal;
+            }
+        }
     }
+
+    /// <summary>A function of the fake LLM that answers <paramref name="text"/> once <paramref name="release"/> completes.</summary>
+    private static Func<HttpContext, Task> Held(TaskCompletionSource release, string text) => async context =>
+    {
+        await release.Task;
+        await Reply(text)(context);
+    };
 
     /// <summary>Holds the adventure's command queue until the returned source is completed.</summary>
     private TaskCompletionSource Hold(long adventureId)
@@ -75,6 +95,8 @@ public sealed class TurnDeadlineTests : IDisposable
     private Task QueuedAsync(long adventureId, int commands) =>
         PlayEvents.WaitUntilAsync(() => Queue.PendingCount(adventureId) == commands, $"{commands} queued commands");
 
+    private static async Task<TurnDeadlineRow> DeadlineAsync(Table table) => (await table.Round(table.Bob)).Deadline!;
+
     [Fact]
     public async Task When_the_deadline_passes_the_DM_turn_starts_and_whoever_did_not_act_holds_back()
     {
@@ -85,7 +107,7 @@ public sealed class TurnDeadlineTests : IDisposable
         _clock.Advance(TimeSpan.FromMinutes(59));
         var waiting = await table.Round(table.Bob);
         Assert.Equal("players", waiting.Phase);
-        Assert.Equal((60_000L, false), (waiting.Deadline!.RemainingMs, waiting.Deadline.Paused));
+        Assert.Equal((60_000L, "running"), (waiting.Deadline!.RemainingMs, waiting.Deadline.State));
         Assert.Equal(_clock.GetUtcNow() + TimeSpan.FromMinutes(1), waiting.Deadline.At);
 
         _clock.Advance(TimeSpan.FromMinutes(1));
@@ -100,6 +122,57 @@ public sealed class TurnDeadlineTests : IDisposable
         // The next phase has a deadline of its own, counted from when it opened.
         Assert.Equal(3_600_000, (await table.Round()).Deadline!.RemainingMs);
         Assert.True(Deadlines.IsScheduled(table.Id));
+    }
+
+    [Fact]
+    public async Task A_deadline_that_passes_with_nobody_acting_starts_no_turn_tells_the_host_once_and_the_first_action_starts_it()
+    {
+        await using var table = await PlayingAsync("Round one.");
+        await table.SetDeadlineOk(TimeSpan.FromHours(1));
+
+        _clock.Advance(TimeSpan.FromHours(1));
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE type = 'turn_deadline_passed'") == 1,
+            "the host being told");
+        var waiting = await table.Round(table.Bob);
+        Assert.Equal((1, "players"), (waiting.Round, waiting.Phase));
+        Assert.Equal((0L, "waiting"), (waiting.Deadline!.RemainingMs, waiting.Deadline.State));
+        Assert.False(Deadlines.IsScheduled(table.Id));
+        Assert.Equal(0, _app.Scalar(RoundOneAttempts, table.Id));
+
+        // An unattended adventure stays where it is, also across days, pauses and the next start of the server.
+        _clock.Advance(TimeSpan.FromDays(3));
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
+        await Deadlines.ResumeAsync();
+        Assert.False(Deadlines.IsScheduled(table.Id));
+        Assert.Equal(0, _app.Scalar(RoundOneAttempts, table.Id));
+        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE type = 'turn_deadline_passed'"));
+
+        await table.ActOk(table.Bob, 1, "Mira wakes up.");
+
+        await table.WaitForPhaseAsync(2, "players");
+        var reveal = await RevealAsync(table);
+        Assert.True(reveal.Deadline);
+        Assert.Contains(reveal.Actions, a => a is { CharacterName: "Mira", HoldingBack: false });
+        Assert.Contains(reveal.Actions, a => a is { CharacterName: "Corin", HoldingBack: true });
+        await using var stream = await table.Stream(table.Alice);
+        var (passed, _) = await stream.UntilAsync("turn_deadline_passed");
+        Assert.Equal(1, passed.Data<TurnDeadlinePassedRow>().Round);
+    }
+
+    [Fact]
+    public async Task The_host_can_still_start_the_turn_after_a_deadline_found_nobody_acting()
+    {
+        await using var table = await PlayingAsync("Round one.");
+        await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        _clock.Advance(TimeSpan.FromHours(2));
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE type = 'turn_deadline_passed'") == 1,
+            "the host being told");
+
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.All((await RevealAsync(table)).Actions, a => Assert.True(a.HoldingBack));
     }
 
     [Fact]
@@ -128,6 +201,7 @@ public sealed class TurnDeadlineTests : IDisposable
     {
         await using var table = await PlayingAsync("Round one.");
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         var gate = Hold(table.Id);
         _clock.Advance(TimeSpan.FromHours(1));
         await QueuedAsync(table.Id, 2);
@@ -147,6 +221,7 @@ public sealed class TurnDeadlineTests : IDisposable
     {
         await using var table = await PlayingAsync("Round one.");
         await table.SetDeadlineOk(TimeSpan.FromHours(24));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         _clock.Advance(TimeSpan.FromHours(2));
         Assert.Equal("players", (await table.Round()).Phase);
 
@@ -161,9 +236,10 @@ public sealed class TurnDeadlineTests : IDisposable
     {
         await using var table = await PlayingAsync("Round one.");
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         _clock.Advance(TimeSpan.FromMinutes(30));
         await table.SetDeadlineOk(TimeSpan.FromHours(2));
-        Assert.Equal(TimeSpan.FromMinutes(90).TotalMilliseconds, (await table.Round()).Deadline!.RemainingMs);
+        Assert.Equal(TimeSpan.FromMinutes(90).TotalMilliseconds, (await DeadlineAsync(table)).RemainingMs);
 
         _clock.Advance(TimeSpan.FromMinutes(31));
         Assert.Equal("players", (await table.Round()).Phase);
@@ -173,10 +249,15 @@ public sealed class TurnDeadlineTests : IDisposable
     }
 
     [Fact]
-    public async Task A_cleared_deadline_never_starts_the_turn()
+    public async Task A_cleared_deadline_never_starts_the_turn_and_clearing_needs_an_explicit_null()
     {
         await using var table = await PlayingAsync("Round one.");
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        var malformed = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/turn-deadline", new { });
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        Assert.Equal(3600, (await table.Alice.GetFromJsonAsync<DeadlineAdventureRow>($"/api/adventures/{table.Id}"))!.TurnDeadlineSeconds);
+
         await table.SetDeadlineOk(null);
 
         Assert.False(Deadlines.IsScheduled(table.Id));
@@ -188,10 +269,11 @@ public sealed class TurnDeadlineTests : IDisposable
     }
 
     [Fact]
-    public async Task Pausing_stops_the_clock_and_resuming_gives_the_phase_the_time_it_had_left()
+    public async Task Pausing_stops_the_clock_and_resuming_gives_the_phase_the_time_it_had_left_over_several_pauses()
     {
         await using var table = await PlayingAsync("Round one.");
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         _clock.Advance(TimeSpan.FromMinutes(20));
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
 
@@ -199,14 +281,23 @@ public sealed class TurnDeadlineTests : IDisposable
         _clock.Advance(TimeSpan.FromHours(3));
         var paused = await table.Round(table.Bob);
         Assert.Equal((1, "players"), (paused.Round, paused.Phase));
-        Assert.Equal((TimeSpan.FromMinutes(40).TotalMilliseconds, true), (paused.Deadline!.RemainingMs, paused.Deadline.Paused));
+        Assert.Equal((TimeSpan.FromMinutes(40).TotalMilliseconds, "paused"), (paused.Deadline!.RemainingMs, paused.Deadline.State));
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
-        var resumed = (await table.Round(table.Bob)).Deadline!;
-        Assert.Equal((TimeSpan.FromMinutes(40).TotalMilliseconds, false), (resumed.RemainingMs, resumed.Paused));
-        _clock.Advance(TimeSpan.FromMinutes(39));
-        Assert.Equal("players", (await table.Round()).Phase);
+        Assert.Equal((TimeSpan.FromMinutes(40).TotalMilliseconds, "running"), ((await DeadlineAsync(table)).RemainingMs, (await DeadlineAsync(table)).State));
+        // Two more pauses: each gives the time back.
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
+        _clock.Advance(TimeSpan.FromDays(1));
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
+        _clock.Advance(TimeSpan.FromMinutes(45));
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
+        Assert.Equal(TimeSpan.FromMinutes(20).TotalMilliseconds, (await DeadlineAsync(table)).RemainingMs);
 
+        _clock.Advance(TimeSpan.FromMinutes(19));
+        Assert.Equal("players", (await table.Round()).Phase);
         _clock.Advance(TimeSpan.FromMinutes(1));
         await table.WaitForPhaseAsync(2, "players");
     }
@@ -215,11 +306,7 @@ public sealed class TurnDeadlineTests : IDisposable
     public async Task A_phase_that_opens_during_a_pause_gets_its_whole_deadline_from_the_resume()
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var table = await PlayingAsync(async context =>
-        {
-            await release.Task;
-            await Reply("Round one.")(context);
-        });
+        await using var table = await PlayingAsync(Held(release, "Round one."));
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
         await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         await table.ActOk(table.Alice, 1, "Corin keeps watch.");
@@ -229,32 +316,106 @@ public sealed class TurnDeadlineTests : IDisposable
         await PlayEvents.WaitUntilAsync(() => table.TurnText(1) is not null, "round one's DM turn");
 
         _clock.Advance(TimeSpan.FromHours(5));
-        Assert.Equal(TimeSpan.FromHours(1).TotalMilliseconds, (await table.Round()).Deadline!.RemainingMs);
+        Assert.Equal(TimeSpan.FromHours(1).TotalMilliseconds, (await DeadlineAsync(table)).RemainingMs);
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
-        Assert.Equal(TimeSpan.FromHours(1).TotalMilliseconds, (await table.Round()).Deadline!.RemainingMs);
+        Assert.Equal(TimeSpan.FromHours(1).TotalMilliseconds, (await DeadlineAsync(table)).RemainingMs);
     }
 
     [Fact]
-    public async Task A_deadline_that_passes_while_the_turn_before_is_regenerated_starts_the_turn_once_the_new_version_is_written()
+    public async Task A_regeneration_stops_the_clock_and_the_phase_gets_back_the_time_it_took()
     {
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var table = await PlayingAsync(async context =>
-        {
-            await release.Task;
-            await Reply("A new opening.")(context);
-        }, Reply("Round one."));
+        await using var table = await PlayingAsync(Held(release, "A new opening."), Reply("Round one."));
         await table.SetDeadlineOk(TimeSpan.FromMinutes(5));
+        _clock.Advance(TimeSpan.FromMinutes(2));
         Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(0)).StatusCode);
         Assert.False(Deadlines.IsScheduled(table.Id));
 
         // Past the deadline, though not past the regeneration's call timeout (10 minutes on the same clock).
         _clock.Advance(TimeSpan.FromMinutes(6));
-        Assert.Equal((1, "regenerating"), ((await table.Round()).Round, (await table.Round()).Phase));
+        var regenerating = await table.Round(table.Bob);
+        Assert.Equal((1, "regenerating"), (regenerating.Round, regenerating.Phase));
+        Assert.Equal((TimeSpan.FromMinutes(3).TotalMilliseconds, "regenerating"), (regenerating.Deadline!.RemainingMs, regenerating.Deadline.State));
         release.SetResult();
 
+        await PlayEvents.WaitUntilAsync(() => table.TurnText(0) == "A new opening.", "the new opening");
+        await PlayEvents.WaitUntilAsync(() => Deadlines.IsScheduled(table.Id), "the deadline running again");
+        Assert.Equal((TimeSpan.FromMinutes(3).TotalMilliseconds, "running"), ((await DeadlineAsync(table)).RemainingMs, (await DeadlineAsync(table)).State));
+        await table.ActOk(table.Bob, 1, "Mira reads the new opening.");
+        _clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Equal("players", (await table.Round()).Phase);
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
         await table.WaitForPhaseAsync(2, "players");
-        Assert.Equal("A new opening.", table.TurnText(0));
         Assert.True((await RevealAsync(table)).Deadline);
+    }
+
+    [Fact]
+    public async Task A_failed_regeneration_gives_the_time_back_and_sets_the_timer_again()
+    {
+        await using var table = await PlayingAsync(HttpError(400, "{\"error\":\"bad request\"}"), Reply("Round one."));
+        await table.SetDeadlineOk(TimeSpan.FromMinutes(30));
+        _clock.Advance(TimeSpan.FromMinutes(10));
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(0)).StatusCode);
+
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE kind = 'regenerated' AND status = 'failed'") == 1,
+            "the failed regeneration");
+        await PlayEvents.WaitUntilAsync(() => Deadlines.IsScheduled(table.Id), "the deadline running again");
+        Assert.Equal((TimeSpan.FromMinutes(20).TotalMilliseconds, "running"), ((await DeadlineAsync(table)).RemainingMs, (await DeadlineAsync(table)).State));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        _clock.Advance(TimeSpan.FromMinutes(20));
+        await table.WaitForPhaseAsync(2, "players");
+    }
+
+    [Fact]
+    public async Task A_regeneration_that_cannot_be_handed_over_sets_the_timer_again()
+    {
+        await using var table = await PlayingAsync("unused", "Round one.");
+        await table.SetDeadlineOk(TimeSpan.FromMinutes(30));
+        // An adventure row the server cannot read makes the hand-over to the DM throw after the regeneration's command committed.
+        var created = _app.Text("SELECT created_at FROM adventures WHERE id = $id", table.Id);
+        Execute($"UPDATE adventures SET created_at = 'not a time' WHERE id = {table.Id}");
+
+        // The test server hands the server's exception to the client; a real one answers 500.
+        await Assert.ThrowsAsync<FormatException>(() => table.Regenerate(0));
+
+        Execute($"UPDATE adventures SET created_at = '{created}' WHERE id = {table.Id}");
+        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE kind = 'regenerated' AND status = 'failed' AND error = 'server_error'"));
+        Assert.True(Deadlines.IsScheduled(table.Id));
+        Assert.Equal((TimeSpan.FromMinutes(30).TotalMilliseconds, "running"), ((await DeadlineAsync(table)).RemainingMs, (await DeadlineAsync(table)).State));
+    }
+
+    [Fact]
+    public async Task A_deadline_started_turn_that_fails_is_retried_by_the_host_and_the_next_phase_gets_its_deadline()
+    {
+        await using var table = await PlayingAsync(HttpError(400, "{\"error\":\"bad request\"}"), Reply("Round one."));
+        await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        _clock.Advance(TimeSpan.FromHours(1));
+        await table.WaitForPhaseAsync(1, "failed");
+        Assert.False(Deadlines.IsScheduled(table.Id));
+
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.True(Deadlines.IsScheduled(table.Id));
+        Assert.Equal(3_600_000, (await DeadlineAsync(table)).RemainingMs);
+    }
+
+    [Fact]
+    public async Task A_deadline_started_turn_written_on_the_automatic_retry_gives_the_next_phase_its_deadline()
+    {
+        await using var table = await PlayingAsync(HttpError(500, "{\"error\":\"down\"}"), Reply("Round one."));
+        await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+
+        _clock.Advance(TimeSpan.FromHours(1));
+
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE auto_retry = 1 AND status = 'done'"));
+        Assert.True(Deadlines.IsScheduled(table.Id));
+        Assert.Equal(3_600_000, (await DeadlineAsync(table)).RemainingMs);
     }
 
     [Fact]
@@ -262,6 +423,7 @@ public sealed class TurnDeadlineTests : IDisposable
     {
         await using var table = await PlayingAsync("Round one.");
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         Assert.True(Deadlines.IsScheduled(table.Id));
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
@@ -271,9 +433,27 @@ public sealed class TurnDeadlineTests : IDisposable
         var round = await table.Round();
         Assert.Equal((1, "finished"), (round.Round, round.Phase));
         Assert.Null(round.Deadline);
-        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = 1", table.Id));
+        Assert.Equal(0, _app.Scalar(RoundOneAttempts, table.Id));
         var refused = await table.SetDeadline(TimeSpan.FromHours(1));
         Assert.Equal((HttpStatusCode.Conflict, "adventure_finished"), (refused.StatusCode, await refused.ErrorCode()));
+    }
+
+    [Fact]
+    public async Task Finishing_a_paused_adventure_leaves_no_deadline()
+    {
+        await using var table = await PlayingAsync("Round one.");
+        await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
+
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL"));
+        Assert.Equal(0, Deadlines.Count);
+        Assert.Equal(0, await Deadlines.ResumeAsync());
+        _clock.Advance(TimeSpan.FromHours(2));
+        Assert.Null((await table.Round()).Deadline);
+        Assert.Equal(0, _app.Scalar(RoundOneAttempts, table.Id));
     }
 
     [Fact]
@@ -290,6 +470,24 @@ public sealed class TurnDeadlineTests : IDisposable
     }
 
     [Fact]
+    public async Task Once_the_server_begins_to_stop_no_deadline_starts_a_turn()
+    {
+        await using var table = await PlayingAsync("Round one.");
+        await table.SetDeadlineOk(TimeSpan.FromHours(1));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        Assert.True(Deadlines.IsScheduled(table.Id));
+
+        _app.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+
+        Assert.Equal(0, Deadlines.Count);
+        await Deadlines.ScheduleAsync(table.Id);
+        Assert.Equal(0, Deadlines.Count);
+        _clock.Advance(TimeSpan.FromHours(2));
+        await Task.Delay(100);
+        Assert.Equal(0, _app.Scalar(RoundOneAttempts, table.Id));
+    }
+
+    [Fact]
     public async Task Only_the_host_sets_the_deadline_in_Setup_Active_or_Paused_within_five_minutes_and_fourteen_days()
     {
         await using var table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), Reply(Opening), Reply("Round one.")));
@@ -298,7 +496,7 @@ public sealed class TurnDeadlineTests : IDisposable
         var player = await table.SetDeadline(TimeSpan.FromHours(1), table.Bob);
         Assert.Equal((HttpStatusCode.Forbidden, "not_host"), (player.StatusCode, await player.ErrorCode()));
         Assert.Equal(HttpStatusCode.NotFound, (await table.SetDeadline(TimeSpan.FromHours(1), outsider)).StatusCode);
-        foreach (var wrong in new[] { TimeSpan.FromMinutes(4), TimeSpan.FromDays(14) + TimeSpan.FromSeconds(1) })
+        foreach (var wrong in new[] { TimeSpan.FromMinutes(4), TimeSpan.FromDays(14) + TimeSpan.FromSeconds(1), TimeSpan.Zero })
         {
             var refused = await table.SetDeadline(wrong);
             Assert.Equal((HttpStatusCode.BadRequest, "invalid_turn_deadline"), (refused.StatusCode, await refused.ErrorCode()));
@@ -309,13 +507,16 @@ public sealed class TurnDeadlineTests : IDisposable
         await table.SetDeadlineOk(TimeSpan.FromDays(14));
         await table.SetDeadlineOk(TimeSpan.FromHours(6));
         Assert.Equal(21_600, (await table.Bob.GetFromJsonAsync<DeadlineAdventureRow>($"/api/adventures/{table.Id}"))!.TurnDeadlineSeconds);
+        // Alice plays too, so Mira's action alone does not start the turn.
+        await table.HostPlaysAsync();
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
-        Assert.Equal(21_600_000, (await table.Round(table.Bob)).Deadline!.RemainingMs);
+        Assert.Equal(21_600_000, (await DeadlineAsync(table)).RemainingMs);
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
         await table.SetDeadlineOk(TimeSpan.FromHours(1));
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("resume")).StatusCode);
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         _clock.Advance(TimeSpan.FromHours(1));
         await table.WaitForPhaseAsync(2, "players");
 
@@ -335,9 +536,7 @@ public sealed class TurnDeadlineTests : IDisposable
         using var after = new TestApp(dataDirectory: _directory, services: s => s.AddSingleton<TimeProvider>(later));
         var bob = await SignedIn(after, "bob");
 
-        await PlayEvents.WaitUntilAsync(() => after.Scalar(
-            "SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = 1 AND d.status = 'done'", id) == 1,
-            "round one's DM turn");
+        await PlayEvents.WaitUntilAsync(() => after.Scalar(RoundOneDone, id) == 1, "round one's DM turn");
         var round = (await bob.GetFromJsonAsync<RoundRow>($"/api/adventures/{id}/round"))!;
         Assert.Equal((2, "players"), (round.Round, round.Phase));
     }
@@ -356,13 +555,79 @@ public sealed class TurnDeadlineTests : IDisposable
         Assert.True(after.Services.GetRequiredService<TurnDeadlines>().IsScheduled(id));
 
         later.Advance(TimeSpan.FromMinutes(30));
-        await PlayEvents.WaitUntilAsync(() => after.Scalar(
-            "SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = 1 AND d.status = 'done'", id) == 1,
-            "round one's DM turn");
+        await PlayEvents.WaitUntilAsync(() => after.Scalar(RoundOneDone, id) == 1, "round one's DM turn");
     }
 
-    /// <summary>Starts an adventure whose round 1 has a turn deadline of <paramref name="deadline"/>, then stops the server.</summary>
-    private async Task<long> PhaseWithDeadlineBeforeAStop(FakeLlmServer llm, TimeSpan deadline)
+    [Fact]
+    public async Task A_paused_adventure_keeps_its_time_left_across_a_restart_and_gets_it_back_when_resumed()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(Sequence(Reply("The bible."), Reply(Opening), Reply("Round one.")));
+        var id = await PhaseWithDeadlineBeforeAStop(llm, TimeSpan.FromHours(1), async table =>
+        {
+            _clock.Advance(TimeSpan.FromMinutes(20));
+            Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("pause")).StatusCode);
+        });
+
+        var later = new FakeTimeProvider(_clock.GetUtcNow() + TimeSpan.FromHours(5));
+        using var after = new TestApp(dataDirectory: _directory, services: s => s.AddSingleton<TimeProvider>(later));
+        var alice = await SignedIn(after, "alice");
+        var paused = (await alice.GetFromJsonAsync<RoundRow>($"/api/adventures/{id}/round"))!.Deadline!;
+        Assert.Equal((2_400_000L, "paused"), (paused.RemainingMs, paused.State));
+        Assert.False(after.Services.GetRequiredService<TurnDeadlines>().IsScheduled(id));
+
+        Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/adventures/{id}/resume", null)).StatusCode);
+        var resumed = (await alice.GetFromJsonAsync<RoundRow>($"/api/adventures/{id}/round"))!.Deadline!;
+        Assert.Equal((2_400_000L, "running"), (resumed.RemainingMs, resumed.State));
+        later.Advance(TimeSpan.FromMinutes(40));
+        await PlayEvents.WaitUntilAsync(() => after.Scalar(RoundOneDone, id) == 1, "round one's DM turn");
+    }
+
+    [Fact]
+    public async Task Migration_0013_stops_the_clock_of_adventures_paused_before_it()
+    {
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number <= 12))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Run(connection, reader.ReadToEnd());
+                Run(connection, $"PRAGMA user_version = {number};");
+            }
+            Run(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'Paused', 'en', 4, 'CODE0001', '2026-12-01T00:00:00Z', 'paused'),
+                       (2, 1, 'Active', 'en', 4, 'CODE0002', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (adventure_id, number, created_at) VALUES (1, 1, '2026-12-01T00:00:00Z'), (2, 1, '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(13, app.Scalar("PRAGMA user_version"));
+        Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL AND id = 1"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL AND id = 2"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventures WHERE turn_deadline_seconds IS NOT NULL"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM rounds WHERE paused_ms <> 0 OR deadline_passed_at IS NOT NULL"));
+
+        static void Run(SqliteConnection connection, string sql)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// Starts an adventure whose round 1 has a turn deadline of <paramref name="deadline"/> and an action by Mira, runs <paramref name="then"/>,
+    /// then stops the server.
+    /// </summary>
+    private async Task<long> PhaseWithDeadlineBeforeAStop(FakeLlmServer llm, TimeSpan deadline, Func<Table, Task>? then = null)
     {
         using var before = new TestApp(dataDirectory: _directory, services: s => s.AddSingleton<TimeProvider>(_clock));
         await using var table = await Table.CreateAsync(before, Reply("unused"), providerUrl: llm.BaseUrl);
@@ -370,7 +635,21 @@ public sealed class TurnDeadlineTests : IDisposable
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
         await table.SetDeadlineOk(deadline);
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        if (then is not null)
+        {
+            await then(table);
+        }
         return table.Id;
+    }
+
+    private void Execute(string sql)
+    {
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
     }
 
     private static async Task<HttpClient> SignedIn(TestApp app, string username)
@@ -381,9 +660,10 @@ public sealed class TurnDeadlineTests : IDisposable
     }
 }
 
-public sealed record TurnDeadlineRow(DateTimeOffset At, long RemainingMs, bool Paused);
+public sealed record TurnDeadlineRow(DateTimeOffset At, long RemainingMs, string State);
 public sealed record DeadlineAdventureRow(long Id, string State, long? TurnDeadlineSeconds);
 public sealed record TurnDeadlineEventRow(long? Seconds, DateTimeOffset At);
+public sealed record TurnDeadlinePassedRow(long RoundId, int Round, DateTimeOffset At);
 
 public static class DeadlineApi
 {
