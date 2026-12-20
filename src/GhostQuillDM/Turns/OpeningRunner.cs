@@ -58,7 +58,13 @@ public sealed class OpeningRunner(
         {
             _starts[adventureId] = cancel;
         }
-        Observe(adventureId, queue.StartBackground(async () =>
+        Observe(adventureId, queue.StartBackground(() => RunAsync(adventureId, plan, input, cancel)));
+    }
+
+    /// <summary>The start's work; it owns <paramref name="cancel"/> and forgets it when done.</summary>
+    private async Task RunAsync(long adventureId, StartPlan plan, OpeningInput input, CancellationTokenSource cancel)
+    {
+        using (cancel)
         {
             try
             {
@@ -73,6 +79,7 @@ public sealed class OpeningRunner(
             }
             finally
             {
+                // Under the lock, so Cancel never touches it once it is disposed.
                 lock (_lock)
                 {
                     if (_starts.TryGetValue(adventureId, out var current) && current == cancel)
@@ -80,9 +87,8 @@ public sealed class OpeningRunner(
                         _starts.Remove(adventureId);
                     }
                 }
-                cancel.Dispose();
             }
-        }));
+        }
     }
 
     /// <summary>
