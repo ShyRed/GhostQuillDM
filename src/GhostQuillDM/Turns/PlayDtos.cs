@@ -57,9 +57,12 @@ public static class PlayErrors
 
     /// <summary>
     /// The host's edit was made from a version of the DM turn that is no longer the round's DM turn (a regeneration or another edit came
-    /// in between), or named none.
+    /// in between).
     /// </summary>
     public const string DmTurnChanged = "dm_turn_changed";
+
+    /// <summary>The host's edit named no attempt (or one no attempt can have), so it cannot say which version it was made from.</summary>
+    public const string InvalidAttempt = "invalid_attempt";
 
     /// <summary>The host's text for a DM turn is empty, or only white space and invisible characters.</summary>
     public const string InvalidDmTurn = "invalid_dm_turn";

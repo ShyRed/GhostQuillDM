@@ -47,6 +47,12 @@ public sealed class GhostQuillOptions
     /// </summary>
     public TimeSpan TurnFinalRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long a "turn final" job's background work (e.g. the Archivist's LLM call) may run without reporting before the job counts as
+    /// failed and is tried again (ADR-0017); its late report is then ignored.
+    /// </summary>
+    public TimeSpan TurnFinalLeaseTimeout { get; set; } = TimeSpan.FromMinutes(30);
+
     /// <summary>How many times a "turn final" job is tried before it is given up and left failed for admins (ADR-0017).</summary>
     public int TurnFinalMaxAttempts { get; set; } = 8;
 

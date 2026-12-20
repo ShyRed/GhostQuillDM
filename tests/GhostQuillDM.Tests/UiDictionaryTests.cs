@@ -45,6 +45,7 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("invalid_dm_turn")]
     [InlineData("dm_turn_too_long")]
     [InlineData("dm_turn_changed")]
+    [InlineData("invalid_attempt")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;

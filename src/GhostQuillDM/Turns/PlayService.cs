@@ -318,8 +318,9 @@ public sealed class PlayService(
     /// <summary>
     /// The host replaces the text of the latest DM turn, of round <see cref="TurnEditRequest.Round"/>, during its edit window: stored
     /// verbatim as a new attempt that everyone sees and later prompts read as the DM's (ADR-0017); no LLM call. Refused like
-    /// <see cref="RegenerateAsync"/> (but allowed while Paused), when <see cref="TurnEditRequest.Attempt"/> is not the version that is the
-    /// turn now (<c>dm_turn_changed</c>: a regeneration or another edit came in between), and when the text is empty
+    /// <see cref="RegenerateAsync"/> (but allowed while Paused), without <see cref="TurnEditRequest.Attempt"/> (<c>invalid_attempt</c>), when
+    /// it is not the version that is the turn now (<c>dm_turn_changed</c>: a regeneration or another edit came in between), and when the
+    /// text is empty
     /// (<c>invalid_dm_turn</c>), longer than <see cref="DmTurnMax"/> code points (<c>dm_turn_too_long</c>) or holds control characters other
     /// than line breaks and tabs. Bidirectional override and isolate characters are removed, as in OOC chat; nothing else is changed:
     /// the story renders the text as the same sanitized Markdown as every DM turn.
@@ -332,7 +333,7 @@ public sealed class PlayService(
         }
         if (request.Attempt is not (>= 1 and <= int.MaxValue and var basedOn))
         {
-            return Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnChanged);
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidAttempt);
         }
         var text = WithoutBidiControls(request.Text ?? "");
         if (!OocText.HasVisibleText(text))

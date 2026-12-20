@@ -447,5 +447,6 @@
   "error.dm_turn_too_long": "That text is too long for a DM turn (at most 20,000 characters).",
   "story.editChanged": "This turn changed while you were editing (a new version arrived). Your draft is kept, but it cannot replace the new version until you load it.",
   "story.editLoadNew": "Load the new version",
-  "error.dm_turn_changed": "This DM turn has changed since you started editing it. Load the new version first."
+  "error.dm_turn_changed": "This DM turn has changed since you started editing it. Load the new version first.",
+  "error.invalid_attempt": "The edit did not say which version of the DM turn it was made from. Reload the page and try again."
 }

@@ -191,7 +191,7 @@ public sealed class EditWindowTests : IAsyncDisposable
         // The host's other tab still has attempt 1 open in its editor.
         await Refused(table.EditTurn(1, "Edited from the first version.", attempt: 1), HttpStatusCode.Conflict, "dm_turn_changed");
         await Refused(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/turn", new { round = 1, text = "No attempt named." }),
-            HttpStatusCode.Conflict, "dm_turn_changed");
+            HttpStatusCode.BadRequest, "invalid_attempt");
         Assert.Equal("Second version.", table.TurnText(1));
 
         Assert.Equal(HttpStatusCode.OK, (await table.EditTurn(1, "Edited from the second version.", attempt: 2)).StatusCode);

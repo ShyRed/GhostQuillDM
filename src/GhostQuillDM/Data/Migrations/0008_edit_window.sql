@@ -16,7 +16,7 @@ ALTER TABLE rounds ADD COLUMN final_at TEXT CHECK ((final_at IS NULL) = (final_d
 -- The "turn final" outbox (ADR-0017): when a round's DM turn becomes final, the same transaction adds one job per registered hook
 -- (e.g. #13's mechanics, #17's Archivist), keyed by (round, hook). A dispatcher runs each adventure's jobs per hook strictly in round
 -- order. 'pending': waiting to run (again, at next_attempt_at after a failure); 'running': the hook started background work that
--- has not recorded its result yet; 'done': the hook's effect is recorded (a hook's database work commits with this mark); 'failed':
+-- has not recorded its result yet (it must within GhostQuill:TurnFinalLeaseTimeout, or the job is tried again); 'done': the hook's effect is recorded (a hook's database work commits with this mark); 'failed':
 -- given up after the last attempt, kept for admins with its error code (never player or provider text). It holds back that hook's
 -- later rounds of the adventure.
 CREATE TABLE turn_final_jobs (
@@ -29,6 +29,7 @@ CREATE TABLE turn_final_jobs (
     attempts        INTEGER NOT NULL DEFAULT 0,
     last_error      TEXT,
     next_attempt_at TEXT,
+    running_since   TEXT,                -- running: when the run started its background work (its lease counts from here)
     created_at      TEXT    NOT NULL,
     finished_at     TEXT,
     UNIQUE (round_id, hook)

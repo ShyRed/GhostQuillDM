@@ -38,6 +38,9 @@ public static class TurnErrors
 
     /// <summary>A "turn final" hook threw (ADR-0017); its exception's type is logged, never its message.</summary>
     public const string HookFailed = "hook_failed";
+
+    /// <summary>A "turn final" job's background work did not report within <c>GhostQuill:TurnFinalLeaseTimeout</c> (ADR-0017).</summary>
+    public const string LeaseExpired = "lease_expired";
 }
 
 /// <summary>The SSE event names of starting and running an adventure (ADR-0013).</summary>

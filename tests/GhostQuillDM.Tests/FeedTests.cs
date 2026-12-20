@@ -473,6 +473,10 @@ public sealed class FeedTests : IDisposable
         var hub = _app.Services.GetRequiredService<FeedHub>();
         var store = _app.Services.GetRequiredService<FeedStore>();
         await using var stream = await FeedStream.OpenAsync(alice, id);
+        // The stream answers before it has replayed the database: wait until it is past its replay, or it might replay the first
+        // attempt's final event and then (rightly) skip that attempt's live text.
+        await PostOk(alice, id, "marker");
+        Assert.Equal("ooc", (await stream.NextAsync())!.Type);
         // Each streamed attempt of turn 42 gets its own key; the payloads name the turn the client replaces.
         using (hub.StartLive(id, "turn:42:1", text => new FeedEvent(0, "dm_snapshot", text, "turn:42:1")))
         {

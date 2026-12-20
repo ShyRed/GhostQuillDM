@@ -33,11 +33,13 @@ public sealed class TurnFinalJobTests : IDisposable
     }
 
     /// <summary>The app on this test's data directory with <paramref name="hook"/>, retrying failed jobs quickly.</summary>
-    private TestApp App(RecordingFinalHook hook, int maxAttempts = 50) => new(dataDirectory: _directory, services: s => s.AddSingleton<ITurnFinalHook>(hook),
+    private TestApp App(RecordingFinalHook hook, int maxAttempts = 50, string lease = "00:30:00") => new(dataDirectory: _directory,
+        services: s => s.AddSingleton<ITurnFinalHook>(hook),
         settings: new Dictionary<string, string>
         {
             ["GhostQuill:TurnFinalRetryDelay"] = "00:00:00.020",
             ["GhostQuill:TurnFinalMaxAttempts"] = maxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["GhostQuill:TurnFinalLeaseTimeout"] = lease,
         });
 
     /// <summary>A started adventure in round 1's player phase (bob plays Mira alone); its DM writes the bible, the opening, then <paramref name="turns"/>.</summary>
@@ -161,14 +163,14 @@ public sealed class TurnFinalJobTests : IDisposable
     public async Task A_hook_with_background_work_keeps_its_job_open_without_holding_back_the_adventure_until_the_work_records_its_result()
     {
         // Like #17's Archivist: the hook starts background work and returns; the work records its result later.
-        long started = 0;
+        var started = new TaskCompletionSource<TurnFinalRun>(TaskCreationOptions.RunContinuationsAsynchronously);
         var hook = new RecordingFinalHook
         {
             Script = (turn, job, _) =>
             {
                 if (turn.Round == 0)
                 {
-                    Interlocked.Exchange(ref started, job.JobId);
+                    started.TrySetResult(job.Run);
                     return Task.FromResult(TurnFinalResult.Started);
                 }
                 return Task.FromResult(TurnFinalResult.Done);
@@ -187,7 +189,8 @@ public sealed class TurnFinalJobTests : IDisposable
         Assert.Equal("pending", JobState(app, 1));
 
         var finality = app.Services.GetRequiredService<TurnFinality>();
-        Assert.True(await finality.CompleteAsync(Interlocked.Read(ref started), async (connection, transaction) =>
+        var run = await started.Task;
+        Assert.True(await finality.CompleteAsync(run, async (connection, transaction) =>
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
@@ -198,7 +201,7 @@ public sealed class TurnFinalJobTests : IDisposable
         Assert.Equal("done", JobState(app, 0));
         await WaitForJob(app, 1, "done");
         Assert.Equal("remembered", app.Text("SELECT notes FROM characters WHERE name = 'Mira'"));
-        Assert.False(await finality.CompleteAsync(Interlocked.Read(ref started)));
+        Assert.False(await finality.CompleteAsync(run));
     }
 
     [Fact]
@@ -217,5 +220,109 @@ public sealed class TurnFinalJobTests : IDisposable
         (await after.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
         await WaitForJob(after, 0, "done");
         Assert.Equal(0, Assert.Single(second.Finals).Round);
+    }
+
+    [Fact]
+    public async Task Jobs_of_a_hook_no_longer_registered_wait_without_keeping_the_dispatcher_busy()
+    {
+        var old = new RecordingFinalHook("old-hook") { Script = (_, _, _) => Task.FromResult(TurnFinalResult.Failed("not_yet")) };
+        using (var before = App(old, maxAttempts: 1000))
+        {
+            await using var table = await Playing(before, Reply("Round one."));
+            await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+            await PlayEvents.WaitUntilAsync(() => old.Calls.Count >= 2, "a retry of the old hook");
+        }
+
+        // The release renamed the hook: its job, with a retry due, waits; the dispatcher must not spin on it.
+        var renamed = new RecordingFinalHook("new-hook");
+        using var after = App(renamed);
+        (await after.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+        await Task.Delay(1000);
+
+        Assert.InRange(after.Services.GetRequiredService<TurnFinality>().PassCount, 0, 5);
+        Assert.Equal(("pending", "old-hook"), (JobState(after, 0), after.Text("SELECT hook FROM turn_final_jobs WHERE round = 0")));
+        Assert.Empty(renamed.Calls);
+    }
+
+    [Fact]
+    public async Task A_late_report_of_an_earlier_run_is_ignored_once_a_later_run_holds_the_job()
+    {
+        var runs = new List<TurnFinalRun>();
+        var hook = new RecordingFinalHook
+        {
+            Script = (_, job, _) =>
+            {
+                lock (runs)
+                {
+                    runs.Add(job.Run);
+                }
+                return Task.FromResult(TurnFinalResult.Started);
+            },
+        };
+        using var app = App(hook);
+        await using var table = await Playing(app, Reply("Round one."));
+        var finality = app.Services.GetRequiredService<TurnFinality>();
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        await WaitForJob(app, 0, "running");
+        TurnFinalRun First() { lock (runs) { return runs[0]; } }
+
+        // Run 1's work gives up (its own timeout); the job is retried, and run 2 starts its work.
+        await finality.FailAsync(First(), "timeout");
+        await PlayEvents.WaitUntilAsync(() => hook.Calls.Count == 2 && JobState(app, 0) == "running", "the second run");
+        TurnFinalRun second;
+        lock (runs)
+        {
+            second = runs[1];
+        }
+
+        // Run 1 answers late after all: neither its result nor its failure counts for run 2.
+        Assert.False(await finality.CompleteAsync(First(), (connection, transaction) => SetNotes(connection, transaction, "from-run-1")));
+        await finality.FailAsync(First(), "late");
+        Assert.Equal(("running", 2L), (JobState(app, 0), app.Scalar("SELECT attempts FROM turn_final_jobs WHERE round = 0")));
+        Assert.Equal("", app.Text("SELECT notes FROM characters WHERE name = 'Mira'"));
+
+        Assert.True(await finality.CompleteAsync(second, (connection, transaction) => SetNotes(connection, transaction, "from-run-2")));
+        Assert.Equal(("done", "from-run-2"), (JobState(app, 0), app.Text("SELECT notes FROM characters WHERE name = 'Mira'")));
+    }
+
+    [Fact]
+    public async Task A_run_whose_background_work_never_reports_loses_its_job_after_the_lease_and_the_job_is_tried_again()
+    {
+        var hook = new RecordingFinalHook
+        {
+            Script = (_, _, call) => Task.FromResult(call == 0 ? TurnFinalResult.Started : TurnFinalResult.Done),
+        };
+        using var app = App(hook, lease: "00:00:00.200");
+        await using var table = await Playing(app, Reply("Round one."));
+
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+
+        await WaitForJob(app, 0, "done");
+        Assert.Equal(2, hook.Calls.Count);
+        Assert.False(await app.Services.GetRequiredService<TurnFinality>().CompleteAsync(new TurnFinalRun(
+            app.Scalar("SELECT id FROM turn_final_jobs WHERE round = 0"), 1)));
+    }
+
+    [Fact]
+    public void Two_hooks_with_the_same_name_stop_the_server_from_starting_with_a_message_that_says_so()
+    {
+        using var app = new TestApp(dataDirectory: _directory, services: s =>
+        {
+            s.AddSingleton<ITurnFinalHook>(new RecordingFinalHook("same"));
+            s.AddSingleton<ITurnFinalHook>(new RecordingFinalHook("same"));
+        });
+
+        var error = Assert.ThrowsAny<Exception>(() => app.Browser());
+
+        Assert.Contains("Two turn final hooks are named 'same'", error.ToString());
+    }
+
+    private static async Task SetNotes(SqliteConnection connection, SqliteTransaction transaction, string notes)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "UPDATE characters SET notes = $notes WHERE name = 'Mira'";
+        command.Parameters.AddWithValue("$notes", notes);
+        await command.ExecuteNonQueryAsync();
     }
 }

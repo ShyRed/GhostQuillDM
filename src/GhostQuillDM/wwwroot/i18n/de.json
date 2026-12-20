@@ -447,5 +447,6 @@
   "error.dm_turn_too_long": "Der Text ist zu lang für einen DM-Zug (höchstens 20.000 Zeichen).",
   "story.editChanged": "Dieser Zug hat sich geändert, während du ihn bearbeitet hast (eine neue Fassung kam). Dein Entwurf bleibt, kann die neue Fassung aber erst ersetzen, wenn du sie lädst.",
   "story.editLoadNew": "Neue Fassung laden",
-  "error.dm_turn_changed": "Dieser DM-Zug hat sich geändert, seit du ihn bearbeitest. Lade zuerst die neue Fassung."
+  "error.dm_turn_changed": "Dieser DM-Zug hat sich geändert, seit du ihn bearbeitest. Lade zuerst die neue Fassung.",
+  "error.invalid_attempt": "Die Bearbeitung hat nicht angegeben, von welcher Fassung des DM-Zugs sie ausgeht. Lade die Seite neu und versuche es noch einmal."
 }
