@@ -11,6 +11,8 @@ const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_
 // Events after which the round's phase (who has acted, whether the DM is writing) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed']);
 const PHASE_REFRESH_MS = 150;
+// While the user's own action is being condensed, the round is fetched again this often (the feed says nothing about it: it is private).
+const CONDENSE_POLL_MS = 1500;
 const LIVE = ['dm_turn_snapshot', 'dm_turn_delta'];
 
 /**
@@ -235,11 +237,47 @@ function storyPanel(adventure) {
     return turn;
   }
 
-  /** The round's actions, as revealed when its DM turn started; characters without one are holding back. */
-  function showActions(turn, actions) {
+  /**
+   * The round's actions, as revealed when its DM turn started; characters without one are holding back. A long action shows in full;
+   * what the DM read of it (its shorter version) opens on demand.
+   */
+  function showActions(turn, round, actions) {
     turn.actions.replaceChildren(...actions.map((action) => el('section', { class: action.holdingBack ? 'action holding-back' : 'action' },
       el('h4', { class: 'action-name' }, action.characterName),
-      action.holdingBack ? el('p', { class: 'muted' }, t('phase.holdingBack')) : renderMarkdown(action.text))));
+      action.holdingBack ? el('p', { class: 'muted' }, t('phase.holdingBack')) : renderMarkdown(action.text),
+      action.condensed ? condensedDisclosure(round, action) : null)));
+  }
+
+  /** "What the DM read": the action's shorter version, fetched when opened (it may still have been settling when the turn began). */
+  function condensedDisclosure(round, action) {
+    const body = el('div', { class: 'action-condensed-body' }, el('p', { class: 'muted' }, t('story.condensed.loading')));
+    const details = el('details', { class: 'action-condensed' }, el('summary', {}, t('story.condensed.open')), body);
+    let loaded = false;
+    details.addEventListener('toggle', async () => {
+      if (!details.open || loaded) return;
+      try {
+        const result = await api('GET', `/api/adventures/${adventure.id}/rounds/${round}/condensed`);
+        const found = result.actions.find((a) => (action.characterId != null ? a.characterId === action.characterId : a.characterName === action.characterName));
+        // A shorter version still being made may settle later: fetch again next time.
+        loaded = found?.state !== 'pending';
+        body.replaceChildren(...condensedView(found));
+      } catch (error) {
+        body.replaceChildren(message('error', errorText(error.code)));
+      }
+    });
+    return details;
+  }
+
+  function condensedView(found) {
+    switch (found?.state) {
+      case 'done':
+      case 'author':
+        return [el('p', { class: 'muted' }, t(found.state === 'author' ? 'story.condensed.author' : 'story.condensed.done')), renderMarkdown(found.text)];
+      case 'pending':
+        return [el('p', { class: 'muted' }, t('story.condensed.pending'))];
+      default:
+        return [el('p', { class: 'muted' }, t('story.condensed.failed', { reason: errorText(found?.error ?? 'server_error') }))];
+    }
   }
 
   /** A failed attempt: its streamed text disappears, and the round says why. */
@@ -309,7 +347,7 @@ function storyPanel(adventure) {
         turn.note.replaceChildren();
       } else if (type === 'dm_turn_started') {
         const turn = turnFor(data);
-        showActions(turn, data.actions);
+        showActions(turn, data.round, data.actions);
         turn.note.replaceChildren();
       } else if (type === 'dm_turn_failed') {
         const turn = turnFor(data);
@@ -352,7 +390,9 @@ function phasePanel(adventure) {
   let timer = null;
   let stopped = false;
   let saved = '';
+  let savedCondensed = '';
   let lastShown = '';
+  let pollTimer = null;
 
   const title = el('h2', { id: 'phase-title' });
   const statusLine = el('p', { class: 'phase-status', role: 'status' });
@@ -370,12 +410,27 @@ function phasePanel(adventure) {
     readLimit,
     el('small', { class: 'hint' }, t('phase.privacyHint')));
   text.id = 'action-text';
+  // The shorter version the DM reads of a long action (#23): its state, and the author's own edit of it.
+  const condensedStatus = el('p', { class: 'condensed-status', role: 'status' });
+  const condensedText = el('textarea', { name: 'condensed', rows: 4, id: 'condensed-text' });
+  const condensedCounter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
+  const condensedSave = el('button', { type: 'submit', class: 'btn' }, t('phase.condensed.save'));
+  const condensedErrors = el('div');
+  const condensedForm = el('form', { class: 'action-form condensed-form', novalidate: true },
+    el('label', { class: 'field-label', for: 'condensed-text' }, t('phase.condensed.label')),
+    condensedText,
+    el('div', { class: 'action-form-foot' }, condensedCounter, condensedSave),
+    el('small', { class: 'hint' }, t('phase.condensed.hint')));
+  const condensedBox = el('section', { class: 'condensed', hidden: true, 'aria-labelledby': 'condensed-title' },
+    el('h3', { id: 'condensed-title', class: 'condensed-title' }, t('phase.condensed.title')),
+    condensedStatus, condensedErrors, condensedForm);
   const force = el('button', { type: 'button', class: 'btn' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, el('small', { class: 'hint' }, t('phase.forceHint')), force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, people, yourTurn, errors, form, hostBox);
+    title, statusLine, people, yourTurn, errors, form, condensedBox, hostBox);
 
   const dirty = () => text.value !== saved;
+  const condensedDirty = () => condensedText.value !== savedCondensed;
   const playing = () => state === 'active' && round?.phase === 'players';
 
   /** Characters as the server counts them: Unicode code points, so an emoji counts once (the string iterator walks code points). */
@@ -390,6 +445,38 @@ function phasePanel(adventure) {
     const limit = round?.actionReadLimit;
     readLimit.hidden = !(limit != null && count > limit);
     if (!readLimit.hidden) readLimit.textContent = t('phase.readLimit', { limit });
+  }
+
+  /** The counter of the shorter version, against what the DM reads of an action. */
+  function updateCondensedCounter() {
+    const limit = round?.actionReadLimit ?? 0;
+    const count = length(condensedText.value);
+    condensedCounter.textContent = t('phase.counter', { count, max: limit });
+    condensedCounter.classList.toggle('over', count > limit);
+  }
+
+  /** The user's shorter version: being made, made by the model, written by them, or failed (then they may write one). */
+  function renderCondensed(canAct) {
+    const condensed = canAct ? round.myAction?.condensed : null;
+    condensedBox.hidden = !condensed;
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    if (!condensed) {
+      savedCondensed = '';
+      return;
+    }
+    const limit = round.actionReadLimit ?? 0;
+    condensedBox.dataset.state = condensed.state;
+    condensedStatus.textContent = condensed.state === 'failed'
+      ? t('phase.condensed.failed', { reason: errorText(condensed.error), limit })
+      : t(`phase.condensed.${condensed.state}`, { limit });
+    condensedForm.hidden = condensed.state === 'pending';
+    const shown = condensed.text ?? '';
+    // Keep what the user is typing: a refresh must never throw away an edit in progress.
+    if (!condensedDirty()) condensedText.value = shown;
+    savedCondensed = shown;
+    updateCondensedCounter();
+    if (condensed.state === 'pending' && !stopped) pollTimer = setTimeout(refreshSoon, CONDENSE_POLL_MS);
   }
 
   function statusText() {
@@ -436,6 +523,7 @@ function phasePanel(adventure) {
       updateCounter();
     }
     yourTurn.hidden = !(canAct && !round.myAction);
+    renderCondensed(canAct);
 
     const canForce = isHost && state === 'active' && (round.phase === 'players' || round.phase === 'failed');
     hostBox.hidden = !canForce;
@@ -468,8 +556,12 @@ function phasePanel(adventure) {
       // What the server keeps is now the saved text (it trims it), so later refreshes may show it again.
       text.value = round.myAction?.text ?? value;
       saved = text.value;
+      // A new full text gets a new shorter version: whatever was typed for the old one no longer applies.
+      condensedText.value = '';
+      savedCondensed = '';
       render();
       if (round.phase === 'players') errors.replaceChildren(message('success', t('phase.saved')));
+      condensedErrors.replaceChildren();
     } catch (error) {
       errors.replaceChildren(message('error', errorText(error.code)));
       refreshSoon();
@@ -482,6 +574,40 @@ function phasePanel(adventure) {
     event.preventDefault();
     send();
   });
+
+  async function sendCondensed() {
+    if (condensedSave.disabled || !round) return;
+    condensedSave.disabled = true;
+    condensedErrors.replaceChildren();
+    try {
+      const value = condensedText.value;
+      round = await api('PUT', `/api/adventures/${id}/action/condensed`, { round: round.round, text: value });
+      condensedText.value = round.myAction?.condensed?.text ?? value;
+      savedCondensed = condensedText.value;
+      render();
+      if (round.phase === 'players') condensedErrors.replaceChildren(message('success', t('phase.condensed.saved')));
+    } catch (error) {
+      const text = error.code === 'condensed_too_long' && error.limit != null
+        ? t('phase.condensed.tooLong', { limit: error.limit })
+        : errorText(error.code);
+      condensedErrors.replaceChildren(message('error', text));
+      refreshSoon();
+    } finally {
+      condensedSave.disabled = false;
+    }
+  }
+
+  condensedForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    sendCondensed();
+  });
+  condensedText.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      sendCondensed();
+    }
+  });
+  condensedText.addEventListener('input', updateCondensedCounter);
   // Enter makes a new line (actions are often long); Ctrl/Cmd+Enter submits.
   text.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
@@ -515,6 +641,7 @@ function phasePanel(adventure) {
     stop() {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(pollTimer);
     },
   };
 }

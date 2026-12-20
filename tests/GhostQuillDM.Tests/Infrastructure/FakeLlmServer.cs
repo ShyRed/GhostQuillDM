@@ -61,6 +61,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
                 context.Request.ContentLength,
                 context.Request.Headers.TransferEncoding.ToString() is { Length: > 0 } te ? te : null,
                 body));
+            context.Items[BodyKey] = body;
             await server.Script(context);
         });
         await app.StartAsync();
@@ -97,6 +98,15 @@ public sealed class FakeLlmServer : IAsyncDisposable
             await context.Response.Body.FlushAsync();
         }
     };
+
+    private const string BodyKey = "fake-llm-body";
+
+    /// <summary>The request's JSON body (read before the script runs).</summary>
+    public static JsonElement BodyOf(HttpContext context) => (JsonElement)context.Items[BodyKey]!;
+
+    /// <summary>Answers requests whose body matches <paramref name="match"/> with <paramref name="then"/>, all others with <paramref name="otherwise"/>.</summary>
+    public static Func<HttpContext, Task> Route(Func<JsonElement, bool> match, Func<HttpContext, Task> then, Func<HttpContext, Task> otherwise) =>
+        context => match(BodyOf(context)) ? then(context) : otherwise(context);
 
     /// <summary>Answers the first request with the first script, the second with the second, and so on; later ones get the last.</summary>
     public static Func<HttpContext, Task> Sequence(params Func<HttpContext, Task>[] scripts)

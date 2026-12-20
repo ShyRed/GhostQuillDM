@@ -27,9 +27,11 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
     }
 
     /// <summary>A started adventure in round 1's player phase: bob plays Mira, alice hosts and plays Corin (unless told otherwise).</summary>
-    private async Task<Table> Playing(Func<HttpContext, Task>[] turns, bool hostPlays = true, string opening = Opening)
+    private async Task<Table> Playing(Func<HttpContext, Task>[] turns, bool hostPlays = true, string opening = Opening,
+        Func<HttpContext, Task>? condense = null)
     {
-        var table = await Table.CreateAsync(_app, Sequence([Reply("SECRET-BIBLE"), Reply(opening), .. turns]));
+        var dm = Sequence([Reply("SECRET-BIBLE"), Reply(opening), .. turns]);
+        var table = await Table.CreateAsync(_app, condense is null ? dm : Route(Table.IsCondensing, condense, dm));
         _tables.Add(table);
         if (hostPlays)
         {
@@ -285,12 +287,12 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
             name = "fake", baseUrl = table.Llm.BaseUrl, narrationModel = "fake-7b", contextSize, maxParallel = 2,
         })).StatusCode);
 
-    /// <summary>The request's prompt fits the context less the reply it asked for (at most DmMaxTokens, at most a quarter of the context).</summary>
+    /// <summary>The DM request's prompt fits the context less the reply it asked for (at most DmMaxTokens, at most a quarter of the context).</summary>
     internal static void AssertFits(Table table, int request, int contextSize)
     {
-        var maxTokens = table.Llm.Requests[request].Body.GetProperty("max_tokens").GetInt32();
+        var maxTokens = table.DmRequests[request].Body.GetProperty("max_tokens").GetInt32();
         Assert.Equal(Math.Min(2048, contextSize / 4), maxTokens);
-        var messages = table.Messages(request);
+        var messages = table.DmMessages(request);
         var used = messages.Sum(m => m.Content.EnumerateRunes().Count()) + (messages.Count * 26);
         Assert.True(used <= (contextSize - maxTokens) * 3.2, $"The prompt of {used} characters does not fit.");
     }
@@ -316,9 +318,10 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_round_whose_actions_alone_exceed_the_context_still_gets_a_prompt_that_fits_with_the_long_actions_cut()
+    public async Task A_round_whose_actions_alone_exceed_the_context_still_gets_a_prompt_that_fits_with_the_long_actions_cut_when_condensing_fails()
     {
-        var table = await Playing([Reply("Both read.")]);
+        // Condensing (#23) fails here, so the prompt falls back to #9's cut.
+        var table = await Playing([Reply("Both read.")], condense: HttpError(500, "{\"error\":\"down\"}"));
         // Missing (null) would read as 0, outside the range.
         Assert.InRange((await table.Round(table.Bob)).ActionReadLimit ?? 0, 1000, 19_999);
 
@@ -328,12 +331,12 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
         await table.WaitForPhaseAsync(2, "players");
 
         AssertFits(table, 2, 8192);
-        var current = table.Messages(2)[^1].Content;
+        var current = table.DmMessages(2)[^1].Content;
         Assert.Contains("MIRA-BEGIN", current);
         Assert.Contains("CORIN-BEGIN", current);
         Assert.DoesNotContain("MIRA-END", current);
         Assert.Equal(2, CountOf(current, "[…shortened]\n</action>"));
-        Assert.Equal(Opening, table.Messages(2)[^2].Content);
+        Assert.Equal(Opening, table.DmMessages(2)[^2].Content);
         // The event log keeps the whole action.
         Assert.Equal(full, _app.Text("SELECT text FROM actions WHERE character_name = 'Mira'"));
     }

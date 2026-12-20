@@ -117,7 +117,7 @@ public static class AdventureEndpoints
             Failure.TooMany => StatusCodes.Status429TooManyRequests,
             _ => StatusCodes.Status400BadRequest,
         };
-        return TypedResults.Json(new ApiError(outcome.Error ?? ErrorCodes.NotFound), AppJsonContext.Default.ApiError, statusCode: status);
+        return TypedResults.Json(new ApiError(outcome.Error ?? ErrorCodes.NotFound, outcome.Limit), AppJsonContext.Default.ApiError, statusCode: status);
     }
 
     // The Active policy guarantees a signed-in user with an id claim.

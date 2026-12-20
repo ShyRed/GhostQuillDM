@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace GhostQuillDM.Turns;
 
 /// <summary>Error codes of the player phase and DM turns (#9); the browser translates them (ADR-0009).</summary>
@@ -22,6 +24,40 @@ public static class PlayErrors
 
     /// <summary>An admin's action cap lies outside the allowed range.</summary>
     public const string InvalidActionMaxLength = "invalid_action_max_length";
+
+    /// <summary>
+    /// The condensed version the author wrote is longer than the DM reads of an action; the error carries that limit
+    /// (<see cref="ApiError.Limit"/>).
+    /// </summary>
+    public const string CondensedTooLong = "condensed_too_long";
+
+    /// <summary>The author has no action in the round that has a condensed version (it is short enough to be read whole).</summary>
+    public const string ActionNotCondensed = "action_not_condensed";
+
+    /// <summary>The round's DM turn has not started yet, so its actions and their condensed versions are still private.</summary>
+    public const string DmTurnNotStarted = "dm_turn_not_started";
+
+    /// <summary>Condensing failed: the utility model's version was longer than the DM reads, or was cut off by its token cap.</summary>
+    public const string CondensedReplyTooLong = "condensed_reply_too_long";
+}
+
+/// <summary>Where an action's condensed version is (<see cref="CondensedAction.State"/>, ADR-0016).</summary>
+public static class CondensedStates
+{
+    /// <summary>The action is short enough to be read whole (or it is holding back): there is no condensed version.</summary>
+    public const string None = "none";
+
+    /// <summary>A condense job is running on the utility model.</summary>
+    public const string Pending = "pending";
+
+    /// <summary>The utility model condensed the action; the DM reads this version.</summary>
+    public const string Done = "done";
+
+    /// <summary>Condensing failed; the DM reads the start of the full text, cut with the marker.</summary>
+    public const string Failed = "failed";
+
+    /// <summary>The author wrote the condensed version themselves; the DM reads it and it is never condensed again.</summary>
+    public const string Author = "author";
 }
 
 /// <summary>Where the adventure's newest round is (<see cref="RoundResponse.Phase"/>).</summary>
@@ -49,14 +85,26 @@ public static class Phases
 /// <summary>A player's action for a round (<c>PUT /api/adventures/{id}/action</c>): the round they write for, and the text.</summary>
 public sealed record ActionRequest(long? Round, string? Text);
 
+/// <summary>
+/// The author's own condensed version of their action for round <see cref="Round"/>
+/// (<c>PUT /api/adventures/{id}/action/condensed</c>).
+/// </summary>
+public sealed record CondensedRequest(long? Round, string? Text);
+
 /// <summary>The host starts the DM turn of round <see cref="Round"/> now (<c>POST /api/adventures/{id}/turn</c>).</summary>
 public sealed record ForceTurnRequest(long? Round);
 
 /// <summary>A character of the round as everyone may see it: who has acted, never what (until the DM turn starts).</summary>
 public sealed record PhaseCharacter(long? Id, string Name, string? Player, bool Acted);
 
-/// <summary>The viewer's own action in the round.</summary>
-public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt);
+/// <summary>
+/// An action's condensed version as its author sees it: its <see cref="State"/> (<see cref="CondensedStates"/>), the
+/// <see cref="Text"/> the DM will read (done or author-written), or the <see cref="Error"/> code condensing failed with.
+/// </summary>
+public sealed record CondensedAction(string State, string? Text, string? Error);
+
+/// <summary>The viewer's own action in the round, with its condensed version if it has one (null: short enough to be read whole).</summary>
+public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt, CondensedAction? Condensed = null);
 
 /// <summary>
 /// The adventure's newest round as one user sees it. <see cref="Characters"/> lists who acts in it: during the player phase the
@@ -83,8 +131,30 @@ public sealed record RoundResponse(
 /// </summary>
 public sealed record ActionSubmittedEvent(long RoundId, int Round, long CharacterId, string CharacterName, DateTimeOffset At);
 
-/// <summary>One action of a round as revealed when its DM turn starts; <see cref="HoldingBack"/> when the character did not act.</summary>
-public sealed record RevealedAction(long? CharacterId, string CharacterName, bool HoldingBack, string Text);
+/// <summary>
+/// One action of a round as revealed when its DM turn starts; <see cref="HoldingBack"/> when the character did not act.
+/// <see cref="Condensed"/> when the action was long enough to have a condensed version (or an attempt at one), which everyone may
+/// open once the turn has started (<c>GET …/rounds/{round}/condensed</c>); the feed carries the full text only.
+/// </summary>
+public sealed record RevealedAction(long? CharacterId, string CharacterName, bool HoldingBack, string Text, bool Condensed = false)
+{
+    /// <summary>The condensed text the DM reads in place of <see cref="Text"/> (done or author-written); never part of a feed payload.</summary>
+    [JsonIgnore]
+    public string? CondensedText { get; init; }
+
+    /// <summary>A condense job for the action is still running; never part of a feed payload.</summary>
+    [JsonIgnore]
+    public bool CondensePending { get; init; }
+}
+
+/// <summary>One action's condensed version as everyone may open it once the round's DM turn has started.</summary>
+public sealed record CondensedActionView(long? CharacterId, string CharacterName, string State, string? Text, string? Error);
+
+/// <summary>
+/// The condensed versions of a round's actions (<c>GET /api/adventures/{id}/rounds/{round}/condensed</c>): what the DM read in
+/// place of the long ones. Only actions that have or had one are listed.
+/// </summary>
+public sealed record CondensedRoundResponse(int Round, List<CondensedActionView> Actions);
 
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnStarted"/> event: the round's player phase is over and attempt

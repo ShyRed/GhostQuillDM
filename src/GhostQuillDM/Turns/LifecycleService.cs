@@ -15,6 +15,7 @@ public sealed class LifecycleService(
     TurnStore store,
     OpeningRunner runner,
     DmWork work,
+    ActionCondenser condenser,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock)
@@ -132,6 +133,7 @@ public sealed class LifecycleService(
                     if (to == AdventureState.Finished)
                     {
                         work.Cancel(id);
+                        condenser.CancelAdventure(id);
                     }
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:

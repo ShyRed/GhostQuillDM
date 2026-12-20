@@ -106,18 +106,19 @@ public sealed class DmWork(
     /// <summary>
     /// Streams attempt <paramref name="job"/> at a DM turn to the feed and stores it with a new command. A failure is recorded by
     /// <paramref name="fail"/>, run as a command with the error code; whatever goes wrong, the attempt does not stay pending. Nothing is
-    /// recorded once <paramref name="cancel"/> is cancelled. The prompt is built by <paramref name="prompt"/> inside the guarded part,
+    /// recorded once <paramref name="cancel"/> is cancelled. The prompt is built by <paramref name="prompt"/> inside the guarded part
+    /// (it may wait, e.g. for the round's condensed actions),
     /// so a failure building it is recorded too; no prompt (null) means the provider's context is too small for one, and the attempt
     /// fails with <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default
     /// <c>GhostQuill:DmMaxTokens</c>).
     /// </summary>
-    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<IReadOnlyList<ChatMessage>?> prompt, Func<string, Task> fail,
+    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<Task<IReadOnlyList<ChatMessage>?>> prompt, Func<string, Task> fail,
         CancellationToken cancel, int? maxTokens = null)
     {
         var settled = false;
         try
         {
-            if (prompt() is not { } messages)
+            if (await prompt() is not { } messages)
             {
                 await queue.RunAsync(job.AdventureId, () => fail(TurnErrors.ContextTooSmall));
                 settled = true;
@@ -131,6 +132,10 @@ public sealed class DmWork(
             live.Flush();
             await queue.RunAsync(job.AdventureId, () => reply.Error is { } error ? fail(error) : RecordTurnAsync(job, reply));
             settled = true;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            // Finished or deleted while the prompt was prepared (waiting for condensed actions): nothing is recorded.
         }
         finally
         {

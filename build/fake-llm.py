@@ -5,8 +5,12 @@ A prompt containing "fail" returns an error inside the 200 stream, like llama.cp
 that round's DM turn fail, for trying the host's "start again").
 Starting an adventure gets a campaign bible and an opening narration in the adventure language (both in Markdown); a later
 round's DM turn gets a narration that names the round's characters.
+Condensing a long action (#23) gets a short version that starts with "condensed-by-fake-llm" and keeps the action's first words;
+a DM turn whose prompt holds such a version says "read-condensed" at its end, so a test can see that the DM read it.
+Set FAKE_LLM_CONDENSE_DELAY (seconds) to make condensing slow, for trying a turn forced while an action is condensed.
 """
 import json
+import os
 import re
 import sys
 import time
@@ -26,6 +30,21 @@ REPLIES = {
 def names_in(prompt):
     """The characters named in the round's actions (<action character="...">)."""
     return ", ".join(re.findall(r'<action character="([^"]*)">', prompt)) or "?"
+
+
+CONDENSE_DELAY = float(os.environ.get("FAKE_LLM_CONDENSE_DELAY", "0"))
+
+
+def is_condensing(messages):
+    system = (messages[0].get("content", "") if messages else "").lower()
+    return "condense" in system or "verdicht" in system
+
+
+def condensed_for(prompt):
+    """A short version of the fenced action: its first words."""
+    match = re.search(r'<action character="[^"]*">\n(.*?)\n</action>', prompt, re.S)
+    words = (match.group(1) if match else "").split()[:8]
+    return "condensed-by-fake-llm: " + " ".join(words)
 
 
 def reply_for(prompt):
@@ -48,7 +67,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
-        prompt = body.get("messages", [{}])[-1].get("content", "")
+        messages = body.get("messages", [{}])
+        prompt = messages[-1].get("content", "")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -58,11 +78,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.05)
 
-        if "fail" in prompt:
+        if is_condensing(messages):
+            time.sleep(CONDENSE_DELAY)
+            text = condensed_for(prompt)
+        elif "fail" in prompt:
             send({"choices": [{"index": 0, "delta": {"content": "Partial "}}]})
             send({"error": {"code": 500, "message": "context size exceeded", "type": "server_error"}})
             return
-        for word in REPLIES[reply_for(prompt)].replace("{names}", names_in(prompt)).split(" "):
+        else:
+            text = REPLIES[reply_for(prompt)].replace("{names}", names_in(prompt))
+            if "condensed-by-fake-llm" in prompt:
+                text += " read-condensed"
+        for word in text.split(" "):
             send({"choices": [{"index": 0, "delta": {"content": word + " "}}]})
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         send({"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}})

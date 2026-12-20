@@ -1,0 +1,5 @@
+<action character="{{name}}">
+{{text}}
+</action>
+
+Verdichte diese Handlung auf höchstens {{target}} Zeichen.

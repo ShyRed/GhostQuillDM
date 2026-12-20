@@ -8,11 +8,11 @@ namespace GhostQuillDM.Adventures;
 /// <summary>Why an adventure operation was refused; the web layer maps it to a status code.</summary>
 public enum Failure { None, NotFound, NotHost, Forbidden, Invalid, Conflict, TooMany }
 
-public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null)
+public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null, int? Limit = null)
 {
     public static Outcome<T> Ok(T value) => new(value);
 
-    public static Outcome<T> Fail(Failure failure, string error) => new(default, failure, error);
+    public static Outcome<T> Fail(Failure failure, string error, int? limit = null) => new(default, failure, error, limit);
 
     /// <summary>Users who are neither host nor player learn nothing about an adventure, not even that it exists.</summary>
     public static Outcome<T> NotFound() => Fail(Failure.NotFound, ErrorCodes.NotFound);
@@ -38,7 +38,7 @@ public sealed record AdventureDetails(
 /// acting user's id and decides by their role in the adventure. Every change to an existing adventure runs as a command through
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
-public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm,
+public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
     AdventureCommandQueue queue, FeedHub feed, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
@@ -223,6 +223,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         var deleted = await store.DeleteAsync(id);
         feed.CloseAdventure(id);
         dm.Cancel(id);
+        condenser.CancelAdventure(id);
         return deleted;
     }
 

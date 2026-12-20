@@ -55,6 +55,8 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(BibleUpdateRequest))]
 [JsonSerializable(typeof(ActionRequest))]
 [JsonSerializable(typeof(ForceTurnRequest))]
+[JsonSerializable(typeof(CondensedRequest))]
+[JsonSerializable(typeof(CondensedRoundResponse))]
 [JsonSerializable(typeof(RoundResponse))]
 [JsonSerializable(typeof(ActionSubmittedEvent))]
 [JsonSerializable(typeof(DmTurnStartedEvent))]

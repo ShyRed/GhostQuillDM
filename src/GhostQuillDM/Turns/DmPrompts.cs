@@ -154,7 +154,8 @@ public static class DmPrompts
     /// False, and no prompt, when the context is too small for a usable one: less room than <see cref="MinRoomShare"/> of the
     /// budget or <see cref="MinRoomPerPart"/> per acting character, or an action or the newest DM turn left with less than
     /// <see cref="MinKeptPerPart"/> of its text. The turn then fails with <c>context_too_small</c> instead of running without the
-    /// players' actions. The event log keeps everything whole; condensed actions (#23) replace the cutting.
+    /// players' actions. An action with a condensed version (#23) is read in that version where it fits its share; the event log keeps
+    /// everything whole.
     /// </summary>
     public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages)
     {
@@ -174,8 +175,7 @@ public static class DmPrompts
         var (newestAsked, newestNarration) = newest is null ? ("", "") : (Asked(language, newest, room / 4, marker), newest.Narration);
         var newestCost = Length(newestAsked) + Length(newestNarration);
         // 2. This round's actions get what the newest round leaves; the newest DM turn gives way only down to half of the room.
-        var texts = input.Actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
-        var lengths = texts.Select(Length).ToArray();
+        var lengths = input.Actions.Select(a => Length(Chosen(a))).ToArray();
         var over = newestCost + lengths.Sum() - room;
         if (newest is not null && over > 0 && newestCost > room / 2)
         {
@@ -183,7 +183,7 @@ public static class DmPrompts
             newestNarration = CutStart(newestNarration, Math.Max(0, Length(newestNarration) - cut), marker);
             newestCost = Length(newestAsked) + Length(newestNarration);
         }
-        var limits = Shares(lengths, Math.Max(0, room - newestCost));
+        var (texts, limits) = Fitted(input.Actions, Math.Max(0, room - newestCost));
         if (newest is not null && Length(newestNarration) < Math.Min(MinKeptPerPart, Length(newest.Narration))
             || lengths.Where((length, i) => limits[i] < Math.Min(MinKeptPerPart, length)).Any())
         {
@@ -286,8 +286,7 @@ public static class DmPrompts
         }
         var empty = PromptTemplates.Render(language, "round-user",
             RoundValues(language, round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
-        var texts = round.Actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
-        var limits = Shares([.. texts.Select(Length)], Math.Max(0, room - Length(empty)));
+        var (texts, limits) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
         return PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
     }
 
@@ -302,6 +301,22 @@ public static class DmPrompts
                     ["name"] = UnfencedName(a.CharacterName),
                     ["text"] = CutEnd(texts[i] ?? "", limits[i], marker),
                 })));
+
+    /// <summary>The text the prompt shows of an action: its condensed version if it has one (ADR-0016), else its full text.</summary>
+    private static string Chosen(RevealedAction action) => action.HoldingBack ? "" : Prepared(action.CondensedText ?? action.Text);
+
+    /// <summary>
+    /// The actions' texts and their limits within <paramref name="room"/>, shared as by <see cref="Shares"/>: the condensed version
+    /// where an action has one that fits its share, else the full text, cut to its share with the marker (as before condensing).
+    /// </summary>
+    private static (string[] Texts, int[] Limits) Fitted(IReadOnlyList<RevealedAction> actions, int room)
+    {
+        var chosen = actions.Select(Chosen).ToArray();
+        var limits = Shares([.. chosen.Select(Length)], room);
+        var texts = chosen.Select((text, i) => actions[i].CondensedText is not null && Length(text) > limits[i] ? Prepared(actions[i].Text) : text)
+            .ToArray();
+        return (texts, limits);
+    }
 
     /// <summary>
     /// Shares <paramref name="room"/> among texts of the given lengths equally, shortest first, so what a short text does not need goes

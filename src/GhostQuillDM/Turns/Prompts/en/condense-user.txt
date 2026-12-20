@@ -1,0 +1,5 @@
+<action character="{{name}}">
+{{text}}
+</action>
+
+Condense this action to at most {{target}} characters.

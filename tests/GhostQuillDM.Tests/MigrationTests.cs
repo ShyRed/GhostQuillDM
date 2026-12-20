@@ -79,7 +79,7 @@ public sealed class MigrationTests : IDisposable
         // Starting the server migrates the database (and records the pending opening as interrupted).
         (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
 
-        Assert.Equal(6, app.Scalar("PRAGMA user_version"));
+        Assert.Equal(7, app.Scalar("PRAGMA user_version"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = 1 AND number = 1"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = 2 AND number = 1"));
         Assert.Equal(2, app.Scalar("SELECT COUNT(*) FROM rounds WHERE number = 1"));
@@ -87,5 +87,44 @@ public sealed class MigrationTests : IDisposable
         // The opening still under way was interrupted by the upgrade's restart: back to Setup, nothing opened.
         Assert.Equal("setup", app.Text("SELECT state FROM adventures WHERE id = 5"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id IN (3, 4, 5, 6) AND number > 0"));
+    }
+
+    [Fact]
+    public async Task Migration_7_gives_existing_actions_no_condensed_version_and_keeps_the_actions_of_started_rounds_final()
+    {
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number <= 6))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'Adventure', 'en', 4, 'CODE0001', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 1, '2026-12-01T00:00:00Z'), (2, 1, 2, '2026-12-01T00:00:00Z');
+                INSERT INTO actions (round_id, character_name, kind, text, created_at, updated_at)
+                VALUES (1, 'Mira', 'action', 'Started.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                       (2, 'Mira', 'action', 'Open.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (round_id, attempt, status, text, created_at) VALUES (1, 1, 'done', 'Done.', '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(2, app.Scalar("SELECT COUNT(*) FROM actions WHERE condensed_state = 'none' AND condensed_text IS NULL AND version = 1"));
+        Assert.Contains("final", Assert.Throws<SqliteException>(() =>
+            app.Scalar("UPDATE actions SET condensed_state = 'author', condensed_text = 'x' WHERE round_id = 1 RETURNING 0")).Message);
+        Assert.Equal(0, app.Scalar("UPDATE actions SET condensed_state = 'author', condensed_text = 'x' WHERE round_id = 2 RETURNING 0"));
+        // A condensed text exists exactly for done and author-written versions.
+        Assert.Throws<SqliteException>(() => app.Scalar("UPDATE actions SET condensed_state = 'done', condensed_text = NULL WHERE round_id = 2 RETURNING 0"));
+        Assert.Throws<SqliteException>(() => app.Scalar("UPDATE actions SET condensed_state = 'failed', condensed_text = NULL WHERE round_id = 2 RETURNING 0"));
     }
 }

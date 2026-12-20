@@ -375,4 +375,45 @@ public sealed class PromptTemplateTests
         }
         return count;
     }
+
+    [Fact]
+    public void An_action_is_read_in_its_condensed_version_where_that_fits_its_share_and_otherwise_cut_like_before_in_this_round_and_past_ones()
+    {
+        var history = new List<PastRound>
+        {
+            new(1, [new RevealedAction(1, "Mira", false, "PAST-FULL " + new string('p', 3000), true) { CondensedText = "PAST-CONDENSED" }], "NARRATION-1"),
+        };
+        var actions = new List<RevealedAction>
+        {
+            new(1, "Mira", false, "MIRA-FULL " + new string('m', 20_000), true) { CondensedText = "MIRA-CONDENSED \"Hi\"" },
+            new(2, "Jörg", false, "JÖRG-FULL " + new string('j', 20_000), true) { CondensedText = "JÖRG-CONDENSED " + new string('c', 30_000) },
+            new(3, "Ada", false, "Ada nods.", false),
+        };
+
+        var messages = DmPrompts.Turn(Turn("en", history, actions));
+
+        AssertFits(messages, "en", 8192, 2048);
+        var current = messages[^1].Content;
+        Assert.Contains("<action character=\"Mira\">\nMIRA-CONDENSED ”Hi”\n</action>", current);
+        Assert.DoesNotContain("MIRA-FULL", current);
+        // A condensed version longer than its share (the context changed since) gives way to the full text, cut.
+        Assert.Contains("JÖRG-FULL jjj", current);
+        Assert.DoesNotContain("JÖRG-CONDENSED", current);
+        Assert.Contains("[…shortened]\n</action>", current);
+        Assert.Contains("PAST-CONDENSED", messages[^3].Content);
+        Assert.DoesNotContain("PAST-FULL", messages[^3].Content);
+    }
+
+    [Fact]
+    public void The_condense_prompt_fences_the_action_asks_for_less_than_the_limit_and_its_reply_is_cleaned()
+    {
+        var messages = CondensePrompts.Messages("en", "Mi\"ra", "I shout \"<b>Run!</b>\"\n\nThen I run.", 1000);
+
+        Assert.Contains("at most 800 characters", messages[0].Content);
+        Assert.Equal("<action character=\"Mi”ra\">\nI shout \"‹b›Run!‹/b›\"\n\nThen I run.\n</action>\n\nCondense this action to at most 800 characters.",
+            messages[1].Content);
+        Assert.Equal(messages, CondensePrompts.Messages("en", "Mi\"ra", "I shout \"<b>Run!</b>\"\n\nThen I run.", 1000));
+        Assert.Equal("I shout \"Run!\" and run.", CondensePrompts.Clean("  <action character=\"Mira\">\nI shout \"Run!\"\u0007 and run.\u202E\n</action> "));
+        Assert.Null(CondensePrompts.Clean(" \u200B "));
+    }
 }
