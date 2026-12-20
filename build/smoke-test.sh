@@ -6,7 +6,7 @@
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
-# admin (#29), "Backup now" (SQLite online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# admin (#29), a turn deadline starting a DM turn (#12), "Backup now" (SQLite online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -19,6 +19,8 @@ WORK="$(mktemp -d)"
 JAR="$WORK/cookies.txt"
 export GhostQuill__DataDirectory="$WORK/data"
 export Urls="$URL"
+# Turn deadlines (#12) may be as short as 2 seconds here, so one passes during the test; the server's minimum is 5 minutes.
+export GhostQuill__TurnDeadlineMinimum="00:00:02"
 PID=""
 LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
@@ -439,6 +441,25 @@ grep -q '"round":7,"attempt":1,"text":"Der Boden[^"]*Was tut ihr?","at"' "$TAGS"
 grep -q '"checks":\[{"characterId":[0-9]*,"characterName":"J[^"]*","attribute":"Witz","difficulty":12,"roll":{"die":' "$TAGS" \
   || fail "the roll was not revealed when round 8's DM turn started"
 grep -q '"round":8,"attempt":1,"text":"Der Boden.*read-roll' "$TAGS" || fail "round 8's DM turn did not read the roll"
+
+echo "== turn deadline: the host sets one, it counts down in the round's view, and when it passes the DM turn starts (#12, new JSON paths under AOT)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"seconds":3600}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline")"
+[[ "$STATUS" == "403" ]] || fail "a player's turn deadline returned $STATUS instead of 403"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":1}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline")"
+[[ "$STATUS" == "400" ]] || fail "a turn deadline below the minimum returned $STATUS instead of 400"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":3600}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline" | grep -q '"turnDeadlineSeconds":3600' \
+  || fail "the host could not set the turn deadline"
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":9,"phase":"players".*"deadline":{"at":"[^"]*","remainingMs":[0-9]*,"paused":false}' \
+  || fail "the round's view does not show the turn deadline"
+# Shortened mid-phase to 2 seconds: round 9's phase opened earlier, so its DM turn starts (at once, or within 2 seconds).
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":2}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline" >/dev/null || fail "the host could not shorten the turn deadline"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":10,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":10,"phase":"players"' || fail "the turn deadline did not start round 9's DM turn"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":null}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline" | grep -qv '"turnDeadlineSeconds"' \
+  || fail "the host could not clear the turn deadline"
+curl -sS -N --max-time 3 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$WORK/deadline.txt" || true
+grep -q '"round":9,"attempt":1,"forced":true,.*"deadline":true' "$WORK/deadline.txt" || fail "round 9's DM turn was not started by its deadline"
+grep -q 'event: turn_deadline' "$WORK/deadline.txt" || fail "the turn deadline's changes are not in the feed"
 
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
