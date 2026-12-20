@@ -261,7 +261,7 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adve
 curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"usage":{"calls":[4-9][0-9]*,"promptTokens":[1-9]' || fail "the admin's adventure list has no token totals"
 curl -fsS -b "$JAR" "$URL/api/admin/usage" | tee "$WORK/provider-usage.json"
 echo
-grep -q '"retentionDays":14,"since":"[^"]*","providers":\[{"providerId":[0-9]*,"providerName":"fake","usage":{"calls":[1-9]' "$WORK/provider-usage.json" \
+grep -q '"retentionDays":14,"since":"[^"]*","providers":\[{"providerId":[0-9]*,"providerName":"fake","nameStatus":"current","usage":{"calls":[1-9]' "$WORK/provider-usage.json" \
   || fail "the token totals per provider are missing"
 
 echo "== JSON chat: the structured-output test walks the fallback chain (json_schema, json_object refused, prompt + tolerant parse; new JSON types under AOT)"
