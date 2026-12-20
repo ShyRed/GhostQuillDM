@@ -31,6 +31,9 @@ public static class TurnEndpoints
             Details(service.ResumeAsync(AdventureEndpoints.UserId(http), id, ct)));
         adventures.MapPost("/{id:long}/finish", (long id, HttpContext http, LifecycleService service, CancellationToken ct) =>
             Details(service.FinishAsync(AdventureEndpoints.UserId(http), id, ct)));
+        // The turn deadline (#12): the host may set or clear it in every state but Finished.
+        adventures.MapPut("/{id:long}/turn-deadline", (long id, TurnDeadlineRequest request, HttpContext http, LifecycleService service,
+            CancellationToken ct) => Details(service.SetTurnDeadlineAsync(AdventureEndpoints.UserId(http), id, request.Seconds, ct)));
         adventures.MapGet("/{id:long}/bible", GetBible);
         adventures.MapPut("/{id:long}/bible", UpdateBible);
         adventures.MapGet("/{id:long}/round", (long id, HttpContext http, PlayService service, CancellationToken ct) =>

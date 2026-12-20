@@ -28,6 +28,10 @@ public sealed record AdventureSettings(
     int MaxPlayers,
     int MaxHp);
 
+/// <summary>
+/// An adventure. <see cref="TurnDeadline"/>: the host's turn deadline per player phase (#12), if any; unlike <see cref="Settings"/> the host
+/// may change it after the start too.
+/// </summary>
 public sealed record Adventure(
     long Id,
     long HostId,
@@ -36,7 +40,8 @@ public sealed record Adventure(
     string Language,
     AdventureSettings Settings,
     string InviteCode,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    TimeSpan? TurnDeadline = null);
 
 /// <summary>A player of an adventure (the host only once they have a character).</summary>
 public sealed record Player(long UserId, string Username, DateTimeOffset JoinedAt);

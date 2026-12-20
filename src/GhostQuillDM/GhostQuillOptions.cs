@@ -66,6 +66,12 @@ public sealed class GhostQuillOptions
     /// </summary>
     public TimeSpan TurnFinalLeaseTimeout { get; set; } = TimeSpan.FromMinutes(30);
 
+    /// <summary>
+    /// The shortest turn deadline a host may set (#12); the longest is 14 days. Five minutes by default: lower it only for tests and the
+    /// smoke test, which need a deadline that passes in seconds.
+    /// </summary>
+    public TimeSpan TurnDeadlineMinimum { get; set; } = TimeSpan.FromMinutes(5);
+
     /// <summary>How many times a "turn final" job is tried before it is given up and left failed for admins (ADR-0017).</summary>
     public int TurnFinalMaxAttempts { get; set; } = 8;
 

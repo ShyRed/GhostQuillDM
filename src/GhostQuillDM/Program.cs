@@ -76,6 +76,8 @@ builder.Services.AddSingleton<IDice, CryptoDice>();
 builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
+builder.Services.AddSingleton<TurnDeadlineStore>();
+builder.Services.AddSingleton<TurnDeadlines>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
 // "Turn final" hooks (ADR-0017): #13's mechanics apply to the character sheets when a turn becomes final, and #17's Archivist turns the
@@ -151,6 +153,21 @@ if (resumedFinals > 0)
 {
     app.Logger.LogInformation("Turn final jobs of {Count} adventure(s) are resumed.", resumedFinals);
 }
+
+// Turn deadlines (#12) live in the database; their timers are set again, and a deadline that passed while the server was down starts its turn now.
+var turnDeadlines = app.Services.GetRequiredService<TurnDeadlines>();
+if (options.TurnDeadlineMinimum < TimeSpan.FromMinutes(5))
+{
+    app.Logger.LogWarning("GhostQuill:TurnDeadlineMinimum is {Minimum}, below 5 minutes: hosts may set very short turn deadlines. Lower it only for tests.",
+        TurnDeadlines.Minimum(options));
+}
+var deadlines = await turnDeadlines.ResumeAsync();
+if (deadlines > 0)
+{
+    app.Logger.LogInformation("Turn deadlines of {Count} adventure(s) are scheduled.", deadlines);
+}
+// Once the server begins to stop, no deadline starts a turn: it could not be written, and the deadline fires again after the restart.
+app.Lifetime.ApplicationStopping.Register(turnDeadlines.Stop);
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.
 var feedHub = app.Services.GetRequiredService<FeedHub>();

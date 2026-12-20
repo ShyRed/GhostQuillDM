@@ -6,8 +6,9 @@
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
-# admin (#29), the Archivist's memories and threads of every final turn, read back by the admin and rebuilt (#17), "Backup now" (SQLite
-# online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the Archivist's memories and
+# threads of every final turn, read back by the admin and rebuilt (#17), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -20,6 +21,8 @@ WORK="$(mktemp -d)"
 JAR="$WORK/cookies.txt"
 export GhostQuill__DataDirectory="$WORK/data"
 export Urls="$URL"
+# Turn deadlines (#12) may be as short as 2 seconds here, so one passes during the test; the server's minimum is 5 minutes.
+export GhostQuill__TurnDeadlineMinimum="00:00:02"
 PID=""
 LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
@@ -441,33 +444,66 @@ grep -q '"checks":\[{"characterId":[0-9]*,"characterName":"J[^"]*","attribute":"
   || fail "the roll was not revealed when round 8's DM turn started"
 grep -q '"round":8,"attempt":1,"text":"Der Boden.*read-roll' "$TAGS" || fail "round 8's DM turn did not read the roll"
 
+echo "== turn deadline: the host sets one, it counts down in the round's view, it starts a DM turn once someone acted, and waits for the first action when nobody did (#12, new JSON paths under AOT)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"seconds":3600}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline")"
+[[ "$STATUS" == "403" ]] || fail "a player's turn deadline returned $STATUS instead of 403"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":1}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline")"
+[[ "$STATUS" == "400" ]] || fail "a turn deadline below the minimum returned $STATUS instead of 400"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X PUT "${JSON[@]}" -d '{}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline")"
+[[ "$STATUS" == "400" ]] || fail "a turn deadline without seconds returned $STATUS instead of 400"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":3600}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline" | grep -q '"turnDeadlineSeconds":3600' \
+  || fail "the host could not set the turn deadline"
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":9,"phase":"players".*"deadline":{"at":"[^"]*","remainingMs":[0-9]*,"state":"running"}' \
+  || fail "the round's view does not show the turn deadline"
+# The host plays too from now on, so the player's action alone does not start round 9's DM turn; its deadline does.
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"name":"Wache","attributes":[{"name":"Kraft","value":1},{"name":"Witz","value":0}]}' \
+  "$URL/api/adventures/${ADVENTURE_ID}/characters" >/dev/null || fail "the host could not build a character mid-adventure"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":9,"text":"Joerg wartet. deadline-action"}' "$URL/api/adventures/${ADVENTURE_ID}/action" \
+  | grep -q '"phase":"players"' || fail "round 9's action was refused or started the turn"
+# Shortened mid-phase to 2 seconds: round 9's phase opened earlier, so its DM turn starts (at once, or within 2 seconds).
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":2}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline" >/dev/null || fail "the host could not shorten the turn deadline"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":10,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":10,"phase":"players"' || fail "the turn deadline did not start round 9's DM turn"
+# Round 10: nobody acts, so its deadline passes without a turn; the host is told, and the round waits for the first action.
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"state":"waiting"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":10,"phase":"players".*"state":"waiting"' \
+  || fail "round 10's passed deadline does not wait for the first action"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"seconds":null}' "$URL/api/adventures/${ADVENTURE_ID}/turn-deadline" | grep -qv '"turnDeadlineSeconds"' \
+  || fail "the host could not clear the turn deadline"
+curl -sS -N --max-time 3 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$WORK/deadline.txt" || true
+grep -q '"round":9,"attempt":1,"forced":true,.*deadline-action.*"deadline":true' "$WORK/deadline.txt" || fail "round 9's DM turn was not started by its deadline"
+grep -q 'event: turn_deadline$' "$WORK/deadline.txt" || fail "the turn deadline's changes are not in the feed"
+grep -q 'event: turn_deadline_passed' "$WORK/deadline.txt" || fail "the host was not told that round 10's deadline passed with nobody acting"
+if grep -q '"round":10,"attempt"' "$WORK/deadline.txt"; then fail "round 10's DM turn started although nobody acted"; fi
+
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"
-# Finishing makes round 8's turn final: its extracted tag applies.
+# Round 8's extracted tag applied when its turn became final (round 9's first action).
 for _ in $(seq 1 50); do curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' && break; sleep 0.2; done
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
   || fail "the last turn's mechanics did not apply when the adventure finished"
 
 echo "== Archivist: every final turn is archived as memories and threads, read back by the admin and rebuilt (#17, JSON chat and new JSON types under AOT)"
 memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
-for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":8,' && break; sleep 0.2; done
+# Rounds 0 to 9 have DM turns; finishing made round 9's final (round 10 never got one): ten final rounds.
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
 memory | tee "$WORK/memory.json"
 echo
 "$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
 import json, sys
 memory = json.load(open(sys.argv[1], encoding="utf-8"))
-assert [r["round"] for r in memory["rounds"]] == list(range(9)), memory["rounds"]
+assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
 summaries = [m for m in memory["memories"] if m["kind"] == "round_summary"]
-assert len(summaries) == 9 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
+assert len(summaries) == 10 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
 facts = [m for m in memory["memories"] if m["kind"] == "fact"]
 assert any(f["visibility"] == "dm_only" for f in facts) and any(f["visibility"] == "public" for f in facts), facts
 assert all(1 <= m["importance"] <= 10 for m in memory["memories"])
 assert any("Drachenhöhle" in f["entities"] for f in facts), facts
 [thread] = memory["threads"]
 assert thread["title"] == "Die Drachenhöhle" and thread["status"] == "open", thread
-assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 8, thread["entries"]
-assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 9, memory["jobs"]
+assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 9, thread["entries"]
+assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 10, memory["jobs"]
 print("memory ok")
 PY
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist"' && break; sleep 0.2; done
@@ -475,16 +511,16 @@ curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q 
   || fail "the Archivist's JSON chat is not in the call log"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory")"
 [[ "$STATUS" == "403" ]] || fail "a player's memory request returned $STATUS instead of 403"
-curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":9' \
-  || fail "the rebuild did not queue the adventure's nine final rounds"
-for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":8,' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":10' \
+  || fail "the rebuild did not queue the adventure's ten final rounds"
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
 memory >"$WORK/rebuilt.json"
 "$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
 import json, sys
 memory = json.load(open(sys.argv[1], encoding="utf-8"))
-assert [r["round"] for r in memory["rounds"]] == list(range(9)), memory["rounds"]
-assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 9, memory["threads"]
-assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 9
+assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
+assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 10, memory["threads"]
+assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 10
 print("rebuild ok")
 PY
 

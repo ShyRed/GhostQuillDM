@@ -46,6 +46,7 @@ public sealed class DmWork(
     TagExtractor extractor,
     FeedHub hub,
     AdventureCommandQueue queue,
+    TurnDeadlines deadlines,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options,
     IHostApplicationLifetime lifetime,
@@ -243,12 +244,16 @@ public sealed class DmWork(
         return next;
     }
 
-    /// <summary>Command: stores the finished turn; its feed event ends the live text everywhere.</summary>
+    /// <summary>
+    /// Command: stores the finished turn; its feed event ends the live text everywhere. The next round's player phase opens (or, after a
+    /// regeneration, goes on), and with it its turn deadline (#12).
+    /// </summary>
     private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads, ExtractedTags mechanics)
     {
         if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow(), reads, mechanics) is { } appended)
         {
             hub.Publish(job.AdventureId, appended);
+            await deadlines.ScheduleAsync(job.AdventureId);
         }
     }
 

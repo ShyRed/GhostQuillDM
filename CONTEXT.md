@@ -147,14 +147,15 @@ What one player's character does in a round, written in free text of any length.
 _Avoid_: Move, post, turn
 
 **Player phase**:
-The part of a round in which players submit or edit their actions, all at the same time. It opens when the previous DM turn is stored and ends when the round's DM turn starts: once every character with a player has acted, or when the host starts it.
+The part of a round in which players submit or edit their actions, all at the same time. It opens when the previous DM turn is stored and ends when the round's DM turn starts: once every character with a player has acted, when its turn deadline passes, or when the host starts it.
 
 **Holding back**:
 What a character does in a round when their player submitted no action before the DM turn began.
 _Avoid_: Skip, pass
 
 **Turn deadline**:
-An optional time limit per player phase, after which the DM turn starts.
+An optional duration per player phase (5 minutes to 14 days) after which the DM turn starts as if the host had started it, which the host sets or clears in any state but Finished. It counts from when the phase opened and stands still while the players cannot act (the adventure is Paused, or the DM turn before is regenerated). When it passes, whoever has not acted holds back; but if nobody has acted, no turn starts: the round's first action starts it. A change applies to the phase under way, counted from its start.
+_Avoid_: Timer, timeout, time limit
 
 **Final**:
 A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist), run in round order and retried until it succeeds or is given up.

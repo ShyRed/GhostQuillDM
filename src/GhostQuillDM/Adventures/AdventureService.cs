@@ -40,7 +40,7 @@ public sealed record AdventureDetails(
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
-    AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, TimeProvider clock)
+    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -226,8 +226,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
     public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => queue.RunAsync(id, () => DeleteCommandAsync(id), ct);
 
     /// <summary>
-    /// Deletes the adventure, ends its open streams and cancels the DM's LLM work in progress (a start or a DM turn). Commands queued behind the
-    /// delete find the adventure gone; streams reconnecting get 404.
+    /// Deletes the adventure, ends its open streams, cancels the DM's LLM work in progress (a start or a DM turn) and its turn deadline's timer.
+    /// Commands queued behind the delete find the adventure gone; streams reconnecting get 404.
     /// </summary>
     private async Task<bool> DeleteCommandAsync(long id)
     {
@@ -235,6 +235,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         feed.CloseAdventure(id);
         dm.Cancel(id);
         condenser.CancelAdventure(id);
+        deadlines.Cancel(id);
         return deleted;
     }
 

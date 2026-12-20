@@ -13,7 +13,8 @@ namespace GhostQuillDM.Turns;
 /// the host can retry the turn (ADR-0015); a failed regeneration leaves the version before it as the round's DM turn, and the host can
 /// regenerate again (ADR-0017).
 /// </summary>
-public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, FeedHub hub, TimeProvider clock)
+public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, TurnDeadlines deadlines, FeedHub hub,
+    TimeProvider clock)
 {
     /// <summary>
     /// Starts writing attempt <paramref name="job"/>. Call it from the command that started the turn, after its commit. Before the
@@ -39,12 +40,19 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
         work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Language,
             () => Task.FromResult<TurnPrompt?>(TurnPrompt.Of(DmPrompts.Opening(input, bible))), FailAsync, cancel));
 
-    /// <summary>Command: records the failed attempt; its event ends the live text everywhere.</summary>
+    /// <summary>
+    /// Command: records the failed attempt; its event ends the live text everywhere. After a failed regeneration the next round's player
+    /// phase goes on, and with it its turn deadline (#12).
+    /// </summary>
     private async Task FailAsync(TurnJob job, string error)
     {
         if (await store.FailTurnAsync(job, error, clock.GetUtcNow()) is { } appended)
         {
             hub.Publish(job.AdventureId, appended);
+            if (job.Regeneration)
+            {
+                await deadlines.ScheduleAsync(job.AdventureId);
+            }
         }
     }
 }

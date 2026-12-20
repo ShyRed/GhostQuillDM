@@ -19,7 +19,7 @@ public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt, Condens
 public sealed record EditWindowRow(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null, string? Unresolved = null);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
     OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null, EditWindowRow? EditWindow = null, bool MyCharacterDead = false,
-    List<CheckRow>? MyChecks = null, bool MyCharacterDown = false);
+    List<CheckRow>? MyChecks = null, bool MyCharacterDown = false, TurnDeadlineRow? Deadline = null);
 public sealed record RollRow(int Die, int Modifier, int Total, bool Success);
 public sealed record CheckRow(string Id, int Index, string Attribute, int Difficulty, RollRow? Roll = null);
 public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
@@ -27,7 +27,7 @@ public sealed record RevealedActionRow(long? CharacterId, string CharacterName, 
 public sealed record CondensedActionRow(long? CharacterId, string CharacterName, string State, string? Text, string? Error, string? Read = null);
 public sealed record CondensedRoundRow(int Round, List<CondensedActionRow> Actions);
 public sealed record LimitErrorBody(string Error, int? Limit);
-public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
+public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions, bool Deadline = false);
 public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error, bool Regeneration = false, bool AutoRetry = false);
 public sealed record DmTurnRegeneratingRow(long RoundId, int Round, int Attempt);
 public sealed record DmTurnFinalRow(long RoundId, int Round, int Attempt);

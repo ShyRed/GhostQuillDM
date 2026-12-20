@@ -89,6 +89,15 @@ public static class TurnEventTypes
 
     /// <summary>Persisted: the mechanics of a final DM turn changed character sheets (<see cref="MechanicsAppliedEvent"/>, #13).</summary>
     public const string MechanicsApplied = "mechanics_applied";
+
+    /// <summary>Persisted: the host set or cleared the adventure's turn deadline (<see cref="TurnDeadlineEvent"/>, #12).</summary>
+    public const string TurnDeadline = "turn_deadline";
+
+    /// <summary>
+    /// Persisted: a round's turn deadline passed while nobody had acted, so no DM turn started (<see cref="TurnDeadlinePassedEvent"/>, #12); the
+    /// round's first action starts it.
+    /// </summary>
+    public const string TurnDeadlinePassed = "turn_deadline_passed";
 }
 
 /// <summary>How an attempt at a DM turn came about (<c>dm_turns.kind</c>, ADR-0017).</summary>
