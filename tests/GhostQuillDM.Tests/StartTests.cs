@@ -82,8 +82,9 @@ public sealed class StartTests : IAsyncDisposable
         Assert.Contains("Exiled cartographer", opening[0]);
         Assert.Contains("ausschließlich auf Deutsch", opening[0]);
         Assert.Contains("Runde 0", opening[1]);
-        // Both calls use the adventure's provider and its narration model, streamed.
+        // Both calls use the adventure's provider and its narration model, streamed, with a cap on the reply's length.
         Assert.All(requests, r => Assert.Equal("fake-7b", r.Body.GetProperty("model").GetString()));
+        Assert.All(requests, r => Assert.Equal(2048, r.Body.GetProperty("max_tokens").GetInt32()));
     }
 
     [Fact]
@@ -135,6 +136,8 @@ public sealed class StartTests : IAsyncDisposable
         Assert.Contains("never deleted", deleteRound.Message);
         Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => _app.Scalar("DELETE FROM dm_turns RETURNING 0"));
         Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => _app.Scalar("UPDATE dm_turns SET text = 'changed' RETURNING 0"));
+        Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => _app.Scalar("UPDATE dm_turns SET status = 'pending' RETURNING 0"));
+        Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => _app.Scalar("UPDATE rounds SET number = 5 RETURNING 0"));
 
         // Deleting the whole adventure is the one thing that removes its event log (ADR-0001).
         Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).StatusCode);
@@ -198,23 +201,56 @@ public sealed class StartTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Deleting_the_adventure_while_it_starts_drops_the_work_quietly()
+    public async Task Deleting_the_adventure_while_it_starts_cancels_the_call()
     {
-        var gate = new TaskCompletionSource();
-        var table = await Infrastructure.Table.CreateAsync(_app, Sequence(Stream(gate.Task, Delta("The bible."), Finish(), "[DONE]"), Reply("Never.")));
+        var aborted = new TaskCompletionSource();
+        var never = new TaskCompletionSource();
+        var table = await Infrastructure.Table.CreateAsync(_app,
+            Sequence(NoticeAbort(aborted, Stream(never.Task, Delta("The bible."), Finish(), "[DONE]")), Reply("Never.")));
         _tables.Add(table);
         await table.StartOk();
-        while (table.Llm.Requests.Count == 0)
-        {
-            await Task.Delay(10);
-        }
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count > 0, "the bible's request");
 
         Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).StatusCode);
-        gate.SetResult();
-        await Task.Delay(300);
 
+        // The provider sees the call given up, long before the stream's own 10 s gate would have let it go on.
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.GetAsync($"/api/adventures/{table.Id}")).StatusCode);
         Assert.Single(table.Llm.Requests);
         Assert.Equal(0, _app.Count("rounds") + _app.Count("campaign_bibles"));
+    }
+
+    [Fact]
+    public async Task A_character_whose_player_was_deleted_is_left_out_of_the_prompts()
+    {
+        var table = await Table(Reply("Hello."));
+        var (carol, carolMe) = await _app.ActiveUser(table.Admin, "carol");
+        await carol.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), carolMe);
+        await carol.CreateCharacterOk(table.Id, CharacterApi.Mira("Orphaned Oswin"));
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/users/{carolMe.Id}")).StatusCode);
+
+        await table.StartOk();
+        await table.WaitForOpeningAsync();
+
+        Assert.Equal(2, table.Llm.Requests.Count);
+        Assert.All(table.Llm.Requests, r => Assert.DoesNotContain("Oswin", r.Body.GetRawText()));
+        Assert.All(table.Llm.Requests, r => Assert.Contains("### Mira", r.Body.GetRawText()));
+    }
+
+    [Fact]
+    public async Task Starts_at_the_same_moment_start_the_adventure_once()
+    {
+        var table = await Table(Reply("Hello."));
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => table.Start()));
+
+        Assert.Single(responses, r => r.StatusCode == HttpStatusCode.OK);
+        foreach (var refused in responses.Where(r => r.StatusCode != HttpStatusCode.OK))
+        {
+            Assert.Equal((HttpStatusCode.Conflict, "not_in_setup"), (refused.StatusCode, await refused.ErrorCode()));
+        }
+        await table.WaitForOpeningAsync();
+        Assert.Equal(2, table.Llm.Requests.Count);
+        Assert.Equal(1, _app.Count("dm_turns"));
     }
 }

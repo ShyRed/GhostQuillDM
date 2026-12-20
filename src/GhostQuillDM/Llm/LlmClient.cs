@@ -42,9 +42,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
     public async IAsyncEnumerable<LlmStreamEvent> StreamChatAsync(
         LlmEndpoint endpoint,
         IReadOnlyList<ChatMessage> messages,
+        int? maxTokens = null,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: true, StreamOptions: new StreamOptions(IncludeUsage: true));
+        var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: true, StreamOptions: new StreamOptions(IncludeUsage: true),
+            MaxTokens: maxTokens);
         // Buffered body with Content-Length: some local servers do not accept chunked request bodies.
         var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body, OpenAiJsonContext.Default.ChatCompletionRequest));
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");

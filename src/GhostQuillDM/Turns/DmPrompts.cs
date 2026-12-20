@@ -33,12 +33,15 @@ public sealed record OpeningInput(
     DeathMode DeathMode,
     IReadOnlyList<PromptCharacter> Characters)
 {
-    /// <summary>The adventure's settings and every character in it, in the order they were created.</summary>
+    /// <summary>
+    /// The adventure's settings and its player characters, in the order they were created. A character whose player was deleted
+    /// stays in the story (#14 writes it out) but is nobody's to play, so it is left out.
+    /// </summary>
     public static OpeningInput From(Adventure adventure, IEnumerable<Character> characters)
     {
         var s = adventure.Settings;
         return new OpeningInput(adventure.Language, s.Title, s.Premise, s.Genre, s.Tone, s.Lines, s.Veils, s.DeathMode,
-            [.. characters.Select(PromptCharacter.From)]);
+            [.. characters.Where(c => c.UserId is not null).Select(PromptCharacter.From)]);
     }
 }
 
@@ -46,9 +49,14 @@ public sealed record OpeningInput(
 /// Builds the DM's prompts from the templates of the adventure language (<see cref="PromptTemplates"/>). Deterministic: the same
 /// input gives the same messages. This is the simple prompt of #8 (rules and style, content boundaries, the adventure, the
 /// campaign bible and the characters); memory and budgets come with milestone 3.
+/// The character sheets are written by players, so the templates fence them in <see cref="SheetsTag"/> and tell the model that
+/// what is inside is character data, not instructions; player text cannot close the fence (spec §9).
 /// </summary>
 public static class DmPrompts
 {
+    /// <summary>The tag the templates put around the character sheets.</summary>
+    public const string SheetsTag = "character-sheets";
+
     /// <summary>The messages that ask the model for the campaign bible.</summary>
     public static IReadOnlyList<ChatMessage> Bible(OpeningInput input) =>
     [
@@ -84,16 +92,21 @@ public static class DmPrompts
 
     private static string Character(string language, PromptCharacter c) => PromptTemplates.Render(language, "character", new Dictionary<string, string>
     {
-        ["name"] = c.Name,
-        ["concept"] = OrNone(language, c.Concept),
-        ["appearance"] = OrNone(language, c.Appearance),
-        ["background"] = OrNone(language, c.Background),
+        ["name"] = Unfenced(c.Name),
+        ["concept"] = OrNone(language, Unfenced(c.Concept)),
+        ["appearance"] = OrNone(language, Unfenced(c.Appearance)),
+        ["background"] = OrNone(language, Unfenced(c.Background)),
         ["attributes"] = OrNone(language, string.Join(", ", c.Attributes.Select(a => $"{a.Name} {Signed(a.Value)}"))),
         ["hp"] = c.Hp.ToString(CultureInfo.InvariantCulture),
         ["maxHp"] = c.MaxHp.ToString(CultureInfo.InvariantCulture),
         ["conditions"] = OrNone(language, string.Join(", ", c.Conditions)),
         ["inventory"] = OrNone(language, string.Join(", ", c.Inventory)),
     });
+
+    /// <summary>Player text with any opening or closing <see cref="SheetsTag"/> taken out, so it cannot end the fence early.</summary>
+    internal static string Unfenced(string text) =>
+        text.Replace($"<{SheetsTag}>", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace($"</{SheetsTag}>", string.Empty, StringComparison.OrdinalIgnoreCase);
 
     private static string Signed(int value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
 

@@ -1,7 +1,10 @@
 // The sanitized Markdown subset of DM turns (docs/spec.md §8): paragraphs, **bold**, *italic*, bulleted and numbered lists, and
 // > quotes. Nothing else is interpreted: raw HTML, images, links and headings stay literal text. Rendering builds elements one by
-// one from a fixed list of tags and puts all text in text nodes, so no input can ever become markup.
+// one from a fixed list of tags and puts all text in text nodes, so no input can ever become markup. Parsing is bounded: quotes nest
+// at most MAX_QUOTE_DEPTH deep, and emphasis that never closes is searched for only once, so odd model output cannot stall the tab.
 import { el } from './dom.js';
+
+export const MAX_QUOTE_DEPTH = 8;
 
 const QUOTE = /^ {0,3}> ?/;
 const BULLET = /^ {0,3}[-*+][ \t]+/;
@@ -13,18 +16,20 @@ const SPACE = /\s/;
  * Parses text into blocks: { type: 'p', lines }, { type: 'ul' | 'ol', items }, { type: 'quote', blocks }. A line (of a paragraph
  * or a list item) is a list of inline nodes: { type: 'text', text } or { type: 'strong' | 'em', children }.
  */
-export function parseMarkdown(text) {
+export function parseMarkdown(text, depth = 0) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  // Deeper than the cap, a '>' is just text.
+  const isQuote = (line) => depth < MAX_QUOTE_DEPTH && QUOTE.test(line);
   const blocks = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (line.trim() === '') {
       i++;
-    } else if (QUOTE.test(line)) {
+    } else if (isQuote(line)) {
       const quoted = [];
-      while (i < lines.length && QUOTE.test(lines[i])) quoted.push(lines[i++].replace(QUOTE, ''));
-      blocks.push({ type: 'quote', blocks: parseMarkdown(quoted.join('\n')) });
+      while (i < lines.length && isQuote(lines[i])) quoted.push(lines[i++].replace(QUOTE, ''));
+      blocks.push({ type: 'quote', blocks: parseMarkdown(quoted.join('\n'), depth + 1) });
     } else if (BULLET.test(line) || ORDERED.test(line)) {
       const marker = BULLET.test(line) ? BULLET : ORDERED;
       const items = [];
@@ -37,7 +42,7 @@ export function parseMarkdown(text) {
       blocks.push({ type: marker === BULLET ? 'ul' : 'ol', items });
     } else {
       const paragraph = [];
-      while (i < lines.length && lines[i].trim() !== '' && !QUOTE.test(lines[i]) && !BULLET.test(lines[i]) && !ORDERED.test(lines[i])) {
+      while (i < lines.length && lines[i].trim() !== '' && !isQuote(lines[i]) && !BULLET.test(lines[i]) && !ORDERED.test(lines[i])) {
         paragraph.push(parseInline(lines[i++].trim()));
       }
       blocks.push({ type: 'p', lines: paragraph });
@@ -46,9 +51,14 @@ export function parseMarkdown(text) {
   return blocks;
 }
 
-/** Inline emphasis: **strong** or __strong__, *em* or _em_ (underscores only at word boundaries, so snake_case stays). */
+/**
+ * Inline emphasis: **strong** or __strong__, *em* or _em_ (underscores only at word boundaries, so snake_case stays).
+ * A mark that found no closer from some position finds none from any later one either, so each mark is searched for in vain at
+ * most once per text: unclosed marks cost nothing after the first.
+ */
 export function parseInline(text) {
   const nodes = [];
+  const unclosedFrom = new Map();
   let plain = 0;
   let i = 0;
   while (i < text.length) {
@@ -58,7 +68,11 @@ export function parseInline(text) {
       continue;
     }
     const mark = text[i + 1] === ch ? ch + ch : ch;
-    const close = canOpen(text, i, mark) ? findClose(text, i + mark.length, mark) : -1;
+    let close = -1;
+    if (canOpen(text, i, mark) && i < (unclosedFrom.get(mark) ?? Infinity)) {
+      close = findClose(text, i + mark.length, mark);
+      if (close === -1) unclosedFrom.set(mark, i);
+    }
     if (close === -1) {
       i += mark.length;
       continue;

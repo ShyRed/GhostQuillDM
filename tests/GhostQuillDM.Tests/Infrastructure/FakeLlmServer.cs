@@ -105,6 +105,26 @@ public sealed class FakeLlmServer : IAsyncDisposable
         return context => scripts[Math.Min(Interlocked.Increment(ref next), scripts.Length - 1)](context);
     }
 
+    /// <summary>Runs <paramref name="script"/>, completing <paramref name="aborted"/> if the client gives up the request (it was cancelled).</summary>
+    public static Func<HttpContext, Task> NoticeAbort(TaskCompletionSource aborted, Func<HttpContext, Task> script) => context =>
+    {
+        context.RequestAborted.Register(() => aborted.TrySetResult());
+        return script(context);
+    };
+
+    /// <summary>Streams a piece of text every <paramref name="interval"/> for up to 30 s: a model that never stops.</summary>
+    public static Func<HttpContext, Task> Endless(TimeSpan interval) => async context =>
+    {
+        context.Response.ContentType = "text/event-stream";
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (DateTime.UtcNow < until && !context.RequestAborted.IsCancellationRequested)
+        {
+            await context.Response.WriteAsync($"data: {JsonSerializer.Serialize(Delta("more "))}\n\n", context.RequestAborted).ContinueWith(_ => { });
+            await context.Response.Body.FlushAsync(context.RequestAborted).ContinueWith(_ => { });
+            await Task.Delay(interval, context.RequestAborted).ContinueWith(_ => { });
+        }
+    };
+
     /// <summary>A complete streamed reply with the given text pieces.</summary>
     public static Func<HttpContext, Task> Reply(params string[] pieces) =>
         Stream([.. pieces.Select(Delta), Finish(), Usage(100, 20), "[DONE]"]);

@@ -18,6 +18,13 @@ public sealed record TurnJob(long AdventureId, long DmTurnId, long RoundId, int 
 }
 
 /// <summary>
+/// What a start sets in motion: either the campaign bible's generation <see cref="BibleGeneration"/> (then the opening), or, when a
+/// finished bible from an earlier start is kept, the <see cref="Opening"/> attempt straight away, written from <see cref="Bible"/>.
+/// <see cref="Characters"/> are the characters with a player, whom the prompts show as player characters.
+/// </summary>
+public sealed record StartPlan(long ProviderId, IReadOnlyList<Character> Characters, long BibleGeneration, TurnJob? Opening, string Bible);
+
+/// <summary>
 /// Reads and writes the campaign bible and the event log of rounds and DM turns (ADR-0001), together with the feed events that
 /// announce the changes (ADR-0013): each write and its feed event commit in one transaction; the caller publishes the returned
 /// event after the commit.
@@ -27,12 +34,13 @@ public sealed class TurnStore(Db db)
     public enum StartResult { Started, NotFound, NotInSetup, Finished, NoProvider, NoCharacters, AttributesNeedUpdating }
 
     /// <summary>
-    /// Moves the adventure from Setup to Active and marks its campaign bible as being generated, replacing any bible of an earlier,
-    /// failed start. Refused without a provider, without a character that has a player, or while such a character's attribute values
-    /// need updating; all checked in the same write transaction. Returns what the start is built from.
+    /// Moves the adventure from Setup to Active. A finished campaign bible from an earlier start (the opening failed) is kept,
+    /// with the host's edits, and round 0 gets a new attempt at once; otherwise a new bible generation is marked pending. Refused
+    /// without a provider, without a character that has a player, or while such a character's attribute values need updating; all
+    /// checked in the same write transaction.
     /// </summary>
-    public async Task<(StartResult Result, long ProviderId, IReadOnlyList<Character> Characters, FeedEvent? Event)> StartAsync(
-        long adventureId, DateTimeOffset now, CancellationToken ct = default)
+    public async Task<(StartResult Result, StartPlan? Plan, FeedEvent? Event)> StartAsync(long adventureId, DateTimeOffset now,
+        CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -43,7 +51,7 @@ public sealed class TurnStore(Db db)
         {
             if (!await reader.ReadAsync(ct))
             {
-                return (StartResult.NotFound, 0, [], null);
+                return (StartResult.NotFound, null, null);
             }
             state = reader.GetString(0);
             providerId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
@@ -61,36 +69,56 @@ public sealed class TurnStore(Db db)
         {
             refusal = StartResult.AttributesNeedUpdating;
         }
-        if (refusal != StartResult.Started)
+        if (refusal != StartResult.Started || providerId is not { } provider)
         {
-            return (refusal, 0, [], null);
+            return (refusal, null, null);
         }
         await SetStateAsync(connection, transaction, adventureId, AdventureState.Active, ct);
-        await using (var bible = connection.Command(
-            """
-            INSERT INTO campaign_bibles (adventure_id, status, text, error, updated_at, edited_at) VALUES ($id, 'pending', '', NULL, $now, NULL)
-            ON CONFLICT (adventure_id) DO UPDATE SET status = 'pending', text = '', error = NULL, updated_at = $now, edited_at = NULL
-            """, transaction).With("$id", adventureId).With("$now", AdventureStore.Timestamp(now)))
+        string? kept = null;
+        await using (var find = connection.Command("SELECT text FROM campaign_bibles WHERE adventure_id = $id AND status = 'done'", transaction)
+            .With("$id", adventureId))
         {
-            await bible.ExecuteNonQueryAsync(ct);
+            kept = await find.ExecuteScalarAsync(ct) as string;
+        }
+        long generation = 0;
+        TurnJob? opening = null;
+        if (kept is null)
+        {
+            await using var bible = connection.Command(
+                """
+                INSERT INTO campaign_bibles (adventure_id, generation, status, text, error, updated_at, edited_at)
+                VALUES ($id, 1, 'pending', '', NULL, $now, NULL)
+                ON CONFLICT (adventure_id) DO UPDATE SET generation = generation + 1, status = 'pending', text = '', error = NULL,
+                    updated_at = $now, edited_at = NULL
+                RETURNING generation
+                """, transaction).With("$id", adventureId).With("$now", AdventureStore.Timestamp(now));
+            generation = (long)(await bible.ExecuteScalarAsync(ct))!;
+        }
+        else
+        {
+            opening = await NewAttemptAsync(connection, transaction, adventureId, 0, now, ct);
         }
         var appended = await AppendStateAsync(connection, transaction, adventureId, new AdventureStateEvent("active", now), null, ct);
         await transaction.CommitAsync(ct);
-        return (StartResult.Started, providerId ?? 0, characters, appended);
+        // Characters whose player was deleted stay in the story (#14 writes them out) but are nobody's to play.
+        var players = characters.Where(c => c.UserId is not null).ToList();
+        return (StartResult.Started, new StartPlan(provider, players, generation, opening, kept ?? string.Empty), appended);
     }
 
     /// <summary>
-    /// Stores the generated campaign bible and, unless the adventure has finished meanwhile, opens round 0 with a new attempt at its
-    /// DM turn, which it returns. Null when there is nothing to write: the adventure is gone, finished, or its bible is no longer the
-    /// one being generated.
+    /// Stores generation <paramref name="generation"/> of the campaign bible and, unless the adventure has finished meanwhile, opens
+    /// round 0 with a new attempt at its DM turn, which it returns. Null when there is nothing to write: the adventure is gone,
+    /// finished, or that generation is no longer the one pending.
     /// </summary>
-    public async Task<TurnJob?> RecordBibleAsync(long adventureId, string text, DateTimeOffset now, CancellationToken ct = default)
+    public async Task<TurnJob?> RecordBibleAsync(long adventureId, long generation, string text, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
         await using (var update = connection.Command(
-            "UPDATE campaign_bibles SET status = 'done', text = $text, error = NULL, updated_at = $now WHERE adventure_id = $id AND status = 'pending'",
-            transaction).With("$id", adventureId).With("$text", text).With("$now", AdventureStore.Timestamp(now)))
+            """
+            UPDATE campaign_bibles SET status = 'done', text = $text, error = NULL, updated_at = $now
+            WHERE adventure_id = $id AND generation = $generation AND status = 'pending'
+            """, transaction).With("$id", adventureId).With("$generation", generation).With("$text", text).With("$now", AdventureStore.Timestamp(now)))
         {
             if (await update.ExecuteNonQueryAsync(ct) == 0)
             {
@@ -105,17 +133,18 @@ public sealed class TurnStore(Db db)
     }
 
     /// <summary>
-    /// Records that the start failed at <paramref name="stage"/> (the bible, or the opening attempt <paramref name="opening"/>) and,
-    /// if the adventure is still under way, returns it to Setup so the host can fix the cause and start again. The returned event
-    /// names the opening's live text, which ends its streamed text everywhere.
+    /// Records that the start failed: the opening attempt <paramref name="opening"/>, or else bible generation
+    /// <paramref name="bibleGeneration"/> (any pending one if null). If the adventure is still under way, it returns to Setup so the
+    /// host can fix the cause and start again. The returned event names the opening's live text, which ends it everywhere.
     /// </summary>
-    public async Task<FeedEvent?> FailStartAsync(long adventureId, string stage, string error, TurnJob? opening, DateTimeOffset now,
+    public async Task<FeedEvent?> FailStartAsync(long adventureId, string error, TurnJob? opening, long? bibleGeneration, DateTimeOffset now,
         CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
+        var stage = opening is null ? StartStages.Bible : StartStages.Opening;
         var changed = opening is null
-            ? await FailBibleAsync(connection, transaction, adventureId, error, now, ct)
+            ? await FailBibleAsync(connection, transaction, adventureId, bibleGeneration, error, now, ct)
             : await FailAttemptAsync(connection, transaction, opening.DmTurnId, error, now, ct);
         FeedEvent? appended = null;
         if (changed && await StateAsync(connection, transaction, adventureId, ct) is AdventureState.Active or AdventureState.Paused)
@@ -195,7 +224,9 @@ public sealed class TurnStore(Db db)
             {
                 await requests.ExecuteNonQueryAsync(ct);
             }
-            // A DM turn still being written will not be shown (RecordTurnAsync drops it): the finish event ends its live text.
+            // The bible or a DM turn still being written is dropped: the runner's work is cancelled after the commit and records
+            // nothing, so the finish records it here, and its event ends the turn's live text.
+            await FailBibleAsync(connection, transaction, adventureId, null, AdventureErrors.AdventureFinished, now, ct);
             await using var writing = connection.Command(
                 """
                 SELECT r.id, d.attempt FROM dm_turns d JOIN rounds r ON r.id = d.round_id
@@ -208,6 +239,12 @@ public sealed class TurnStore(Db db)
                     liveKey = TurnJob.LiveKeyFor(reader.GetInt64(0), reader.GetInt32(1));
                 }
             }
+            await using var drop = connection.Command(
+                """
+                UPDATE dm_turns SET status = 'failed', error = $error, finished_at = $now
+                WHERE status = 'pending' AND round_id IN (SELECT id FROM rounds WHERE adventure_id = $id)
+                """, transaction).With("$id", adventureId).With("$error", AdventureErrors.AdventureFinished).With("$now", AdventureStore.Timestamp(now));
+            await drop.ExecuteNonQueryAsync(ct);
         }
         var appended = await AppendStateAsync(connection, transaction, adventureId, new AdventureStateEvent(to.ToDb(), now), liveKey, ct);
         await transaction.CommitAsync(ct);
@@ -309,13 +346,13 @@ public sealed class TurnStore(Db db)
         await connection.CloseAsync();
         foreach (var adventureId in bibles)
         {
-            await FailStartAsync(adventureId, StartStages.Bible, TurnErrors.Interrupted, null, now, ct);
+            await FailStartAsync(adventureId, TurnErrors.Interrupted, null, null, now, ct);
         }
         foreach (var turn in turns)
         {
             if (turn.Round == 0)
             {
-                await FailStartAsync(turn.AdventureId, StartStages.Opening, TurnErrors.Interrupted, turn, now, ct);
+                await FailStartAsync(turn.AdventureId, TurnErrors.Interrupted, turn, null, now, ct);
                 continue;
             }
             // Later rounds' failed turns (what players see, the host's Retry) are #11's; until then the attempt is only recorded.
@@ -350,12 +387,14 @@ public sealed class TurnStore(Db db)
         return new TurnJob(adventureId, reader.GetInt64(0), roundId, round, reader.GetInt32(1));
     }
 
-    private static async Task<bool> FailBibleAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string error,
-        DateTimeOffset now, CancellationToken ct)
+    private static async Task<bool> FailBibleAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, long? generation,
+        string error, DateTimeOffset now, CancellationToken ct)
     {
         await using var update = connection.Command(
-            "UPDATE campaign_bibles SET status = 'failed', error = $error, updated_at = $now WHERE adventure_id = $id AND status = 'pending'",
-            transaction).With("$id", adventureId).With("$error", error).With("$now", AdventureStore.Timestamp(now));
+            """
+            UPDATE campaign_bibles SET status = 'failed', error = $error, updated_at = $now
+            WHERE adventure_id = $id AND status = 'pending' AND ($generation IS NULL OR generation = $generation)
+            """, transaction).With("$id", adventureId).With("$generation", generation).With("$error", error).With("$now", AdventureStore.Timestamp(now));
         return await update.ExecuteNonQueryAsync(ct) > 0;
     }
 

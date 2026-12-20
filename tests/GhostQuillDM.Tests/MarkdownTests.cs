@@ -97,4 +97,30 @@ public sealed class MarkdownTests
     {
         Assert.Equal($"""<div class="md">{expected}</div>""", Render(markdown));
     }
+
+    [Fact]
+    public void Quotes_nest_at_most_eight_deep_however_deep_the_text_goes()
+    {
+        var html = Render(string.Concat(Enumerable.Repeat("> ", 5000)) + "deep");
+
+        Assert.Equal(8, html.Split("<blockquote>").Length - 1);
+        Assert.Contains("deep", html);
+    }
+
+    [Theory]
+    [InlineData("*x ")]
+    [InlineData("**x ")]
+    [InlineData("_x ")]
+    public void Long_text_full_of_unclosed_emphasis_renders_quickly(string piece)
+    {
+        var text = string.Concat(Enumerable.Repeat(piece, 40_000 / piece.Length));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var html = Render(text);
+
+        // Linear parsing takes well under a second here; the quadratic search it replaced took over 15 s.
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+        Assert.DoesNotContain("<em>", html);
+        Assert.DoesNotContain("<strong>", html);
+    }
 }

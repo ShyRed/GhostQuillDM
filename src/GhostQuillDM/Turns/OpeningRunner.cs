@@ -3,6 +3,7 @@ using System.Text;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
 
@@ -14,8 +15,12 @@ namespace GhostQuillDM.Turns;
 /// <item>The bible is DM-only: it is never streamed to the feed.</item>
 /// <item>The opening streams as a live text of the feed (<see cref="LiveTurn"/>), and its finished text is stored in the event log
 /// together with the feed event that ends the live text.</item>
+/// <item>Each call asks for at most <c>GhostQuill:DmMaxTokens</c> tokens and ends as <c>timeout</c> after
+/// <c>GhostQuill:LlmCallTimeout</c>, waiting in the provider's queue included.</item>
 /// <item>If either step fails, the adventure returns to Setup with the error code (<see cref="TurnStore.FailStartAsync"/>), so the
 /// host can fix the cause and start again. Automatic retries and the host's Retry button are #11's.</item>
+/// <item>Finishing or deleting the adventure cancels its work (<see cref="Cancel"/>): a queued call never runs, a running one stops,
+/// and nothing is recorded (the finish records the drop itself). Pausing does not: the work finishes and is recorded.</item>
 /// <item>When the server stops, the work is dropped unrecorded; <see cref="TurnStore.RecoverInterruptedAsync"/> records it as
 /// interrupted at the next start.</item>
 /// </list>
@@ -27,6 +32,7 @@ public sealed class OpeningRunner(
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock,
+    IOptions<GhostQuillOptions> options,
     IHostApplicationLifetime lifetime,
     ILogger<OpeningRunner> logger)
 {
@@ -36,66 +42,115 @@ public sealed class OpeningRunner(
         public static Reply Failed(string error) => new(string.Empty, null, error);
     }
 
-    private CancellationToken Stopping => lifetime.ApplicationStopping;
+    private readonly Lock _lock = new();
 
-    /// <summary>Starts generating the bible and then the opening; call it from the start command, after its commit.</summary>
-    public void Begin(long adventureId, long providerId, OpeningInput input) =>
-        Observe(adventureId, queue.StartBackground(() => BibleAsync(adventureId, providerId, input)));
+    /// <summary>The cancellation of each adventure's start in progress; the start that created it disposes it when it ends.</summary>
+    private readonly Dictionary<long, CancellationTokenSource> _starts = [];
 
-    private async Task BibleAsync(long adventureId, long providerId, OpeningInput input)
+    /// <summary>
+    /// Starts the work of a start: the bible and then the opening, or the opening alone when <paramref name="plan"/> keeps an
+    /// earlier bible. Call it from the start command, after its commit.
+    /// </summary>
+    public void Begin(long adventureId, StartPlan plan, OpeningInput input)
+    {
+        var cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
+        lock (_lock)
+        {
+            _starts[adventureId] = cancel;
+        }
+        Observe(adventureId, queue.StartBackground(async () =>
+        {
+            try
+            {
+                if (plan.Opening is { } opening)
+                {
+                    await OpeningAsync(opening, plan.ProviderId, input, plan.Bible, cancel.Token);
+                }
+                else
+                {
+                    await BibleAsync(adventureId, plan.BibleGeneration, plan.ProviderId, input, cancel.Token);
+                }
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    if (_starts.TryGetValue(adventureId, out var current) && current == cancel)
+                    {
+                        _starts.Remove(adventureId);
+                    }
+                }
+                cancel.Dispose();
+            }
+        }));
+    }
+
+    /// <summary>
+    /// Cancels the adventure's start in progress, if any (the adventure was finished or deleted): its queued call never runs, a
+    /// running one stops, and it records nothing.
+    /// </summary>
+    public void Cancel(long adventureId)
+    {
+        lock (_lock)
+        {
+            if (_starts.TryGetValue(adventureId, out var cancel))
+            {
+                cancel.Cancel();
+            }
+        }
+    }
+
+    private async Task BibleAsync(long adventureId, long generation, long providerId, OpeningInput input, CancellationToken cancel)
     {
         var settled = false;
         try
         {
-            if (await GenerateAsync(providerId, adventureId, DmPrompts.Bible(input), onText: null) is not { } reply)
+            if (await GenerateAsync(providerId, adventureId, DmPrompts.Bible(input), onText: null, cancel) is not { } reply)
             {
                 return;
             }
-            await queue.RunAsync(adventureId, () => reply.Error is { } error
-                ? FailAsync(adventureId, StartStages.Bible, error, null)
-                : RecordBibleAsync(adventureId, providerId, input, reply.Text));
+            if (reply.Error is { } error)
+            {
+                await queue.RunAsync(adventureId, () => FailAsync(adventureId, error, null, generation));
+            }
+            else if (await queue.RunAsync(adventureId, () => store.RecordBibleAsync(adventureId, generation, reply.Text, clock.GetUtcNow())) is { } opening)
+            {
+                settled = true;
+                await OpeningAsync(opening, providerId, input, reply.Text, cancel);
+            }
             settled = true;
         }
         finally
         {
             // Whatever went wrong, the adventure must not stay waiting for a bible that never comes.
-            if (!settled && !Stopping.IsCancellationRequested)
+            if (!settled && !cancel.IsCancellationRequested)
             {
-                await queue.RunAsync(adventureId, () => FailAsync(adventureId, StartStages.Bible, TurnErrors.ServerError, null));
+                await queue.RunAsync(adventureId, () => FailAsync(adventureId, TurnErrors.ServerError, null, generation));
             }
         }
     }
 
-    /// <summary>Command: stores the bible and starts the opening narration in the background.</summary>
-    private async Task RecordBibleAsync(long adventureId, long providerId, OpeningInput input, string bible)
-    {
-        if (await store.RecordBibleAsync(adventureId, bible, clock.GetUtcNow()) is { } opening)
-        {
-            Observe(adventureId, queue.StartBackground(() => OpeningAsync(opening, providerId, input, bible)));
-        }
-    }
-
-    private async Task OpeningAsync(TurnJob job, long providerId, OpeningInput input, string bible)
+    private async Task OpeningAsync(TurnJob job, long providerId, OpeningInput input, string bible, CancellationToken cancel)
     {
         var settled = false;
         try
         {
             using var live = new LiveTurn(hub, job, clock);
-            if (await GenerateAsync(providerId, job.AdventureId, DmPrompts.Opening(input, bible), live.Append) is not { } reply)
+            if (await GenerateAsync(providerId, job.AdventureId, DmPrompts.Opening(input, bible), live.Append, cancel) is not { } reply)
             {
                 return;
             }
             live.Flush();
             await queue.RunAsync(job.AdventureId, () => reply.Error is { } error
-                ? FailAsync(job.AdventureId, StartStages.Opening, error, job)
+                ? FailAsync(job.AdventureId, error, job, null)
                 : RecordTurnAsync(job, reply));
             settled = true;
         }
         finally
         {
-            if (!settled && !Stopping.IsCancellationRequested)
+            if (!settled && !cancel.IsCancellationRequested)
             {
-                await queue.RunAsync(job.AdventureId, () => FailAsync(job.AdventureId, StartStages.Opening, TurnErrors.ServerError, job));
+                await queue.RunAsync(job.AdventureId, () => FailAsync(job.AdventureId, TurnErrors.ServerError, job, null));
             }
         }
     }
@@ -110,9 +165,9 @@ public sealed class OpeningRunner(
     }
 
     /// <summary>Command: records the failure and returns the adventure to Setup.</summary>
-    private async Task FailAsync(long adventureId, string stage, string error, TurnJob? opening)
+    private async Task FailAsync(long adventureId, string error, TurnJob? opening, long? bibleGeneration)
     {
-        if (await store.FailStartAsync(adventureId, stage, error, opening, clock.GetUtcNow()) is { } appended)
+        if (await store.FailStartAsync(adventureId, error, opening, bibleGeneration, clock.GetUtcNow()) is { } appended)
         {
             hub.Publish(adventureId, appended);
         }
@@ -120,19 +175,24 @@ public sealed class OpeningRunner(
 
     /// <summary>
     /// Runs one chat completion as an interactive job of the provider and collects its reply, passing each piece of text to
-    /// <paramref name="onText"/>. Failures become error codes; null means the server is stopping.
+    /// <paramref name="onText"/>. Failures become error codes; null means the work was cancelled (the adventure was finished or
+    /// deleted, or the server is stopping) and nothing is to be recorded.
     /// </summary>
-    private async Task<Reply?> GenerateAsync(long providerId, long adventureId, IReadOnlyList<ChatMessage> messages, Action<string>? onText)
+    private async Task<Reply?> GenerateAsync(long providerId, long adventureId, IReadOnlyList<ChatMessage> messages, Action<string>? onText,
+        CancellationToken cancel)
     {
         var text = new StringBuilder();
         TokenUsage? usage = null;
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        call.CancelAfter(options.Value.LlmCallTimeout);
         try
         {
-            if (await providers.GetNarrationTargetAsync(providerId, Stopping) is not { } target)
+            if (await providers.GetNarrationTargetAsync(providerId, call.Token) is not { } target)
             {
                 return Reply.Failed(TurnErrors.NoProvider);
             }
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, Stopping))
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, options.Value.DmMaxTokens,
+                call.Token))
             {
                 if (item is LlmTextDelta delta)
                 {
@@ -147,22 +207,28 @@ public sealed class OpeningRunner(
         }
         catch (LlmException ex)
         {
-            logger.LogWarning("The DM's call for adventure {Adventure} failed ({Code}): {Message}", adventureId, ex.Code, ex.Message);
+            // Only the code: the provider's message is remote text and stays out of the log.
+            logger.LogWarning("The DM's call for adventure {Adventure} failed: {Code}", adventureId, ex.Code);
             return Reply.Failed(ex.Code);
         }
-        catch (HttpRequestException ex)
+        catch (HttpRequestException)
         {
-            logger.LogWarning("The DM's provider for adventure {Adventure} cannot be reached: {Message}", adventureId, ex.Message);
-            return Reply.Failed("connection_failed");
+            logger.LogWarning("The DM's provider for adventure {Adventure} cannot be reached.", adventureId);
+            return Reply.Failed(TurnErrors.ConnectionFailed);
         }
         catch (CryptographicException)
         {
             // The Data Protection keys that encrypted the API key are gone (e.g. the keys folder was not restored).
             return Reply.Failed(TurnErrors.ApiKeyUnreadable);
         }
-        catch (OperationCanceledException) when (Stopping.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
             return null;
+        }
+        catch (OperationCanceledException) when (call.IsCancellationRequested)
+        {
+            logger.LogWarning("The DM's call for adventure {Adventure} took longer than {Limit}.", adventureId, options.Value.LlmCallTimeout);
+            return Reply.Failed(TurnErrors.Timeout);
         }
         var reply = text.ToString();
         return string.IsNullOrWhiteSpace(reply) ? Reply.Failed(TurnErrors.EmptyReply) : new Reply(reply, usage, null);

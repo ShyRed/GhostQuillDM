@@ -8,24 +8,34 @@ Starting an adventure (#8) is the first time the DM writes anything, so it fixes
 
 Triggers make the log hold its promise:
 - rows cannot be deleted while their adventure exists, so only deleting the adventure removes them (SQLite deletes the parent row before it cascades);
-- a finished attempt's text cannot change.
+- an attempt changes only while it is `pending`: it becomes `done` or `failed` once, and after that nothing about it changes;
+- a round never moves to another adventure or number.
+
+If a later ticket adds a column to `dm_turns` that is set after the attempt settled, it must widen that trigger on purpose.
 
 Every attempt streams under its own live key `turn:<roundId>:<attempt>` (ADR-0013). Its finished text arrives in a `dm_turn` feed event that names that key. The `adventure_state` event of a failed start, or of a finish, names it too, so the live text ends everywhere. No user ids are stored: the DM writes these rows, and they hold no prompts.
 
-**The start runs as background work.** The start command does only two things in one transaction: it moves the adventure to Active and marks its campaign bible as pending. Then it starts background work with `AdventureCommandQueue.StartBackground` (ADR-0010):
+**The start runs as background work.** The start command does three things in one transaction:
+- moves the adventure to Active;
+- marks a new generation of its campaign bible as pending, or, if a finished bible is kept from an earlier start, opens round 0 with a new attempt right away;
+- appends an `adventure_state` feed event.
+
+Then it starts background work with `AdventureCommandQueue.StartBackground` (ADR-0010):
 1. Generate the bible. It is collected, never streamed, because it is DM-only.
-2. In a new command, store the bible, open round 0 with a pending attempt, and start the next piece of background work.
+2. In a new command, store the bible (only if its generation is still the pending one) and open round 0 with a pending attempt.
 3. Stream the opening.
 4. In a new command, store the finished turn together with its feed event.
 
-Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait.
+Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait. Each call asks for at most `GhostQuill:DmMaxTokens` tokens and ends as `timeout` after `GhostQuill:LlmCallTimeout` in all, the wait in the queue included.
 
 **A failed start returns to Setup.** If the bible or the opening fails, a command does three things:
 - records the error code: LlmClient's `provider_error`, `http_error`, `connection_failed`, `connection_lost`, `malformed_stream` or `timeout`, or our own `empty_reply`, `no_provider`, `api_key_unreadable` or `server_error`;
 - moves the adventure back to Setup;
 - appends an `adventure_state` event that carries the failure.
 
-The host sees why and can change the settings (only Setup allows that), for example the provider or a premise the model chokes on. Then they press Start again. Starting again generates a fresh bible, because the settings may have changed, and a new attempt at round 0. The failed attempt stays in the log.
+The host sees why and can change the settings (only Setup allows that), for example the provider or a premise the model chokes on. Then they press Start again:
+- A bible that failed is generated anew.
+- A finished bible is kept, with any edits the host made in the meantime. Only the opening is written again, as a new attempt at round 0. The failed attempt stays in the log.
 
 We chose this over keeping the adventure Active with a "retry" action:
 - Nothing has been played before round 0 exists, so going back loses nothing.
@@ -34,11 +44,17 @@ We chose this over keeping the adventure Active with a "retry" action:
 
 #11 brings the automatic retry and the host's Retry button for failed turns. It may then retry a failed opening in place instead.
 
+**Finishing, deleting and pausing.** Finishing or deleting an adventure cancels the work of its start in progress: a queued call never runs, a running call stops, so the provider is free for other adventures at once. The cancelled work records nothing:
+- finishing marks the pending bible or attempt as failed (`adventure_finished`) in its own transaction;
+- deleting removes them with the adventure.
+
+Pausing does not stop a call already under way: the turn finishes and is recorded while Paused. Later tickets stop new turns while paused.
+
 **Work cut short by a restart.** The queues keep nothing durable. At startup, before requests are served, every bible or attempt still marked pending is recorded as failed with `interrupted`. A start it belonged to returns to Setup. Nothing waits forever for work that died with the old process.
 
 ## Consequences
 
-- #9–#11 extend `rounds` and `dm_turns` with columns; they never rewrite the rows.
-- Finishing an adventure while its opening is still being written drops that turn: the attempt is recorded as failed (`adventure_finished`).
-- Deleting an adventure while it starts makes the background work find nothing and stop.
-- A host who changes the premise after a failed start gets a bible that fits the new premise. A host who edited the bible in between loses that edit.
+- #9–#11 extend `rounds` and `dm_turns` with columns and new rows; they never rewrite settled rows.
+- A late result can only settle its own bible generation or attempt. One that arrives after a finish, a delete, a restart or a newer start finds nothing to settle.
+- A user deleted while they host an adventure alone takes the adventure with them outside its queue. That path does not cancel the adventure's work; the work then finds nothing to record.
+- A host who changes the premise after a failed opening keeps the bible written for the old premise unless they edit it. A failed bible is always written anew.

@@ -129,6 +129,20 @@ public static class PlayEvents
         }
     }
 
+    /// <summary>Waits until <paramref name="condition"/> holds, at most 10 seconds.</summary>
+    public static async Task WaitUntilAsync(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"Waited in vain for {what}.");
+            }
+            await Task.Delay(10);
+        }
+    }
+
     /// <summary>Runs a query returning one number against the app's database, for effects no API shows.</summary>
     public static long Scalar(this TestApp app, string sql, long id = 0)
     {

@@ -148,7 +148,8 @@ export async function adventureView(app, id) {
   const finished = adventure.state === 'finished';
   if (isHost) {
     root.append(hostControls(adventure, characters, run, status));
-    if (adventure.state !== 'setup') root.append(biblePanel(adventure));
+    // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
+    if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
   root.append(charactersPanel(adventure, characters, app.me), playersPanel(adventure));

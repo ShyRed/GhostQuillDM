@@ -15,6 +15,12 @@ public static class TurnErrors
 
     // Why generating the bible or a DM turn failed, besides the codes of LlmClient (provider_error, http_error, connection_failed,
     // connection_lost, malformed_stream, timeout).
+    /// <summary>The provider cannot be reached (LlmClient's own code for a failed connection).</summary>
+    public const string ConnectionFailed = "connection_failed";
+
+    /// <summary>The call took too long: LlmClient's code for a provider that stalls, and ours for a call past its time cap.</summary>
+    public const string Timeout = "timeout";
+
     /// <summary>The model's reply had no text.</summary>
     public const string EmptyReply = "empty_reply";
 

@@ -191,7 +191,7 @@ function storyPanel(adventure) {
     list, preparing, placeholder);
 
   function hasTurn() {
-    return [...turns.values()].some((turn) => turn.body.textContent !== '');
+    return [...turns.values()].some((turn) => turn.text !== '');
   }
 
   function refresh() {
@@ -213,7 +213,7 @@ function storyPanel(adventure) {
       const body = el('div', { class: 'turn-body' });
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
       list.append(el('article', { class: 'turn', 'aria-label': title }, el('h3', { class: 'turn-title' }, title), body));
-      turn = { attempt: 0, final: false, text: '', body };
+      turn = { attempt: 0, final: false, text: '', body, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
@@ -224,13 +224,20 @@ function storyPanel(adventure) {
     turn.final = final;
     turn.text = text;
     turn.body.classList.toggle('streaming', !final);
-    turn.body.replaceChildren(renderMarkdown(text));
+    // Streamed text is drawn at most once per frame, however fast pieces arrive; the final text at once.
+    cancelAnimationFrame(turn.frame);
+    if (final) {
+      turn.body.replaceChildren(renderMarkdown(text));
+      return;
+    }
+    turn.frame = requestAnimationFrame(() => keepScrolled(() => turn.body.replaceChildren(renderMarkdown(turn.text))));
   }
 
   /** Streamed text of an attempt that will never finish (a failed or dropped turn) disappears. */
   function dropUnfinished() {
     for (const [roundId, turn] of turns) {
       if (turn.final) continue;
+      cancelAnimationFrame(turn.frame);
       turn.body.closest('.turn').remove();
       turns.delete(roundId);
     }

@@ -1,10 +1,12 @@
 -- Starting an adventure (#8): the campaign bible, and the event log of rounds and DM turns (ADR-0001, ADR-0003, ADR-0014).
 
 -- The campaign bible: the DM's hidden plan, generated from the premise when the adventure starts (docs/spec.md §3).
--- DM-only: the host can read and edit it, players never get it. One per adventure; starting again replaces it.
+-- DM-only: the host can read and edit it, players never get it. One per adventure; starting again after a failed bible
+-- generates a new one, while a finished bible (with the host's edits) is kept for the next start (ADR-0014).
 -- It is not part of the event log: it is generated from the settings, and the host may rewrite it.
 CREATE TABLE campaign_bibles (
     adventure_id INTEGER PRIMARY KEY REFERENCES adventures(id) ON DELETE CASCADE,
+    generation   INTEGER NOT NULL DEFAULT 1,          -- counts the generations, so a late result can only settle its own
     status       TEXT    NOT NULL CHECK (status IN ('pending', 'done', 'failed')),
     text         TEXT    NOT NULL DEFAULT '',
     error        TEXT,                                -- failed: the error code (e.g. 'http_error', 'interrupted')
@@ -57,9 +59,18 @@ BEGIN
     SELECT RAISE(ABORT, 'the event log is never deleted');
 END;
 
--- Verbatim: a finished DM turn's text never changes (an edit by the host, #10, becomes a new attempt).
-CREATE TRIGGER dm_turns_verbatim BEFORE UPDATE OF text ON dm_turns
-WHEN OLD.status = 'done' AND NEW.text IS NOT OLD.text
+-- Verbatim: an attempt changes only while it is pending (to done or failed); after that nothing about it changes. An edit
+-- by the host or a regeneration (#10) and a retry (#11) become new attempts. Columns that later tickets add to dm_turns for
+-- settled attempts need this trigger widened to allow them.
+CREATE TRIGGER dm_turns_verbatim BEFORE UPDATE ON dm_turns
+WHEN OLD.status <> 'pending'
 BEGIN
     SELECT RAISE(ABORT, 'a finished DM turn is stored verbatim');
+END;
+
+-- A round stays the round it is: later tickets may add and set columns (finality, #10), never move it.
+CREATE TRIGGER rounds_fixed BEFORE UPDATE OF adventure_id, number ON rounds
+WHEN NEW.adventure_id IS NOT OLD.adventure_id OR NEW.number IS NOT OLD.number
+BEGIN
+    SELECT RAISE(ABORT, 'a round never moves');
 END;

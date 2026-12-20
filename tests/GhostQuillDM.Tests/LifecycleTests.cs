@@ -177,7 +177,7 @@ public sealed class LifecycleTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Finishing_while_the_opening_is_written_drops_the_turn()
+    public async Task Pausing_while_the_opening_is_written_lets_it_finish_and_records_it()
     {
         var gate = new TaskCompletionSource();
         _table = await Table.CreateAsync(_app, Sequence(Reply(BibleText), Stream(Delta("The tide "), gate.Task, Delta("turns."), Finish(), "[DONE]")));
@@ -185,7 +185,46 @@ public sealed class LifecycleTests : IAsyncDisposable
         await _table.StartOk();
         await bob.UntilAsync("dm_turn_delta");
 
+        Assert.Equal(HttpStatusCode.OK, (await _table.Lifecycle("pause")).StatusCode);
+        gate.SetResult();
+        var (turn, _) = await bob.UntilAsync("dm_turn");
+
+        Assert.Equal("The tide turns.", turn.Data<DmTurnRow>().Text);
+        Assert.Equal("paused", (await _table.Adventure()).State);
+        Assert.Equal("done", _app.Text("SELECT status FROM dm_turns"));
+    }
+
+    [Fact]
+    public async Task Finishing_while_the_bible_is_written_cancels_it_and_no_opening_follows()
+    {
+        var aborted = new TaskCompletionSource();
+        var never = new TaskCompletionSource();
+        _table = await Table.CreateAsync(_app, Sequence(NoticeAbort(aborted, Stream(never.Task, Delta(BibleText), Finish(), "[DONE]")), Reply("Never.")));
+        await _table.StartOk();
+        await PlayEvents.WaitUntilAsync(() => _table.Llm.Requests.Count > 0, "the bible's request");
+
         Assert.Equal(HttpStatusCode.OK, (await _table.Lifecycle("finish")).StatusCode);
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var bible = await _table.Alice.GetFromJsonAsync<BibleRow>($"/api/adventures/{_table.Id}/bible");
+        Assert.Equal(("failed", "adventure_finished"), (bible!.Status, bible.Error));
+        Assert.Single(_table.Llm.Requests);
+        Assert.Equal(0, _app.Count("rounds"));
+    }
+
+    [Fact]
+    public async Task Finishing_while_the_opening_is_written_drops_the_turn_and_cancels_the_call()
+    {
+        var gate = new TaskCompletionSource();
+        var aborted = new TaskCompletionSource();
+        _table = await Table.CreateAsync(_app,
+            Sequence(Reply(BibleText), NoticeAbort(aborted, Stream(Delta("The tide "), gate.Task, Delta("turns."), Finish(), "[DONE]"))));
+        await using var bob = await _table.Stream(_table.Bob);
+        await _table.StartOk();
+        await bob.UntilAsync("dm_turn_delta");
+
+        Assert.Equal(HttpStatusCode.OK, (await _table.Lifecycle("finish")).StatusCode);
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         gate.SetResult();
         var (finished, _) = await bob.UntilAsync("adventure_state");
         while (finished.Data<AdventureStateRow>().State != "finished")

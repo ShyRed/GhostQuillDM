@@ -34,12 +34,12 @@ public sealed class LifecycleService(
             {
                 return host.Failure != Failure.None ? host : Outcome<AdventureDetails>.NotFound();
             }
-            var (result, providerId, characters, appended) = await store.StartAsync(id, clock.GetUtcNow());
+            var (result, plan, appended) = await store.StartAsync(id, clock.GetUtcNow());
             switch (result)
             {
-                case TurnStore.StartResult.Started when appended is not null:
+                case TurnStore.StartResult.Started when plan is not null && appended is not null:
                     hub.Publish(id, appended);
-                    runner.Begin(id, providerId, OpeningInput.From(adventure, characters));
+                    runner.Begin(id, plan, OpeningInput.From(adventure, plan.Characters));
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.StartResult.NotFound:
                     return Outcome<AdventureDetails>.NotFound();
@@ -63,7 +63,10 @@ public sealed class LifecycleService(
     public Task<Outcome<AdventureDetails>> ResumeAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Paused], AdventureState.Active, TurnErrors.NotPaused, ct);
 
-    /// <summary>Active or Paused → Finished, for good (<c>not_started</c> from Setup). Waiting join requests are dropped.</summary>
+    /// <summary>
+    /// Active or Paused → Finished, for good (<c>not_started</c> from Setup). Waiting join requests are dropped, and a campaign bible
+    /// or opening still being written is dropped and its LLM call cancelled.
+    /// </summary>
     public Task<Outcome<AdventureDetails>> FinishAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Active, AdventureState.Paused], AdventureState.Finished, TurnErrors.NotStarted, ct);
 
@@ -125,6 +128,10 @@ public sealed class LifecycleService(
             {
                 case TurnStore.ChangeResult.Changed when appended is not null:
                     hub.Publish(id, appended);
+                    if (to == AdventureState.Finished)
+                    {
+                        runner.Cancel(id);
+                    }
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:
                     return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);

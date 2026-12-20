@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Http;
 using GhostQuillDM.Tests.Infrastructure;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
@@ -11,7 +12,11 @@ namespace GhostQuillDM.Tests;
 /// </summary>
 public sealed class StartFailureTests : IAsyncDisposable
 {
-    private readonly TestApp _app = new(settings: new Dictionary<string, string> { ["GhostQuill:LlmIdleTimeout"] = "00:00:01" });
+    private readonly TestApp _app = new(settings: new Dictionary<string, string>
+    {
+        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        ["GhostQuill:LlmCallTimeout"] = "00:00:03",
+    });
     private Table? _table;
 
     public async ValueTask DisposeAsync()
@@ -77,7 +82,7 @@ public sealed class StartFailureTests : IAsyncDisposable
     [MemberData(nameof(Failures))]
     public async Task A_failed_opening_discards_its_streamed_text_keeps_the_failed_attempt_and_the_host_can_start_again(string how, string code)
     {
-        var table = await Table(Sequence(Reply("The bible."), Failing(how), Reply("A second bible."), Reply("The tide turns.")));
+        var table = await Table(Sequence(Reply("The bible."), Failing(how), Reply("The tide turns.")));
         await using var bob = await table.Stream(table.Bob);
 
         await table.StartOk();
@@ -102,12 +107,13 @@ public sealed class StartFailureTests : IAsyncDisposable
             Assert.True(await late.QuietForAsync(TimeSpan.FromMilliseconds(200)));
         }
 
-        // Starting again generates a new bible and a second attempt at round 0; the failed attempt stays in the event log.
+        // Starting again keeps the finished bible and makes a second attempt at round 0; the failed attempt stays in the event log.
         await table.StartOk();
         var (turn, _) = await bob.UntilAsync("dm_turn");
         Assert.Equal((0, 2, "The tide turns."), (turn.Data<DmTurnRow>().Round, turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
         Assert.Equal(2, _app.Count("dm_turns"));
         Assert.Equal(1, _app.Count("rounds"));
+        Assert.Equal(3, table.Llm.Requests.Count);
     }
 
     [Fact]
@@ -129,15 +135,56 @@ public sealed class StartFailureTests : IAsyncDisposable
         var table = await Table(Sequence(Stream(gate.Task, Delta("The bible."), Finish(), "[DONE]")));
         await table.StartOk();
         // The bible's call is under way before the provider goes.
-        while (table.Llm.Requests.Count == 0)
-        {
-            await Task.Delay(10);
-        }
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count > 0, "the bible's request");
 
         Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/providers/{table.ProviderId}")).StatusCode);
         gate.SetResult();
         var settled = await table.WaitForOpeningAsync();
 
         Assert.Equal(("setup", new StartFailureRow("opening", "no_provider")), (settled.State, settled.StartFailure));
+    }
+
+    [Fact]
+    public async Task A_call_that_runs_past_its_time_cap_ends_as_timeout_and_returns_the_start_to_setup()
+    {
+        // A piece every 200 ms keeps the idle timeout (1 s) quiet; the call cap (3 s) ends it.
+        var table = await Table(Endless(TimeSpan.FromMilliseconds(200)));
+
+        await table.StartOk();
+        var settled = await table.WaitForOpeningAsync();
+
+        Assert.Equal(("setup", new StartFailureRow("bible", "timeout")), (settled.State, settled.StartFailure));
+    }
+
+    [Fact]
+    public async Task Starting_again_after_a_failed_opening_keeps_the_bible_with_the_hosts_edits()
+    {
+        var table = await Table(Sequence(Reply("The generated bible."), Failing("http_500"), Reply("The tide turns.")));
+        await table.StartOk();
+        Assert.Equal("setup", (await table.WaitForOpeningAsync()).State);
+
+        var edited = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/bible", new { text = "EDITED-BIBLE: the king lives." });
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        await table.StartOk();
+        await table.WaitForOpeningAsync();
+
+        var requests = table.Llm.Requests;
+        Assert.Equal(3, requests.Count);
+        Assert.Contains("EDITED-BIBLE", requests[2].Body.GetProperty("messages")[0].GetProperty("content").GetString());
+        Assert.Equal("EDITED-BIBLE: the king lives.", (await table.Alice.GetFromJsonAsync<BibleRow>($"/api/adventures/{table.Id}/bible"))!.Text);
+    }
+
+    [Fact]
+    public async Task Starting_again_after_a_failed_bible_generates_a_new_one()
+    {
+        var table = await Table(Sequence(Failing("http_500"), Reply("The second bible."), Reply("The tide turns.")));
+        await table.StartOk();
+        Assert.Equal("setup", (await table.WaitForOpeningAsync()).State);
+
+        await table.StartOk();
+        await table.WaitForOpeningAsync();
+
+        Assert.Equal(3, table.Llm.Requests.Count);
+        Assert.Equal("The second bible.", (await table.Alice.GetFromJsonAsync<BibleRow>($"/api/adventures/{table.Id}/bible"))!.Text);
     }
 }

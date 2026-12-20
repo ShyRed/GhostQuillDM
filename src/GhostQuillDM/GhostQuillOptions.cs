@@ -30,6 +30,15 @@ public sealed class GhostQuillOptions
     public TimeSpan LlmIdleTimeout { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
+    /// The longest a DM call (a DM turn or the campaign bible) may take in all, waiting in its provider's queue included, before it
+    /// ends as <c>timeout</c>, so a model that loops or a provider that never gets to it cannot hold an adventure for ever.
+    /// </summary>
+    public TimeSpan LlmCallTimeout { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>The most tokens a DM call (a DM turn or the campaign bible) asks the model for (<c>max_tokens</c>).</summary>
+    public int DmMaxTokens { get; set; } = 2048;
+
+    /// <summary>
     /// How often an idle adventure stream sends a keep-alive; each one also re-checks that the user may still follow the adventure.
     /// </summary>
     public TimeSpan FeedKeepAlive { get; set; } = TimeSpan.FromSeconds(15);

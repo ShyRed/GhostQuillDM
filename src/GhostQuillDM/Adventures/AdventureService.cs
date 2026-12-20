@@ -38,8 +38,8 @@ public sealed record AdventureDetails(
 /// acting user's id and decides by their role in the adventure. Every change to an existing adventure runs as a command through
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
-public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, AdventureCommandQueue queue, FeedHub feed,
-    TimeProvider clock)
+public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, OpeningRunner opening,
+    AdventureCommandQueue queue, FeedHub feed, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -190,13 +190,14 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
     public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => queue.RunAsync(id, () => DeleteCommandAsync(id), ct);
 
     /// <summary>
-    /// Deletes the adventure and ends its open streams. Commands queued behind the delete find the adventure gone; streams
-    /// reconnecting get 404.
+    /// Deletes the adventure, ends its open streams and cancels the LLM work of a start in progress. Commands queued behind the
+    /// delete find the adventure gone; streams reconnecting get 404.
     /// </summary>
     private async Task<bool> DeleteCommandAsync(long id)
     {
         var deleted = await store.DeleteAsync(id);
         feed.CloseAdventure(id);
+        opening.Cancel(id);
         return deleted;
     }
 
