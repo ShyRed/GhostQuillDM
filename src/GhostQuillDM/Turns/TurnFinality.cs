@@ -137,27 +137,21 @@ public sealed class TurnFinality(
         Interlocked.Increment(ref _passes);
         foreach (var expired in await ExpiredLeasesAsync(adventureId, ct))
         {
-            await RecordFailureAsync(expired, "running", TurnErrors.LeaseExpired, ct);
+            _ = await RecordFailureAsync(expired, "running", TurnErrors.LeaseExpired, ct);
         }
-        // A job is tried once per pass: if marking it changed nothing (it stays pending and due), the pass must not spin on it inside
-        // its command. Such a job is tried again in a later pass, after the retry delay.
+        // A job is tried once per pass. If marking it changed nothing (something moved the job on meanwhile), it would stay pending and
+        // due, with no next try or a past one: its next try is set to the retry delay from now, so neither this pass nor a later one can
+        // spin on it.
         var tried = new HashSet<long>();
         while (await NextAsync(adventureId, tried, ct) is { } job)
         {
             tried.Add(job.Run.JobId);
-            await RunAsync(job, ct);
+            if (!await RunAsync(job, ct))
+            {
+                await DeferAsync(job, ct);
+            }
         }
-        // A failed run always sets the job's next try (its backoff), so a job run in this pass that is still due with none was not marked at all.
-        var now = clock.GetUtcNow();
-        var stuck = (await CandidatesAsync(adventureId, ct)).Exists(c => tried.Contains(c.Run.JobId) && c.DueAt is null);
-        var wake = await NextWakeAsync(adventureId, ct);
-        if (stuck)
-        {
-            logger.LogWarning("A turn final job of adventure {Adventure} is still due after its run; it is tried again later.", adventureId);
-            var later = now + options.Value.TurnFinalRetryDelay;
-            wake = wake is { } at && at < later ? at : later;
-        }
-        if (wake is { } next)
+        if (await NextWakeAsync(adventureId, ct) is { } next)
         {
             Schedule(adventureId, next);
         }
@@ -209,7 +203,7 @@ public sealed class TurnFinality(
         }
         await queue.RunAsync(adventureId, async () =>
         {
-            await RecordFailureAsync(run, "running", error, ct);
+            _ = await RecordFailureAsync(run, "running", error, ct);
             await RunDueAsync(adventureId, ct);
         }, ct);
     }
@@ -399,9 +393,10 @@ public sealed class TurnFinality(
 
     /// <summary>
     /// Runs one job: the hook's work and the job's mark in one transaction. A failure, returned or thrown, rolls that transaction back and
-    /// is recorded with backoff; the exception's type is logged, never its message, which may quote player or provider text.
+    /// is recorded with backoff; the exception's type is logged, never its message, which may quote player or provider text. False when
+    /// the job could not be marked (its run no longer held it): then the job is as it was, and still due.
     /// </summary>
-    private async Task RunAsync(Candidate due, CancellationToken ct)
+    private async Task<bool> RunAsync(Candidate due, CancellationToken ct)
     {
         string error;
         await using (var connection = await db.OpenAsync(ct))
@@ -409,16 +404,16 @@ public sealed class TurnFinality(
         {
             if (await FinalOfAsync(connection, transaction, due, ct) is not { } final)
             {
-                return;
+                return true;
             }
             var run = InvokeAsync(hooks.ByName[due.Hook], final, new TurnFinalJob(due.Run, connection, transaction), ct);
             // Waits for the run without throwing its failure: it is recorded below.
             await Task.WhenAny(run);
             if (run.IsCompletedSuccessfully && run.Result.Outcome is TurnFinalOutcome.Done or TurnFinalOutcome.Started)
             {
-                await StartRunAsync(connection, transaction, due.Run, run.Result.Outcome == TurnFinalOutcome.Done ? "done" : "running", ct);
+                var marked = await StartRunAsync(connection, transaction, due.Run, run.Result.Outcome == TurnFinalOutcome.Done ? "done" : "running", ct);
                 await transaction.CommitAsync(ct);
-                return;
+                return marked;
             }
             if (run.IsCompletedSuccessfully)
             {
@@ -431,7 +426,21 @@ public sealed class TurnFinality(
                     run.Exception?.InnerException?.GetType().Name ?? "OperationCanceledException", final.Round, due.AdventureId);
             }
         }
-        await RecordFailureAsync(due.Run, "pending", error, ct);
+        return await RecordFailureAsync(due.Run, "pending", error, ct);
+    }
+
+    /// <summary>
+    /// A pending job whose run could not be marked gets its next try at the retry delay from now (logged), so it is never due again at once
+    /// nor scheduled into the past.
+    /// </summary>
+    private async Task DeferAsync(Candidate due, CancellationToken ct)
+    {
+        logger.LogWarning("Turn final job {Job} of adventure {Adventure} could not be marked after its run; it is tried again later.", due.Run.JobId,
+            due.AdventureId);
+        await using var connection = await db.OpenAsync(ct);
+        await using var update = connection.Command("UPDATE turn_final_jobs SET next_attempt_at = $next WHERE id = $id AND state = 'pending'")
+            .With("$id", due.Run.JobId).With("$next", AdventureStore.Timestamp(clock.GetUtcNow() + options.Value.TurnFinalRetryDelay));
+        await update.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>The hook's run as a task, so a hook that throws before it returns one fails like one whose task fails.</summary>
@@ -454,8 +463,11 @@ public sealed class TurnFinality(
             : null;
     }
 
-    /// <summary>Counts the run's try and marks the pending job <paramref name="state"/> (done, or running with a lease from now).</summary>
-    private async Task StartRunAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinalRun run, string state, CancellationToken ct)
+    /// <summary>
+    /// Counts the run's try and marks the pending job <paramref name="state"/> (done, or running with a lease from now); false if the run no
+    /// longer held the job.
+    /// </summary>
+    private async Task<bool> StartRunAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinalRun run, string state, CancellationToken ct)
     {
         var now = AdventureStore.Timestamp(clock.GetUtcNow());
         await using var update = connection.Command(
@@ -464,7 +476,7 @@ public sealed class TurnFinality(
                 running_since = CASE WHEN $state = 'running' THEN $now END, finished_at = CASE WHEN $state = 'done' THEN $now END
             WHERE id = $id AND state = 'pending' AND attempts = $attempt - 1
             """, transaction).With("$id", run.JobId).With("$attempt", run.Attempt).With("$state", state).With("$now", now);
-        await update.ExecuteNonQueryAsync(ct);
+        return await update.ExecuteNonQueryAsync(ct) > 0;
     }
 
     /// <summary>Marks a running job done, if <paramref name="run"/> still holds it; false otherwise.</summary>
@@ -481,9 +493,9 @@ public sealed class TurnFinality(
     /// <summary>
     /// Records a failed run of a job in state <paramref name="from"/> (pending: the run did not start; running: its background work
     /// failed or its lease ran out), only if that run still holds the job: retried after the backoff (doubling with each try), or failed
-    /// for good after <c>GhostQuill:TurnFinalMaxAttempts</c>, which is logged as an error with the code.
+    /// for good after <c>GhostQuill:TurnFinalMaxAttempts</c>, which is logged as an error with the code. False if the run no longer held it.
     /// </summary>
-    private async Task RecordFailureAsync(TurnFinalRun run, string from, string error, CancellationToken ct)
+    private async Task<bool> RecordFailureAsync(TurnFinalRun run, string from, string error, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var find = connection.Command(
@@ -496,7 +508,7 @@ public sealed class TurnFinality(
         {
             if (!await reader.ReadAsync(ct))
             {
-                return;
+                return false;
             }
             hook = reader.GetString(0);
             round = reader.GetInt32(1);
@@ -517,7 +529,7 @@ public sealed class TurnFinality(
             .With("$next", givenUp ? null : AdventureStore.Timestamp(now + delay)).With("$now", AdventureStore.Timestamp(now));
         if (await update.ExecuteNonQueryAsync(ct) == 0)
         {
-            return;
+            return false;
         }
         if (givenUp)
         {
@@ -529,6 +541,7 @@ public sealed class TurnFinality(
             logger.LogWarning("Turn final hook {Hook} failed on round {Round} of adventure {Adventure} (try {Attempts}): {Error}", hook, round,
                 adventureId, attempts, error);
         }
+        return true;
     }
 
     private async Task<long?> AdventureOfAsync(long jobId, CancellationToken ct)

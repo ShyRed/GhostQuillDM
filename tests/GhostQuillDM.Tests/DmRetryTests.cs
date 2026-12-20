@@ -146,6 +146,7 @@ public sealed class DmRetryTests : IAsyncDisposable
     [InlineData(429, null, 300)]
     [InlineData(429, "1", 1000)]
     [InlineData(503, "1", 1000)]
+    [InlineData(503, "soon", 300)]
     public async Task A_busy_provider_is_retried_after_the_wait_it_asked_for_or_a_default_one(int status, string? retryAfter, int waitMs)
     {
         var table = await Round1(HttpError(status, """{"error":{"message":"busy"}}""", retryAfter), Reply("After the wait."));

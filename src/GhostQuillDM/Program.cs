@@ -61,7 +61,7 @@ builder.Services.AddSingleton<FeedHub>();
 builder.Services.AddSingleton<FeedService>();
 builder.Services.AddSingleton<CharacterStore>();
 builder.Services.AddSingleton<CharacterService>();
-builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
+builder.Services.AddSingleton(services => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout, services.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<LlmGateway>();
 builder.Services.AddSingleton<TurnStore>();

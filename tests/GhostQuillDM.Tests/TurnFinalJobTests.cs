@@ -336,6 +336,36 @@ public sealed class TurnFinalJobTests : IDisposable
     }
 
     [Fact]
+    public async Task A_job_that_failed_before_and_then_cannot_be_marked_waits_the_retry_delay_between_runs()
+    {
+        // The first run fails (so the job has a next try, soon in the past); later runs move the job on behind the dispatcher's back, so
+        // their mark changes nothing. Each run must still wait the retry delay, never be rescheduled into the past.
+        static async Task<TurnFinalResult> FailThenMeddle(TurnFinalJob job, int call)
+        {
+            if (call == 0)
+            {
+                return TurnFinalResult.Failed("not_yet");
+            }
+            await using var command = job.Connection.CreateCommand();
+            command.Transaction = job.Transaction;
+            command.CommandText = "UPDATE turn_final_jobs SET attempts = attempts + 1 WHERE id = $id";
+            command.Parameters.AddWithValue("$id", job.Run.JobId);
+            await command.ExecuteNonQueryAsync();
+            return TurnFinalResult.Done;
+        }
+        var hook = new RecordingFinalHook { Script = (_, job, call) => FailThenMeddle(job, call) };
+        using var app = App(hook, retryDelay: "00:00:00.250");
+        await using var table = await Playing(app, Reply("Round one."));
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Act(table.Bob, 1, "Mira climbs the tower.")).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => hook.Calls.Count >= 2, "the job's first unmarked run");
+        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        // One run per 250 ms at most (about five in this second), not one every few milliseconds.
+        Assert.InRange(hook.Calls.Count, 2, 8);
+    }
+
+    [Fact]
     public void Two_hooks_with_the_same_name_stop_the_server_from_starting_with_a_message_that_says_so()
     {
         using var app = new TestApp(dataDirectory: _directory, services: s =>

@@ -46,7 +46,10 @@ public sealed class LlmException(string code, string message, int? status = null
     /// <summary>The HTTP status of an <c>http_error</c>, otherwise null.</summary>
     public int? Status { get; } = status;
 
-    /// <summary>How long an <c>http_error</c> asked the caller to wait (its <c>Retry-After</c> header), if it said.</summary>
+    /// <summary>
+    /// How long an <c>http_error</c> asked the caller to wait (its <c>Retry-After</c> header, in seconds or as a date), if it said so in a form
+    /// that parses; null otherwise, and the caller falls back to its own wait (<c>GhostQuill:LlmRetryDelay</c>).
+    /// </summary>
     public TimeSpan? RetryAfter { get; init; }
 
     /// <summary>The provider's own error code (or type) from an <c>http_error</c>'s body, e.g. <c>insufficient_quota</c>; never shown or logged.</summary>
@@ -61,8 +64,10 @@ public sealed class LlmException(string code, string message, int? status = null
 /// errors inside an HTTP 200 event stream (llama.cpp), replies that are not streams at all,
 /// connections that break mid-reply, and replies that stall.
 /// </summary>
-public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
+public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     private const int MaxErrorBodyChars = 500;
 
     public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler
@@ -230,11 +235,14 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         return ($"HTTP {(int)response.StatusCode}: {message}", code ?? error?.Type);
     }
 
-    /// <summary>How long the response's <c>Retry-After</c> header asks to wait (seconds, or a date), never less than nothing.</summary>
-    private static TimeSpan? RetryAfterOf(HttpResponseMessage response) => response.Headers.RetryAfter switch
+    /// <summary>
+    /// How long the response's <c>Retry-After</c> header asks to wait (seconds, or a date), never less than nothing; null without the header
+    /// or when it does not parse (the caller then uses its own wait).
+    /// </summary>
+    private TimeSpan? RetryAfterOf(HttpResponseMessage response) => response.Headers.RetryAfter switch
     {
         { Delta: { } delta } => delta < TimeSpan.Zero ? TimeSpan.Zero : delta,
-        { Date: { } date } => date - DateTimeOffset.UtcNow is var wait && wait > TimeSpan.Zero ? wait : TimeSpan.Zero,
+        { Date: { } date } => date - _clock.GetUtcNow() is var wait && wait > TimeSpan.Zero ? wait : TimeSpan.Zero,
         _ => null,
     };
 }
