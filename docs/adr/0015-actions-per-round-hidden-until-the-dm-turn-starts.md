@@ -1,0 +1,32 @@
+# Actions are one row per character and round, hidden until the DM turn starts; a failed turn waits for the host
+
+The player phase (#9) adds actions to the event log (ADR-0001) and the loop from one round's DM turn to the next.
+
+**One row per character and round.** `actions` references the round and the character (a real foreign key, `ON DELETE SET NULL`, plus the character's name as it was when the action was last written; no user id, because `users.id` is reused after a delete).
+- The character's player submits the action and may replace it as often as they like until the round's DM turn starts. Earlier drafts are not kept: the DM never saw them, so they are not part of the story.
+- When the DM turn starts, every character with a player that has no action gets a `holding_back` row. The event log then says what every character did in the round, and later rounds' prompts and the Archivist can tell holding back from "not in the story yet".
+- The round's actions are final once its DM turn has an attempt. Triggers refuse new rows, changes to their text and deletes; only deleting the adventure removes them. Later columns (#23's condensed text, #13's roll) are set before the turn starts, or widen the trigger on purpose.
+
+**A round opens when the DM turn before it is stored.** The command that stores a DM turn also inserts the next round's row, so `rounds.created_at` is when its player phase opened (turn deadlines, #12, count from it). The phase is derived, never stored: no attempt yet means the player phase, a pending attempt means the DM is writing, a failed newest attempt means the round failed.
+
+**The text stays with its author until the DM turn starts.** The adventure feed goes to everyone alike (ADR-0013), so nothing private may be in it:
+- A first submit appends `action_submitted` with the character's name and no text. Edits append nothing.
+- The author reads their own action through `GET /api/adventures/{id}/round`, which answers per user.
+- The command that starts the DM turn appends `dm_turn_started` with every action of the round, holding back included. From then on everyone may read them, and replay shows them above the turn.
+
+A submit names the round it is written for. An edit that arrives after its round's DM turn started is refused (`dm_turn_started`) instead of landing in the next round as that round's first action.
+
+**The DM turn starts inside a command, and is written outside it.** The submit that completes the round, or the host's `POST …/turn`, records the holding-back rows, adds the attempt and appends `dm_turn_started` in one transaction. Still inside the command it reads what the prompt is built from (settings, the campaign bible as it is now, the player characters, recent rounds). Then it hands the attempt to background work. That work is shared with the opening (`DmWork`): an interactive LLM job, `DmMaxTokens`, the call timeout counted from the queue's exit, a fresh live key per attempt, the result stored with its feed event by a new command, cancelled by finish and delete, not by pause.
+
+**A failed DM turn waits for the host.** The attempt is recorded as failed with its error code, together with a `dm_turn_failed` event that ends its live text. The round stays failed and its actions stay final. The host's control that starts the DM turn now also starts it again, as a new attempt at the same round.
+- We chose this over reopening the player phase: the actions were already revealed, and changing them afterwards would break the event log's promise.
+- Until #11 there is no automatic retry. #11 adds the retry, the "lost in thought" message and the proper Retry button, and can reuse this path.
+- A turn cut short by a restart is recorded the same way (`interrupted`), so no round waits for work that died with the process.
+
+**The prompt alternates players and DM.** After the opening's system message, each recent round is a user message (its actions, fenced in `<player-actions>` like the character sheets, or the opening's request for round 0) followed by the DM turn as an assistant message. The last message is this round's actions, naming who holds back, and the instruction. Recent rounds are kept newest first while the whole prompt fits the provider's context size less `DmMaxTokens`, by a fixed estimate of 3.2 characters per token in English and 2.7 in German (docs/research/local-llm-servers.md §5). Real budgets and per-model calibration come with #19. OOC chat never reaches the prompt: it lives only in the feed.
+
+## Consequences
+
+- A round's actions are only visible to the others once its DM turn starts. If the adventure is finished during a player phase, that round's actions stay with their authors.
+- A character created during a player phase is waited for from then on. A player deleted during it no longer counts. If everyone else had already acted, the turn does not start by itself; the host starts it.
+- The action cap is a server setting (`action_max_length`, default 20,000, 1,000–100,000) that admins change with the other settings. It is checked before the command, against the cleaned text.

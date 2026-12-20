@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
-# adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), and
-# Kestrel HTTPS from configuration. Needs bash, curl, python and
+# adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
+# player phase (an action, the DM turns of rounds 1 and 2), and Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -199,6 +199,34 @@ if grep -q 'unter dem versunkenen' "$STORY"; then fail "the campaign bible reach
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/bible" | grep -q 'Der König lebt' || fail "the host cannot read the campaign bible"
 BIBLE_STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/bible")"
 [[ "$BIBLE_STATUS" == "403" ]] || fail "a player got the campaign bible ($BIBLE_STATUS)"
+
+echo "== player phase: an action starts round 1's DM turn, the host forces round 2's (new JSON + SSE path under AOT)"
+curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep -q '"actionMaxLength":20000' || fail "action cap setting missing"
+LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$STORY" | tail -n 1 | tr -d '\r')"
+ROUNDS="$WORK/rounds.txt"
+curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$ROUNDS" &
+ROUNDS_PID=$!
+wait_for grep -q 'event: ping' "$ROUNDS" || fail "adventure stream did not open for the rounds"
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":1,"phase":"players"' || fail "round 1 is not open"
+printf '{"round":1,"text":"J\xc3\xb6rg betritt die H\xc3\xb6hle. smoke-action"}' >"$WORK/action.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action.json" "$URL/api/adventures/${ADVENTURE_ID}/action" | tee "$WORK/acted.json"
+echo
+grep -q 'smoke-action' "$WORK/acted.json" || fail "the author does not see their action"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":2,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":2,"phase":"players"' || fail "round 2 did not open"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/turn" | grep -q '"phase":"writing"' || fail "the host could not force round 2's DM turn"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":3,"phase":"players"' && break; sleep 0.2; done
+sleep 0.5
+kill "$ROUNDS_PID" 2>/dev/null || true
+wait "$ROUNDS_PID" 2>/dev/null || true
+cat "$ROUNDS"
+grep -q 'event: action_submitted' "$ROUNDS" || fail "no action_submitted event"
+grep -q 'event: dm_turn_started' "$ROUNDS" || fail "no dm_turn_started event"
+grep -q 'smoke-action' "$ROUNDS" || fail "the round's action was not revealed when its DM turn started"
+grep -q '"holdingBack":true' "$ROUNDS" || fail "a character without an action was not holding back in round 2"
+grep -q '"round":1,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 1's DM turn did not arrive"
+grep -q '"round":2,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 2's DM turn did not arrive"
+grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"

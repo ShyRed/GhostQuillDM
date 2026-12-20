@@ -129,14 +129,14 @@ The DM's narration that closes a round.
 _Avoid_: DM response, reply
 
 **Attempt**:
-One try at writing a round's DM turn: the first generation, a retry or a regeneration. The round's DM turn is its newest finished attempt; a failed attempt keeps only its error.
+One try at writing a round's DM turn: the first generation, a retry or a regeneration. The round's DM turn is its newest finished attempt; a failed attempt keeps only its error. After a failed attempt the host can start the round's DM turn again.
 
 **Action**:
-What one player's character does in a round, written in free text of any length.
+What one player's character does in a round, written in free text of any length. Its text stays with its author until the round's DM turn starts; then everyone sees every action of the round, and they are final.
 _Avoid_: Move, post, turn
 
 **Player phase**:
-The part of a round in which players submit or edit their actions, all at the same time.
+The part of a round in which players submit or edit their actions, all at the same time. It opens when the previous DM turn is stored and ends when the round's DM turn starts: once every character with a player has acted, or when the host starts it.
 
 **Holding back**:
 What a character does in a round when their player submitted no action before the DM turn began.
@@ -160,7 +160,7 @@ Out-of-character talk between the host and players that the DM never sees. It is
 _Avoid_: Table talk, chat log
 
 **Adventure feed**:
-Everything the host and players see happen in an adventure, in order (OOC chat messages, later actions, DM turns and phase changes), which a browser that lost its connection catches up on.
+Everything the host and players see happen in an adventure, in order (OOC chat messages, who has acted, the actions revealed when a DM turn starts, DM turns and phase changes), which a browser that lost its connection catches up on.
 _Avoid_: Event log (that is the DM's source of truth), timeline, chat log
 
 **Feed event**:
