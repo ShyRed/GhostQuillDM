@@ -20,6 +20,12 @@ ALTER TABLE actions ADD COLUMN condensed_text TEXT
 ALTER TABLE actions ADD COLUMN condensed_error TEXT
     CHECK ((condensed_error IS NOT NULL) = (condensed_state = 'failed'));
 
+-- condense_resumed: 1 once a condense job cut short by a server stop has been started again at the next start; a job cut short a
+-- second time fails instead (interrupted). A new job (an edit, a retry by saving again) resets it.
+ALTER TABLE actions ADD COLUMN condense_resumed INTEGER NOT NULL DEFAULT 0 CHECK (condense_resumed IN (0, 1));
+
+-- No backfill: long actions already submitted in an open round keep 'none' and are condensed the next time they are saved.
+
 -- The version belongs to the text: final with it once the round's DM turn has started.
 DROP TRIGGER actions_verbatim;
 CREATE TRIGGER actions_verbatim BEFORE UPDATE OF kind, text, character_name, created_at, updated_at, version ON actions

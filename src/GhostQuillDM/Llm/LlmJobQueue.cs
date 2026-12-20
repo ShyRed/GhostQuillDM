@@ -48,6 +48,9 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
     /// </summary>
     public void RemoveProvider(long providerId) => _lanes.TryRemove(providerId, out _);
 
+    /// <summary>The jobs of a provider waiting for their turn (for tests).</summary>
+    internal int QueuedCount(long providerId) => _lanes.TryGetValue(providerId, out var lane) ? lane.QueuedCount : 0;
+
     /// <summary>Waits for the job's turn, then runs it; the job holds its provider slot until it finishes.</summary>
     public async Task<T> RunAsync<T>(LlmJob job, Func<CancellationToken, Task<T>> work, CancellationToken ct = default)
     {
@@ -92,6 +95,17 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
         private int _running;
         private int _maxParallel = maxParallel;
         private long _nextPosition;
+
+        public int QueuedCount
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _queued.Count;
+                }
+            }
+        }
 
         public void SetMaxParallel(int maxParallel)
         {

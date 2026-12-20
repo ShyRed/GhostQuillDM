@@ -239,7 +239,7 @@ function storyPanel(adventure) {
 
   /**
    * The round's actions, as revealed when its DM turn started; characters without one are holding back. A long action shows in full;
-   * what the DM read of it (its shorter version) opens on demand.
+   * its shorter version for the DM opens on demand.
    */
   function showActions(turn, round, actions) {
     turn.actions.replaceChildren(...actions.map((action) => el('section', { class: action.holdingBack ? 'action holding-back' : 'action' },
@@ -248,7 +248,7 @@ function storyPanel(adventure) {
       action.condensed ? condensedDisclosure(round, action) : null)));
   }
 
-  /** "What the DM read": the action's shorter version, fetched when opened (it may still have been settling when the turn began). */
+  /** The action's shorter version for the DM, fetched when opened (it may still have been settling when the turn began). */
   function condensedDisclosure(round, action) {
     const body = el('div', { class: 'action-condensed-body' }, el('p', { class: 'muted' }, t('story.condensed.loading')));
     const details = el('details', { class: 'action-condensed' }, el('summary', {}, t('story.condensed.open')), body);
@@ -402,12 +402,14 @@ function phasePanel(adventure) {
   const text = el('textarea', { name: 'action', rows: 5, 'aria-label': t('phase.actionLabel'), placeholder: t('phase.placeholder') });
   const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
   const readLimit = el('small', { class: 'hint phase-read-limit', hidden: true });
+  const replaceNote = el('small', { class: 'hint phase-read-limit', hidden: true }, t('phase.condensed.replaceAuthor'));
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' });
   const form = el('form', { class: 'action-form', novalidate: true, hidden: true },
     el('label', { class: 'field-label', for: 'action-text' }, t('phase.actionLabel')),
     text,
     el('div', { class: 'action-form-foot' }, counter, submit),
     readLimit,
+    replaceNote,
     el('small', { class: 'hint' }, t('phase.privacyHint')));
   text.id = 'action-text';
   // The shorter version the DM reads of a long action (#23): its state, and the author's own edit of it.
@@ -447,12 +449,17 @@ function phasePanel(adventure) {
     if (!readLimit.hidden) readLimit.textContent = t('phase.readLimit', { limit });
   }
 
-  /** The counter of the shorter version, against what the DM reads of an action. */
+  /** The counter of the shorter version, against what the DM reads of an action (just the count when there is no read limit). */
   function updateCondensedCounter() {
-    const limit = round?.actionReadLimit ?? 0;
+    const limit = round?.actionReadLimit;
     const count = length(condensedText.value);
-    condensedCounter.textContent = t('phase.counter', { count, max: limit });
-    condensedCounter.classList.toggle('over', count > limit);
+    condensedCounter.textContent = limit != null ? t('phase.counter', { count, max: limit }) : t('phase.condensed.length', { count });
+    condensedCounter.classList.toggle('over', limit != null && count > limit);
+  }
+
+  /** Before an edit of the full text replaces the author's own shorter version, say so (saving still replaces it). */
+  function updateReplaceNote() {
+    replaceNote.hidden = !(round?.myAction?.condensed?.state === 'author' && dirty());
   }
 
   /** The user's shorter version: being made, made by the model, written by them, or failed (then they may write one). */
@@ -524,6 +531,7 @@ function phasePanel(adventure) {
     }
     yourTurn.hidden = !(canAct && !round.myAction);
     renderCondensed(canAct);
+    updateReplaceNote();
 
     const canForce = isHost && state === 'active' && (round.phase === 'players' || round.phase === 'failed');
     hostBox.hidden = !canForce;
@@ -587,10 +595,10 @@ function phasePanel(adventure) {
       render();
       if (round.phase === 'players') condensedErrors.replaceChildren(message('success', t('phase.condensed.saved')));
     } catch (error) {
-      const text = error.code === 'condensed_too_long' && error.limit != null
+      const problem = error.code === 'condensed_too_long' && error.limit != null
         ? t('phase.condensed.tooLong', { limit: error.limit })
         : errorText(error.code);
-      condensedErrors.replaceChildren(message('error', text));
+      condensedErrors.replaceChildren(message('error', problem));
       refreshSoon();
     } finally {
       condensedSave.disabled = false;
@@ -615,7 +623,10 @@ function phasePanel(adventure) {
       send();
     }
   });
-  text.addEventListener('input', updateCounter);
+  text.addEventListener('input', () => {
+    updateCounter();
+    updateReplaceNote();
+  });
   force.addEventListener('click', async () => {
     force.disabled = true;
     errors.replaceChildren();

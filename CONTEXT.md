@@ -152,7 +152,7 @@ A DM turn is final once its edit window closes; only final turns change game sta
 The period after a DM turn during which the host may regenerate or edit it; it closes when the first action of the next round arrives.
 
 **Condensed action**:
-A shorter version of a long action that the DM reads in place of the original. The utility model writes it when the action is submitted or edited; its author sees it and may rewrite it (then it is **author-written** and never condensed again), until the DM turn starts. If condensing fails, the DM reads the start of the full action. It belongs to one version of the action's text: editing the text discards it and condenses again.
+A shorter version of a long action that the DM reads in place of the original (unless the round leaves room for the whole action and the version is not author-written). The utility model writes it when the action is submitted or edited; its author sees it and may rewrite it (then it is **author-written** and never condensed again), until the DM turn starts. If condensing fails, the DM reads the start of the full action. It belongs to one version of the action's text: editing the text discards it and condenses again.
 _Avoid_: Summary (that word is for memory)
 
 **Read limit**:

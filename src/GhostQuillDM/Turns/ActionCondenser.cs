@@ -19,8 +19,10 @@ public sealed record CondenseJob(long AdventureId, long ActionId, long Version, 
 /// <item>Its result, the condensed text or the error code, is recorded by a new command, and only for the version it was made from
 /// (<see cref="RoundStore.RecordCondensedAsync"/>). A newer edit of the same action stops the job, so only the latest edit's result
 /// is recorded.</item>
-/// <item>A DM turn that starts while its round's actions are still condensed waits for them (<see cref="SettleAsync"/>), at most the
-/// call timeout; whatever has not settled by then fails, and the DM reads that action's full text cut.</item>
+/// <item>An action too long for one prompt on the provider's context is condensed in parts, then joined. A transient failure of a
+/// call is tried once more.</item>
+/// <item>A DM turn that starts while its round's actions are still condensed waits for them (<see cref="SettleAsync"/>), at most
+/// <c>GhostQuill:CondenseWaitTimeout</c>; whatever has not settled by then fails, and the DM reads that action cut.</item>
 /// <item>Finishing or deleting the adventure stops its jobs (<see cref="CancelAdventure"/>); a server stop drops them, and
 /// <see cref="RoundStore.RecoverCondensingAsync"/> records them as failed at the next start.</item>
 /// </list>
@@ -78,6 +80,15 @@ public sealed class ActionCondenser(
         }));
     }
 
+    /// <summary>The adventure's condense jobs still running (for tests).</summary>
+    internal int RunningCount(long adventureId)
+    {
+        lock (_lock)
+        {
+            return _running.Values.Count(r => r.AdventureId == adventureId);
+        }
+    }
+
     /// <summary>Stops the action's running condense job, if any; it records nothing.</summary>
     public void Cancel(long actionId)
     {
@@ -107,7 +118,7 @@ public sealed class ActionCondenser(
     /// Part of a DM turn's work, before its prompt is built: waits for the condense jobs of the adventure while any action of the
     /// turn's round still waits for its condensed version. Meanwhile an interactive no-op job of the adventure on the turn's provider
     /// lifts those jobs ahead of other background work (spec §7, order within an adventure). The wait ends after
-    /// <c>GhostQuill:LlmCallTimeout</c> at most; actions still waiting then fail as <c>timeout</c> and their jobs stop. Returns the
+    /// <c>GhostQuill:CondenseWaitTimeout</c> at most; actions still waiting then fail as <c>timeout</c> and their jobs stop. Returns the
     /// round's actions with their condensed versions as recorded now.
     /// </summary>
     public async Task<IReadOnlyList<RevealedAction>> SettleAsync(TurnJob turn, long providerId, IReadOnlyList<RevealedAction> actions,
@@ -126,16 +137,23 @@ public sealed class ActionCondenser(
         {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             var barrier = jobs.RunAsync(new LlmJob(providerId, LlmJobPriority.Interactive, turn.AdventureId), _ => Task.FromResult(true), wait.Token);
-            await Task.WhenAny(Task.WhenAll(waiting), Task.Delay(options.Value.LlmCallTimeout, clock, wait.Token));
-            cancel.ThrowIfCancellationRequested();
-            await wait.CancelAsync();
             try
             {
-                await barrier;
+                await Task.WhenAny(Task.WhenAll(waiting), Task.Delay(options.Value.CondenseWaitTimeout, clock, wait.Token));
+                cancel.ThrowIfCancellationRequested();
             }
-            catch (OperationCanceledException)
+            finally
             {
-                // The barrier was still queued: it was only there to lift the condense jobs.
+                // The barrier was only there to lift the condense jobs: drop it if it is still queued, and observe its end either way.
+                await wait.CancelAsync();
+                try
+                {
+                    await barrier;
+                }
+                catch (OperationCanceledException)
+                {
+                    // It was still queued.
+                }
             }
         }
         foreach (var actionId in await queue.RunAsync(turn.AdventureId, () => rounds.GiveUpCondensingAsync(turn.RoundId, TurnErrors.Timeout)))
@@ -150,9 +168,12 @@ public sealed class ActionCondenser(
         var settled = false;
         try
         {
-            var (text, error) = await CallAsync(job, cancel);
+            var (text, error) = await ProduceAsync(job, cancel);
             if (cancel.IsCancellationRequested)
             {
+                // Stopped (a newer edit, the author's own version, finish, delete or a server stop): nothing is recorded, and a stop
+                // leaves the action to the recovery at the next start.
+                settled = true;
                 return;
             }
             await queue.RunAsync(job.AdventureId, () => rounds.RecordCondensedAsync(job.ActionId, job.Version, text, error));
@@ -172,20 +193,100 @@ public sealed class ActionCondenser(
         }
     }
 
-    /// <summary>One call to the utility model: the condensed text, or the error code it failed with.</summary>
-    private async Task<(string? Text, string? Error)> CallAsync(CondenseJob job, CancellationToken cancel)
+    /// <summary>
+    /// The condensed version of the job's action, or the error code condensing failed with. An action that fits one prompt on the
+    /// provider's context is condensed in one call. A longer one is split at paragraph or sentence boundaries into parts that fit
+    /// (<see cref="CondensePrompts.Split"/>); each part is condensed to its share of the target, the parts are joined, and if the result
+    /// is still longer than accepted it is condensed once more as a whole.
+    /// </summary>
+    private async Task<(string? Text, string? Error)> ProduceAsync(CondenseJob job, CancellationToken cancel)
+    {
+        if (await providers.GetUtilityTargetAsync(job.ProviderId, cancel) is not { } target)
+        {
+            return (null, TurnErrors.NoProvider);
+        }
+        var contextSize = (await providers.GetAsync(job.ProviderId, cancel))?.ContextSize ?? 8192;
+        var capacity = CondensePrompts.Capacity(job.Language, job.CharacterName, contextSize, job.Limit);
+        var accepted = CondensePrompts.Accepted(job.Limit);
+        var total = DmPrompts.Length(job.Text);
+        if (total <= capacity)
+        {
+            return Checked(await CallAsync(job, target, job.Text, job.Limit, 1, 1, cancel), accepted);
+        }
+        if (CondensePrompts.Split(job.Text, capacity) is not { } parts)
+        {
+            return (null, PlayErrors.ActionTooLongToCondense);
+        }
+        var condensed = new List<string>();
+        for (var i = 0; i < parts.Count; i++)
+        {
+            // Each part gets its share of the limit, in proportion to its length.
+            var share = Math.Max(1, (int)((long)job.Limit * DmPrompts.Length(parts[i]) / total));
+            var (text, error) = Checked(await CallAsync(job, target, parts[i], share, i + 1, parts.Count, cancel), int.MaxValue);
+            if (text is null)
+            {
+                return (null, error);
+            }
+            condensed.Add(text);
+        }
+        var joined = string.Join("\n\n", condensed);
+        if (DmPrompts.Length(joined) <= accepted)
+        {
+            return (joined, null);
+        }
+        return DmPrompts.Length(joined) > capacity
+            ? (null, PlayErrors.CondensedReplyTooLong)
+            : Checked(await CallAsync(job, target, joined, job.Limit, 1, 1, cancel), accepted);
+    }
+
+    /// <summary>A reply as a condensed version: cleaned, and refused when empty, cut off by its token cap or longer than accepted.</summary>
+    private static (string? Text, string? Error) Checked(Reply reply, int accepted)
+    {
+        if (reply.Error is { } error)
+        {
+            return (null, error);
+        }
+        if (reply.FinishReason == "length")
+        {
+            return (null, PlayErrors.CondensedReplyCutOff);
+        }
+        if (CondensePrompts.Clean(reply.Text) is not { } text)
+        {
+            return (null, TurnErrors.EmptyReply);
+        }
+        return DmPrompts.Length(text) > accepted ? (null, PlayErrors.CondensedReplyTooLong) : (text, null);
+    }
+
+    /// <summary>A model's reply: its text and why it stopped, or the error code the call failed with.</summary>
+    private sealed record Reply(string Text, string? FinishReason, string? Error);
+
+    /// <summary>
+    /// One call to the utility model for <paramref name="text"/> (the action, or part <paramref name="part"/> of
+    /// <paramref name="parts"/>), asked for at most <paramref name="limit"/> characters. A transient failure (a timeout, a lost or failed
+    /// connection, an unreadable stream or an HTTP 5xx) is tried once more.
+    /// </summary>
+    private async Task<Reply> CallAsync(CondenseJob job, LlmTarget target, string text, int limit, int part, int parts, CancellationToken cancel)
+    {
+        var messages = CondensePrompts.Messages(job.Language, job.CharacterName, text, limit, part, parts);
+        var maxTokens = CondensePrompts.MaxTokens(job.Language, limit);
+        var (reply, transient) = await CallOnceAsync(job, target, messages, maxTokens, cancel);
+        if (!transient)
+        {
+            return reply;
+        }
+        logger.LogInformation("Condensing an action of adventure {Adventure} is tried once more after {Code}.", job.AdventureId, reply.Error);
+        return (await CallOnceAsync(job, target, messages, maxTokens, cancel)).Reply;
+    }
+
+    private async Task<(Reply Reply, bool Transient)> CallOnceAsync(CondenseJob job, LlmTarget target, IReadOnlyList<ChatMessage> messages,
+        int maxTokens, CancellationToken cancel)
     {
         var reply = new StringBuilder();
         string? finishReason = null;
         try
         {
-            if (await providers.GetUtilityTargetAsync(job.ProviderId, cancel) is not { } target)
-            {
-                return (null, TurnErrors.NoProvider);
-            }
-            var messages = CondensePrompts.Messages(job.Language, job.CharacterName, job.Text, job.Limit);
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Background, job.AdventureId, messages,
-                CondensePrompts.MaxTokens(job.Language, job.Limit), options.Value.LlmCallTimeout, cancel))
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Background, job.AdventureId, messages, maxTokens,
+                options.Value.LlmCallTimeout, cancel))
             {
                 switch (item)
                 {
@@ -202,22 +303,19 @@ public sealed class ActionCondenser(
         {
             // Only the code: the provider's message is remote text and stays out of the log.
             logger.LogWarning("Condensing an action of adventure {Adventure} failed: {Code}", job.AdventureId, ex.Code);
-            return (null, ex.Code);
+            var transient = ex.Code is TurnErrors.Timeout or "connection_lost" or "malformed_stream" || ex is { Code: "http_error", Status: >= 500 };
+            return (new Reply("", null, ex.Code), transient);
         }
         catch (HttpRequestException)
         {
             logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached.", job.AdventureId);
-            return (null, TurnErrors.ConnectionFailed);
+            return (new Reply("", null, TurnErrors.ConnectionFailed), true);
         }
         catch (CryptographicException)
         {
-            return (null, TurnErrors.ApiKeyUnreadable);
+            return (new Reply("", null, TurnErrors.ApiKeyUnreadable), false);
         }
-        if (CondensePrompts.Clean(reply.ToString()) is not { } text)
-        {
-            return (null, TurnErrors.EmptyReply);
-        }
-        return finishReason == "length" || DmPrompts.Length(text) > job.Limit ? (null, PlayErrors.CondensedReplyTooLong) : (text, null);
+        return (new Reply(reply.ToString(), finishReason, null), false);
     }
 
     /// <summary>Cancels a running job, if any, tolerating one that has just ended.</summary>

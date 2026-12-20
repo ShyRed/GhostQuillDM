@@ -1,0 +1,7 @@
+Die Handlung ist zu lang, um sie in einem Zug zu verdichten, daher folgt hier Teil {{part}} von {{parts}}; die anderen Teile werden getrennt verdichtet und mit diesem zusammengefügt.
+
+<action character="{{name}}">
+{{text}}
+</action>
+
+Verdichte diesen Teil der Handlung auf höchstens {{target}} Zeichen.

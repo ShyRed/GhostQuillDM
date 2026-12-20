@@ -38,6 +38,8 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("action_not_condensed")]
     [InlineData("dm_turn_not_started")]
     [InlineData("condensed_reply_too_long")]
+    [InlineData("condensed_reply_cut_off")]
+    [InlineData("action_too_long_to_condense")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;

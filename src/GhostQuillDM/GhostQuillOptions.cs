@@ -35,6 +35,12 @@ public sealed class GhostQuillOptions
     /// </summary>
     public TimeSpan LlmCallTimeout { get; set; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// The longest a DM turn waits, before its prompt is built, for actions of its round that are still being condensed (#23). After
+    /// it, the DM reads those actions cut, as if condensing had failed.
+    /// </summary>
+    public TimeSpan CondenseWaitTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
     /// <summary>The most tokens a DM call (a DM turn or the campaign bible) asks the model for (<c>max_tokens</c>).</summary>
     public int DmMaxTokens { get; set; } = 2048;
 

@@ -43,6 +43,15 @@ public sealed class AdventureCommandQueue
         }
     }
 
+    /// <summary>The commands of an adventure queued or running (for tests).</summary>
+    internal int PendingCount(long adventureId)
+    {
+        lock (_lock)
+        {
+            return _lanes.TryGetValue(adventureId, out var lane) ? lane.Pending : 0;
+        }
+    }
+
     /// <summary>Waits for the adventure's earlier commands, then runs this one.</summary>
     public async Task<T> RunAsync<T>(long adventureId, Func<Task<T>> command, CancellationToken ct = default)
     {

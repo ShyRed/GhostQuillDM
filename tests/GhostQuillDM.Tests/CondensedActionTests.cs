@@ -1,5 +1,8 @@
 using System.Net;
+using System.Globalization;
 using System.Net.Http.Json;
+using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using GhostQuillDM.Tests.Infrastructure;
@@ -113,7 +116,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
     {
         var table = await Playing(Reply("MIRA-CONDENSED sails at dawn."), [Reply("Waves.")]);
         await using var aliceStream = await table.Stream(table.Alice);
-        var full = Long("MIRA", await ReadLimit(table) + 800);
+        var full = TooLongToFit("MIRA");
         await table.ActOk(table.Bob, 1, full);
         await table.WaitForCondensedAsync(table.Bob);
         await Refused(table.CondensedOf(table.Alice, 1), HttpStatusCode.Conflict, "dm_turn_not_started");
@@ -216,25 +219,27 @@ public sealed class CondensedActionTests : IAsyncDisposable
         await table.ActOk(table.Bob, 1, Long("OLD", limit + 100));
         await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the first condense request");
 
-        // The adventure's commands are held, so the first job's result can only be recorded after the edit that makes it stale.
+        // The adventure's commands are held, and the order in which the edit and the old result's record queue up is set exactly.
         var hold = new TaskCompletionSource();
         var held = queue.RunAsync(table.Id, () => hold.Task);
+        await PlayEvents.WaitUntilAsync(() => queue.PendingCount(table.Id) == 1, "the held command");
         Task<HttpResponseMessage> edit;
         if (arrives == "before-the-edit")
         {
             // The old reply is complete and its record waits in the queue, ahead of the edit: recorded, then discarded by the edit.
             release.SetResult();
-            await Task.Delay(300);
-            edit = table.Act(table.Bob, 1, Long("NEW", limit + 200));
+            await PlayEvents.WaitUntilAsync(() => queue.PendingCount(table.Id) == 2, "the old result's record queued");
+            edit = table.Act(table.Bob, 1, TooLongToFit("NEW"));
+            await PlayEvents.WaitUntilAsync(() => queue.PendingCount(table.Id) == 3, "the edit queued behind it");
         }
         else
         {
             // The edit waits in the queue first; the old reply completes behind it and its record finds a newer version.
-            edit = table.Act(table.Bob, 1, Long("NEW", limit + 200));
-            await Task.Delay(300);
+            edit = table.Act(table.Bob, 1, TooLongToFit("NEW"));
+            await PlayEvents.WaitUntilAsync(() => queue.PendingCount(table.Id) == 2, "the edit queued");
             release.SetResult();
+            await PlayEvents.WaitUntilAsync(() => queue.PendingCount(table.Id) == 3, "the old result's record queued behind it");
         }
-        await Task.Delay(300);
         hold.SetResult();
         await held;
         Assert.Equal(HttpStatusCode.OK, (await edit).StatusCode);
@@ -268,8 +273,8 @@ public sealed class CondensedActionTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         await bobStream.UntilAsync("dm_turn_started");
-        // The turn waits: no DM request until condensing has settled.
-        await Task.Delay(300);
+        // The condense job is still held, and only its own result (FRESH, or the model's provider_error rather than the turn giving up
+        // with timeout) shows below: so the turn waited for it.
         Assert.Equal(2, table.DmRequests.Count);
         release.SetResult();
         await table.WaitForPhaseAsync(2, "players");
@@ -315,7 +320,8 @@ public sealed class CondensedActionTests : IAsyncDisposable
         var writtenView = (await written.Content.ReadFromJsonAsync<RoundRow>())!;
         Assert.Equal(("author", "AUTHOR-CONDENSED: Mira sails at dawn."), (writtenView.MyAction!.Condensed!.State, writtenView.MyAction.Condensed.Text));
         release.SetResult();
-        await Task.Delay(300);
+        var condenser = _app.Services.GetRequiredService<GhostQuillDM.Turns.ActionCondenser>();
+        await PlayEvents.WaitUntilAsync(() => condenser.RunningCount(table.Id) == 0, "the model's job to end");
         Assert.Equal("author", (await table.Round(table.Bob)).MyAction!.Condensed!.State);
 
         // Saving the same full text again keeps the author's version; nothing is condensed again.
@@ -331,7 +337,8 @@ public sealed class CondensedActionTests : IAsyncDisposable
     [Fact]
     public async Task A_failed_condensing_keeps_the_full_action_tells_the_author_and_the_dm_reads_the_cut_text_and_saving_again_retries()
     {
-        var table = await Playing(Sequence(HttpError(500, "{\"error\":\"down\"}"), Reply("RETRIED-CONDENSED")), [Reply("Waves.")]);
+        // A 400 is not transient, so it is not tried again by itself.
+        var table = await Playing(Sequence(HttpError(400, "{\"error\":\"bad\"}"), Reply("RETRIED-CONDENSED")), [Reply("Waves.")]);
         var limit = await ReadLimit(table);
         var full = Long("MIRA", limit + 600);
 
@@ -421,28 +428,45 @@ public sealed class CondensedActionTests : IAsyncDisposable
         }
     }
 
-    /// <summary>The app with a short call timeout, for condense jobs that never finish.</summary>
-    private void WithCallTimeout(TimeSpan timeout)
+    /// <summary>The app with other settings (e.g. short timeouts, for condense jobs that never finish).</summary>
+    private void WithSettings(params (string Key, string Value)[] settings)
     {
         _app.Dispose();
-        _app = new TestApp(settings: new Dictionary<string, string> { ["GhostQuill:LlmCallTimeout"] = timeout.ToString("c") });
+        _app = new TestApp(settings: settings.ToDictionary(s => s.Key, s => s.Value));
     }
 
     [Fact]
-    public async Task A_condense_job_that_runs_past_the_call_timeout_fails_as_timeout()
+    public async Task A_condense_job_that_runs_past_the_call_timeout_is_tried_once_more_and_then_fails_as_timeout()
     {
-        WithCallTimeout(TimeSpan.FromSeconds(1));
+        WithSettings(("GhostQuill:LlmCallTimeout", "00:00:01"));
         var table = await Playing(Endless(TimeSpan.FromMilliseconds(50)), [Reply("Waves.")]);
 
         await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
 
         Assert.Equal("timeout", (await table.WaitForCondensedAsync(table.Bob, "failed")).MyAction!.Condensed!.Error);
+        Assert.Equal(2, table.CondenseRequests.Count);
+    }
+
+    [Theory]
+    [InlineData(503)]
+    [InlineData(0)]
+    public async Task A_transient_failure_is_tried_once_more_by_itself(int status)
+    {
+        var first = status > 0
+            ? HttpError(status, "{\"error\":\"busy\"}")
+            : StreamThenDrop(Task.CompletedTask, Delta("half"));
+        var table = await Playing(Sequence(first, Reply("AFTER-RETRY")), [Reply("Waves.")]);
+
+        await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
+
+        Assert.Equal("AFTER-RETRY", (await table.WaitForCondensedAsync(table.Bob)).MyAction!.Condensed!.Text);
+        Assert.Equal(2, table.CondenseRequests.Count);
     }
 
     [Fact]
-    public async Task A_turn_forced_while_condensing_never_finishes_waits_at_most_the_call_timeout_then_the_dm_reads_the_cut_text()
+    public async Task A_turn_forced_while_condensing_never_finishes_waits_at_most_the_condense_wait_timeout_then_the_dm_reads_the_cut_text()
     {
-        WithCallTimeout(TimeSpan.FromSeconds(2));
+        WithSettings(("GhostQuill:CondenseWaitTimeout", "00:00:02"), ("GhostQuill:LlmCallTimeout", "00:05:00"));
         var table = await Playing(Endless(TimeSpan.FromMilliseconds(50)), [Reply("Waves.")]);
         await table.ActOk(table.Bob, 1, TooLongToFit("MIRA"));
         await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
@@ -473,46 +497,50 @@ public sealed class CondensedActionTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Condensing_cut_short_by_a_restart_is_recorded_as_failed_and_saving_again_condenses_anew()
+    public async Task Condensing_cut_short_by_a_restart_starts_once_more_at_the_next_start_and_fails_as_interrupted_if_cut_short_again()
     {
         var directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
-        var arrived = new TaskCompletionSource();
-        string full;
-        await using (var llm = await FakeLlmServer.StartAsync(_ => Task.CompletedTask))
+        var condenseRequests = 0;
+        await using var llm = await FakeLlmServer.StartAsync(_ => Task.CompletedTask);
+        llm.Script = Route(Table.IsCondensing, async context =>
         {
-            llm.Script = Route(Table.IsCondensing, async context =>
-            {
-                arrived.TrySetResult();
-                await StreamThenStall(Delta("Partial "))(context);
-            }, Sequence(Reply("The bible."), Reply(Opening)));
-            using var before = new TestApp(dataDirectory: directory);
-            await using var table = await Table.CreateAsync(before, Reply("unused"), providerUrl: llm.BaseUrl);
-            await table.HostPlaysAsync();
-            await table.StartOk();
-            await table.WaitForPhaseAsync(1, "players");
-            full = Long("MIRA", await ReadLimit(table) + 100);
-            await table.ActOk(table.Bob, 1, full);
-            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-
+            Interlocked.Increment(ref condenseRequests);
+            await StreamThenStall(Delta("Partial "))(context);
+        }, Sequence(Reply("The bible."), Reply(Opening)));
         try
         {
-            using var after = new TestApp(dataDirectory: directory);
-            await using var llm = await FakeLlmServer.StartAsync(Reply("AFTER-RESTART"));
-            var bob = after.Browser();
-            (await bob.Login("bob")).EnsureSuccessStatusCode();
-            var id = after.Scalar("SELECT id FROM adventures");
-            var admin = after.Browser();
-            (await admin.Login("admin")).EnsureSuccessStatusCode();
-            var provider = after.Scalar("SELECT id FROM providers");
-            Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider}",
-                new { name = "fake", baseUrl = llm.BaseUrl, narrationModel = "fake-7b", maxParallel = 2 })).StatusCode);
+            string full;
+            using (var before = new TestApp(dataDirectory: directory))
+            {
+                await using var table = await Table.CreateAsync(before, Reply("unused"), providerUrl: llm.BaseUrl);
+                await table.HostPlaysAsync();
+                await table.StartOk();
+                await table.WaitForPhaseAsync(1, "players");
+                full = Long("MIRA", await ReadLimit(table) + 100);
+                await table.ActOk(table.Bob, 1, full);
+                await PlayEvents.WaitUntilAsync(() => condenseRequests == 1, "the first condense request");
+            }
 
+            // The first restart starts the job once more, by itself.
+            using (var once = new TestApp(dataDirectory: directory))
+            {
+                (await once.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+                await PlayEvents.WaitUntilAsync(() => condenseRequests == 2, "the resumed condense request");
+                Assert.Equal("pending", once.Text("SELECT condensed_state FROM actions WHERE character_name = 'Mira'"));
+            }
+
+            // Cut short a second time, it fails as interrupted; saving again condenses anew.
+            llm.Script = Route(Table.IsCondensing, Reply("AFTER-RESTART"), Reply("unused"));
+            using var twice = new TestApp(dataDirectory: directory);
+            var bob = twice.Browser();
+            (await bob.Login("bob")).EnsureSuccessStatusCode();
+            var id = twice.Scalar("SELECT id FROM adventures");
             var view = (await bob.GetFromJsonAsync<RoundRow>($"/api/adventures/{id}/round"))!;
             Assert.Equal(("failed", "interrupted"), (view.MyAction!.Condensed!.State, view.MyAction.Condensed.Error));
+            Assert.Equal(2, condenseRequests);
 
             Assert.Equal(HttpStatusCode.OK, (await bob.PutAsJsonAsync($"/api/adventures/{id}/action", new { round = 1, text = full })).StatusCode);
-            await PlayEvents.WaitUntilAsync(() => after.Text("SELECT condensed_text FROM actions WHERE character_name = 'Mira'") == "AFTER-RESTART",
+            await PlayEvents.WaitUntilAsync(() => twice.Text("SELECT condensed_text FROM actions WHERE character_name = 'Mira'") == "AFTER-RESTART",
                 "condensing after the restart");
         }
         finally
@@ -527,5 +555,220 @@ public sealed class CondensedActionTests : IAsyncDisposable
                 // Best effort; the OS temp folder is cleaned eventually.
             }
         }
+    }
+
+    [Fact]
+    public async Task A_reply_up_to_a_fifth_over_the_limit_is_kept_and_one_cut_off_by_its_token_cap_fails_with_its_own_reason()
+    {
+        var table = await Playing(Reply("unused"), [Reply("Waves.")]);
+        var limit = await ReadLimit(table);
+        table.Llm.Script = Route(Table.IsCondensing, Sequence(Reply(new string('k', limit * 11 / 10)),
+            Stream(Delta("half a sentence"), Finish("length"), "[DONE]")), Reply("unused"));
+
+        await table.ActOk(table.Bob, 1, Long("MIRA", limit + 100));
+        Assert.Equal(limit * 11 / 10, (await table.WaitForCondensedAsync(table.Bob)).MyAction!.Condensed!.Text!.Length);
+
+        await table.ActOk(table.Bob, 1, Long("MIRA2", limit + 100));
+        Assert.Equal("condensed_reply_cut_off", (await table.WaitForCondensedAsync(table.Bob, "failed")).MyAction!.Condensed!.Error);
+    }
+
+    [Fact]
+    public async Task When_the_round_leaves_room_for_the_full_text_the_dm_reads_it_unless_the_author_wrote_the_condensed_version()
+    {
+        var table = await Playing(Reply("MODEL-CONDENSED"), [Reply("R1."), Reply("R2.")]);
+        var limit = await ReadLimit(table);
+
+        // Corin holds back, so Mira's text, longer than the read limit, fits whole.
+        await table.ActOk(table.Bob, 1, Long("MIRA", limit + 300));
+        await table.WaitForCondensedAsync(table.Bob);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await table.WaitForPhaseAsync(2, "players");
+        var first = table.DmMessages(2)[^1].Content;
+        Assert.Contains("MIRA-BEGIN", first);
+        Assert.Contains("MIRA-END\n</action>", first);
+        Assert.DoesNotContain("MODEL-CONDENSED", first);
+
+        // A version the author wrote is what the DM reads even then.
+        await table.ActOk(table.Bob, 2, Long("SECOND", limit + 300));
+        await table.WaitForCondensedAsync(table.Bob);
+        Assert.Equal(HttpStatusCode.OK, (await table.Condense(table.Bob, 2, "AUTHOR-SHORT")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn(round: 2)).StatusCode);
+        await table.WaitForPhaseAsync(3, "players");
+        var second = table.DmMessages(3)[^1].Content;
+        Assert.Contains("<action character=\"Mira\">\nAUTHOR-SHORT\n</action>", second);
+        Assert.DoesNotContain("SECOND-BEGIN", second);
+    }
+
+    [Fact]
+    public async Task Saving_the_same_text_again_while_it_is_condensed_keeps_the_running_job_and_its_result()
+    {
+        var release = new TaskCompletionSource();
+        var table = await Playing(Stream(Delta("KEPT-CONDENSED"), release.Task, Finish(), "[DONE]"), [Reply("Waves.")]);
+        var full = Long("MIRA", await ReadLimit(table) + 100);
+        await table.ActOk(table.Bob, 1, full);
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
+        var version = _app.Scalar("SELECT version FROM actions WHERE character_name = 'Mira'");
+
+        var again = await table.ActOk(table.Bob, 1, full);
+
+        Assert.Equal("pending", again.MyAction!.Condensed!.State);
+        Assert.Equal(version, _app.Scalar("SELECT version FROM actions WHERE character_name = 'Mira'"));
+        release.SetResult();
+        Assert.Equal("KEPT-CONDENSED", (await table.WaitForCondensedAsync(table.Bob)).MyAction!.Condensed!.Text);
+        Assert.Single(table.CondenseRequests);
+    }
+
+    [Fact]
+    public async Task A_job_running_when_the_host_switches_provider_finishes_on_the_old_one_and_the_turn_on_the_new_one_reads_its_result()
+    {
+        var release = new TaskCompletionSource();
+        var table = await Playing(Stream(Delta("OLD-PROVIDER-CONDENSED"), release.Task, Finish(), "[DONE]"), [Reply("unused")]);
+        await using var other = await FakeLlmServer.StartAsync(Route(Table.IsCondensing, Reply("NEW-PROVIDER-CONDENSED"), Reply("New provider.")));
+        var created = await table.Admin.PostAsJsonAsync("/api/admin/providers", new { name = "other", baseUrl = other.BaseUrl, narrationModel = "other-7b" });
+        var otherId = (await created.Content.ReadFromJsonAsync<ProviderRow>())!.Id;
+        await table.ActOk(table.Bob, 1, TooLongToFit("MIRA"));
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/provider", new { providerId = otherId })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        release.SetResult();
+        await table.WaitForPhaseAsync(2, "players");
+
+        var turn = Assert.Single(other.Requests);
+        Assert.Contains("<action character=\"Mira\">\nOLD-PROVIDER-CONDENSED\n</action>",
+            turn.Body.GetProperty("messages").EnumerateArray().Last().GetProperty("content").GetString());
+        Assert.Single(table.CondenseRequests);
+    }
+
+    [Fact]
+    public async Task A_turn_forced_while_its_round_is_condensed_lifts_the_condense_job_ahead_of_older_background_work()
+    {
+        var hold = new TaskCompletionSource();
+        var dm = Sequence([Reply("SECRET-BIBLE"), Reply(Opening), Reply("C-BIBLE"), Reply("C-OPENING"), Reply("A-TURN"), Reply("C-TURN")]);
+        var condense = Route(b => b.GetRawText().Contains("A-ACTION-BEGIN", StringComparison.Ordinal), Reply("A-CONDENSED"), Reply("C-CONDENSED"));
+        var script = Route(b => b.GetProperty("messages")[0].GetProperty("content").GetString() == "HOLD",
+            Stream(Delta("held"), hold.Task, Finish(), "[DONE]"), Route(Table.IsCondensing, condense, dm));
+        var table = await Table.CreateAsync(_app, script, maxParallel: 1);
+        _tables.Add(table);
+        // Two characters per adventure, so one action does not complete a round and start its turn.
+        await table.HostPlaysAsync();
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        var c = await SecondAdventureAsync(table);
+        var jobs = _app.Services.GetRequiredService<GhostQuillDM.Llm.LlmJobQueue>();
+        var limit = await ReadLimit(table);
+
+        // The provider's only slot is busy; C's condense job queues first, then A's, then A's turn starts.
+        using var holding = table.Admin.GetAsync($"/api/admin/providers/{table.ProviderId}/test-stream?prompt=HOLD",
+            HttpCompletionOption.ResponseHeadersRead);
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Any(r => r.Body.GetRawText().Contains("HOLD", StringComparison.Ordinal)), "the held call");
+        Assert.Equal(HttpStatusCode.OK, (await table.Bob.PutAsJsonAsync($"/api/adventures/{c}/action",
+            new { round = 1, text = Long("C-ACTION", limit + 100) })).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => jobs.QueuedCount(table.ProviderId) == 1, "C's condense job queued");
+        await table.ActOk(table.Bob, 1, Long("A-ACTION", limit + 100));
+        await PlayEvents.WaitUntilAsync(() => jobs.QueuedCount(table.ProviderId) == 2, "A's condense job queued");
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => jobs.QueuedCount(table.ProviderId) == 3, "A's turn waiting in the queue");
+        hold.SetResult();
+
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 2, "both condense requests");
+        Assert.Contains("A-ACTION-BEGIN", table.CondenseRequests[0].Body.GetRawText());
+        Assert.Contains("C-ACTION-BEGIN", table.CondenseRequests[1].Body.GetRawText());
+        await table.WaitForPhaseAsync(2, "players");
+    }
+
+    /// <summary>A second adventure on the table's provider, hosted by alice playing Corin, bob playing Mira, started and in round 1.</summary>
+    private async Task<long> SecondAdventureAsync(Table table)
+    {
+        var adventure = await table.Alice.CreateAdventureOk("The Second Crown");
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.PutAsJsonAsync($"/api/adventures/{adventure.Id}", new
+        {
+            title = adventure.Title, premise = Table.Premise, providerId = table.ProviderId, deathMode = "heroic",
+            attributes = new[] { "Strength", "Agility", "Wits", "Charm" }, attributeMin = -2, attributeMax = 3, maxPlayers = 4, maxHp = 10,
+        })).StatusCode);
+        await table.Bob.JoinOk(table.Alice, adventure, table.BobMe);
+        await table.Bob.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        await table.Alice.CreateCharacterOk(adventure.Id, CharacterApi.Mira("Corin"));
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.PostAsync($"/api/adventures/{adventure.Id}/start", null)).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar(
+            "SELECT COUNT(*) FROM rounds r WHERE r.adventure_id = $id AND r.number = 1", adventure.Id) == 1, "the second adventure's round 1");
+        return adventure.Id;
+    }
+
+    /// <summary>A long text of sentences in paragraphs, starting and ending with markers.</summary>
+    private static string Paragraphs(string name, int length)
+    {
+        var text = new StringBuilder($"{name}-BEGIN ");
+        for (var n = 1; text.Length < length - 80; n++)
+        {
+            text.Append(CultureInfo.InvariantCulture, $"Satz {n} der langen Handlung, in dem viel geschieht. ");
+            if (n % 12 == 0)
+            {
+                text.Append("\n\n");
+            }
+        }
+        return text.Append(name).Append("-END").ToString();
+    }
+
+    /// <summary>Answers a request for part n of m with <paramref name="part"/>(n, m), any other condense request with <paramref name="whole"/>.</summary>
+    private static Func<HttpContext, Task> Parts(Func<int, int, string> part, string whole) => context =>
+    {
+        var user = BodyOf(context).GetProperty("messages")[1].GetProperty("content").GetString()!;
+        var match = Regex.Match(user, @"(?:part|Teil) (\d+) (?:of|von) (\d+)", RegexOptions.None, TimeSpan.FromSeconds(1));
+        return Reply(match.Success
+            ? part(int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture))
+            : whole)(context);
+    };
+
+    /// <summary>Every condense request fits the default context of 8,192 tokens by the app's own estimate.</summary>
+    private static void AssertEachFits(Table table, double charsPerToken)
+    {
+        foreach (var request in table.CondenseRequests)
+        {
+            var characters = request.Body.GetProperty("messages").EnumerateArray().Sum(m => m.GetProperty("content").GetString()!.EnumerateRunes().Count());
+            var tokens = (characters / charsPerToken) + request.Body.GetProperty("max_tokens").GetInt32() + 16;
+            Assert.True(tokens <= 8192, $"A condense request needs about {tokens:0} tokens.");
+        }
+    }
+
+    [Fact]
+    public async Task A_german_action_of_20000_characters_is_condensed_in_parts_that_each_fit_an_8k_context_and_then_joined()
+    {
+        var table = await Playing(Parts((n, _) => $"TEIL-{n}", "unused"), [Reply("Gut.")], language: "de");
+        var full = Paragraphs("MIRA", 20_000);
+
+        await table.ActOk(table.Bob, 1, full);
+        var done = await table.WaitForCondensedAsync(table.Bob);
+
+        var parts = table.CondenseRequests.Count;
+        Assert.InRange(parts, 2, 4);
+        Assert.Equal(string.Join("\n\n", Enumerable.Range(1, parts).Select(n => $"TEIL-{n}")), done.MyAction!.Condensed!.Text);
+        AssertEachFits(table, 2.7);
+        var sent = table.CondenseRequests.Select(r => Regex.Match(r.Body.GetProperty("messages")[1].GetProperty("content").GetString()!,
+            "<action character=\"Mira\">\n(.*)\n</action>", RegexOptions.Singleline, TimeSpan.FromSeconds(1)).Groups[1].Value).ToList();
+        Assert.StartsWith("MIRA-BEGIN", sent[0]);
+        Assert.EndsWith("MIRA-END", sent[^1]);
+        // The parts end at sentence or paragraph ends and together hold the whole action.
+        Assert.All(sent.SkipLast(1), part => Assert.EndsWith(".", part));
+        Assert.Equal(Regex.Replace(full, @"\s+", ""), Regex.Replace(string.Concat(sent), @"\s+", ""));
+    }
+
+    [Fact]
+    public async Task An_action_above_20000_characters_is_condensed_in_parts_and_the_joined_parts_once_more_when_still_too_long()
+    {
+        var table = await Playing(Reply("unused"), [Reply("Fine.")]);
+        Assert.Equal(HttpStatusCode.OK, (await table.Admin.PutAsJsonAsync("/api/admin/settings", new { actionMaxLength = 50_000 })).StatusCode);
+        var limit = await ReadLimit(table);
+        table.Llm.Script = Route(Table.IsCondensing, Parts((n, _) => $"PART-{n} " + new string('p', limit * 7 / 10), "FINAL-CONDENSED"), Reply("Fine."));
+
+        await table.ActOk(table.Bob, 1, Paragraphs("MIRA", 45_000));
+        var done = await table.WaitForCondensedAsync(table.Bob);
+
+        Assert.Equal("FINAL-CONDENSED", done.MyAction!.Condensed!.Text);
+        var requests = table.CondenseRequests;
+        Assert.InRange(requests.Count, 4, 6);
+        Assert.Contains("PART-1 ppp", requests[^1].Body.GetRawText());
+        Assert.DoesNotContain("part 1 of", requests[^1].Body.GetRawText());
+        AssertEachFits(table, 3.2);
     }
 }

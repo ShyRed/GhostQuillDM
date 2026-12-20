@@ -154,8 +154,8 @@ public static class DmPrompts
     /// False, and no prompt, when the context is too small for a usable one: less room than <see cref="MinRoomShare"/> of the
     /// budget or <see cref="MinRoomPerPart"/> per acting character, or an action or the newest DM turn left with less than
     /// <see cref="MinKeptPerPart"/> of its text. The turn then fails with <c>context_too_small</c> instead of running without the
-    /// players' actions. An action with a condensed version (#23) is read in that version where it fits its share; the event log keeps
-    /// everything whole.
+    /// players' actions. An action with a condensed version (#23) is read in that version (see <see cref="Fitted"/>); the event log
+    /// keeps everything whole.
     /// </summary>
     public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages)
     {
@@ -185,7 +185,7 @@ public static class DmPrompts
         }
         var (texts, limits) = Fitted(input.Actions, Math.Max(0, room - newestCost));
         if (newest is not null && Length(newestNarration) < Math.Min(MinKeptPerPart, Length(newest.Narration))
-            || lengths.Where((length, i) => limits[i] < Math.Min(MinKeptPerPart, length)).Any())
+            || texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any())
         {
             return false;
         }
@@ -306,16 +306,20 @@ public static class DmPrompts
     private static string Chosen(RevealedAction action) => action.HoldingBack ? "" : Prepared(action.CondensedText ?? action.Text);
 
     /// <summary>
-    /// The actions' texts and their limits within <paramref name="room"/>, shared as by <see cref="Shares"/>: the condensed version
-    /// where an action has one that fits its share, else the full text, cut to its share with the marker (as before condensing).
+    /// The actions' texts and their limits within <paramref name="room"/>, shared as by <see cref="Shares"/> (ADR-0016). An action is
+    /// read in its condensed version if it has one, unless that was made by the model and the full text fits even if every action were
+    /// read in full (others held back or wrote little): then the DM reads the full text. A text longer than its share is cut with the
+    /// marker; for an action with a condensed version that is the condensed version, which keeps more than the start of the full text.
     /// </summary>
     private static (string[] Texts, int[] Limits) Fitted(IReadOnlyList<RevealedAction> actions, int room)
     {
-        var chosen = actions.Select(Chosen).ToArray();
-        var limits = Shares([.. chosen.Select(Length)], room);
-        var texts = chosen.Select((text, i) => actions[i].CondensedText is not null && Length(text) > limits[i] ? Prepared(actions[i].Text) : text)
-            .ToArray();
-        return (texts, limits);
+        var full = actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
+        // Shares only grow when other texts get shorter, so a full text that fits here still fits once the others are chosen.
+        var fullLimits = Shares([.. full.Select(Length)], room);
+        var texts = actions.Select((a, i) => a.CondensedText is { } condensed && (a.CondensedByAuthor || Length(full[i]) > fullLimits[i])
+            ? Prepared(condensed)
+            : full[i]).ToArray();
+        return (texts, Shares([.. texts.Select(Length)], room));
     }
 
     /// <summary>

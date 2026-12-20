@@ -74,7 +74,10 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     public Task<LlmTarget?> GetUtilityTargetAsync(long id, CancellationToken ct = default) =>
         TargetAsync(id, "COALESCE(utility_model, narration_model)", ct);
 
-    /// <summary>The endpoint of the model <paramref name="model"/> (a constant column expression) names.</summary>
+    /// <summary>
+    /// The endpoint of the model <paramref name="model"/> names. <paramref name="model"/> is one of the two constant column
+    /// expressions above, never input, so building the SQL with it is safe.
+    /// </summary>
     private async Task<LlmTarget?> TargetAsync(long id, string model, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);

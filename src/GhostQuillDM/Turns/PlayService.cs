@@ -61,6 +61,32 @@ public sealed class PlayService(
         return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens));
     }
 
+    /// <summary>
+    /// At startup, before the server takes requests: condense jobs that a server stop cut short are recorded as failed, except those of
+    /// actions still in an open player phase, which start once more (ADR-0016). An action that no longer needs condensing (the read
+    /// limit grew meanwhile) is recorded as failed too, as interrupted. Returns how many failed and how many started again.
+    /// </summary>
+    public async Task<(int Failed, int Resumed)> RecoverCondensingAsync(CancellationToken ct = default)
+    {
+        var (failed, resume) = await rounds.RecoverCondensingAsync(ct);
+        var resumed = 0;
+        foreach (var job in resume)
+        {
+            var adventure = await adventures.GetAsync(job.AdventureId, ct);
+            var limit = adventure is null ? 0 : await ReadLimitAsync(adventure, job.Round, ct);
+            if (adventure is null || limit <= 0 || Length(job.Text) <= limit)
+            {
+                await rounds.RecordCondensedAsync(job.ActionId, job.Version, null, TurnErrors.Interrupted, ct);
+                failed++;
+                continue;
+            }
+            condenser.Begin(new CondenseJob(job.AdventureId, job.ActionId, job.Version, adventure.Settings.ProviderId ?? 0, adventure.Language,
+                job.CharacterName, job.Text, limit));
+            resumed++;
+        }
+        return (failed, resumed);
+    }
+
     /// <summary>The length of an action as the safety cap counts it: Unicode code points, so an emoji counts once.</summary>
     public static int Length(string text) => text.EnumerateRunes().Count();
 

@@ -114,10 +114,11 @@ if (interrupted > 0)
     app.Logger.LogWarning("{Count} DM call(s) were interrupted by the last shutdown and are recorded as failed.", interrupted);
 }
 
-var uncondensed = await app.Services.GetRequiredService<RoundStore>().RecoverCondensingAsync();
-if (uncondensed > 0)
+var (uncondensed, recondensing) = await app.Services.GetRequiredService<PlayService>().RecoverCondensingAsync();
+if (uncondensed + recondensing > 0)
 {
-    app.Logger.LogWarning("{Count} action(s) were still being condensed at the last shutdown and are recorded as failed.", uncondensed);
+    app.Logger.LogWarning("{Count} action(s) were still being condensed at the last shutdown: {Resumed} are condensed again, {Failed} recorded as failed.",
+        uncondensed + recondensing, recondensing, uncondensed);
 }
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.

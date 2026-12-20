@@ -37,8 +37,14 @@ public static class PlayErrors
     /// <summary>The round's DM turn has not started yet, so its actions and their condensed versions are still private.</summary>
     public const string DmTurnNotStarted = "dm_turn_not_started";
 
-    /// <summary>Condensing failed: the utility model's version was longer than the DM reads, or was cut off by its token cap.</summary>
+    /// <summary>Condensing failed: the utility model's version was more than a fifth longer than the DM reads of an action.</summary>
     public const string CondensedReplyTooLong = "condensed_reply_too_long";
+
+    /// <summary>Condensing failed: the utility model's reply was cut off by its token cap (a reasoning model may spend it on thinking).</summary>
+    public const string CondensedReplyCutOff = "condensed_reply_cut_off";
+
+    /// <summary>Condensing failed: the action needs more parts than allowed to be condensed on the provider's context.</summary>
+    public const string ActionTooLongToCondense = "action_too_long_to_condense";
 }
 
 /// <summary>Where an action's condensed version is (<see cref="CondensedAction.State"/>, ADR-0016).</summary>
@@ -141,6 +147,10 @@ public sealed record RevealedAction(long? CharacterId, string CharacterName, boo
     /// <summary>The condensed text the DM reads in place of <see cref="Text"/> (done or author-written); never part of a feed payload.</summary>
     [JsonIgnore]
     public string? CondensedText { get; init; }
+
+    /// <summary>The condensed text was written by the action's author; never part of a feed payload.</summary>
+    [JsonIgnore]
+    public bool CondensedByAuthor { get; init; }
 
     /// <summary>A condense job for the action is still running; never part of a feed payload.</summary>
     [JsonIgnore]

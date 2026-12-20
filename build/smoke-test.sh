@@ -240,7 +240,9 @@ READ_LIMIT="$(sed -nE 's/.*"actionReadLimit":([0-9]+).*/\1/p' "$WORK/round3.json
 "$PYTHON" - "$READ_LIMIT" "$WORK/long-action.json" <<'PY'
 import json, sys
 limit = int(sys.argv[1])
-text = "Jörg klettert smoke-long-action " + "weiter und weiter " * (limit // 18 + 50)
+# Longer than the read limit, and too long to fit the prompt whole even though Jörg acts alone (the cap is 20,000).
+text = "Jörg klettert smoke-long-action " + "weiter und weiter " * 1080
+assert limit < len(text) < 20000
 open(sys.argv[2], "w", encoding="utf-8").write(json.dumps({"round": 3, "text": text}))
 PY
 curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/long-action.json" "$URL/api/adventures/${ADVENTURE_ID}/action" | tee "$WORK/long-acted.json"

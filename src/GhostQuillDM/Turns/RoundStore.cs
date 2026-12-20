@@ -125,7 +125,10 @@ public sealed class RoundStore(Db db)
     {
         var unchanged = existing is not null && existing.Text == text;
         var needed = readLimit > 0 && DmPrompts.Length(text) > readLimit;
-        var keep = needed && unchanged && existing!.CondensedState is CondensedStates.Pending or CondensedStates.Done or CondensedStates.Author;
+        // The same text keeps a version that is pending or done while it is still needed, and an author-written one always (the
+        // read limit may grow and shrink again as characters come and go; the author's work is not thrown away meanwhile).
+        var keep = unchanged && (existing!.CondensedState == CondensedStates.Author
+            || (needed && existing.CondensedState is CondensedStates.Pending or CondensedStates.Done));
         var state = needed ? CondensedStates.Pending : CondensedStates.None;
         var version = existing is null ? 1 : existing.Version + (keep || (unchanged && !needed) ? 0 : 1);
         if (existing is null)
@@ -146,7 +149,8 @@ public sealed class RoundStore(Db db)
             UPDATE actions SET character_name = $name, text = $text, updated_at = $now, version = $version,
                 condensed_state = CASE WHEN $keep THEN condensed_state ELSE $state END,
                 condensed_text = CASE WHEN $keep THEN condensed_text END,
-                condensed_error = CASE WHEN $keep THEN condensed_error END
+                condensed_error = CASE WHEN $keep THEN condensed_error END,
+                condense_resumed = CASE WHEN $keep THEN condense_resumed ELSE 0 END
             WHERE id = $id
             """, transaction)
             .With("$id", existing.Id).With("$name", name).With("$text", text).With("$now", AdventureStore.Timestamp(now))
@@ -315,17 +319,48 @@ public sealed class RoundStore(Db db)
         return new CondensedRoundResponse(round, actions);
     }
 
+    /// <summary>A condense job cut short by a server stop that can run once more: the action is still in an open player phase.</summary>
+    public sealed record ResumableCondensing(long AdventureId, int Round, long ActionId, long Version, string CharacterName, string Text);
+
     /// <summary>
-    /// At startup: condense jobs that were running when the server stopped are gone with the process. Records their actions as failed
-    /// (<see cref="TurnErrors.Interrupted"/>), so nothing waits for them; saving the action again condenses it anew.
+    /// At startup: condense jobs that were running when the server stopped are gone with the process. Those of actions still in an
+    /// open player phase of an Active or Paused adventure, not resumed before, are returned to be started once more (and marked as
+    /// resumed, so a job that a stop cuts short again is not resumed again); every other one is recorded as failed
+    /// (<see cref="TurnErrors.Interrupted"/>), so nothing waits for it, and saving the action again condenses it anew. Returns how many
+    /// failed, and the ones to resume. Runs before the server takes requests.
     /// </summary>
-    public async Task<int> RecoverCondensingAsync(CancellationToken ct = default)
+    public async Task<(int Failed, List<ResumableCondensing> Resume)> RecoverCondensingAsync(CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var update = connection.Command(
-            "UPDATE actions SET condensed_state = 'failed', condensed_error = $error WHERE condensed_state = 'pending'")
-            .With("$error", TurnErrors.Interrupted);
-        return await update.ExecuteNonQueryAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        int failed;
+        await using (var update = connection.Command(
+            """
+            UPDATE actions SET condensed_state = 'failed', condensed_error = $error
+            WHERE condensed_state = 'pending' AND (condense_resumed = 1
+                OR EXISTS (SELECT 1 FROM dm_turns d WHERE d.round_id = actions.round_id)
+                OR (SELECT a.state FROM rounds r JOIN adventures a ON a.id = r.adventure_id WHERE r.id = actions.round_id) NOT IN ('active', 'paused'))
+            """, transaction).With("$error", TurnErrors.Interrupted))
+        {
+            failed = await update.ExecuteNonQueryAsync(ct);
+        }
+        var resume = new List<ResumableCondensing>();
+        await using (var update = connection.Command(
+            """
+            UPDATE actions SET condense_resumed = 1 WHERE condensed_state = 'pending'
+            RETURNING (SELECT adventure_id FROM rounds WHERE id = round_id), (SELECT number FROM rounds WHERE id = round_id), id, version,
+                character_name, text
+            """, transaction))
+        await using (var reader = await update.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                resume.Add(new ResumableCondensing(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetString(4),
+                    reader.GetString(5)));
+            }
+        }
+        await transaction.CommitAsync(ct);
+        return (failed, resume);
     }
 
     /// <summary>
@@ -548,6 +583,7 @@ public sealed class RoundStore(Db db)
             reader.GetString(first + 2) == "holding_back", reader.GetString(first + 3), state != CondensedStates.None)
         {
             CondensedText = reader.GetNullableString(first + 5),
+            CondensedByAuthor = state == CondensedStates.Author,
             CondensePending = state == CondensedStates.Pending,
         };
     }
