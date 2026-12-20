@@ -12,13 +12,13 @@ function label(prefix, value) {
   return text === key ? value : text;
 }
 
-/** The rebuild button (a second click confirms: it costs one LLM call per final round). `done` gets the number of rounds queued. */
+/** The rebuild button (a second click confirms: it costs one LLM call per final round); `done`, if given, runs once the rounds are queued. */
 export function rebuildButton(adventureId, status, done) {
   return confirmButton(t('memory.rebuild'), t('memory.rebuildConfirm'), async () => {
     try {
       const result = await api('POST', `/api/admin/adventures/${adventureId}/memory/rebuild`, {});
       status.replaceChildren(message('success', t('memory.rebuilt', { rounds: result.rounds })));
-      await done?.(result.rounds);
+      await done?.();
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
     }
