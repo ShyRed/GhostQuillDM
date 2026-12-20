@@ -2,16 +2,19 @@ import { api, ApiError } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
+import { signed } from './characters.js';
 
 const MAX_OOC_LENGTH = 2000;
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
 const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying'];
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied'];
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying']);
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied']);
+// Events after which the character sheets (HP, conditions, inventory, Down or dead) are fetched again (#13).
+const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state']);
 // The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
 const DM_TURN_MAX = 20000;
 const PHASE_REFRESH_MS = 150;
@@ -31,6 +34,7 @@ export async function feedView(app, id) {
   const story = storyPanel(adventure);
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
   const phase = phasePanel(adventure, (round) => story.setEditWindow(round?.editWindow ?? null));
+  const party = partyPanel(app, adventure);
   const chat = oocPanel(app, adventure);
 
   const head = el('div', { class: 'page-head' },
@@ -60,6 +64,7 @@ export async function feedView(app, id) {
         phase.setState(data.state);
       }
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
+      if (SHEET_CHANGES.has(type)) party.refreshSoon();
     },
     failed(text) {
       errors.replaceChildren(message('error', text));
@@ -71,10 +76,11 @@ export async function feedView(app, id) {
   });
 
   const view = el('div', { class: 'stack' }, head, errors,
-    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, story.node, phase.node), chat.node));
+    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, story.node, phase.node, party.node), chat.node));
   view.cleanup = () => {
     connection.stop();
     phase.stop();
+    party.stop();
   };
   return view;
 }
@@ -249,11 +255,14 @@ export function storyPanel(adventure) {
       const controls = el('div', { class: 'turn-controls' });
       const badge = el('span', { class: 'badge turn-window', hidden: true });
       const note = el('div', { class: 'turn-note' });
+      const checks = el('ul', { class: 'turn-checks', 'aria-label': t('story.checks.title') });
+      const effects = el('ul', { class: 'turn-effects', 'aria-label': t('story.mechanics.title') });
+      const mechanics = el('div', { class: 'turn-mechanics' });
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
       list.append(el('article', { class: 'turn', 'aria-label': title },
-        el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, body, label, controls, note));
+        el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, checks, body, label, effects, mechanics, controls, note));
       turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false,
-        retryable: false, retryButton: null, editing: false, editor: null, actions, body, label, controls, badge, note, frame: 0 };
+        retryable: false, retryButton: null, editing: false, editor: null, actions, checks, body, label, effects, mechanics, controls, badge, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
@@ -286,7 +295,27 @@ export function storyPanel(adventure) {
       }
       renderRetry(turn, open);
       renderControls(turn, open);
+      renderMechanics(turn, open);
     }
+  }
+
+  /**
+   * The host's view of the open turn's mechanics (#13): the tag lines that apply to the character sheets once it is final (players never
+   * see them), or that the DM's tags could not be read, so the host can add them by editing the turn.
+   */
+  function renderMechanics(turn, open) {
+    const lines = open && isHost && !turn.editing ? editWindow?.mechanics : null;
+    const unreadable = open && isHost && !turn.editing && editWindow?.mechanicsError;
+    if (!lines && !unreadable) {
+      turn.mechanics.replaceChildren();
+      return;
+    }
+    turn.mechanics.replaceChildren(
+      unreadable ? message('error', t('story.hostMechanics.unreadable')) : null,
+      lines ? el('details', { class: 'host-mechanics' },
+        el('summary', {}, t('story.hostMechanics.title')),
+        el('pre', { class: 'host-mechanics-lines' }, lines),
+        el('small', { class: 'hint' }, t('story.hostMechanics.hint'))) : null);
   }
 
   /**
@@ -342,7 +371,9 @@ export function storyPanel(adventure) {
     turn.note.replaceChildren();
     let base = turn.good?.attempt ?? turn.attempt;
     const text = el('textarea', { rows: 10, id: `turn-edit-${turn.round}`, name: 'turn' });
-    text.value = turn.good?.text ?? turn.text;
+    // The host edits the narration together with the turn's tag lines (#13), which only the host ever sees.
+    const tags = editWindow?.round === turn.round ? editWindow.mechanics : null;
+    text.value = [turn.good?.text ?? turn.text, tags].filter(Boolean).join('\n\n');
     const changed = el('div', { class: 'turn-edit-changed' });
     const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
     const count = () => {
@@ -387,7 +418,7 @@ export function storyPanel(adventure) {
       const load = el('button', { type: 'button', class: 'btn btn-small' }, t('story.editLoadNew'));
       load.addEventListener('click', () => {
         base = turn.good.attempt;
-        text.value = turn.good.text;
+        text.value = [turn.good.text, editWindow?.round === turn.round ? editWindow.mechanics : null].filter(Boolean).join('\n\n');
         changed.replaceChildren();
         errors.replaceChildren();
         count();
@@ -400,6 +431,7 @@ export function storyPanel(adventure) {
     turn.body.replaceChildren(form);
     turn.label.textContent = '';
     turn.controls.replaceChildren();
+    turn.mechanics.replaceChildren();
     text.focus();
   }
 
@@ -428,6 +460,37 @@ export function storyPanel(adventure) {
       el('h4', { class: 'action-name' }, action.characterName),
       action.holdingBack ? el('p', { class: 'muted' }, t('phase.holdingBack')) : renderMarkdown(action.text),
       action.condensed ? condensedDisclosure(round, action) : null)));
+  }
+
+  /** The round's check requests with the server's rolls (#13), revealed to everyone with the actions when the DM turn starts. */
+  function showChecks(turn, checks) {
+    turn.checks.replaceChildren(...checks.map((check) => el('li', { class: check.roll ? `turn-check ${check.roll.success ? 'success' : 'failure'}` : 'turn-check' },
+      check.roll
+        ? t(check.roll.success ? 'story.checks.success' : 'story.checks.failure', { name: check.characterName, attribute: check.attribute,
+          difficulty: check.difficulty, die: check.roll.die, modifier: signed(check.roll.modifier), total: check.roll.total })
+        : t('story.checks.unrolled', { name: check.characterName, attribute: check.attribute, difficulty: check.difficulty }))));
+  }
+
+  /** What a final turn's mechanics changed on the character sheets (#13), once it is final. */
+  function showEffects(turn, changes) {
+    turn.effects.replaceChildren(...changes.map((change) => el('li', { class: 'turn-effect' }, effectText(change))));
+  }
+
+  function effectText(change) {
+    const name = change.characterName;
+    switch (change.kind) {
+      case 'hp': {
+        const text = t(change.amount < 0 ? 'story.mechanics.hpLost' : 'story.mechanics.hpGained',
+          { name, amount: Math.abs(change.amount), hp: change.hp, max: change.maxHp });
+        if (change.dead) return `${text} ${t('story.mechanics.dead', { name })}`;
+        return change.down ? `${text} ${t('story.mechanics.down', { name })}` : text;
+      }
+      case 'condition+': return t('story.mechanics.conditionAdded', { name, text: change.text });
+      case 'condition-': return t('story.mechanics.conditionRemoved', { name, text: change.text });
+      case 'item+': return t('story.mechanics.itemGained', { name, text: change.text });
+      case 'item-': return t('story.mechanics.itemLost', { name, text: change.text });
+      default: return t('story.mechanics.check', { name, attribute: change.attribute, difficulty: change.difficulty });
+    }
   }
 
   /** The action's shorter version for the DM, fetched when opened (it may still have been settling when the turn began). */
@@ -629,7 +692,10 @@ export function storyPanel(adventure) {
       } else if (type === 'dm_turn_started') {
         const turn = turnFor(data);
         showActions(turn, data.round, data.actions);
+        showChecks(turn, data.checks ?? []);
         turn.note.replaceChildren();
+      } else if (type === 'mechanics_applied') {
+        showEffects(turnFor(data), data.changes);
       } else if (type === 'dm_turn_regenerating') {
         const turn = turnFor(data);
         turn.regenerating = data.attempt;
@@ -727,11 +793,18 @@ function phasePanel(adventure, onRound) {
   const condensedBox = el('section', { class: 'condensed', hidden: true, 'aria-labelledby': 'condensed-title' },
     el('h3', { id: 'condensed-title', class: 'condensed-title' }, t('phase.condensed.title')),
     condensedStatus, condensedErrors, condensedForm);
+  // The check requests that ask the user's character to roll this round (#13): a Roll button each, then the server's result.
+  const checksList = el('ul', { class: 'phase-checks' });
+  const checksErrors = el('div');
+  const checksBox = el('section', { class: 'phase-checks-box', hidden: true, 'aria-labelledby': 'checks-title' },
+    el('h3', { id: 'checks-title', class: 'condensed-title' }, t('phase.checks.title')),
+    checksList, checksErrors, el('small', { class: 'hint' }, t('phase.checks.hint')));
+  const deadNote = el('p', { class: 'phase-dead', hidden: true });
   const force = el('button', { type: 'button', class: 'btn' });
   const forceHint = el('small', { class: 'hint' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, people, yourTurn, errors, form, condensedBox, hostBox);
+    title, statusLine, people, yourTurn, deadNote, errors, checksBox, form, condensedBox, hostBox);
 
   const dirty = () => text.value !== saved;
   const condensedDirty = () => condensedText.value !== savedCondensed;
@@ -788,6 +861,38 @@ function phasePanel(adventure, onRound) {
     if (condensed.state === 'pending' && !stopped) pollTimer = setTimeout(refreshSoon, CONDENSE_POLL_MS);
   }
 
+  /** The user's check requests: Roll while unrolled, then the result, which only they see until the DM turn starts. */
+  function renderChecks(canAct) {
+    const checks = canAct ? round.myChecks ?? [] : [];
+    checksBox.hidden = checks.length === 0;
+    if (checksBox.hidden) checksErrors.replaceChildren();
+    checksList.replaceChildren(...checks.map((check) => {
+      const asked = t('phase.checks.asked', { attribute: check.attribute, difficulty: check.difficulty });
+      if (check.roll) {
+        return el('li', { class: `phase-check rolled ${check.roll.success ? 'success' : 'failure'}` },
+          el('span', {}, asked),
+          el('strong', { class: 'phase-check-result', role: 'status' }, t(check.roll.success ? 'phase.checks.success' : 'phase.checks.failure', {
+            die: check.roll.die, modifier: signed(check.roll.modifier), total: check.roll.total, difficulty: check.difficulty })));
+      }
+      const roll = el('button', { type: 'button', class: 'btn btn-primary' }, t('phase.checks.roll'));
+      roll.addEventListener('click', () => sendRoll(check, roll));
+      return el('li', { class: 'phase-check' }, el('span', {}, asked), roll);
+    }));
+  }
+
+  async function sendRoll(check, button) {
+    button.disabled = true;
+    checksErrors.replaceChildren();
+    try {
+      round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.index });
+      render();
+    } catch (error) {
+      checksErrors.replaceChildren(message('error', errorText(error.code)));
+      button.disabled = false;
+      refreshSoon();
+    }
+  }
+
   function statusText() {
     if (state === 'paused') return t('phase.paused');
     switch (round.phase) {
@@ -800,6 +905,7 @@ function phasePanel(adventure, onRound) {
   }
 
   function badgeFor(character) {
+    if (character.dead) return el('span', { class: 'badge badge-warning' }, t('characters.dead'));
     if (character.acted) return el('span', { class: 'badge badge-active' }, t('phase.acted'));
     if (round.phase === 'players' || round.phase === 'regenerating') return el('span', { class: 'badge badge-pending' }, t('phase.notActed'));
     return el('span', { class: 'badge' }, t('phase.holdingBack'));
@@ -822,7 +928,14 @@ function phasePanel(adventure, onRound) {
     if (round.characters.length === 0) people.replaceChildren(el('li', { class: 'muted' }, t('phase.nobody')));
 
     // Fields without a value are left out of the JSON: a missing character is undefined, not null.
-    const canAct = playing() && round.myCharacterId != null;
+    const dead = round.myCharacterDead === true;
+    const canAct = playing() && round.myCharacterId != null && !dead;
+    deadNote.hidden = !(dead && playing());
+    if (!deadNote.hidden) {
+      const mine = round.characters.find((c) => c.id === round.myCharacterId);
+      deadNote.textContent = t('phase.dead', { name: mine?.name ?? '' });
+    }
+    renderChecks(canAct);
     form.hidden = !canAct;
     if (canAct) {
       const own = round.myAction?.text ?? '';
@@ -961,6 +1074,72 @@ function phasePanel(adventure, onRound) {
       stopped = true;
       clearTimeout(timer);
       clearTimeout(pollTimer);
+    },
+  };
+}
+
+/**
+ * The characters at the table (#13): HP, Down or dead, conditions and inventory from their sheets, fetched again when a final turn's
+ * mechanics change them, so everyone sees the sheets update at final. Each name opens the full sheet.
+ */
+function partyPanel(app, adventure) {
+  const id = adventure.id;
+  const list = el('ul', { class: 'party-list' });
+  const errors = el('div');
+  const node = el('section', { class: 'card party', 'aria-labelledby': 'party-title', hidden: true },
+    el('h2', { id: 'party-title' }, t('party.title')), errors, list);
+  let timer = null;
+  let stopped = false;
+
+  function chips(items, empty) {
+    return items.length === 0
+      ? el('span', { class: 'muted' }, empty)
+      : el('ul', { class: 'chips' }, items.map((item) => el('li', { class: 'badge' }, item)));
+  }
+
+  function row(character) {
+    // The CSP forbids style attributes, so the bar's width is set through the CSSOM.
+    const fill = el('span');
+    fill.style.width = `${character.maxHp > 0 ? Math.round((100 * Math.min(Math.max(character.hp, 0), character.maxHp)) / character.maxHp) : 0}%`;
+    const state = character.dead
+      ? el('span', { class: 'badge badge-warning' }, t('characters.dead'))
+      : character.down ? el('span', { class: 'badge badge-warning' }, t('characters.down')) : null;
+    return el('li', { class: character.player?.id === app.me.id ? 'party-member own' : 'party-member' },
+      el('div', { class: 'party-head' },
+        el('a', { class: 'character-name', href: `#/adventures/${id}/characters/${character.id}` }, character.name),
+        el('span', { class: 'adventure-meta' }, state, el('span', { class: 'hp-value party-hp' }, `${character.hp} / ${character.maxHp}`))),
+      el('div', { class: character.down || character.dead ? 'hp-bar hp-bar-low' : 'hp-bar', role: 'meter', 'aria-label': t('characters.hp'),
+        'aria-valuemin': 0, 'aria-valuemax': character.maxHp, 'aria-valuenow': character.hp }, fill),
+      el('dl', { class: 'party-lists' },
+        el('dt', {}, t('characters.conditions')), el('dd', {}, chips(character.conditions, t('characters.conditionsNone'))),
+        el('dt', {}, t('characters.inventory')), el('dd', {}, chips(character.inventory, t('characters.inventoryNone')))));
+  }
+
+  async function refresh() {
+    timer = null;
+    try {
+      const characters = (await api('GET', `/api/adventures/${id}/characters`)).filter((c) => c.player);
+      if (stopped) return;
+      node.hidden = characters.length === 0;
+      list.replaceChildren(...characters.map(row));
+      errors.replaceChildren();
+    } catch (error) {
+      if (!stopped) errors.replaceChildren(message('error', errorText(error.code)));
+    }
+  }
+
+  function refreshSoon() {
+    if (stopped || timer !== null) return;
+    timer = setTimeout(refresh, PHASE_REFRESH_MS);
+  }
+
+  refresh();
+  return {
+    node,
+    refreshSoon,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
     },
   };
 }

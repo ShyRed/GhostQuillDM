@@ -346,4 +346,41 @@ public sealed class StoryPanelTests : IDisposable
         }
         throw new DirectoryNotFoundException("src/GhostQuillDM/wwwroot not found above the test output.");
     }
+
+    [Fact]
+    public void The_rounds_rolls_show_with_its_actions_and_a_final_turns_changes_under_it()
+    {
+        var text = Story("player", """
+            [['dm_turn_started', { roundId: 8, round: 2, attempt: 1, forced: false, actions: [], at: '2026-12-20T10:00:00Z', checks: [
+               { characterId: 3, characterName: 'Mira', attribute: 'Agility', difficulty: 13, roll: { die: 12, modifier: 2, total: 14, success: true } },
+               { characterId: 4, characterName: 'Corin', attribute: 'Wits', difficulty: 15 }] }],
+             ['dm_turn', { roundId: 8, round: 2, attempt: 1, text: 'MIRA LEAPS', kind: 'generated' }],
+             ['mechanics_applied', { roundId: 8, round: 2, at: '2026-12-20T10:05:00Z', changes: [
+               { characterId: 3, characterName: 'Mira', kind: 'hp', amount: -10, hp: 0, maxHp: 10, down: true, dead: false },
+               { characterId: 3, characterName: 'Mira', kind: 'item+', text: 'rope', hp: 0, maxHp: 10, down: true, dead: false }] }]]
+            """);
+
+        Assert.Contains("story.checks.success", text);
+        Assert.Contains("story.checks.unrolled", text);
+        Assert.Contains("MIRA LEAPS", text);
+        Assert.Contains("story.mechanics.hpLost story.mechanics.down", text);
+        Assert.Contains("story.mechanics.itemGained", text);
+    }
+
+    [Theory]
+    [InlineData("host", true)]
+    [InlineData("player", false)]
+    public void Only_the_host_sees_the_open_turns_tag_lines_and_edits_them_with_its_text(string role, bool sees)
+    {
+        var text = Story(role, "[['dm_turn', { roundId: 7, round: 1, attempt: 1, text: 'TURN', kind: 'generated' }]]",
+            "story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable' });");
+
+        Assert.Equal(sees, text.Contains("[[hp: Mira | -3]]", StringComparison.Ordinal));
+        Assert.Equal(sees, text.Contains("story.hostMechanics.unreadable", StringComparison.Ordinal));
+        if (sees)
+        {
+            var editing = _engine.Evaluate("button(story, 'story.edit').dispatch('click'); find(story.node, (n) => n.tag === 'textarea').value").AsString();
+            Assert.Equal("TURN\n\n[[hp: Mira | -3]]", editing);
+        }
+    }
 }
