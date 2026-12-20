@@ -503,13 +503,14 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
 
     /// <summary>
     /// The host replaces the text of the latest DM turn, of round <paramref name="round"/>, during its edit window (ADR-0017): a new attempt
-    /// (<see cref="AttemptKinds.Edited"/>), done at once with <paramref name="text"/> verbatim, which becomes the round's DM turn; its
+    /// (<see cref="AttemptKinds.Edited"/>), done at once with <paramref name="text"/> (the narration) verbatim and <paramref name="tags"/> as its
+    /// mechanics (ADR-0019), which becomes the round's DM turn; its
     /// <see cref="TurnEventTypes.DmTurn"/> event shows it to everyone. Refused like <see cref="RegenerateAsync"/>, but allowed while Paused
     /// (no DM call starts), and refused as <see cref="RoundStore.PlayResult.Changed"/> unless <paramref name="basedOn"/> is the attempt that
     /// is the round's DM turn now, so an edit made from an older version never silently replaces a newer one.
     /// </summary>
     public async Task<(RoundStore.PlayResult Result, FeedEvent? Event)> EditAsync(long adventureId, int round, int basedOn, string text,
-        DateTimeOffset now, CancellationToken ct = default)
+        IReadOnlyList<MechanicalTag> tags, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -525,10 +526,11 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         int attempt;
         await using (var insert = connection.Command(
             """
-            INSERT INTO dm_turns (round_id, attempt, status, kind, text, created_at, finished_at)
-            SELECT $round, MAX(attempt) + 1, 'done', 'edited', $text, $now, $now FROM dm_turns WHERE round_id = $round
+            INSERT INTO dm_turns (round_id, attempt, status, kind, text, created_at, finished_at, mechanics)
+            SELECT $round, MAX(attempt) + 1, 'done', 'edited', $text, $now, $now, $mechanics FROM dm_turns WHERE round_id = $round
             RETURNING attempt
-            """, transaction).With("$round", latest.RoundId).With("$text", text).With("$now", AdventureStore.Timestamp(now)))
+            """, transaction).With("$round", latest.RoundId).With("$text", text).With("$now", AdventureStore.Timestamp(now))
+            .With("$mechanics", MechanicsJson(tags)))
         {
             attempt = (int)(long)(await insert.ExecuteScalarAsync(ct))!;
         }
@@ -539,7 +541,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
     }
 
     /// <summary>The adventure's latest written DM turn: the round, its newest done attempt, and whether it is final or being regenerated.</summary>
-    internal sealed record LatestTurn(long RoundId, int Round, long DmTurnId, int Attempt, string Kind, string Text, bool Final, bool Regenerating);
+    internal sealed record LatestTurn(long RoundId, int Round, long DmTurnId, int Attempt, string Kind, string Text, bool Final, bool Regenerating,
+        string Mechanics = "[]", string? MechanicsError = null);
 
     /// <summary>The adventure's latest written DM turn (the newest round with a done attempt), or null before the opening is written.</summary>
     internal static async Task<LatestTurn?> LatestTurnAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
@@ -548,7 +551,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         await using var find = connection.Command(
             """
             SELECT r.id, r.number, d.id, d.attempt, d.kind, d.text, r.final_dm_turn_id IS NOT NULL,
-                   EXISTS (SELECT 1 FROM dm_turns p WHERE p.round_id = r.id AND p.status = 'pending')
+                   EXISTS (SELECT 1 FROM dm_turns p WHERE p.round_id = r.id AND p.status = 'pending'), d.mechanics, d.mechanics_error
             FROM rounds r JOIN dm_turns d ON d.round_id = r.id AND d.status = 'done'
             WHERE r.adventure_id = $id
             ORDER BY r.number DESC, d.attempt DESC LIMIT 1
@@ -556,7 +559,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         await using var reader = await find.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? new LatestTurn(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4), reader.GetString(5),
-                reader.GetBoolean(6), reader.GetBoolean(7))
+                reader.GetBoolean(6), reader.GetBoolean(7), reader.GetString(8), reader.GetNullableString(9))
             : null;
     }
 

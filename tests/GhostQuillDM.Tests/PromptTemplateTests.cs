@@ -79,6 +79,24 @@ public sealed class PromptTemplateTests
     }
 
     [Fact]
+    public void Both_languages_teach_the_same_mechanical_tag_lines_with_english_keywords_that_parse()
+    {
+        var kinds = new Dictionary<string, List<string>>();
+        foreach (var language in new[] { "en", "de" })
+        {
+            var system = DmPrompts.Opening(Input with { Language = language }, "Plan.")[0].Content;
+            var taught = MechanicalTags.Parse(system);
+            Assert.False(taught.Malformed);
+            kinds[language] = [.. taught.Tags.Select(t => t.Kind)];
+            Assert.Equal(MechanicalTagKinds.All.Order(StringComparer.Ordinal), kinds[language].Distinct().Order(StringComparer.Ordinal));
+            // The fallback's instructions spell the same format.
+            var extraction = PromptTemplates.Text(language, "extract-system");
+            Assert.All(MechanicalTagKinds.All, kind => Assert.Contains($"[[{kind}:", extraction));
+        }
+        Assert.Equal(kinds["en"], kinds["de"]);
+    }
+
+    [Fact]
     public void The_bible_prompt_carries_the_premise_and_boundaries_but_no_bible()
     {
         var messages = DmPrompts.Bible(Input with { Language = "en" });

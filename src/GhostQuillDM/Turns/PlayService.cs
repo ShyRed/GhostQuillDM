@@ -28,6 +28,7 @@ public sealed class PlayService(
     TurnFinality finality,
     FeedHub hub,
     AdventureCommandQueue queue,
+    IDice dice,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options)
 {
@@ -40,11 +41,12 @@ public sealed class PlayService(
     /// </summary>
     public async Task<Outcome<RoundResponse>> GetRoundAsync(long userId, long id, CancellationToken ct = default)
     {
-        if (await adventures.RoleAsync(id, userId, ct) is not (AdventureRole.Host or AdventureRole.Player))
+        var role = await adventures.RoleAsync(id, userId, ct);
+        if (role is not (AdventureRole.Host or AdventureRole.Player))
         {
             return Outcome<RoundResponse>.NotFound();
         }
-        var view = await rounds.ViewAsync(id, userId, await settings.GetActionMaxLengthAsync(ct), ct);
+        var view = await rounds.ViewAsync(id, userId, await settings.GetActionMaxLengthAsync(ct), role == AdventureRole.Host, ct);
         if (view.Phase != Phases.Players || view.Round is not { } round || await adventures.GetAsync(id, ct) is not { } adventure)
         {
             return Outcome<RoundResponse>.Ok(view);
@@ -176,6 +178,16 @@ public sealed class PlayService(
             if (final is not null)
             {
                 await finality.RunDueAsync(id);
+                if (start is null)
+                {
+                    // The mechanics may have killed the one character still to act (#13): then the round is complete now.
+                    var (events, started) = await rounds.StartIfEveryoneActedAsync(id, clock.GetUtcNow());
+                    foreach (var appended in events)
+                    {
+                        hub.Publish(id, appended);
+                    }
+                    start = started;
+                }
             }
         }
         finally
@@ -185,6 +197,44 @@ public sealed class PlayService(
                 await BeginTurnAsync(id, start);
             }
         }
+    }
+
+    /// <summary>
+    /// The user's character rolls for check request <see cref="RollRequest.Check"/> of the turn before round <see cref="RollRequest.Round"/>
+    /// (#13): the server rolls d20 + the attribute's modifier against the difficulty; the DM never rolls for players. Only the roller sees the
+    /// result until the round's DM turn starts. Like the round's first action it closes the edit window of the turn before, so the request it
+    /// answers is final. Refused like a submit (<c>not_active</c>, <c>no_character</c>, <c>dm_turn_started</c>, <c>invalid_round</c>,
+    /// <c>dm_turn_regenerating</c>), for a dead character (<c>character_dead</c>), a check request that does not ask this character
+    /// (<c>no_check</c>) and one rolled already (<c>already_rolled</c>).
+    /// </summary>
+    public async Task<Outcome<RoundResponse>> RollAsync(long userId, long id, RollRequest request, CancellationToken ct = default)
+    {
+        if (request.Round is not (> 0 and <= int.MaxValue and var number))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
+        }
+        if (request.Check is not (>= 0 and <= int.MaxValue and var check))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.NoCheck);
+        }
+        return await queue.RunAsync(id, async () =>
+        {
+            if (await adventures.RoleAsync(id, userId) is not (AdventureRole.Host or AdventureRole.Player))
+            {
+                return Outcome<RoundResponse>.NotFound();
+            }
+            var (result, events, final) = await rounds.RollAsync(id, userId, (int)number, (int)check, dice, clock.GetUtcNow());
+            if (result != RoundStore.PlayResult.Done)
+            {
+                return Refused(result);
+            }
+            foreach (var appended in events)
+            {
+                hub.Publish(id, appended);
+            }
+            await FinalThenTurnAsync(id, final, null);
+            return await GetRoundAsync(userId, id);
+        }, ct);
     }
 
     /// <summary>
@@ -311,7 +361,8 @@ public sealed class PlayService(
             }
             hub.Publish(id, appended);
             // The round's actions are final: they are read as recorded when its DM turn started, with their condensed versions.
-            await BeginTurnAsync(id, new TurnStart(job, job.Round == 0 ? [] : await rounds.ActionsOfRoundAsync(job.RoundId)));
+            await BeginTurnAsync(id, new TurnStart(job, job.Round == 0 ? [] : await rounds.ActionsOfRoundAsync(job.RoundId),
+                await rounds.CheckOutcomesAsync(id, job.RoundId, job.Round)));
             return await GetRoundAsync(userId, id);
         }, ct);
     }
@@ -324,7 +375,8 @@ public sealed class PlayService(
     /// text is empty
     /// (<c>invalid_dm_turn</c>), longer than <see cref="DmTurnMax"/> code points (<c>dm_turn_too_long</c>) or holds control characters other
     /// than line breaks and tabs. Bidirectional override and isolate characters are removed, as in OOC chat; nothing else is changed:
-    /// the story renders the text as the same sanitized Markdown as every DM turn.
+    /// the story renders the text as the same sanitized Markdown as every DM turn. Mechanical tags in the text are parsed like the DM's and
+    /// stored apart (ADR-0019); one that does not parse is refused (<c>invalid_mechanical_tag</c>).
     /// </summary>
     public async Task<Outcome<RoundResponse>> EditTurnAsync(long userId, long id, TurnEditRequest request, CancellationToken ct = default)
     {
@@ -337,7 +389,13 @@ public sealed class PlayService(
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidAttempt);
         }
         var text = WithoutBidiControls(request.Text ?? "");
-        if (!OocText.HasVisibleText(text))
+        // The host may write tags too; they are parsed like the DM's, but a broken one is refused rather than extracted (no LLM call here).
+        var parsed = MechanicalTags.Parse(text);
+        if (parsed.Malformed)
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, MechanicsErrors.InvalidTag);
+        }
+        if (!OocText.HasVisibleText(parsed.Narration))
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidDmTurn);
         }
@@ -355,7 +413,7 @@ public sealed class PlayService(
             {
                 return refused;
             }
-            var (result, appended) = await turns.EditAsync(id, (int)number, (int)basedOn, text, clock.GetUtcNow());
+            var (result, appended) = await turns.EditAsync(id, (int)number, (int)basedOn, parsed.Narration, parsed.Tags, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done || appended is null)
             {
                 return Refused(result);
@@ -423,7 +481,8 @@ public sealed class PlayService(
             await rounds.HistoryAsync(id, start.Job.Round, historyChars),
             start.Actions,
             contextSize,
-            maxTokens);
+            maxTokens,
+            start.Checks);
         runner.Begin(start.Job, providerId, input);
     }
 
@@ -442,6 +501,9 @@ public sealed class PlayService(
         RoundStore.PlayResult.Regenerating => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnRegenerating),
         RoundStore.PlayResult.Final => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnFinal),
         RoundStore.PlayResult.Changed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnChanged),
+        RoundStore.PlayResult.CharacterDead => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.CharacterDead),
+        RoundStore.PlayResult.NoCheck => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.NoCheck),
+        RoundStore.PlayResult.AlreadyRolled => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.AlreadyRolled),
         _ => Outcome<RoundResponse>.NotFound(),
     };
 }

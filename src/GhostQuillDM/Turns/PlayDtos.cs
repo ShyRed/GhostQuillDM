@@ -69,6 +69,15 @@ public static class PlayErrors
 
     /// <summary>The host's text for a DM turn is longer than <see cref="PlayService.DmTurnMax"/> code points.</summary>
     public const string DmTurnTooLong = "dm_turn_too_long";
+
+    /// <summary>The user's character died in a deadly adventure (#13): it can no longer act, and holds back for the rest of the adventure.</summary>
+    public const string CharacterDead = "character_dead";
+
+    /// <summary>The roll names no check request of the turn before that asks the user's character to roll in this round.</summary>
+    public const string NoCheck = "no_check";
+
+    /// <summary>The user's character has rolled for this check request already: a check is rolled once.</summary>
+    public const string AlreadyRolled = "already_rolled";
 }
 
 /// <summary>What the DM read of an action when it wrote an attempt (<c>dm_turn_reads.reading</c>, #23's reading rule).</summary>
@@ -160,12 +169,17 @@ public sealed record TurnEditRequest(long? Round, long? Attempt, string? Text);
 
 /// <summary>
 /// The latest DM turn while it is in its edit window: its round, the attempt that is the round's DM turn now and how that came about
-/// (<see cref="AttemptKinds"/>). Null in <see cref="RoundResponse.EditWindow"/> once the turn is final.
+/// (<see cref="AttemptKinds"/>). Null in <see cref="RoundResponse.EditWindow"/> once the turn is final. For the host only:
+/// <see cref="Mechanics"/>, the turn's mechanical tags as tag lines (what applies once it is final, ADR-0019), and
+/// <see cref="MechanicsError"/> when the turn held tags no one could read.
 /// </summary>
-public sealed record EditWindowView(int Round, int Attempt, string Kind);
+public sealed record EditWindowView(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null);
 
-/// <summary>A character of the round as everyone may see it: who has acted, never what (until the DM turn starts).</summary>
-public sealed record PhaseCharacter(long? Id, string Name, string? Player, bool Acted);
+/// <summary>
+/// A character of the round as everyone may see it: who has acted, never what (until the DM turn starts); <see cref="Dead"/> once it died in
+/// a deadly adventure (#13), so it holds back and is not waited for.
+/// </summary>
+public sealed record PhaseCharacter(long? Id, string Name, string? Player, bool Acted, bool Dead = false);
 
 /// <summary>
 /// An action's condensed version as its author sees it: its <see cref="State"/> (<see cref="CondensedStates"/>), the
@@ -183,7 +197,9 @@ public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt, CondensedA
 /// others' once the DM turn starts, in the feed. <see cref="ActionMaxLength"/> is the safety cap in Unicode code points;
 /// <see cref="ActionReadLimit"/>, during the player phase, about how many characters of an action the DM reads at least (a longer
 /// one is cut in the prompt, never in the event log). <see cref="EditWindow"/> is the latest DM turn while the host may still
-/// regenerate or edit it.
+/// regenerate or edit it. <see cref="MyCharacterDead"/>: the viewer's character died (deadly, #13) and can no longer act.
+/// <see cref="MyChecks"/>: the check requests of the turn before that ask the viewer's character to roll in this round, with the server's roll
+/// once made; the viewer's own, until the DM turn starts reveals every roll.
 /// </summary>
 public sealed record RoundResponse(
     long? RoundId,
@@ -195,7 +211,9 @@ public sealed record RoundResponse(
     OwnAction? MyAction,
     int ActionMaxLength,
     int? ActionReadLimit = null,
-    EditWindowView? EditWindow = null);
+    EditWindowView? EditWindow = null,
+    bool MyCharacterDead = false,
+    List<CheckView>? MyChecks = null);
 
 /// <summary>
 /// Payload of an <see cref="TurnEventTypes.ActionSubmitted"/> event: a character submitted its action for the round. No text:
@@ -243,9 +261,11 @@ public sealed record CondensedRoundResponse(int Round, List<CondensedActionView>
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnStarted"/> event: the round's player phase is over and attempt
 /// <see cref="Attempt"/> at its DM turn begins. It carries every action of the round, which everyone may now read.
-/// <see cref="Forced"/> when the host started it before everyone had acted.
+/// <see cref="Forced"/> when the host started it before everyone had acted. <see cref="Checks"/>: the round's check requests with the
+/// server's rolls (#13), which everyone may now see too; none (null) when the turn before asked for no check.
 /// </summary>
-public sealed record DmTurnStartedEvent(long RoundId, int Round, int Attempt, bool Forced, List<RevealedAction> Actions, DateTimeOffset At);
+public sealed record DmTurnStartedEvent(long RoundId, int Round, int Attempt, bool Forced, List<RevealedAction> Actions, DateTimeOffset At,
+    List<RevealedCheck>? Checks = null);
 
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnFailed"/> event: an attempt at a round's DM turn failed with <see cref="Error"/>;

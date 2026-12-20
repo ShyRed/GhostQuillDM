@@ -68,6 +68,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(TurnEditRequest))]
 [JsonSerializable(typeof(List<MechanicalTag>))]
 [JsonSerializable(typeof(MechanicsAppliedEvent))]
+[JsonSerializable(typeof(RollRequest))]
 [JsonSerializable(typeof(BackupInfo))]
 [JsonSerializable(typeof(List<BackupInfo>))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

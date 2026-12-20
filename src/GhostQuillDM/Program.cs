@@ -66,6 +66,7 @@ builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<Provid
 builder.Services.AddSingleton<LlmGateway>();
 builder.Services.AddSingleton<TurnStore>();
 builder.Services.AddSingleton<TagExtractor>();
+builder.Services.AddSingleton<IDice, CryptoDice>();
 builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
