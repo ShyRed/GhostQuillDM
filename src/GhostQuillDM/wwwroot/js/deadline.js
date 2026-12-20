@@ -1,0 +1,120 @@
+// Turn deadlines (#12): the host's setting and the countdown of a player phase, worded and formatted by the browser (ADR-0009).
+import { api } from './api.js';
+import { el, field } from './dom.js';
+import { formatTime, language, t } from './i18n.js';
+
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+/** The host's choices, in seconds; anything else is a custom value. The server allows 5 minutes to 14 days (invalid_turn_deadline). */
+export const PRESETS = [30 * MINUTE, HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 3 * DAY, 7 * DAY];
+const UNITS = [['day', DAY], ['hour', HOUR], ['minute', MINUTE]];
+
+/** A duration in seconds in the largest unit that divides it, e.g. "6 hours" or "90 Minuten". */
+export function formatDuration(seconds) {
+  const [unit, size] = UNITS.find(([, s]) => seconds % s === 0) ?? ['second', 1];
+  return new Intl.NumberFormat(language(), { style: 'unit', unit, unitDisplay: 'long' }).format(seconds / size);
+}
+
+/**
+ * Time left as the browser says it, e.g. "in 5 hours" or "in 3 Minuten": the largest unit of which at least two are left, rounded down,
+ * so it never promises more time than there is.
+ */
+export function formatRemaining(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const [unit, size] = UNITS.find(([, s]) => seconds >= 2 * s) ?? ['second', 1];
+  return new Intl.RelativeTimeFormat(language(), { numeric: 'always' }).format(Math.floor(seconds / size), unit);
+}
+
+/**
+ * A live line with the round's turn deadline (deadline: the round view's { at, remainingMs, paused }), counting down from the browser's own
+ * clock. update() shows another deadline (or none); stop() ends the ticking, which also ends by itself once the line has left the page.
+ */
+export function deadlineLine() {
+  const node = el('p', { class: 'deadline', role: 'timer', hidden: true });
+  let target = null;
+  let paused = false;
+  let ticker = null;
+  let attached = false;
+
+  function stop() {
+    if (ticker === null) return;
+    clearInterval(ticker);
+    ticker = null;
+  }
+
+  function show() {
+    if (node.isConnected) attached = true;
+    else if (attached) {
+      stop();
+      return;
+    }
+    if (target === null) return;
+    const left = paused ? target : target - Date.now();
+    if (paused) {
+      node.textContent = t('deadline.paused', { remaining: formatRemaining(left) });
+    } else if (left <= 0) {
+      node.textContent = t('deadline.passed');
+    } else {
+      node.textContent = t('deadline.remaining', { remaining: formatRemaining(left), time: formatTime(new Date(target).toISOString()) });
+    }
+    node.classList.toggle('deadline-soon', !paused && left < 5 * 60 * 1000);
+  }
+
+  return {
+    node,
+    update(deadline) {
+      stop();
+      node.hidden = !deadline;
+      if (!deadline) {
+        target = null;
+        return;
+      }
+      paused = deadline.paused === true;
+      // Paused: the time left stands still. Running: counted from this browser's clock, so a skewed clock does not matter.
+      target = paused ? deadline.remainingMs : Date.now() + deadline.remainingMs;
+      show();
+      if (!paused) ticker = setInterval(show, 1000);
+    },
+    stop,
+  };
+}
+
+/**
+ * The host's turn deadline setting (Setup, Active and Paused): none, a preset or a custom value in minutes, hours or days. run(action, note)
+ * saves it the way the adventure page saves its other host actions.
+ */
+export function deadlineForm(adventure, run) {
+  const current = adventure.turnDeadlineSeconds ?? null;
+  const custom = current !== null && !PRESETS.includes(current);
+  const choice = el('select', { name: 'turnDeadline', 'aria-label': t('deadline.field') },
+    el('option', { value: '', selected: current === null }, t('deadline.none')),
+    PRESETS.map((s) => el('option', { value: String(s), selected: s === current }, formatDuration(s))),
+    el('option', { value: 'custom', selected: custom }, t('deadline.custom')));
+  const [unitName, unitSize] = custom ? UNITS.find(([, s]) => current % s === 0) ?? ['minute', MINUTE] : ['hour', HOUR];
+  const amount = el('input', { name: 'turnDeadlineAmount', type: 'number', min: 1, step: 1, inputmode: 'numeric',
+    value: custom ? current / unitSize : 1, 'aria-label': t('deadline.amount') });
+  const unit = el('select', { name: 'turnDeadlineUnit', 'aria-label': t('deadline.unit') },
+    UNITS.map(([name]) => el('option', { value: name, selected: name === unitName }, t(`deadline.unit.${name}`))));
+  const customRow = el('div', { class: 'deadline-custom', hidden: !custom }, amount, unit);
+  choice.addEventListener('change', () => { customRow.hidden = choice.value !== 'custom'; });
+
+  const form = el('form', { class: 'inline-form deadline-form', novalidate: true },
+    field(t('deadline.field'), el('div', { class: 'deadline-choice' }, choice, customRow), t('deadline.hint')),
+    el('button', { type: 'submit', class: 'btn' }, t('common.save')));
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    let seconds = null;
+    if (choice.value === 'custom') {
+      seconds = Math.round(Number(amount.value) * (UNITS.find(([name]) => name === unit.value)?.[1] ?? MINUTE));
+    } else if (choice.value !== '') {
+      seconds = Number(choice.value);
+    }
+    // An empty or unreadable custom value must not clear the deadline (JSON turns NaN into null): send 0, which the server refuses with
+    // invalid_turn_deadline like any value outside its range.
+    if (seconds !== null && !Number.isFinite(seconds)) seconds = 0;
+    run(() => api('PUT', `/api/adventures/${adventure.id}/turn-deadline`, { seconds }),
+      seconds === null ? t('deadline.cleared') : t('deadline.saved'));
+  });
+  return form;
+}

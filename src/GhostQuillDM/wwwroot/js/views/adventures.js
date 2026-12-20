@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
@@ -157,10 +158,12 @@ export async function adventureView(app, id) {
   const finished = adventure.state === 'finished';
   if (isHost) {
     root.append(hostControls(adventure, characters, run, status, providers), usagePanel(id));
+    if (!finished) root.append(deadlinePanel(adventure, round, run));
     // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
     if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
+  if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
   root.append(charactersPanel(adventure, characters, app.me), playersPanel(adventure));
   root.append(isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
   if (isHost) {
@@ -251,6 +254,23 @@ function usagePanel(id) {
     el('h2', {}, t('usage.title')),
     el('p', { class: 'muted' }, t('usage.hostHint')),
     usage.node);
+}
+
+/**
+ * The turn deadline (#12): the host's setting, which they may change in Setup, Active and Paused (run is null for players, who only see
+ * it), and the time left in the round's player phase, counting down live.
+ */
+function deadlinePanel(adventure, round, run) {
+  const line = deadlineLine();
+  const section = el('section', { class: 'card deadline-panel' },
+    el('h2', {}, t('deadline.title')),
+    el('p', { class: 'muted' }, adventure.turnDeadlineSeconds == null
+      ? t('deadline.noneHint')
+      : t('deadline.setHint', { duration: formatDuration(adventure.turnDeadlineSeconds) })),
+    line.node,
+    run ? deadlineForm(adventure, run) : null);
+  line.update(adventure.state === 'setup' ? null : round.deadline ?? null);
+  return section;
 }
 
 /**
@@ -395,7 +415,8 @@ function settingsSummary(adventure, providers) {
       row(t('adventures.field.attributes'),
         `${adventure.attributes.join(', ')} (${signed(adventure.attributeMin)} … ${signed(adventure.attributeMax)})`),
       row(t('adventures.field.maxPlayers'), String(adventure.maxPlayers)),
-      row(t('adventures.field.maxHp'), String(adventure.maxHp))));
+      row(t('adventures.field.maxHp'), String(adventure.maxHp)),
+      row(t('deadline.field'), adventure.turnDeadlineSeconds == null ? t('deadline.none') : formatDuration(adventure.turnDeadlineSeconds))));
 }
 
 function settingsForm(adventure, providers, reload) {

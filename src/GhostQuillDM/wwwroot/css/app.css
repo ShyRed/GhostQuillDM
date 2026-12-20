@@ -454,6 +454,17 @@ a.character-name:hover { color: var(--accent); }
 .phase-read-limit { color: var(--info); margin: 0; }
 .provider-form { margin: 0.5rem 0; align-items: end; }
 
+/* Turn deadlines (#12): the countdown of the player phase, and the host's setting with its custom value */
+.deadline { margin: 0 0 0.6rem; padding: 0.4rem 0.6rem; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 4px; }
+.deadline-soon { border-left-color: var(--danger); font-weight: 600; }
+.deadline-form { margin: 0.5rem 0; }
+.deadline-choice { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.deadline-choice select { width: auto; flex: 1 1 10rem; }
+.deadline-custom { display: flex; gap: 0.5rem; flex: 1 1 12rem; }
+.deadline-custom[hidden] { display: none; }
+.deadline-custom input { width: 6rem; }
+.deadline-custom select { width: auto; }
+
 /* Condensed actions (#23): the shorter version the DM reads, in the action box and behind each long action of the story */
 .condensed { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); display: grid; gap: 0.4rem; }
 .condensed-title { margin: 0; font-size: 1rem; }
