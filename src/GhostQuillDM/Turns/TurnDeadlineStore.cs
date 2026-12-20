@@ -181,6 +181,12 @@ public sealed class TurnDeadlineStore(Db db)
         {
             await update.ExecuteNonQueryAsync(ct);
         }
+        // A new deadline is a new one to pass: if it passes with nobody acting, everyone is told again.
+        await using (var reset = connection.Command(
+            "UPDATE rounds SET deadline_passed_at = NULL WHERE adventure_id = $id AND deadline_passed_at IS NOT NULL", transaction).With("$id", adventureId))
+        {
+            await reset.ExecuteNonQueryAsync(ct);
+        }
         var data = JsonSerializer.Serialize(new TurnDeadlineEvent(seconds, now), AppJsonContext.Default.TurnDeadlineEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.TurnDeadline, data, now, null, ct);
         await transaction.CommitAsync(ct);
@@ -204,8 +210,10 @@ public sealed class TurnDeadlineStore(Db db)
     /// <summary>
     /// Part of the transaction that changes the adventure's state from <paramref name="from"/> to <paramref name="to"/>: pausing stops the
     /// deadline's clock (it remembers when), and leaving Paused adds the time it stood still to the newest round's phase, so the phase gets
-    /// back the time it had left when the pause began. While the turn before is still being regenerated, the regeneration adds that time
-    /// when it settles (<see cref="RegenerationSettledAsync"/>), so it is not counted twice.
+    /// back the time it had left when the pause began. While the turn before is still being regenerated, the attempt under way adds the time
+    /// from its own start when it settles (<see cref="RegenerationSettledAsync"/>), so the resume adds only the part of the pause before that
+    /// attempt began (an earlier attempt that failed during the pause counted only up to the pause, and its automatic retry began later): each
+    /// moment is counted exactly once.
     /// </summary>
     internal static async Task ChangeClockAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, AdventureState from,
         AdventureState to, DateTimeOffset now, CancellationToken ct)
@@ -215,16 +223,18 @@ public sealed class TurnDeadlineStore(Db db)
             await using var round = connection.Command(
                 """
                 SELECT r.id, r.created_at, a.paused_at,
-                       EXISTS (SELECT 1 FROM rounds p JOIN dm_turns d ON d.round_id = p.id
-                               WHERE p.adventure_id = r.adventure_id AND p.number = r.number - 1 AND d.status = 'pending')
+                       (SELECT d.created_at FROM rounds p JOIN dm_turns d ON d.round_id = p.id
+                        WHERE p.adventure_id = r.adventure_id AND p.number = r.number - 1 AND d.status = 'pending')
                 FROM rounds r JOIN adventures a ON a.id = r.adventure_id
                 WHERE r.adventure_id = $id ORDER BY r.number DESC LIMIT 1
                 """, transaction).With("$id", adventureId);
             await using var reader = await round.ExecuteReaderAsync(ct);
-            if (await reader.ReadAsync(ct) && reader.GetNullableString(2) is { } pausedAt && !reader.GetBoolean(3))
+            if (await reader.ReadAsync(ct) && reader.GetNullableString(2) is { } pausedAt)
             {
+                // With a regeneration under way, up to when its attempt began: that attempt counts the rest when it settles.
+                var until = reader.GetNullableString(3) is { } attemptBegan ? AdventureStore.ParseTime(attemptBegan) : now;
                 await ShiftAsync(connection, transaction, reader.GetInt64(0), AdventureStore.ParseTime(reader.GetString(1)),
-                    AdventureStore.ParseTime(pausedAt), now, ct);
+                    AdventureStore.ParseTime(pausedAt), until, ct);
             }
         }
         await using var mark = connection.Command("UPDATE adventures SET paused_at = $at WHERE id = $id", transaction)

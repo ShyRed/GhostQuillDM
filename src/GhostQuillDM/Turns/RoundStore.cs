@@ -108,14 +108,11 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             events.Add(await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.ActionSubmitted, data, now, null, ct));
         }
         TurnStart? start = null;
-        if (await EveryoneActedAsync(connection, transaction, adventureId, current.RoundId, ct))
+        // Past the deadline the turn starts, marked as its deadline's, even when this action completes the round.
+        var everyone = await EveryoneActedAsync(connection, transaction, adventureId, current.RoundId, ct);
+        if (everyone || deadlinePassed)
         {
-            (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: false, now, ct);
-            events.Add(started);
-        }
-        else if (deadlinePassed)
-        {
-            (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: true, now, ct, deadline: true);
+            (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: !everyone, now, ct, deadline: deadlinePassed);
             events.Add(started);
         }
         await transaction.CommitAsync(ct);
