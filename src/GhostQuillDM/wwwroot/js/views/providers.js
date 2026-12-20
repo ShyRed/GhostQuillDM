@@ -134,7 +134,7 @@ export async function providersView() {
         } else {
           nodes.push(message('success', t(`providers.jsonMode.${answer.mode}`)));
           if (answer.retried) nodes.push(el('p', { class: 'muted' }, t('providers.jsonTestRetried')));
-          nodes.push(el('pre', { class: 'stream-output' }, JSON.stringify(answer.reply, null, 2)));
+          nodes.push(el('pre', { class: 'stream-output call-text' }, JSON.stringify(answer.reply, null, 2)));
         }
         result.replaceChildren(...nodes);
       } catch (error) {

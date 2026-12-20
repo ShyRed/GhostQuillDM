@@ -20,7 +20,8 @@ public static class JsonModes
     /// <summary>No <c>response_format</c>: the schema is only in the prompt, and the reply is read tolerantly (fences, outermost <c>{…}</c>).</summary>
     public const string Prompt = "prompt";
 
-    internal static readonly string[] Chain = [JsonSchema, JsonObject, Prompt];
+    /// <summary>The mode to step down to when the server rejects <paramref name="mode"/> (never asked of the last, which sends no format).</summary>
+    internal static string Next(string mode) => mode == JsonSchema ? JsonObject : Prompt;
 }
 
 /// <summary>
@@ -168,7 +169,7 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
             }
             catch (LlmException ex) when (RejectsMode(ex, mode))
             {
-                mode = JsonModes.Chain[Array.IndexOf(JsonModes.Chain, mode) + 1];
+                mode = JsonModes.Next(mode);
                 _jsonModes[key] = mode;
                 queued = TimeSpan.Zero;
             }

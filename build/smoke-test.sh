@@ -4,8 +4,8 @@
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
-# failing twice and written on the host's Retry), "Backup now" (SQLite online backup) and Kestrel HTTPS from
-# configuration. Needs bash, curl, python and
+# failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), "Backup now"
+# (SQLite online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -230,6 +230,46 @@ grep -q '"holdingBack":true' "$ROUNDS" || fail "a character without an action wa
 grep -q '"round":1,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 1's DM turn did not arrive"
 grep -q '"round":2,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 2's DM turn did not arrive"
 grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed"
+echo "== call log: the admin reads the adventure's LLM calls with prompt and reply; players cannot (#16, new JSON types under AOT)"
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"round":2' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | tee "$WORK/calls.json"
+echo
+grep -q '"purpose":"bible"' "$WORK/calls.json" || fail "the campaign bible's call is not in the call log"
+grep -q '"purpose":"opening"' "$WORK/calls.json" || fail "the opening's call is not in the call log"
+grep -q '"purpose":"dm_turn","providerId":[0-9]*,"providerName":"fake","requestedModel":"fake-7b","answeringModel":"fake-7b","modelSubstituted":false,"round":2' "$WORK/calls.json" \
+  || fail "round 2's DM turn is not in the call log with its models"
+grep -q '"usage":{"calls":[4-9],"promptTokens":[0-9]*' "$WORK/calls.json" || fail "the adventure's token totals are missing"
+CALL_ID="$(sed -E 's/.*"calls":\[\{"id":([0-9]+).*/\1/' "$WORK/calls.json")"
+curl -fsS -b "$JAR" "$URL/api/admin/calls/${CALL_ID}" | tee "$WORK/call.json"
+echo
+grep -q '"messages":\[{"role":"system"' "$WORK/call.json" || fail "the call's prompt is not stored"
+grep -q '"response":"Der Boden' "$WORK/call.json" || fail "the call's reply is not stored"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls")"
+[[ "$STATUS" == "403" ]] || fail "a player's call log request returned $STATUS instead of 403"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"callLogRetentionDays":14}' "$URL/api/admin/settings" | grep -q '"callLogRetentionDays":14' \
+  || fail "the call log's retention was not saved"
+curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep -q '"purpose":"provider_test"' || fail "the provider tests are not in the call log"
+
+echo "== JSON chat: the structured-output test walks the fallback chain (json_schema, json_object refused, prompt + tolerant parse; new JSON types under AOT)"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-json" | tee "$WORK/json-schema.json"
+echo
+grep -q '"mode":"json_schema"' "$WORK/json-schema.json" || fail "the JSON chat did not use json_schema"
+grep -q '"reply":{"greeting":"[^"]*","mood":"[a-z]*","roll":[0-9]*}' "$WORK/json-schema.json" || fail "the JSON reply was not read"
+# The fake LLM refuses json_schema for a model named "no-schema", and json_object always (as LM Studio does).
+curl -fsS -b "$JAR" "${JSON[@]}" \
+  -d "{\"name\":\"fake-text\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"wrong-model\",\"utilityModel\":\"fake-no-schema\"}" \
+  "$URL/api/admin/providers" >"$WORK/provider2.json"
+PROVIDER2_ID="$(sed -E 's/.*"id":([0-9]+).*/\1/' "$WORK/provider2.json")"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER2_ID}/test-json" | tee "$WORK/json-prompt.json"
+echo
+grep -q '"mode":"prompt"' "$WORK/json-prompt.json" || fail "the JSON chat did not fall back to the prompt mode"
+grep -q '"roll":1' "$WORK/json-prompt.json" || fail "the fenced JSON reply was not read"
+curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER2_ID}/test-stream?prompt=hello" | tee "$WORK/substituted.txt"
+grep -q '"model":"fake-loaded-model","requestedModel":"wrong-model"' "$WORK/substituted.txt" || fail "the model substitution was not reported"
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep -q '"outcome":"json_mode_unsupported"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep -q '"jsonMode":"json_object".*"outcome":"json_mode_unsupported"' \
+  || fail "the refused JSON mode is not in the call log"
+
 echo "== condensed actions: a long action is condensed by the utility model and the DM turn reads it (#23, new JSON paths under AOT)"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$ROUNDS" | tail -n 1 | tr -d '\r')"
 CONDENSED="$WORK/condensed.txt"

@@ -510,7 +510,7 @@
   "calls.timing": "Dauer",
   "calls.context": "Kontext",
   "calls.maxTokens": "Token-Grenze",
-  "calls.finishReason": "Grund für das Ende (finish_reason)",
+  "calls.finishReason": "Endegrund (finish_reason)",
   "calls.httpStatus": "HTTP-Status",
   "calls.error": "Fehler vom Provider",
   "calls.prompt": "Prompt",

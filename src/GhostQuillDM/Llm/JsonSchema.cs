@@ -73,10 +73,6 @@ public sealed class JsonSchema
     public static JsonSchema Array(JsonSchema items, int? maxItems = null, string? description = null) =>
         new(Kind.Array, description, items: items, maxItems: maxItems);
 
-    /// <summary>This schema with a description.</summary>
-    public JsonSchema Describe(string description) =>
-        new(_kind, description, _properties, _enum, _minimum, _maximum, _items, _maxItems);
-
     /// <summary>The schema document, compact.</summary>
     public string ToJson()
     {

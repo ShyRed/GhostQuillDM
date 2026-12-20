@@ -261,8 +261,19 @@ An LLM job no one is waiting on (Archivist, condensing, summaries). It yields to
 _Avoid_: Batch job, async job
 
 **Call log**:
-The admin-visible record of every LLM call (prompt, response, tokens, timing), kept for a limited time.
+The admin-visible record of every LLM call: its purpose, adventure and models, the full prompt and reply, tokens, timing and outcome. Entries are kept for the admin's **retention** (default 30 days), then pruned; each adventure's token totals stay.
 _Avoid_: Audit log
+
+**Usage**:
+The tokens LLM calls used, per call and per adventure, as the server reports them, or an **estimate** (marked as such) when it reports none.
+_Avoid_: Cost, consumption
+
+**JSON chat**:
+An LLM call whose reply is one JSON object matching a schema, used for structured background work (the Archivist). It steps down a **fallback chain** of **JSON modes** (`json_schema`, `json_object`, then none with the schema in the prompt) when the server rejects one, remembers the mode that works per provider and model, and tries once more when the reply does not match the schema.
+_Avoid_: Structured output call, function call
+
+**Model substitution**:
+A provider answering with another model than the one asked for (LM Studio does so for an unknown model id); the call log records the model that answered, and the provider test warns.
 
 ### Operations
 
