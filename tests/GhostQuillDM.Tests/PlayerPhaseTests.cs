@@ -212,7 +212,8 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
 
         var view = await table.Round(table.Bob);
 
-        Assert.Equal(("none", (int?)null), (view.Phase, view.Round));
+        Assert.Equal("none", view.Phase);
+        Assert.Null(view.Round);
         Assert.NotNull(view.MyCharacterId);
         await Refused(table.Act(table.Bob, 1, "Too soon."), HttpStatusCode.Conflict, "not_active");
         await Refused(table.ForceTurn(), HttpStatusCode.Conflict, "not_active");
