@@ -8,10 +8,10 @@ const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
 const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final'];
+  'dm_turn_final', 'dm_turn_retrying'];
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final']);
+  'dm_turn_final', 'dm_turn_retrying']);
 // The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
 const DM_TURN_MAX = 20000;
 const PHASE_REFRESH_MS = 150;
@@ -196,9 +196,10 @@ function feedConnection(app, id, on) {
 /**
  * The story: each round's actions (revealed when its DM turn starts) and DM turn in the sanitized Markdown subset, the one being
  * written growing live, and the adventure's state changes. A round's DM turn shows its newest finished attempt; the finished text
- * replaces whatever was streamed for it, and a failed attempt's text disappears. The latest DM turn says whether it is still in its
- * edit window or final; while it is open, the host can regenerate it (the new version streams in place of the shown one, which comes
- * back if regenerating fails) or edit its text (#10).
+ * replaces whatever was streamed for it, and a failed attempt's text disappears. When the DM retries a failed attempt by itself (#11),
+ * its text disappears and the retry streams in its place; a turn that still fails leaves the DM "lost in thought". The latest DM turn
+ * says whether it is still in its edit window or final; while it is open, the host can regenerate it (the new version streams in place of
+ * the shown one, which comes back if regenerating fails, and the host may retry) or edit its text (#10).
  */
 export function storyPanel(adventure) {
   const isHost = adventure.role === 'host';
@@ -208,8 +209,9 @@ export function storyPanel(adventure) {
   /** Whether the round's view has said yet: until then the latest turn shows neither "open" nor "final". */
   let windowKnown = false;
   /**
-   * roundId → { round, attempt, settled, text, kind, good, regenerating, editing, actions, body, label, controls, badge, note }. `settled`:
-   * the text shown is a finished attempt's; `good`: the round's DM turn (its newest finished attempt), shown again if a regeneration fails.
+   * roundId → { round, attempt, settled, text, kind, good, regenerating, retrying, editing, actions, body, label, controls, badge, note }.
+   * `settled`: the text shown is a finished attempt's; `good`: the round's DM turn (its newest finished attempt), shown again if a
+   * regeneration fails; `retrying`: the DM is starting over by itself and its retry has not streamed yet.
    */
   const turns = new Map();
 
@@ -249,8 +251,8 @@ export function storyPanel(adventure) {
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
       list.append(el('article', { class: 'turn', 'aria-label': title },
         el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, body, label, controls, note));
-      turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, editing: false, editor: null,
-        actions, body, label, controls, badge, note, frame: 0 };
+      turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false,
+        editing: false, editor: null, actions, body, label, controls, badge, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
@@ -281,6 +283,11 @@ export function storyPanel(adventure) {
         showSettled(turn);
         turn.note.replaceChildren(message('error', t('story.editClosed')));
       }
+      if (turn.retryButton && (state !== 'active' || (windowKnown && !open))) {
+        // Retrying a regeneration needs the window open and the adventure active, as regenerating does.
+        turn.retryButton.remove();
+        turn.retryButton = null;
+      }
       renderControls(turn, open);
     }
   }
@@ -302,6 +309,7 @@ export function storyPanel(adventure) {
 
   async function regenerateTurn(turn) {
     turn.note.replaceChildren();
+    turn.retryButton = null;
     try {
       // The dm_turn_regenerating event and the new version's live text follow through the stream, as for everyone.
       await api('POST', `/api/adventures/${adventure.id}/turn/regenerate`, { round: turn.round });
@@ -393,7 +401,8 @@ export function storyPanel(adventure) {
     if (turn.editing) return;
     turn.editor = null;
     turn.body.replaceChildren(renderMarkdown(turn.text));
-    turn.label.textContent = turn.kind === 'edited' || turn.kind === 'regenerated' ? t(`story.kind.${turn.kind}`) : '';
+    const kind = turn.kind === 'edited' || turn.kind === 'regenerated' ? t(`story.kind.${turn.kind}`) : '';
+    turn.label.textContent = [kind, turn.good.autoRetry ? t('story.kind.retried') : ''].filter(Boolean).join(' ');
   }
 
   /**
@@ -452,31 +461,63 @@ export function storyPanel(adventure) {
     }
   }
 
-  /** A failed attempt: its streamed text disappears, and the round says why. */
-  function showFailure(turn, data) {
+  /** Drops the streamed text of attempt `attempt`, which will never finish: the round shows no DM turn for now. */
+  function discard(turn, attempt) {
     cancelAnimationFrame(turn.frame);
-    turn.attempt = data.attempt;
-    turn.failed = data.attempt;
+    turn.attempt = attempt;
+    turn.failed = Math.max(turn.failed ?? 0, attempt);
     turn.settled = false;
     turn.text = '';
     turn.body.classList.remove('streaming');
     turn.body.replaceChildren();
+  }
+
+  /**
+   * A failed attempt (after the DM's own retry, or one not worth retrying): its streamed text disappears and the DM is "lost in thought".
+   * The host learns why and retries in the round's panel below; players learn that the host can.
+   */
+  function showFailure(turn, data) {
+    discard(turn, data.attempt);
+    turn.retrying = false;
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
-      el('span', {}, t('story.turnFailed', { reason: errorText(data.error) })),
-      el('span', { class: 'muted' }, ` ${t(isHost ? 'story.turnFailedHost' : 'story.turnFailedPlayer')}`),
+      el('span', {}, t('story.lostInThought')),
+      el('span', { class: 'muted' }, ` ${isHost ? t('story.lostInThoughtHost', { reason: errorText(data.error) }) : t('story.lostInThoughtPlayer')}`),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
+  }
+
+  /**
+   * The DM retries a failed attempt by itself (#11): the failed attempt's text disappears (a regeneration falls back to the version shown
+   * before it), and a note says the DM starts over until the retry streams in its place.
+   */
+  function showRetrying(turn, data) {
+    if (data.regeneration) {
+      turn.failed = Math.max(turn.failed ?? 0, data.failedAttempt);
+      turn.regenerating = data.attempt;
+      if (turn.good) showSettled(turn);
+    } else {
+      discard(turn, data.failedAttempt);
+    }
+    turn.retrying = true;
+    turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.retrying')));
   }
 
   /** A finished attempt becomes the round's DM turn and is shown at once (an open editor is told it changed). */
   function showFinished(turn, data) {
-    turn.good = { attempt: data.attempt, text: data.text, kind: data.kind ?? 'generated' };
+    turn.good = { attempt: data.attempt, text: data.text, kind: data.kind ?? 'generated', autoRetry: data.autoRetry === true };
     turn.regenerating = null;
+    turn.retrying = false;
     showSettled(turn);
     if (turn.editing) turn.editor?.warnChanged();
   }
 
   /** Streamed text of an attempt being written, drawn at most once per frame however fast pieces arrive. */
   function showStreaming(turn, data, text) {
+    if (turn.retrying) {
+      // The retry is writing: the note about starting over gives way (to the rewriting note, for a regeneration).
+      turn.retrying = false;
+      if (turn.regenerating !== null) turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
+      else turn.note.replaceChildren();
+    }
     turn.attempt = data.attempt;
     turn.settled = false;
     turn.text = text;
@@ -487,12 +528,14 @@ export function storyPanel(adventure) {
   }
 
   /**
-   * A regeneration failed: the round's DM turn shown before comes back, and the host is told why. One dropped because the adventure
-   * finished just ends quietly: the story's state line says it is finished.
+   * A regeneration failed: the round's DM turn shown before comes back, and the host is told why and may retry it (while the adventure
+   * is active, as regenerating needs). One dropped because the adventure finished just ends quietly: the story's state line says it is
+   * finished.
    */
   function showRegenerationFailure(turn, data) {
     turn.failed = Math.max(turn.failed ?? 0, data.attempt);
     turn.regenerating = null;
+    turn.retrying = false;
     showSettled(turn);
     if (data.error === 'adventure_finished') {
       turn.note.replaceChildren();
@@ -501,6 +544,12 @@ export function storyPanel(adventure) {
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
       el('span', {}, isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer')),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
+    if (isHost && state === 'active') {
+      const retry = el('button', { type: 'button', class: 'btn btn-small btn-primary' }, t('story.retry'));
+      retry.addEventListener('click', () => regenerateTurn(turn));
+      turn.note.append(retry);
+      turn.retryButton = retry;
+    }
   }
 
   /**
@@ -509,6 +558,7 @@ export function storyPanel(adventure) {
    */
   function dropUnfinished() {
     for (const [roundId, turn] of turns) {
+      turn.retrying = false;
       if (turn.regenerating !== null) {
         // A regeneration that never streamed (or was replayed) leaves the turn settled; its note must not stay.
         turn.regenerating = null;
@@ -560,6 +610,9 @@ export function storyPanel(adventure) {
         const turn = turnFor(data);
         turn.regenerating = data.attempt;
         turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
+      } else if (type === 'dm_turn_retrying') {
+        const turn = turnFor(data);
+        if (!(turn.good && turn.good.attempt >= data.attempt)) showRetrying(turn, data);
       } else if (type === 'dm_turn_failed') {
         const turn = turnFor(data);
         if (data.regeneration) showRegenerationFailure(turn, data);
@@ -649,7 +702,8 @@ function phasePanel(adventure, onRound) {
     el('h3', { id: 'condensed-title', class: 'condensed-title' }, t('phase.condensed.title')),
     condensedStatus, condensedErrors, condensedForm);
   const force = el('button', { type: 'button', class: 'btn' });
-  const hostBox = el('div', { class: 'phase-host', hidden: true }, el('small', { class: 'hint' }, t('phase.forceHint')), force);
+  const forceHint = el('small', { class: 'hint' });
+  const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
     title, statusLine, people, yourTurn, errors, form, condensedBox, hostBox);
 
@@ -714,7 +768,7 @@ function phasePanel(adventure, onRound) {
       case 'players': return t('phase.players');
       case 'regenerating': return t('phase.regenerating');
       case 'writing': return t('phase.writing');
-      case 'failed': return t('phase.failed', { reason: errorText(round.error) });
+      case 'failed': return isHost ? t('phase.failedHost', { reason: errorText(round.error) }) : t('phase.failed');
       default: return '';
     }
   }
@@ -759,7 +813,11 @@ function phasePanel(adventure, onRound) {
 
     const canForce = isHost && state === 'active' && (round.phase === 'players' || round.phase === 'failed');
     hostBox.hidden = !canForce;
-    force.textContent = round.phase === 'failed' ? t('phase.forceAgain') : t('phase.force');
+    // After a failed turn the same control is the host's Retry (#11): a new attempt at the round, from the same actions.
+    const failed = round.phase === 'failed';
+    force.textContent = failed ? t('phase.retry') : t('phase.force');
+    force.className = failed ? 'btn btn-primary' : 'btn';
+    forceHint.textContent = failed ? t('phase.retryHint') : t('phase.forceHint');
     force.disabled = false;
   }
 

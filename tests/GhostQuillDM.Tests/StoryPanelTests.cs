@@ -192,6 +192,76 @@ public sealed class StoryPanelTests : IDisposable
         Assert.DoesNotContain("story.editChanged", after);
     }
 
+    private const string Started =
+        """
+        ['dm_turn_started', { roundId: 8, round: 2, attempt: 1, forced: false, actions: [], at: '2026-12-20T10:00:00Z' }],
+        ['dm_turn_delta', { roundId: 8, round: 2, attempt: 1, text: 'PARTIAL-TEXT' }],
+        ['dm_turn_retrying', { roundId: 8, round: 2, attempt: 2, failedAttempt: 1, error: 'timeout', regeneration: false, at: '2026-12-20T10:01:00Z' }],
+        """;
+
+    [Fact]
+    public void When_the_dm_retries_by_itself_the_partial_text_disappears_and_the_retry_streams_in_its_place()
+    {
+        var restarting = Story("player", $"[{Started}]");
+        var streaming = _engine.Evaluate("""
+            story.handle('dm_turn_delta', { roundId: 8, round: 2, attempt: 1, text: ' LATE-PIECE' });
+            story.handle('dm_turn_delta', { roundId: 8, round: 2, attempt: 2, text: 'FRESH-TEXT' });
+            visible(story.node)
+            """).AsString();
+        var done = _engine.Evaluate("""
+            story.handle('dm_turn', { roundId: 8, round: 2, attempt: 2, text: 'FRESH-TEXT done.', kind: 'generated', autoRetry: true });
+            visible(story.node)
+            """).AsString();
+
+        Assert.Contains("story.retrying", restarting);
+        Assert.DoesNotContain("PARTIAL-TEXT", restarting);
+        Assert.Contains("FRESH-TEXT", streaming);
+        Assert.DoesNotContain("LATE-PIECE", streaming);
+        Assert.DoesNotContain("story.retrying", streaming);
+        Assert.Contains("FRESH-TEXT done.", done);
+        Assert.Contains("story.kind.retried", done);
+    }
+
+    [Theory]
+    [InlineData("player", "story.lostInThoughtPlayer")]
+    [InlineData("host", "story.lostInThoughtHost")]
+    public void A_turn_that_fails_again_leaves_the_dm_lost_in_thought_without_its_partial_text(string role, string hint)
+    {
+        var text = Story(role, $$"""
+            [{{Started}}
+             ['dm_turn_delta', { roundId: 8, round: 2, attempt: 2, text: 'SECOND-PARTIAL' }],
+             ['dm_turn_failed', { roundId: 8, round: 2, attempt: 2, error: 'timeout', regeneration: false, at: '2026-12-20T10:02:00Z' }]]
+            """);
+
+        Assert.Contains("story.lostInThought", text);
+        Assert.Contains(hint, text);
+        Assert.DoesNotContain("PARTIAL", text);
+        Assert.DoesNotContain("story.retrying", text);
+    }
+
+    [Theory]
+    [InlineData("host", true)]
+    [InlineData("player", false)]
+    public void A_regeneration_retried_by_itself_keeps_the_good_version_and_after_a_second_failure_only_the_host_can_retry(string role, bool retry)
+    {
+        var retrying = Story(role, $$"""
+            [{{Written}}
+             ['dm_turn_delta', { roundId: 7, round: 1, attempt: 2, text: 'HALF-REWRITE' }],
+             ['dm_turn_retrying', { roundId: 7, round: 1, attempt: 3, failedAttempt: 2, error: 'http_error', regeneration: true, at: '2026-12-20T10:01:30Z' }]]
+            """, "story.setEditWindow({ round: 1, attempt: 1, kind: 'generated' });");
+        var failed = _engine.Evaluate("""
+            story.handle('dm_turn_failed', { roundId: 7, round: 1, attempt: 3, error: 'http_error', regeneration: true, at: '2026-12-20T10:02:00Z' });
+            visible(story.node)
+            """).AsString();
+
+        Assert.Contains("GOOD-VERSION", retrying);
+        Assert.DoesNotContain("HALF-REWRITE", retrying);
+        Assert.Contains("story.retrying", retrying);
+        Assert.Contains("GOOD-VERSION", failed);
+        Assert.Contains(retry ? "story.regenerateFailedHost" : "story.regenerateFailedPlayer", failed);
+        Assert.Equal(retry, _engine.Evaluate("button(story, 'story.retry') !== null").AsBoolean());
+    }
+
     /// <summary>The source folder of the embedded web UI.</summary>
     private static string WwwRoot()
     {
