@@ -19,6 +19,18 @@ public static class TurnEndpoints
             Details(service.FinishAsync(AdventureEndpoints.UserId(http), id, ct)));
         adventures.MapGet("/{id:long}/bible", GetBible);
         adventures.MapPut("/{id:long}/bible", UpdateBible);
+        adventures.MapGet("/{id:long}/round", (long id, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.GetRoundAsync(AdventureEndpoints.UserId(http), id, ct)));
+        adventures.MapPut("/{id:long}/action", (long id, ActionRequest request, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.SubmitAsync(AdventureEndpoints.UserId(http), id, request, ct)));
+        adventures.MapPost("/{id:long}/turn", (long id, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.ForceTurnAsync(AdventureEndpoints.UserId(http), id, ct)));
+    }
+
+    private static async Task<Results<Ok<RoundResponse>, JsonHttpResult<ApiError>>> Round(Task<Outcome<RoundResponse>> outcome)
+    {
+        var result = await outcome;
+        return result.Value is { } round ? TypedResults.Ok(round) : AdventureEndpoints.Problem(result);
     }
 
     private static async Task<Results<Ok<AdventureResponse>, JsonHttpResult<ApiError>>> Details(Task<Outcome<AdventureDetails>> outcome)

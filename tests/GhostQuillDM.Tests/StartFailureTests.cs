@@ -112,7 +112,8 @@ public sealed class StartFailureTests : IAsyncDisposable
         var (turn, _) = await bob.UntilAsync("dm_turn");
         Assert.Equal((0, 2, "The tide turns."), (turn.Data<DmTurnRow>().Round, turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
         Assert.Equal(2, _app.Count("dm_turns"));
-        Assert.Equal(1, _app.Count("rounds"));
+        // Round 0, and round 1, whose player phase the stored opening opened.
+        Assert.Equal(2, _app.Count("rounds"));
         Assert.Equal(3, table.Llm.Requests.Count);
     }
 

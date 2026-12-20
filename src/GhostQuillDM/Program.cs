@@ -65,7 +65,11 @@ builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), o
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<LlmGateway>();
 builder.Services.AddSingleton<TurnStore>();
+builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
+builder.Services.AddSingleton<RoundStore>();
+builder.Services.AddSingleton<TurnRunner>();
+builder.Services.AddSingleton<PlayService>();
 builder.Services.AddSingleton<LifecycleService>();
 
 builder.Services.AddDataProtection()

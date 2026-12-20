@@ -11,6 +11,14 @@ public sealed record AdventureStateRow(string State, DateTimeOffset At, StartFai
 public sealed record DmTurnRow(long RoundId, int Round, int Attempt, string Text);
 public sealed record BibleRow(string Status, string Text, string? Error, DateTimeOffset? EditedAt);
 public sealed record StartedAdventure(long Id, string State, StartFailureRow? StartFailure);
+public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
+public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt);
+public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
+    OwnActionRow? MyAction, int ActionMaxLength);
+public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
+public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text);
+public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
+public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error);
 
 /// <summary>
 /// An adventure ready to start: alice hosts it with a provider pointing at <see cref="Llm"/>, bob plays Mira in it.
@@ -105,6 +113,47 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
     }
 
     public Task<FeedStream> Stream(HttpClient who, string? lastEventId = null) => FeedStream.OpenAsync(who, Id, lastEventId);
+
+    /// <summary>The host builds their own character, Corin, so they play too.</summary>
+    public Task<CharacterSheet> HostPlaysAsync() => Alice.CreateCharacterOk(Id, CharacterApi.Mira("Corin"));
+
+    /// <summary>Submits or edits <paramref name="who"/>'s action for round <paramref name="round"/>.</summary>
+    public Task<HttpResponseMessage> Act(HttpClient who, int? round, string? text) =>
+        who.PutAsJsonAsync($"/api/adventures/{Id}/action", new { round, text });
+
+    public async Task<RoundRow> ActOk(HttpClient who, int round, string text)
+    {
+        var response = await Act(who, round, text);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<RoundRow>())!;
+    }
+
+    /// <summary>The host starts the round's DM turn now.</summary>
+    public Task<HttpResponseMessage> ForceTurn(HttpClient? who = null) => (who ?? Alice).PostAsync($"/api/adventures/{Id}/turn", null);
+
+    public async Task<RoundRow> Round(HttpClient? who = null) =>
+        (await (who ?? Alice).GetFromJsonAsync<RoundRow>($"/api/adventures/{Id}/round"))!;
+
+    /// <summary>Waits until the adventure's newest round is <paramref name="round"/> and in <paramref name="phase"/>.</summary>
+    public async Task<RoundRow> WaitForPhaseAsync(int round, string phase)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            var current = await Round();
+            if (current.Round == round && current.Phase == phase)
+            {
+                return current;
+            }
+            await Task.Delay(25);
+        }
+        throw new TimeoutException($"Round {round} did not reach {phase}.");
+    }
+
+    /// <summary>The messages of the <paramref name="index"/>th LLM request, as (role, content).</summary>
+    public List<(string Role, string Content)> Messages(int index) =>
+        [.. Llm.Requests[index].Body.GetProperty("messages").EnumerateArray()
+            .Select(m => (m.GetProperty("role").GetString()!, m.GetProperty("content").GetString()!))];
 
     public async ValueTask DisposeAsync() => await Llm.DisposeAsync();
 }

@@ -3,8 +3,10 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Data;
 
-/// <summary>Server-wide settings as stored: registration open or closed, and the max players ceiling.</summary>
-public sealed record StoredSettings(bool RegistrationOpen, int MaxPlayersCeiling);
+/// <summary>
+/// Server-wide settings as stored: registration open or closed, the max players ceiling, and the safety cap on an action's length.
+/// </summary>
+public sealed record StoredSettings(bool RegistrationOpen, int MaxPlayersCeiling, int ActionMaxLength);
 
 /// <summary>
 /// The one owner of the key/value <c>settings</c> table. (Registration is also read inside the user-creation transaction,
@@ -14,16 +16,24 @@ public sealed class SettingsStore(Db db)
 {
     private const string RegistrationOpenKey = "registration_open";
     private const string MaxPlayersCeilingKey = "max_players_ceiling";
+    private const string ActionMaxLengthKey = "action_max_length";
 
     /// <summary>The ceiling when an admin has never set one (docs/spec.md §3).</summary>
     public const int DefaultMaxPlayersCeiling = 6;
 
+    /// <summary>The safety cap on an action's length when an admin has never set one (docs/spec.md §5).</summary>
+    public const int DefaultActionMaxLength = 20_000;
+
+    /// <summary>The range an admin may set the action cap within.</summary>
+    public const int ActionMaxLengthMin = 1_000;
+    public const int ActionMaxLengthLimit = 100_000;
+
+    public static bool IsValidActionMaxLength(int length) => length is >= ActionMaxLengthMin and <= ActionMaxLengthLimit;
+
     public async Task<StoredSettings> GetAsync(CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        return new StoredSettings(
-            await ReadRegistrationOpenAsync(connection, null, ct),
-            await ReadIntAsync(connection, MaxPlayersCeilingKey, DefaultMaxPlayersCeiling, ct));
+        return await ReadAllAsync(connection, ct);
     }
 
     public async Task<bool> GetRegistrationOpenAsync(CancellationToken ct = default)
@@ -38,8 +48,16 @@ public sealed class SettingsStore(Db db)
         return await ReadIntAsync(connection, MaxPlayersCeilingKey, DefaultMaxPlayersCeiling, ct);
     }
 
+    /// <summary>The longest action a player may submit.</summary>
+    public async Task<int> GetActionMaxLengthAsync(CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        return await ReadIntAsync(connection, ActionMaxLengthKey, DefaultActionMaxLength, ct);
+    }
+
     /// <summary>Changes the given settings (null keeps a value) in one transaction and returns the result.</summary>
-    public async Task<StoredSettings> UpdateAsync(bool? registrationOpen, int? maxPlayersCeiling, CancellationToken ct = default)
+    public async Task<StoredSettings> UpdateAsync(bool? registrationOpen, int? maxPlayersCeiling, int? actionMaxLength = null,
+        CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using (var transaction = connection.BeginTransaction(deferred: false))
@@ -52,12 +70,19 @@ public sealed class SettingsStore(Db db)
             {
                 await WriteAsync(connection, transaction, MaxPlayersCeilingKey, ceiling.ToString(CultureInfo.InvariantCulture), ct);
             }
+            if (actionMaxLength is { } length)
+            {
+                await WriteAsync(connection, transaction, ActionMaxLengthKey, length.ToString(CultureInfo.InvariantCulture), ct);
+            }
             await transaction.CommitAsync(ct);
         }
-        return new StoredSettings(
-            await ReadRegistrationOpenAsync(connection, null, ct),
-            await ReadIntAsync(connection, MaxPlayersCeilingKey, DefaultMaxPlayersCeiling, ct));
+        return await ReadAllAsync(connection, ct);
     }
+
+    private static async Task<StoredSettings> ReadAllAsync(SqliteConnection connection, CancellationToken ct) => new(
+        await ReadRegistrationOpenAsync(connection, null, ct),
+        await ReadIntAsync(connection, MaxPlayersCeilingKey, DefaultMaxPlayersCeiling, ct),
+        await ReadIntAsync(connection, ActionMaxLengthKey, DefaultActionMaxLength, ct));
 
     /// <summary>Registration is open unless an admin closed it.</summary>
     internal static async Task<bool> ReadRegistrationOpenAsync(SqliteConnection connection, SqliteTransaction? transaction, CancellationToken ct)

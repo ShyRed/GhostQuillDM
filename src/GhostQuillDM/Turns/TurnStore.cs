@@ -158,8 +158,9 @@ public sealed class TurnStore(Db db)
     }
 
     /// <summary>
-    /// Stores a finished DM turn verbatim and appends its feed event, which ends the attempt's live text. If the adventure finished
-    /// meanwhile, the turn is not shown: the attempt is recorded as failed (<c>adventure_finished</c>) and null returned.
+    /// Stores a finished DM turn verbatim and appends its feed event, which ends the attempt's live text, and opens the next round's
+    /// player phase (ADR-0015). If the adventure finished meanwhile, the turn is not shown: the attempt is recorded as failed
+    /// (<c>adventure_finished</c>) and null returned.
     /// </summary>
     public async Task<FeedEvent?> RecordTurnAsync(TurnJob job, string text, TokenUsage? usage, string? finishReason, DateTimeOffset now,
         CancellationToken ct = default)
@@ -195,10 +196,42 @@ public sealed class TurnStore(Db db)
                 return null;
             }
         }
+        // The next round's row is its player phase opening (a later round already open, e.g. after a regenerate, #10, stays).
+        await using (var next = connection.Command(
+            "INSERT INTO rounds (adventure_id, number, created_at) VALUES ($id, $next, $now) ON CONFLICT (adventure_id, number) DO NOTHING",
+            transaction).With("$id", job.AdventureId).With("$next", job.Round + 1).With("$now", AdventureStore.Timestamp(now)))
+        {
+            await next.ExecuteNonQueryAsync(ct);
+        }
         var data = JsonSerializer.Serialize(new DmTurnEvent(job.RoundId, job.Round, job.Attempt, text, now), AppJsonContext.Default.DmTurnEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, job.AdventureId, TurnEventTypes.DmTurn, data, now, job.LiveKey, ct);
         await transaction.CommitAsync(ct);
         return appended;
+    }
+
+    /// <summary>
+    /// Records that an attempt at a round's DM turn (round 1 on) failed with <paramref name="error"/> and appends a
+    /// <see cref="TurnEventTypes.DmTurnFailed"/> event, which ends its live text everywhere. The round's actions stay final; the host
+    /// can start its DM turn again (ADR-0015). Null when the attempt was already settled (e.g. dropped by a finish).
+    /// </summary>
+    public async Task<FeedEvent?> FailTurnAsync(TurnJob job, string error, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var appended = await FailTurnAsync(connection, transaction, job, error, now, ct);
+        await transaction.CommitAsync(ct);
+        return appended;
+    }
+
+    private static async Task<FeedEvent?> FailTurnAsync(SqliteConnection connection, SqliteTransaction transaction, TurnJob job, string error,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        if (!await FailAttemptAsync(connection, transaction, job.DmTurnId, error, now, ct))
+        {
+            return null;
+        }
+        var data = JsonSerializer.Serialize(new DmTurnFailedEvent(job.RoundId, job.Round, job.Attempt, error, now), AppJsonContext.Default.DmTurnFailedEvent);
+        return await FeedStore.AppendAsync(connection, transaction, job.AdventureId, TurnEventTypes.DmTurnFailed, data, now, job.LiveKey, ct);
     }
 
     public enum ChangeResult { Changed, NotFound, WrongState, Finished }
@@ -358,16 +391,14 @@ public sealed class TurnStore(Db db)
                 await FailStartAsync(turn.AdventureId, TurnErrors.Interrupted, turn, null, now, ct);
                 continue;
             }
-            // Later rounds' failed turns (what players see, the host's Retry) are #11's; until then the attempt is only recorded.
-            await using var later = await db.OpenAsync(ct);
-            await using var transaction = later.BeginTransaction(deferred: false);
-            await FailAttemptAsync(later, transaction, turn.DmTurnId, TurnErrors.Interrupted, now, ct);
-            await transaction.CommitAsync(ct);
+            // A later round's turn fails like any other: everyone sees it, and the host can start it again (ADR-0015).
+            await FailTurnAsync(turn, TurnErrors.Interrupted, now, ct);
         }
         return bibles.Count + turns.Count;
     }
 
-    private static async Task<TurnJob> NewAttemptAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+    /// <summary>Opens round <paramref name="round"/> if needed and adds a pending attempt at its DM turn.</summary>
+    internal static async Task<TurnJob> NewAttemptAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
         DateTimeOffset now, CancellationToken ct)
     {
         long roundId;

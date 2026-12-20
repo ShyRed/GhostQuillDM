@@ -14,6 +14,7 @@ public sealed class LifecycleService(
     AdventureStore adventureStore,
     TurnStore store,
     OpeningRunner runner,
+    DmWork work,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock)
@@ -65,7 +66,7 @@ public sealed class LifecycleService(
 
     /// <summary>
     /// Active or Paused → Finished, for good (<c>not_started</c> from Setup). Waiting join requests are dropped, and a campaign bible
-    /// or opening still being written is dropped and its LLM call cancelled.
+    /// or DM turn still being written is dropped and its LLM call cancelled.
     /// </summary>
     public Task<Outcome<AdventureDetails>> FinishAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Active, AdventureState.Paused], AdventureState.Finished, TurnErrors.NotStarted, ct);
@@ -130,7 +131,7 @@ public sealed class LifecycleService(
                     hub.Publish(id, appended);
                     if (to == AdventureState.Finished)
                     {
-                        runner.Cancel(id);
+                        work.Cancel(id);
                     }
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:

@@ -169,7 +169,7 @@ public static class AccountEndpoints
     private static async Task<Ok<ServerSettings>> GetSettings(SettingsStore settings, CancellationToken ct) =>
         TypedResults.Ok(ServerSettings.From(await settings.GetAsync(ct)));
 
-    /// <summary>A partial update: fields left out keep their value. Both settings change in one transaction.</summary>
+    /// <summary>A partial update: fields left out keep their value. The settings change in one transaction.</summary>
     private static async Task<Results<Ok<ServerSettings>, BadRequest<ApiError>>> PutSettings(
         ServerSettingsInput input, SettingsStore settings, CancellationToken ct)
     {
@@ -177,7 +177,12 @@ public static class AccountEndpoints
         {
             return TypedResults.BadRequest(new ApiError(AdventureErrors.InvalidMaxPlayersCeiling));
         }
-        return TypedResults.Ok(ServerSettings.From(await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, ct)));
+        if (input.ActionMaxLength is { } cap && !SettingsStore.IsValidActionMaxLength(cap))
+        {
+            return TypedResults.BadRequest(new ApiError(Turns.PlayErrors.InvalidActionMaxLength));
+        }
+        return TypedResults.Ok(ServerSettings.From(
+            await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, input.ActionMaxLength, ct)));
     }
 
     private static Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>> ToResult(UserStore.ChangeResult result) => result switch
