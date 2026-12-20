@@ -254,7 +254,8 @@ public sealed class TurnFinality(
                 return;
             }
             var run = InvokeAsync(_hooks[due.Hook], final, new TurnFinalJob(due.JobId, due.Attempts + 1, connection, transaction), ct);
-            await ((Task)run).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            // Waits for the run without throwing its failure: it is recorded below.
+            await Task.WhenAny(run);
             if (run.IsCompletedSuccessfully && run.Result.Outcome is TurnFinalOutcome.Done or TurnFinalOutcome.Started)
             {
                 var state = run.Result.Outcome == TurnFinalOutcome.Done ? "done" : "running";
