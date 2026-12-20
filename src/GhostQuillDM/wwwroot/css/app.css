@@ -334,6 +334,7 @@ a.adventure-title:hover { color: var(--accent); }
 .turn-edit textarea { min-height: 12rem; font: 1rem/1.6 var(--font-story); }
 .turn-edit .actions { margin-top: 0; }
 .turn-note { margin-top: 0.4rem; }
+.turn-note > .btn { margin-top: 0.5rem; }
 
 /* The player phase (#9): who has acted, the action box and the host's control */
 .feed-main { display: grid; gap: 1rem; min-width: 0; }

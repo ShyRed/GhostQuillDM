@@ -362,6 +362,7 @@
   "phase.players": "Player phase: everyone writes their action at the same time and can edit it until the DM turn starts. It starts once everyone has acted, or when the host starts it.",
   "phase.writing": "The DM is writing this round…",
   "phase.failed": "The DM is lost in thought.",
+  "phase.failedHost": "The DM is lost in thought: {reason}",
   "phase.paused": "The adventure is paused. Actions wait until the host resumes it.",
   "phase.acted": "Acted",
   "phase.holdingBack": "Holding back",

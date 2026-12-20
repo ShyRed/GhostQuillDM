@@ -362,6 +362,7 @@
   "phase.players": "Spielerphase: Alle schreiben ihre Handlung gleichzeitig und können sie bearbeiten, bis der DM-Zug beginnt. Er beginnt, sobald alle gehandelt haben oder der Host ihn startet.",
   "phase.writing": "Der DM schreibt diese Runde …",
   "phase.failed": "Der DM ist in Gedanken versunken.",
+  "phase.failedHost": "Der DM ist in Gedanken versunken: {reason}",
   "phase.paused": "Das Abenteuer ist pausiert. Handlungen warten, bis der Host es fortsetzt.",
   "phase.acted": "Gehandelt",
   "phase.holdingBack": "Hält sich zurück",
