@@ -5,7 +5,8 @@
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
-# (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), "Backup now" (SQLite online
+# (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the Archivist's memories and
+# threads of every final turn, read back by the admin and rebuilt (#17), "Backup now" (SQLite online
 # backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
@@ -434,6 +435,45 @@ curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep 
 for _ in $(seq 1 50); do curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' && break; sleep 0.2; done
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
   || fail "the last turn's mechanics did not apply when the adventure finished"
+
+echo "== Archivist: every final turn is archived as memories and threads, read back by the admin and rebuilt (#17, JSON chat and new JSON types under AOT)"
+memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":8,' && break; sleep 0.2; done
+memory | tee "$WORK/memory.json"
+echo
+"$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
+import json, sys
+memory = json.load(open(sys.argv[1], encoding="utf-8"))
+assert [r["round"] for r in memory["rounds"]] == list(range(9)), memory["rounds"]
+summaries = [m for m in memory["memories"] if m["kind"] == "round_summary"]
+assert len(summaries) == 9 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
+facts = [m for m in memory["memories"] if m["kind"] == "fact"]
+assert any(f["visibility"] == "dm_only" for f in facts) and any(f["visibility"] == "public" for f in facts), facts
+assert all(1 <= m["importance"] <= 10 for m in memory["memories"])
+assert any("Drachenhöhle" in f["entities"] for f in facts), facts
+[thread] = memory["threads"]
+assert thread["title"] == "Die Drachenhöhle" and thread["status"] == "open", thread
+assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 8, thread["entries"]
+assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 9, memory["jobs"]
+print("memory ok")
+PY
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist".*"jsonMode":"json_schema"' \
+  || fail "the Archivist's JSON chat is not in the call log"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory")"
+[[ "$STATUS" == "403" ]] || fail "a player's memory request returned $STATUS instead of 403"
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":9' \
+  || fail "the rebuild did not queue the adventure's nine final rounds"
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":8,' && break; sleep 0.2; done
+memory >"$WORK/rebuilt.json"
+"$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
+import json, sys
+memory = json.load(open(sys.argv[1], encoding="utf-8"))
+assert [r["round"] for r in memory["rounds"]] == list(range(9)), memory["rounds"]
+assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 9, memory["threads"]
+assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 9
+print("rebuild ok")
+PY
 
 echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
 curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"

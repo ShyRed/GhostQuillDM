@@ -10,6 +10,7 @@ import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
 import { callDetailView, callLogView } from './views/calls.js';
+import { memoryView } from './views/memory.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -33,6 +34,8 @@ const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/advent
 function paramRoute(path) {
   const calls = /^\/admin\/adventures\/(\d+)\/calls$/.exec(path);
   if (calls) return (app) => callLogView(app, Number(calls[1]));
+  const memory = /^\/admin\/adventures\/(\d+)\/memory$/.exec(path);
+  if (memory) return (app) => memoryView(app, Number(memory[1]));
   const call = /^\/admin\/calls\/(\d+)$/.exec(path);
   if (call) return (app) => callDetailView(app, Number(call[1]));
   const adventure = /^\/adventures\/(\d+)$/.exec(path);

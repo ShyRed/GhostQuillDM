@@ -513,3 +513,13 @@ a.call-item:hover { border-color: var(--accent); }
   .call-facts { grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 0.4rem 1.25rem; }
   .call-facts dd { margin-bottom: 0; }
 }
+/* Memory (admins, #17): what the Archivist derived, as cards on every screen size; long model text wraps anywhere. */
+.memory-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; }
+.memory-head h3 { margin: 0; }
+.memory-round, .memory-thread, .memory-jobs { overflow-wrap: anywhere; }
+.memory-round { display: grid; gap: 0.5rem; }
+.memory-round p { margin: 0; }
+.memory-list { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.45rem; }
+.memory-history { margin: 0.3rem 0 0; padding-left: 1.3rem; display: grid; gap: 0.2rem; font-size: 0.92rem; }
+.memory-fact { display: grid; gap: 0.2rem; }
+.memory-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: baseline; font-size: 0.88rem; }
