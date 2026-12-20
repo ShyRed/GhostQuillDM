@@ -1,4 +1,5 @@
 import { api, ApiError } from '../api.js';
+import { deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
@@ -11,10 +12,10 @@ const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
 const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied'];
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed'];
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied']);
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed']);
 // Events after which the character sheets (HP, conditions, inventory, Down or dead) are fetched again (#13).
 const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state']);
 // The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
@@ -697,8 +698,21 @@ export function storyPanel(adventure) {
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
   }
 
+  /** A line in the story when the host sets or clears the turn deadline (#12), or when it passed and started a round's DM turn. */
+  function deadlineEvent(text, at) {
+    list.append(el('p', { class: 'story-event' }, el('span', {}, text), el('time', { datetime: at }, ` · ${formatTime(at)}`)));
+  }
+
   function handle(type, data) {
     keepScrolled(() => {
+      if (type === 'turn_deadline') {
+        deadlineEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
+        return;
+      }
+      if (type === 'turn_deadline_passed') {
+        deadlineEvent(t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round }), data.at);
+        return;
+      }
       if (type === 'adventure_state') {
         state = data.state;
         if (state === 'setup' || state === 'finished') dropUnfinished();
@@ -708,6 +722,7 @@ export function storyPanel(adventure) {
         if (!(turn.good && turn.good.attempt >= data.attempt)) showFinished(turn, data);
         turn.note.replaceChildren();
       } else if (type === 'dm_turn_started') {
+        if (data.deadline) deadlineEvent(t('story.deadlinePassed', { number: data.round }), data.at);
         const turn = turnFor(data);
         showActions(turn, data.round, data.actions);
         showChecks(turn, data.checks ?? []);
@@ -781,6 +796,8 @@ export function phasePanel(adventure, onRound) {
 
   const title = el('h2', { id: 'phase-title' });
   const statusLine = el('p', { class: 'phase-status', role: 'status' });
+  // The round's turn deadline (#12), counting down live; the DM turn's own events refresh the round when it passes.
+  const deadline = deadlineLine();
   const people = el('ul', { class: 'phase-people', 'aria-label': t('phase.whoTitle') });
   const errors = el('div');
   const yourTurn = el('p', { class: 'your-turn', hidden: true }, t('phase.yourTurn'));
@@ -822,7 +839,7 @@ export function phasePanel(adventure, onRound) {
   const forceHint = el('small', { class: 'hint' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, people, yourTurn, deadNote, errors, checksBox, form, condensedBox, hostBox);
+    title, statusLine, deadline.node, people, yourTurn, deadNote, errors, checksBox, form, condensedBox, hostBox);
 
   const dirty = () => text.value !== saved;
   const condensedDirty = () => condensedText.value !== savedCondensed;
@@ -938,6 +955,7 @@ export function phasePanel(adventure, onRound) {
     lastShown = shown;
     const visible = round && round.phase !== 'none' && state !== 'finished' && state !== 'setup';
     node.hidden = !visible;
+    deadline.update(visible ? round.deadline ?? null : null);
     if (!visible) return;
     title.textContent = t('story.round', { number: round.round });
     statusLine.textContent = statusText();
@@ -1094,6 +1112,7 @@ export function phasePanel(adventure, onRound) {
       stopped = true;
       clearTimeout(timer);
       clearTimeout(pollTimer);
+      deadline.stop();
     },
   };
 }

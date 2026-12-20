@@ -9,6 +9,8 @@
     <!-- Runs the browser's ES modules (e.g. the Markdown renderer) in tests, without Node or a browser. -->
     <PackageReference Include="Jint" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <!-- FakeTimeProvider: drives the server's TimeProvider timers (turn deadlines, #12) from tests. -->
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />

@@ -39,7 +39,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     private const string RevealedColumns = "character_id, character_name, kind, text, condensed_state, condensed_text, id";
 
     /// <summary>The adventure's newest round and the state of its DM turn.</summary>
-    private sealed record Current(long RoundId, int Round, string Phase, string? Error);
+    internal sealed record Current(long RoundId, int Round, string Phase, string? Error);
 
     /// <summary>
     /// Stores the user's action for round <paramref name="round"/>, or replaces it while the round's player phase lasts. The first
@@ -47,10 +47,11 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     /// first action closes the edit window of the DM turn before it, which becomes final (<see cref="TurnFinal"/>, ADR-0017). If every
     /// character with a player has then acted, the round's DM turn starts in the same transaction (<see cref="TurnStart"/>).
     /// Refused unless the adventure is Active, the user has a character with a player in it, and <paramref name="round"/> is the
-    /// round whose player phase is open, not waiting for the DM turn before it to be regenerated.
+    /// round whose player phase is open, not waiting for the DM turn before it to be regenerated. <paramref name="deadlinePassed"/>: the
+    /// round's turn deadline has passed (#12), so this action (the first, if the deadline found nobody acting) starts the DM turn too.
     /// </summary>
     public async Task<(PlayResult Result, List<FeedEvent> Events, TurnStart? Start, CondenseChange? Condense, TurnFinal? Final)> SubmitAsync(
-        long adventureId, long userId, int round, string text, int readLimit, DateTimeOffset now, CancellationToken ct = default)
+        long adventureId, long userId, int round, string text, int readLimit, DateTimeOffset now, bool deadlinePassed = false, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -107,9 +108,11 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             events.Add(await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.ActionSubmitted, data, now, null, ct));
         }
         TurnStart? start = null;
-        if (await EveryoneActedAsync(connection, transaction, adventureId, current.RoundId, ct))
+        // Past the deadline the turn starts, marked as its deadline's, even when this action completes the round.
+        var everyone = await EveryoneActedAsync(connection, transaction, adventureId, current.RoundId, ct);
+        if (everyone || deadlinePassed)
         {
-            (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: false, now, ct);
+            (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: !everyone, now, ct, deadline: deadlinePassed);
             events.Add(started);
         }
         await transaction.CommitAsync(ct);
@@ -492,6 +495,56 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     }
 
     /// <summary>
+    /// The turn deadline of round <paramref name="roundId"/> has passed (#12): if anyone has acted, its DM turn starts as if the host forced it
+    /// (characters without an action hold back), closing the edit window of the turn before if no action did (<see cref="TurnFinal"/>). If
+    /// nobody has acted, no turn starts (an unattended adventure must not write turn after turn): the round is marked, and a
+    /// <see cref="TurnEventTypes.TurnDeadlinePassed"/> event tells the host, once; the round's first action then starts the turn. Nothing (no
+    /// events, no start) unless the adventure is Active and that round is still the newest, in its player phase: the turn started meanwhile,
+    /// or the round changed. The caller checked that the deadline has passed, in the same command.
+    /// </summary>
+    public async Task<(List<FeedEvent> Events, TurnStart? Start, TurnFinal? Final)> StartAtDeadlineAsync(long adventureId, long roundId,
+        DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        if (await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct) != PlayResult.Done
+            || await CurrentAsync(connection, transaction, adventureId, ct) is not { Phase: Phases.Players } current
+            || current.RoundId != roundId)
+        {
+            return ([], null, null);
+        }
+        var events = new List<FeedEvent>();
+        bool acted;
+        await using (var any = connection.Command("SELECT EXISTS (SELECT 1 FROM actions WHERE round_id = $round AND kind = 'action')", transaction)
+            .With("$round", roundId))
+        {
+            acted = (long)(await any.ExecuteScalarAsync(ct))! != 0;
+        }
+        if (!acted)
+        {
+            await using var mark = connection.Command(
+                "UPDATE rounds SET deadline_passed_at = $now WHERE id = $round AND deadline_passed_at IS NULL", transaction)
+                .With("$round", roundId).With("$now", AdventureStore.Timestamp(now));
+            if (await mark.ExecuteNonQueryAsync(ct) > 0)
+            {
+                var notice = JsonSerializer.Serialize(new TurnDeadlinePassedEvent(roundId, current.Round, now), AppJsonContext.Default.TurnDeadlinePassedEvent);
+                events.Add(await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.TurnDeadlinePassed, notice, now, null, ct));
+            }
+            await transaction.CommitAsync(ct);
+            return (events, null, null);
+        }
+        var (final, closed) = await TurnStore.CloseEditWindowAsync(connection, transaction, adventureId, hooks.Names, now, ct);
+        if (closed is not null)
+        {
+            events.Add(closed);
+        }
+        var (start, appended) = await StartTurnAsync(connection, transaction, adventureId, current, forced: true, now, ct, deadline: true);
+        events.Add(appended);
+        await transaction.CommitAsync(ct);
+        return (events, start, final);
+    }
+
+    /// <summary>
     /// The latest DM turn's edit window as the viewer sees it; the host also gets its tag lines (what applies once it is final), the tags that
     /// name no character with a player (they will apply to nobody), and whether its tags could not all be read (ADR-0019).
     /// </summary>
@@ -802,7 +855,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             };
     }
 
-    private static async Task<Current?> CurrentAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    internal static async Task<Current?> CurrentAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
     {
         // A round without an attempt waits while the DM turn before it is regenerated (a pending attempt there, ADR-0017).
         await using var command = connection.Command(
@@ -837,7 +890,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     /// <see cref="TurnEventTypes.DmTurnStarted"/> event that reveals the round's actions.
     /// </summary>
     private static async Task<(TurnStart Start, FeedEvent Event)> StartTurnAsync(SqliteConnection connection, SqliteTransaction transaction,
-        long adventureId, Current current, bool forced, DateTimeOffset now, CancellationToken ct)
+        long adventureId, Current current, bool forced, DateTimeOffset now, CancellationToken ct, bool deadline = false)
     {
         if (current.Phase == Phases.Players)
         {
@@ -856,7 +909,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         // The round's rolls are revealed with its actions (#13); a check nobody rolled for stays unrolled, and the DM is told so.
         var checks = await ChecksOfRoundAsync(connection, transaction, adventureId, current.RoundId, current.Round, ct);
         var data = JsonSerializer.Serialize(new DmTurnStartedEvent(job.RoundId, job.Round, job.Attempt, forced, actions, now,
-            checks.Count > 0 ? [.. checks.Select(c => c.Revealed)] : null), AppJsonContext.Default.DmTurnStartedEvent);
+            checks.Count > 0 ? [.. checks.Select(c => c.Revealed)] : null, deadline), AppJsonContext.Default.DmTurnStartedEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.DmTurnStarted, data, now, null, ct);
         return (new TurnStart(job, actions, [.. checks.Select(c => c.Outcome)]), appended);
     }

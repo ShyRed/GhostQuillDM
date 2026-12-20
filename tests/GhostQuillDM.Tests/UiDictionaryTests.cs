@@ -50,6 +50,7 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("character_dead")]
     [InlineData("no_check")]
     [InlineData("already_rolled")]
+    [InlineData("invalid_turn_deadline")]
     [InlineData("invalid_mechanical_tag")]
     [InlineData("mechanics_unreadable")]
     [InlineData("character_down")]

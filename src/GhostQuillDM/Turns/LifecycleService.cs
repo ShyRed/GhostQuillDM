@@ -1,12 +1,13 @@
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Feed;
+using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
 
 /// <summary>
 /// The host's control of an adventure's life (docs/spec.md §3): starting it (Setup → Active, the campaign bible and the opening
-/// narration), pausing and resuming it (Active ⇄ Paused) and finishing it (→ Finished, read-only), plus the campaign bible, which
-/// only the host may read and edit. Free of HTTP; every change runs as a command of the adventure (ADR-0010) and checks the
+/// narration), pausing and resuming it (Active ⇄ Paused) and finishing it (→ Finished, read-only), the turn deadline (#12), plus the
+/// campaign bible, which only the host may read and edit. Free of HTTP; every change runs as a command of the adventure (ADR-0010) and checks the
 /// user's role inside it.
 /// </summary>
 public sealed class LifecycleService(
@@ -17,9 +18,12 @@ public sealed class LifecycleService(
     DmWork work,
     ActionCondenser condenser,
     TurnFinality finality,
+    TurnDeadlineStore deadlineStore,
+    TurnDeadlines deadlines,
     FeedHub hub,
     AdventureCommandQueue queue,
-    TimeProvider clock)
+    TimeProvider clock,
+    IOptions<GhostQuillOptions> options)
 {
     /// <summary>The longest campaign bible the host may save.</summary>
     public const int BibleMax = 20_000;
@@ -73,6 +77,44 @@ public sealed class LifecycleService(
     /// </summary>
     public Task<Outcome<AdventureDetails>> FinishAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Active, AdventureState.Paused], AdventureState.Finished, TurnErrors.NotStarted, ct);
+
+    /// <summary>
+    /// The host sets the adventure's turn deadline (#12), or clears it with null: after it, counted from the start of each player phase, the
+    /// DM turn starts as if the host forced it. Like the provider it may change in Setup, Active and Paused (<c>adventure_finished</c> once
+    /// Finished). A change applies to the phase under way, counted from its start, so a deadline that has passed already starts the turn at
+    /// once. Refused outside 5 minutes to 14 days (<c>invalid_turn_deadline</c>; the minimum is <c>GhostQuill:TurnDeadlineMinimum</c>).
+    /// </summary>
+    public async Task<Outcome<AdventureDetails>> SetTurnDeadlineAsync(long userId, long id, long? seconds, CancellationToken ct = default)
+    {
+        if (seconds is { } value
+            && (value < TurnDeadlines.Minimum(options.Value).TotalSeconds || value > TurnDeadlineStore.Maximum.TotalSeconds))
+        {
+            return Outcome<AdventureDetails>.Fail(Failure.Invalid, DeadlineErrors.InvalidTurnDeadline);
+        }
+        return await queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<AdventureDetails>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            var (result, appended) = await deadlineStore.SetAsync(id, seconds, clock.GetUtcNow());
+            switch (result)
+            {
+                case TurnDeadlineStore.SetResult.Done:
+                    if (appended is not null)
+                    {
+                        hub.Publish(id, appended);
+                    }
+                    await deadlines.ScheduleAsync(id);
+                    return await adventures.GetAsync(userId, id);
+                case TurnDeadlineStore.SetResult.Finished:
+                    return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);
+                default:
+                    return Outcome<AdventureDetails>.NotFound();
+            }
+        }, ct);
+    }
 
     /// <summary>The campaign bible, for the host only (players get NotHost, everyone else NotFound).</summary>
     public async Task<Outcome<BibleResponse>> GetBibleAsync(long userId, long id, CancellationToken ct = default)
@@ -144,6 +186,8 @@ public sealed class LifecycleService(
                     {
                         await finality.RunDueAsync(id);
                     }
+                    // Pausing and finishing stop the turn deadline's timer; resuming sets it to the time the phase had left.
+                    await deadlines.ScheduleAsync(id);
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:
                     return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);
