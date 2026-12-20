@@ -1,3 +1,4 @@
+using System.Text.Json;
 using GhostQuillDM.Accounts;
 using Microsoft.AspNetCore.Http.HttpResults;
 
@@ -19,17 +20,33 @@ public static class MemoryEndpoints
     private static async Task<Results<Ok<AdventureMemoryResponse>, NotFound<ApiError>>> View(long id, MemoryStore store, CancellationToken ct) =>
         await store.ViewAsync(id, Archivist.HookName, ct) is { } memory ? TypedResults.Ok(memory) : TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
 
-    /// <summary>Drops what the Archivist derived from <see cref="MemoryRebuildRequest.FromRound"/> on (default: everything) and queues those rounds again.</summary>
-    private static async Task<Results<Ok<MemoryRebuildResponse>, NotFound<ApiError>, BadRequest<ApiError>>> Rebuild(long id, MemoryRebuildRequest? request,
+    /// <summary>
+    /// Drops what the Archivist derived from <see cref="MemoryRebuildRequest.FromRound"/> on (default: everything; earlier if an earlier round's
+    /// job was given up) and queues those rounds again. The body is optional; one that is not a JSON object of that shape is
+    /// <c>invalid_request</c>, a round below 0 <c>invalid_round</c>.
+    /// </summary>
+    private static async Task<Results<Ok<MemoryRebuildResponse>, NotFound<ApiError>, BadRequest<ApiError>>> Rebuild(long id, HttpRequest request,
         Archivist archivist, CancellationToken ct)
     {
-        var from = request?.FromRound ?? 0;
+        MemoryRebuildRequest? body = null;
+        if (request.ContentLength is not 0)
+        {
+            try
+            {
+                body = await JsonSerializer.DeserializeAsync(request.Body, AppJsonContext.Default.MemoryRebuildRequest, ct);
+            }
+            catch (JsonException)
+            {
+                return TypedResults.BadRequest(new ApiError(MemoryErrors.InvalidRequest));
+            }
+        }
+        var from = body?.FromRound ?? 0;
         if (from < 0)
         {
             return TypedResults.BadRequest(new ApiError(MemoryErrors.InvalidRound));
         }
-        return await archivist.RebuildAsync(id, from, ct) is { } queued
-            ? TypedResults.Ok(new MemoryRebuildResponse(queued))
+        return await archivist.RebuildAsync(id, from, ct) is { } rebuilt
+            ? TypedResults.Ok(rebuilt)
             : TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
     }
 }

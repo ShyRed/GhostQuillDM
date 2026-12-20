@@ -74,6 +74,16 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open);
     }
 
+    /// <summary>Whether a DM turn of the adventure is being written: an attempt is pending (an Archivist pass gives way to it).</summary>
+    public async Task<bool> DmTurnBeingWrittenAsync(long adventureId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command(
+            "SELECT EXISTS (SELECT 1 FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND d.status = 'pending')")
+            .With("$id", adventureId);
+        return await find.ExecuteScalarAsync(ct) is long found && found != 0;
+    }
+
     /// <summary>The adventure's open threads, oldest first, each with its newest note.</summary>
     private static async Task<List<OpenThread>> OpenThreadsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
         CancellationToken ct) =>
@@ -210,10 +220,12 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     /// The rebuild (ADR-0021), part of a command of the adventure: drops what the Archivist derived from round <paramref name="fromRound"/> and
     /// every later round (their archived rounds, memories, threads they opened and thread entries), and replaces those rounds' Archivist jobs
     /// with new pending ones for every final round from <paramref name="fromRound"/> on, which the outbox then runs in round order. Later rounds
-    /// go too because each round's Archivist reads the threads the rounds before it left. New job ids mean a run still under way for a dropped
-    /// job can no longer record anything. Returns the rounds queued, or null when the adventure does not exist.
+    /// go too because each round's Archivist reads the threads the rounds before it left. If the Archivist's job of an earlier round was given
+    /// up, the rebuild starts from that round instead: the outbox runs a hook's rounds in order, so the later ones would wait for it for ever.
+    /// New job ids mean a run still under way for a dropped job can no longer record anything. Returns the round it started from and the rounds
+    /// queued, or null when the adventure does not exist.
     /// </summary>
-    public async Task<int?> RebuildAsync(long adventureId, int fromRound, string hook, DateTimeOffset now, CancellationToken ct = default)
+    public async Task<MemoryRebuildResponse?> RebuildAsync(long adventureId, int fromRound, string hook, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -222,6 +234,15 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             if (await exists.ExecuteScalarAsync(ct) is null)
             {
                 return null;
+            }
+        }
+        await using (var failed = connection.Command(
+            "SELECT MIN(round) FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook AND state = 'failed' AND round < $from", transaction)
+            .With("$id", adventureId).With("$hook", hook).With("$from", fromRound))
+        {
+            if (await failed.ExecuteScalarAsync(ct) is long given)
+            {
+                fromRound = (int)given;
             }
         }
         await using (var drop = connection.Command("DELETE FROM round_archives WHERE adventure_id = $id AND round >= $from", transaction)
@@ -246,7 +267,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             queued = await enqueue.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
-        return queued;
+        return new MemoryRebuildResponse(fromRound, queued);
     }
 
     /// <summary>The adventure's memory as admins see it (DM-only facts included), and its Archivist jobs; null when the adventure does not exist.</summary>
@@ -328,13 +349,15 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             .Select(t => new ThreadView(t.Id, t.Title, t.Round, t.Status, history.GetValueOrDefault(t.Id) ?? [])).ToList();
         var jobs = new List<ArchivistJobView>();
         await using (var find = connection.Command(
-            "SELECT round, state, attempts, last_error FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook ORDER BY round", transaction)
+            "SELECT round, state, attempts, last_error, next_attempt_at FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook ORDER BY round",
+            transaction)
             .With("$id", adventureId).With("$hook", hook))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
             {
-                jobs.Add(new ArchivistJobView(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.GetNullableString(3)));
+                jobs.Add(new ArchivistJobView(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.GetNullableString(3),
+                    reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));
             }
         }
         return new AdventureMemoryResponse(adventureId, title, rounds, memories, threads, jobs);

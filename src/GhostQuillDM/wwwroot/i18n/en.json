@@ -574,7 +574,6 @@
   "memory.intro": "What the Archivist remembered of each final round: summaries, facts and threads. Facts marked DM only are secrets the players never see. Everything here is derived from the story and can be rebuilt from it.",
   "memory.rebuild": "Rebuild memory",
   "memory.rebuildConfirm": "Rebuild? Click again",
-  "memory.rebuilt": "The Archivist goes through {rounds} final rounds again, one after another.",
   "memory.refresh": "Refresh",
   "memory.jobs": "Archivist",
   "memory.archivedCount": "{done} of {total} final rounds archived.",
@@ -641,5 +640,11 @@
   "deadline.regenerating": "The turn deadline stands still while the DM rewrites the last turn. Once the new version is there, the DM turn starts {remaining}.",
   "deadline.waiting": "The turn deadline has passed, but nobody has acted yet: the DM turn starts with the first action.",
   "story.deadlineWaiting": "The turn deadline of round {number} has passed with no action yet: the DM turn starts with the first action.",
-  "story.deadlineWaitingHost": "The turn deadline of round {number} has passed with no action yet: the DM turn starts with the first action, or when you start it."
+  "story.deadlineWaitingHost": "The turn deadline of round {number} has passed with no action yet: the DM turn starts with the first action, or when you start it.",
+  "error.archivist_invalid": "The Archivist's reply held nothing that could be stored; it is tried again.",
+  "error.archivist_preempted": "A DM turn waited for the Archivist as long as it may and set it aside; it runs again after the turn (this does not count as a failed try).",
+  "error.lease_expired": "The work did not report in time; it is tried again.",
+  "error.hook_failed": "The work failed unexpectedly; it is tried again.",
+  "error.invalid_request": "The request was not understood.",
+  "memory.rebuiltFrom": "The Archivist goes through {rounds} final rounds again, from round {from}, one after another."
 }

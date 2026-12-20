@@ -1,5 +1,6 @@
 using GhostQuillDM.Feed;
 using GhostQuillDM.Memory;
+using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
 
@@ -14,31 +15,61 @@ namespace GhostQuillDM.Turns;
 /// regenerate again (ADR-0017).
 /// </summary>
 public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, TurnDeadlines deadlines, FeedHub hub,
-    TimeProvider clock)
+    TimeProvider clock, IOptions<GhostQuillOptions> options)
 {
     /// <summary>
     /// Starts writing attempt <paramref name="job"/>. Call it from the command that started the turn, after its commit. Before the
     /// prompt is built, the turn waits for the round's actions still being condensed (<see cref="ActionCondenser.SettleAsync"/>), so
-    /// the DM reads their condensed versions as finally recorded, never one made from an earlier text; and, at the same time, for an Archivist
-    /// pass of the adventure still under way (<see cref="Archivist.WaitAsync"/>, ADR-0003), bounded by its own timeout.
+    /// the DM reads their condensed versions as finally recorded, never one made from an earlier text; and, once the prompt reads memory
+    /// (<c>GhostQuill:DmTurnReadsMemory</c>, #19), at the same time for an Archivist pass of the adventure still under way
+    /// (<see cref="Archivist.WaitAsync"/>, ADR-0003), bounded by its own timeout. While the turn is written, Archivist passes that it does not wait
+    /// for give way to it (<see cref="Archivist.TurnWritten"/>).
     /// </summary>
-    public void Begin(TurnJob job, long providerId, TurnInput input) =>
-        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Adventure.Language, async () =>
+    public void Begin(TurnJob job, long providerId, TurnInput input)
+    {
+        BeginWritten(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Adventure.Language, async () =>
             {
-                var archived = archivist.WaitAsync(job.AdventureId, providerId, cancel);
+                var archived = options.Value.DmTurnReadsMemory ? archivist.WaitAsync(job.AdventureId, providerId, cancel) : Task.CompletedTask;
                 var settled = condenser.SettleAsync(job, providerId, input.Actions, cancel);
                 await Task.WhenAll(archived, settled);
                 var actions = await settled;
                 return DmPrompts.TryTurn(input with { Actions = actions }, out var messages, out var reads) ? new TurnPrompt(messages, reads) : null;
             }, FailAsync, cancel, input.MaxTokens));
+    }
 
     /// <summary>
     /// Starts writing <paramref name="job"/>, a regeneration of the opening (round 0), from the opening's prompt with the campaign bible
     /// as it is now. Unlike a failed start, a failed regeneration never returns the adventure to Setup: the opening stays as it was.
     /// </summary>
-    public void BeginOpening(TurnJob job, long providerId, OpeningInput input, string bible) =>
-        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Language,
+    public void BeginOpening(TurnJob job, long providerId, OpeningInput input, string bible)
+    {
+        BeginWritten(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Language,
             () => Task.FromResult<TurnPrompt?>(TurnPrompt.Of(DmPrompts.Opening(input, bible))), FailAsync, cancel));
+    }
+
+    /// <summary>
+    /// Starts the DM's work for the adventure, counted as a DM turn being written from now until it ends (<see cref="Archivist.TurnWritten"/>),
+    /// so Archivist passes give way to it. Before it is counted, the turn's pending attempt in the database already makes them give way.
+    /// </summary>
+    private void BeginWritten(long adventureId, Func<CancellationToken, Task> turn)
+    {
+        var writing = archivist.TurnWritten(adventureId);
+        try
+        {
+            work.Begin(adventureId, async cancel =>
+            {
+                using (writing)
+                {
+                    await turn(cancel);
+                }
+            });
+        }
+        catch (Exception)
+        {
+            writing.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>
     /// Command: records the failed attempt; its event ends the live text everywhere. After a failed regeneration the next round's player

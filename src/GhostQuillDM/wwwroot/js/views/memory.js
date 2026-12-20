@@ -17,7 +17,7 @@ export function rebuildButton(adventureId, status, done) {
   return confirmButton(t('memory.rebuild'), t('memory.rebuildConfirm'), async () => {
     try {
       const result = await api('POST', `/api/admin/adventures/${adventureId}/memory/rebuild`, {});
-      status.replaceChildren(message('success', t('memory.rebuilt', { rounds: result.rounds })));
+      status.replaceChildren(message('success', t('memory.rebuiltFrom', { rounds: result.rounds, from: result.fromRound })));
       await done?.();
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
@@ -34,7 +34,7 @@ function jobsCard(memory) {
     open.length === 0 ? null : el('ul', { class: 'memory-list' }, open.map((j) => el('li', {},
       el('span', { class: `badge ${j.state === 'failed' ? 'badge-locked' : 'badge-pending'}` }, label('memory.job', j.state)), ' ',
       t('memory.jobLine', { round: j.round, attempts: j.attempts }),
-      j.error ? el('span', { class: 'mono muted' }, ` ${j.error}`) : null))));
+      j.error ? el('span', { class: 'muted', title: j.error }, ` · ${label('error', j.error)}`) : null))));
 }
 
 function threadsCard(memory) {
@@ -71,6 +71,17 @@ function roundCard(round, memories) {
     facts.length > 0 ? el('ul', { class: 'memory-list' }, facts.map(factItem)) : null);
 }
 
+/**
+ * How long until the view looks again: 2 s while the first open job (rounds run in order, the others wait for it) runs or is due within 10 s,
+ * 30 s while it waits for a later try, null when every job is settled.
+ */
+function nextLook(jobs) {
+  const first = jobs.filter((j) => j.state === 'pending' || j.state === 'running').sort((a, b) => a.round - b.round)[0];
+  if (!first) return null;
+  const soon = first.state === 'running' || first.nextAttemptAt == null || new Date(first.nextAttemptAt).getTime() - Date.now() < 10000;
+  return soon ? 2000 : 30000;
+}
+
 /** #/admin/adventures/{id}/memory */
 export async function memoryView(app, adventureId) {
   const status = el('div');
@@ -92,9 +103,11 @@ export async function memoryView(app, adventureId) {
       rounds.length === 0
         ? el('p', { class: 'muted' }, t('memory.none'))
         : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round)))));
-    // While the Archivist still has work (after a rebuild, or while play goes on), look again every few seconds.
-    if (!stopped && memory.jobs.some((j) => j.state === 'pending' || j.state === 'running')) {
-      timer = setTimeout(() => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))), 2000);
+    // Look again soon while the Archivist works or a job is due within moments; slowly while jobs only wait for a later try; not at all
+    // when nothing is left to do.
+    const delay = nextLook(memory.jobs);
+    if (!stopped && delay !== null) {
+      timer = setTimeout(() => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))), delay);
     }
   }
 

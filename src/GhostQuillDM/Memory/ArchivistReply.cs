@@ -53,6 +53,13 @@ public static class ArchivistSchema
             ("note", JsonSchema.String("What changed, in one sentence."))),
             MaxThreadChanges)),
         ("scene_ended", JsonSchema.Boolean("Whether this round closed a scene: the place, time or situation clearly ends here.")));
+
+    /// <summary>
+    /// The schema's shape without its bounds (<see cref="JsonSchema.WithoutBounds"/>): what a reply is checked against, so that
+    /// <see cref="ArchivistRules"/> drops an operation out of bounds (an importance of 11, a 13th fact, an unknown visibility) instead of the
+    /// whole reply being refused. The server still gets <see cref="Schema"/>, whose bounds its grammar enforces.
+    /// </summary>
+    public static readonly JsonSchema Shape = Schema.WithoutBounds();
 }
 
 /// <summary>Source-generated JSON metadata for the Archivist's reply, whose fields are snake_case.</summary>

@@ -150,23 +150,29 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// Every HTTP call is its own call log entry, marked with its mode and, for the retry, <see cref="LlmCallInfo.Retry"/>. Each call
     /// ends as <c>timeout</c> after <paramref name="callTimeout"/> (default <c>GhostQuill:LlmCallTimeout</c>), and a reply that stalls
     /// after its headers after the idle timeout, so a JSON chat can never hold its provider's slot for ever.
+    /// <paramref name="validation"/>, if given, is what the reply is checked against instead of <paramref name="schema"/> (which the server and
+    /// the prompt still get), e.g. <see cref="JsonSchema.WithoutBounds"/> for a caller that drops out-of-bounds values one by one.
     /// </summary>
     public async Task<JsonChatResult<T>> ChatJsonAsync<T>(LlmTarget target, LlmJobPriority priority, LlmCallInfo call, string language,
         IReadOnlyList<ChatMessage> messages, JsonSchema schema, JsonTypeInfo<T> typeInfo, int? maxTokens = null, TimeSpan? callTimeout = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, JsonSchema? validation = null)
     {
         var enqueued = clock.GetTimestamp();
         var limit = callTimeout ?? options.Value.LlmCallTimeout;
+        var schemas = new JsonSchemas(schema, validation ?? schema);
         return await queue.RunAsync(new LlmJob(target.ProviderId, priority, call.AdventureId),
-            token => JsonChainAsync(target, call, language, messages, schema, typeInfo, maxTokens, limit, clock.GetElapsedTime(enqueued), token), ct);
+            token => JsonChainAsync(target, call, language, messages, schemas, typeInfo, maxTokens, limit, clock.GetElapsedTime(enqueued), token), ct);
     }
 
+    /// <summary>The schema the server and the prompt get, and the one a reply is checked against.</summary>
+    private sealed record JsonSchemas(JsonSchema Sent, JsonSchema Checked);
+
     private async Task<JsonChatResult<T>> JsonChainAsync<T>(LlmTarget target, LlmCallInfo call, string language, IReadOnlyList<ChatMessage> messages,
-        JsonSchema schema, JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, TimeSpan queued, CancellationToken ct)
+        JsonSchemas schema, JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, TimeSpan queued, CancellationToken ct)
     {
         var key = (target.ProviderId, target.Endpoint.BaseUrl, target.Endpoint.Model);
         var mode = _jsonModes.GetValueOrDefault(key, JsonModes.JsonSchema);
-        var prompt = WithSchema(messages, schema, language);
+        var prompt = WithSchema(messages, schema.Sent, language);
         JsonAttempt<T> first;
         while (true)
         {
@@ -204,7 +210,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     }
 
     /// <summary>One HTTP call of the JSON chat, its reply read and checked, recorded in the call log with the outcome of that check.</summary>
-    private async Task<JsonAttempt<T>> JsonCallAsync<T>(LlmTarget target, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, JsonSchema schema,
+    private async Task<JsonAttempt<T>> JsonCallAsync<T>(LlmTarget target, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, JsonSchemas schema,
         JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, string mode, TimeSpan queued, CancellationToken ct)
     {
         var record = new CallRecorder(clock, target, call, messages, maxTokens, mode, queued);
@@ -213,7 +219,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             LlmCompletion completion;
             try
             {
-                completion = await TimedChatAsync(target.Endpoint, messages, maxTokens, FormatFor(mode, schema), callTimeout, ct);
+                completion = await TimedChatAsync(target.Endpoint, messages, maxTokens, FormatFor(mode, schema.Sent), callTimeout, ct);
             }
             catch (LlmException ex) when (RejectsMode(ex, mode))
             {
@@ -237,7 +243,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
                 throw;
             }
             record.Complete(completion);
-            var (value, error) = Read(completion.Content, schema, typeInfo);
+            var (value, error) = Read(completion.Content, schema.Checked, typeInfo);
             var attempt = new JsonAttempt<T>(completion, value, error);
             record.End(error is null ? CallOutcomes.Ok : attempt.CutOffCode ?? LlmErrors.InvalidJsonReply, error);
             return attempt;

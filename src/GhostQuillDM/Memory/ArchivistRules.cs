@@ -49,9 +49,10 @@ public static class ArchivistDrops
 
 /// <summary>
 /// The server's validation of an Archivist reply (spec §6, ADR-0021): every operation is checked before anything is applied, invalid ones are
-/// dropped and the rest is kept. The JSON chat has checked the schema already (types, enums, integer bounds, item counts), but a reply in the
-/// prompt mode had no grammar, so those are checked again; on top come what no schema can say: lengths, no duplicate facts, and that an update
-/// or resolve names a thread that is open. Texts are cleaned: control and bidirectional override characters go, and double square brackets
+/// dropped and the rest is kept. The JSON chat checks only the reply's shape (<see cref="ArchivistSchema.Shape"/>: types, properties), so the
+/// bounds are checked here, per operation: importance 1–10, visibility, at most 12 facts, 8 entities per fact and 8 thread changes, and the
+/// thread operations; and what no schema can say: lengths, no duplicate facts, a note for every update or resolve, and that an update or resolve
+/// names a thread that is open (by its number, "#2", or its title). Texts are cleaned: control and bidirectional override characters go, and double square brackets
 /// become look-alikes (⟦ ⟧), so a memory can never carry a mechanical tag back into a prompt (ADR-0019).
 /// </summary>
 public static class ArchivistRules
@@ -169,7 +170,7 @@ public static class ArchivistRules
                 continue;
             }
             var note = Clean(change.Note, multiline: false);
-            if (DmPrompts.Length(note) > NoteMax)
+            if (DmPrompts.Length(note) > NoteMax || (note.Length == 0 && change.Op != ArchivistSchema.Open))
             {
                 dropped.Add(ArchivistDrops.ThreadNote);
                 continue;
@@ -208,11 +209,12 @@ public static class ArchivistRules
     }
 
     /// <summary>
-    /// The open thread a change names: by its number ("#2", "2", "[2]", "#2 The heir"), else by its title ignoring case; -1 if none is open.
+    /// The open thread a change names: by its number written with <c>#</c> ("#2", "#2 The heir"), else by its title ignoring case; -1 if none is
+    /// open. Only the <c>#</c> form is a number, so a title that starts with digits ("7 Keys of Dawn") is never read as one.
     /// </summary>
     private static int Find(List<ThreadState> state, string named)
     {
-        var digits = new string([.. named.TrimStart('#', '[', ' ').TakeWhile(char.IsAsciiDigit)]);
+        var digits = named.StartsWith('#') ? new string([.. named[1..].TrimStart().TakeWhile(char.IsAsciiDigit)]) : "";
         if (digits.Length > 0 && long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
         {
             var byId = state.FindIndex(t => t.Id == id);
