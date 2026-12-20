@@ -118,7 +118,7 @@ public sealed class MarkdownTests
 
         var html = Render(text);
 
-        // Linear parsing takes well under a second here; the quadratic search it replaced took over 15 s.
+        // Linear parsing takes well under a second here; the quadratic search it replaced took 4 s on half this input.
         Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
         Assert.DoesNotContain("<em>", html);
         Assert.DoesNotContain("<strong>", html);
