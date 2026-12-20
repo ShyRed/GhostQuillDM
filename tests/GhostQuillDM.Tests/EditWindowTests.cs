@@ -460,8 +460,10 @@ public sealed class EditWindowTests : IAsyncDisposable
     [Fact]
     public async Task Finishing_after_the_window_closed_makes_nothing_final_again()
     {
-        var table = await InRound2([Reply("Words.")]);
+        // Round 2's turn stalls, so the finish drops it rather than racing it to a written (and then final) turn.
+        var table = await InRound2([Reply("Words."), StreamThenStall(Delta("Still writing "))]);
         await table.ActOk(table.Bob, 2, "Mira acts.");
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count == 4, "round 2's request");
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
 
