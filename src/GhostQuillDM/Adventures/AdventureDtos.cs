@@ -60,6 +60,7 @@ public sealed record JoinRequestView(long UserId, string Username, DateTimeOffse
 /// <summary>
 /// One adventure as its host and players see it. The invite code and join requests are only sent to the host.
 /// <see cref="MaxPlayersLimit"/> is the highest max players the host may save now (see <see cref="AdventureRules.MaxPlayersLimit"/>).
+/// <see cref="TurnDeadlineSeconds"/>: the host's turn deadline per player phase (#12), none if null.
 /// </summary>
 public sealed record AdventureResponse(
     long Id,
@@ -85,7 +86,8 @@ public sealed record AdventureResponse(
     List<UserRef> Players,
     List<JoinRequestView>? JoinRequests,
     DateTimeOffset CreatedAt,
-    StartFailure? StartFailure)
+    StartFailure? StartFailure,
+    long? TurnDeadlineSeconds = null)
 {
     public static AdventureResponse From(AdventureDetails d)
     {
@@ -99,7 +101,7 @@ public sealed record AdventureResponse(
             isHost ? InviteCodes.Display(a.InviteCode) : null,
             d.Players.Select(p => new UserRef(p.UserId, p.Username)).ToList(),
             isHost ? d.JoinRequests.Select(r => new JoinRequestView(r.UserId, r.Username, r.RequestedAt)).ToList() : null,
-            a.CreatedAt, d.StartFailure);
+            a.CreatedAt, d.StartFailure, a.TurnDeadline is { } deadline ? (long)deadline.TotalSeconds : null);
     }
 }
 

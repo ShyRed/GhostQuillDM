@@ -75,6 +75,8 @@ builder.Services.AddSingleton<IDice, CryptoDice>();
 builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
+builder.Services.AddSingleton<TurnDeadlineStore>();
+builder.Services.AddSingleton<TurnDeadlines>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
 // "Turn final" hooks (ADR-0017): #13's mechanics apply to the character sheets when a turn becomes final.
@@ -145,6 +147,13 @@ var resumedFinals = await app.Services.GetRequiredService<TurnFinality>().Resume
 if (resumedFinals > 0)
 {
     app.Logger.LogInformation("Turn final jobs of {Count} adventure(s) are resumed.", resumedFinals);
+}
+
+// Turn deadlines (#12) live in the database; their timers are set again, and a deadline that passed while the server was down starts its turn now.
+var deadlines = await app.Services.GetRequiredService<TurnDeadlines>().ResumeAsync();
+if (deadlines > 0)
+{
+    app.Logger.LogInformation("Turn deadlines of {Count} adventure(s) are scheduled.", deadlines);
 }
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.

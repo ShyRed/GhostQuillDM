@@ -16,13 +16,17 @@ namespace GhostQuillDM.Turns;
 /// inside a command: the turn is written by <see cref="TurnRunner"/> in the background.
 /// Until the DM turn starts, an action's text reaches only its author; everyone else learns only that the character has acted.
 /// </summary>
-/// <summary>
-/// Starts the newest round's DM turn when every character that can act has acted (#13): after a "turn final" job made a character Down or
-/// dead. Call it from inside a command of the adventure.
-/// </summary>
+/// <summary>Starts the newest round's DM turn from outside the player commands. Call it from inside a command of the adventure.</summary>
 public interface IRoundStarter
 {
+    /// <summary>Starts it when every character that can act has acted (#13): after a "turn final" job made a character Down or dead.</summary>
     Task StartIfEveryoneActedAsync(long adventureId);
+
+    /// <summary>
+    /// Starts round <paramref name="roundId"/>'s DM turn because its turn deadline has passed (#12), as if the host forced it; nothing if
+    /// that round is no longer in its player phase.
+    /// </summary>
+    Task StartAtDeadlineAsync(long adventureId, long roundId);
 }
 
 public sealed class PlayService(
@@ -35,6 +39,8 @@ public sealed class PlayService(
     TurnRunner runner,
     ActionCondenser condenser,
     TurnFinality finality,
+    TurnDeadlineStore deadlineStore,
+    TurnDeadlines deadlines,
     FeedHub hub,
     AdventureCommandQueue queue,
     IDice dice,
@@ -56,6 +62,10 @@ public sealed class PlayService(
             return Outcome<RoundResponse>.NotFound();
         }
         var view = await rounds.ViewAsync(id, userId, await settings.GetActionMaxLengthAsync(ct), role == AdventureRole.Host, ct);
+        if (view.Phase is Phases.Players or Phases.Regenerating && await deadlineStore.CurrentAsync(id, clock.GetUtcNow(), ct) is { } deadline)
+        {
+            view = view with { Deadline = deadline.View };
+        }
         if (view.Phase != Phases.Players || view.Round is not { } round || await adventures.GetAsync(id, ct) is not { } adventure)
         {
             return Outcome<RoundResponse>.Ok(view);
@@ -249,6 +259,20 @@ public sealed class PlayService(
         if (start is not null)
         {
             await BeginTurnAsync(adventureId, start);
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task StartAtDeadlineAsync(long adventureId, long roundId)
+    {
+        var (events, start, final) = await rounds.StartAtDeadlineAsync(adventureId, roundId, clock.GetUtcNow());
+        foreach (var appended in events)
+        {
+            hub.Publish(adventureId, appended);
+        }
+        if (start is not null)
+        {
+            await FinalThenTurnAsync(adventureId, final, start);
         }
     }
 
@@ -463,6 +487,8 @@ public sealed class PlayService(
     /// </summary>
     private async Task BeginTurnAsync(long id, TurnStart start)
     {
+        // The player phase is over (or the turn before is regenerated): no deadline runs until the next phase opens.
+        deadlines.Cancel(id);
         var handedOver = false;
         try
         {

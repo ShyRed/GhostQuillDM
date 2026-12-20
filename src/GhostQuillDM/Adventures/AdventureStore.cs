@@ -11,7 +11,7 @@ public sealed class AdventureStore(Db db)
         """
         a.id, a.host_id, u.username, a.state, a.language, a.title, a.premise, a.genre, a.tone, a.lines, a.veils,
         a.provider_id, a.death_mode, a.attribute_min, a.attribute_max, a.max_players, a.invite_code, a.created_at,
-        a.max_hp
+        a.max_hp, a.turn_deadline_seconds
         """;
 
     /// <summary>
@@ -481,5 +481,6 @@ public sealed class AdventureStore(Db db)
             MaxPlayers: r.GetInt32(15),
             MaxHp: r.GetInt32(18)),
         InviteCode: r.GetString(16),
-        CreatedAt: ParseTime(r.GetString(17)));
+        CreatedAt: ParseTime(r.GetString(17)),
+        TurnDeadline: r.IsDBNull(19) ? null : TimeSpan.FromSeconds(r.GetInt64(19)));
 }

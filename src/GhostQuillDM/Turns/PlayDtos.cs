@@ -205,7 +205,8 @@ public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt, CondensedA
 /// regenerate or edit it. <see cref="MyCharacterDead"/>: the viewer's character died (deadly, #13) and can no longer act;
 /// <see cref="MyCharacterDown"/>: it is Down (heroic, 0 HP) and cannot act until it is healed.
 /// <see cref="MyChecks"/>: the check requests of the turn before that ask the viewer's character to roll in this round, with the server's roll
-/// once made; the viewer's own, until the DM turn starts reveals every roll.
+/// once made; the viewer's own, until the DM turn starts reveals every roll. <see cref="Deadline"/>: the round's turn deadline (#12) while its
+/// player phase lasts and the adventure has one.
 /// </summary>
 public sealed record RoundResponse(
     long? RoundId,
@@ -220,7 +221,8 @@ public sealed record RoundResponse(
     EditWindowView? EditWindow = null,
     bool MyCharacterDead = false,
     List<CheckView>? MyChecks = null,
-    bool MyCharacterDown = false);
+    bool MyCharacterDown = false,
+    TurnDeadlineView? Deadline = null);
 
 /// <summary>
 /// Payload of an <see cref="TurnEventTypes.ActionSubmitted"/> event: a character submitted its action for the round. No text:
@@ -268,11 +270,12 @@ public sealed record CondensedRoundResponse(int Round, List<CondensedActionView>
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnStarted"/> event: the round's player phase is over and attempt
 /// <see cref="Attempt"/> at its DM turn begins. It carries every action of the round, which everyone may now read.
-/// <see cref="Forced"/> when the host started it before everyone had acted. <see cref="Checks"/>: the round's check requests with the
-/// server's rolls (#13), which everyone may now see too; none (null) when the turn before asked for no check.
+/// <see cref="Forced"/> when it started before everyone had acted: the host forced it, or its turn deadline passed (#12), which
+/// <see cref="Deadline"/> says. <see cref="Checks"/>: the round's check requests with the server's rolls (#13), which everyone may now see
+/// too; none (null) when the turn before asked for no check.
 /// </summary>
 public sealed record DmTurnStartedEvent(long RoundId, int Round, int Attempt, bool Forced, List<RevealedAction> Actions, DateTimeOffset At,
-    List<RevealedCheck>? Checks = null);
+    List<RevealedCheck>? Checks = null, bool Deadline = false);
 
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnFailed"/> event: an attempt at a round's DM turn failed with <see cref="Error"/>;

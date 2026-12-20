@@ -307,6 +307,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             return (current == AdventureState.Finished ? ChangeResult.Finished : ChangeResult.WrongState, [], null);
         }
         await SetStateAsync(connection, transaction, adventureId, to, ct);
+        // A pause stops the turn deadline's clock; resuming gives the phase back the time it had left (#12).
+        await TurnDeadlineStore.ChangeClockAsync(connection, transaction, adventureId, current, to, now, ct);
         string? liveKey = null;
         var events = new List<FeedEvent>();
         TurnFinal? final = null;
