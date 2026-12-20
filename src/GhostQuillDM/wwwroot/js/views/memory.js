@@ -77,7 +77,11 @@ export async function memoryView(app, adventureId) {
   const body = el('div', { class: 'stack' });
   const heading = el('h1', {});
 
+  let timer = null;
+  let stopped = false;
+
   async function load() {
+    clearTimeout(timer);
     const memory = await api('GET', `/api/admin/adventures/${adventureId}/memory`);
     heading.textContent = t('memory.title', { title: memory.title });
     const rounds = [...memory.rounds].reverse();
@@ -88,10 +92,14 @@ export async function memoryView(app, adventureId) {
       rounds.length === 0
         ? el('p', { class: 'muted' }, t('memory.none'))
         : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round)))));
+    // While the Archivist still has work (after a rebuild, or while play goes on), look again every few seconds.
+    if (!stopped && memory.jobs.some((j) => j.state === 'pending' || j.state === 'running')) {
+      timer = setTimeout(() => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))), 2000);
+    }
   }
 
   await load();
-  return el('div', { class: 'stack' },
+  const view = el('div', { class: 'stack' },
     el('p', {}, el('a', { href: '#/admin/adventures' }, t('calls.back'))),
     heading,
     message('info', t('memory.intro')),
@@ -101,4 +109,9 @@ export async function memoryView(app, adventureId) {
         t('memory.refresh'))),
     status,
     body);
+  view.cleanup = () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+  return view;
 }
