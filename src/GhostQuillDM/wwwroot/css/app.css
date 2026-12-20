@@ -323,6 +323,16 @@ a.adventure-title:hover { color: var(--accent); }
 .action-name { margin: 0; font-size: 0.85rem; font-weight: 600; }
 .action .md, .action p { font: 0.98rem/1.55 var(--font-story); margin: 0.15rem 0 0; }
 .turn-note:empty { display: none; }
+/* The edit window (#10): the latest turn says whether it is open or final; the host regenerates or edits it in place */
+.turn-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; justify-content: space-between; }
+.turn-window { font-size: 0.72rem; }
+.turn-kind { margin: 0.3rem 0 0; font-size: 0.82rem; font-style: italic; }
+.turn-kind:empty, .turn-controls:empty { display: none; }
+.turn-controls { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px dashed var(--border); display: grid; gap: 0.1rem; }
+.turn-controls .hint { margin: 0; }
+.turn-controls .actions { margin-top: 0.25rem; }
+.turn-edit textarea { min-height: 12rem; font: 1rem/1.6 var(--font-story); }
+.turn-edit .actions { margin-top: 0; }
 .turn-note { margin-top: 0.4rem; }
 
 /* The player phase (#9): who has acted, the action box and the host's control */

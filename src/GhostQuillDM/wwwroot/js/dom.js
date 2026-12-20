@@ -23,9 +23,9 @@ export function message(kind, text) {
   return el('p', { class: `msg msg-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text);
 }
 
-/** A button that asks for a second click before running a destructive action. */
-export function confirmButton(label, confirmLabel, action) {
-  const button = el('button', { type: 'button', class: 'btn btn-small btn-danger' }, label);
+/** A button that asks for a second click before running a destructive (or costly) action. */
+export function confirmButton(label, confirmLabel, action, className = 'btn btn-small btn-danger') {
+  const button = el('button', { type: 'button', class: className }, label);
   let armed = false;
   let timer;
   button.addEventListener('click', () => {

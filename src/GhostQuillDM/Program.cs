@@ -70,6 +70,7 @@ builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
+builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
 builder.Services.AddSingleton<LifecycleService>();
 builder.Services.AddSingleton<BackupService>();
@@ -114,11 +115,19 @@ if (interrupted > 0)
     app.Logger.LogWarning("{Count} DM call(s) were interrupted by the last shutdown and are recorded as failed.", interrupted);
 }
 
-var (uncondensed, recondensing) = await app.Services.GetRequiredService<PlayService>().RecoverCondensingAsync();
-if (uncondensed + recondensing > 0)
+var (uncondensed, recondensing, unneeded) = await app.Services.GetRequiredService<PlayService>().RecoverCondensingAsync();
+if (uncondensed + recondensing + unneeded > 0)
 {
-    app.Logger.LogWarning("{Count} action(s) were still being condensed at the last shutdown: {Resumed} are condensed again, {Failed} recorded as failed.",
-        uncondensed + recondensing, recondensing, uncondensed);
+    app.Logger.LogWarning(
+        "{Count} action(s) were still being condensed at the last shutdown: {Resumed} are condensed again, {Unneeded} no longer need it, {Failed} recorded as failed.",
+        uncondensed + recondensing + unneeded, recondensing, unneeded, uncondensed);
+}
+
+// A DM turn that became final just before the last shutdown may not have had its hooks run (ADR-0017): run them now, once.
+var finals = await app.Services.GetRequiredService<TurnFinality>().RecoverAsync();
+if (finals > 0)
+{
+    app.Logger.LogWarning("{Count} final DM turn(s) get their turn-final hooks after the last shutdown.", finals);
 }
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.

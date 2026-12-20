@@ -8,7 +8,11 @@ round's DM turn gets a narration that names the round's characters.
 Condensing a long action (#23) gets a short version that starts with "condensed-by-fake-llm" and keeps the action's first words;
 a DM turn whose prompt holds such a version says "read-condensed" at its end, so a test can see that the DM read it.
 Set FAKE_LLM_CONDENSE_DELAY (seconds) to make condensing slow, for trying a turn forced while an action is condensed.
+A DM prompt sent again unchanged (the host regenerating a turn, #10) gets a reply that ends in "(version N)" / "(Fassung N)", so the
+new version can be told from the old one.
 """
+import hashlib
+import threading
 import json
 import os
 import re
@@ -33,6 +37,16 @@ def names_in(prompt):
 
 
 CONDENSE_DELAY = float(os.environ.get("FAKE_LLM_CONDENSE_DELAY", "0"))
+SEEN = {}
+SEEN_LOCK = threading.Lock()
+
+
+def times_seen(messages):
+    """How often this exact prompt has been asked for, this one included."""
+    key = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+    with SEEN_LOCK:
+        SEEN[key] = SEEN.get(key, 0) + 1
+        return SEEN[key]
 
 
 def is_condensing(messages):
@@ -89,6 +103,10 @@ class Handler(BaseHTTPRequestHandler):
             text = REPLIES[reply_for(prompt)].replace("{names}", names_in(prompt))
             if "condensed-by-fake-llm" in prompt:
                 text += " read-condensed"
+            seen = times_seen(messages)
+            if seen > 1:
+                german = reply_for(prompt).endswith("-de")
+                text += f" ({'Fassung' if german else 'version'} {seen})"
         for word in text.split(" "):
             send({"choices": [{"index": 0, "delta": {"content": word + " "}}]})
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})

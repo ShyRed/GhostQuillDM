@@ -16,6 +16,7 @@ public sealed class LifecycleService(
     OpeningRunner runner,
     DmWork work,
     ActionCondenser condenser,
+    TurnFinality finality,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock)
@@ -67,7 +68,8 @@ public sealed class LifecycleService(
 
     /// <summary>
     /// Active or Paused → Finished, for good (<c>not_started</c> from Setup). Waiting join requests are dropped, and a campaign bible
-    /// or DM turn still being written is dropped and its LLM call cancelled.
+    /// or DM turn still being written (a regeneration too) is dropped and its LLM call cancelled. The latest DM turn, if still in its
+    /// edit window, becomes final and its hooks run (ADR-0017).
     /// </summary>
     public Task<Outcome<AdventureDetails>> FinishAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Active, AdventureState.Paused], AdventureState.Finished, TurnErrors.NotStarted, ct);
@@ -125,16 +127,20 @@ public sealed class LifecycleService(
             {
                 return host;
             }
-            var (result, appended) = await store.ChangeStateAsync(id, from, to, clock.GetUtcNow());
+            var (result, events, final) = await store.ChangeStateAsync(id, from, to, clock.GetUtcNow());
             switch (result)
             {
-                case TurnStore.ChangeResult.Changed when appended is not null:
-                    hub.Publish(id, appended);
+                case TurnStore.ChangeResult.Changed:
+                    foreach (var appended in events)
+                    {
+                        hub.Publish(id, appended);
+                    }
                     if (to == AdventureState.Finished)
                     {
                         work.Cancel(id);
                         condenser.CancelAdventure(id);
                     }
+                    await finality.RaiseAsync(final);
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:
                     return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);

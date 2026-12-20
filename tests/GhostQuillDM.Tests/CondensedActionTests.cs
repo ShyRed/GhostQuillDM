@@ -141,7 +141,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
         {
             var opened = (await (await table.CondensedOf(who, 1)).Content.ReadFromJsonAsync<CondensedRoundRow>())!;
             var mira = Assert.Single(opened.Actions);
-            Assert.Equal(("Mira", "done", "MIRA-CONDENSED sails at dawn."), (mira.CharacterName, mira.State, mira.Text));
+            Assert.Equal(("Mira", "done", "MIRA-CONDENSED sails at dawn.", "condensed"), (mira.CharacterName, mira.State, mira.Text, mira.Read));
         }
         var (outsider, _) = await _app.ActiveUser(table.Admin, "eve");
         Assert.Equal(HttpStatusCode.NotFound, (await table.CondensedOf(outsider, 1)).StatusCode);
@@ -370,6 +370,9 @@ public sealed class CondensedActionTests : IAsyncDisposable
         Assert.Contains("MIRA-BEGIN", prompt);
         Assert.Contains("[…shortened]\n</action>", prompt);
         Assert.DoesNotContain("zzzz", prompt);
+        // Everyone can see that the DM read only the start of the whole action.
+        var mira = Assert.Single((await (await table.CondensedOf(table.Alice, 1)).Content.ReadFromJsonAsync<CondensedRoundRow>())!.Actions);
+        Assert.Equal(("failed", "full_cut"), (mira.State, mira.Read));
     }
 
     [Fact]
@@ -558,6 +561,62 @@ public sealed class CondensedActionTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Condensing_cut_short_by_a_restart_is_not_needed_when_the_read_limit_has_grown_past_the_action_and_the_dm_reads_it_whole()
+    {
+        var directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+        var condenseRequests = 0;
+        await using var llm = await FakeLlmServer.StartAsync(_ => Task.CompletedTask);
+        llm.Script = Route(Table.IsCondensing, async context =>
+        {
+            Interlocked.Increment(ref condenseRequests);
+            await StreamThenStall(Delta("Partial "))(context);
+        }, Sequence(Reply("The bible."), Reply(Opening)));
+        try
+        {
+            using (var before = new TestApp(dataDirectory: directory))
+            {
+                await using var table = await Table.CreateAsync(before, Reply("unused"), providerUrl: llm.BaseUrl);
+                await table.HostPlaysAsync();
+                await table.StartOk();
+                await table.WaitForPhaseAsync(1, "players");
+                await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
+                await PlayEvents.WaitUntilAsync(() => condenseRequests == 1, "the condense request");
+            }
+            // Meanwhile the admin gave the provider a context four times as large.
+            using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Join(directory, "ghostquill.db")}"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "UPDATE providers SET context_size = 32768";
+                command.ExecuteNonQuery();
+            }
+
+            using var after = new TestApp(dataDirectory: directory);
+            var bob = after.Browser();
+            (await bob.Login("bob")).EnsureSuccessStatusCode();
+            var id = after.Scalar("SELECT id FROM adventures");
+            var view = (await bob.GetFromJsonAsync<RoundRow>($"/api/adventures/{id}/round"))!;
+
+            Assert.Null(view.MyAction!.Condensed);
+            Assert.True(view.MyAction.Text.Length <= view.ActionReadLimit);
+            Assert.Equal("none", after.Text("SELECT condensed_state FROM actions WHERE character_name = 'Mira'"));
+            Assert.Equal(1, condenseRequests);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort; the OS temp folder is cleaned eventually.
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_reply_up_to_a_fifth_over_the_limit_is_kept_and_one_cut_off_by_its_token_cap_fails_with_its_own_reason()
     {
         var table = await Playing(Reply("unused"), [Reply("Waves.")]);
@@ -587,6 +646,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
         Assert.Contains("MIRA-BEGIN", first);
         Assert.Contains("MIRA-END\n</action>", first);
         Assert.DoesNotContain("MODEL-CONDENSED", first);
+        Assert.Equal("full", await ReadOf(table, 1));
 
         // A version the author wrote is what the DM reads even then.
         await table.ActOk(table.Bob, 2, Long("SECOND", limit + 300));
@@ -597,7 +657,12 @@ public sealed class CondensedActionTests : IAsyncDisposable
         var second = table.DmMessages(3)[^1].Content;
         Assert.Contains("<action character=\"Mira\">\nAUTHOR-SHORT\n</action>", second);
         Assert.DoesNotContain("SECOND-BEGIN", second);
+        Assert.Equal("condensed", await ReadOf(table, 2));
     }
+
+    /// <summary>What the DM read of Mira's action in round <paramref name="round"/>, as everyone may open it.</summary>
+    private static async Task<string?> ReadOf(Table table, int round) =>
+        Assert.Single((await (await table.CondensedOf(table.Bob, round)).Content.ReadFromJsonAsync<CondensedRoundRow>())!.Actions).Read;
 
     [Fact]
     public async Task Saving_the_same_text_again_while_it_is_condensed_keeps_the_running_job_and_its_result()

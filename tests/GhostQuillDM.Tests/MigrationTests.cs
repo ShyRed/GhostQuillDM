@@ -79,7 +79,7 @@ public sealed class MigrationTests : IDisposable
         // Starting the server migrates the database (and records the pending opening as interrupted).
         (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
 
-        Assert.Equal(7, app.Scalar("PRAGMA user_version"));
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = 1 AND number = 1"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = 2 AND number = 1"));
         Assert.Equal(2, app.Scalar("SELECT COUNT(*) FROM rounds WHERE number = 1"));
@@ -126,5 +126,55 @@ public sealed class MigrationTests : IDisposable
         // A condensed text exists exactly for done and author-written versions.
         Assert.Throws<SqliteException>(() => app.Scalar("UPDATE actions SET condensed_state = 'done', condensed_text = NULL WHERE round_id = 2 RETURNING 0"));
         Assert.Throws<SqliteException>(() => app.Scalar("UPDATE actions SET condensed_state = 'failed', condensed_text = NULL WHERE round_id = 2 RETURNING 0"));
+    }
+
+    [Fact]
+    public async Task Migration_8_makes_played_rounds_final_leaves_the_latest_turn_in_its_edit_window_and_runs_no_hook_for_history()
+    {
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number <= 7))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            // Adventure 1 is under way: round 0 and 1 written, round 2's player phase open without an action. Adventure 2 finished in
+            // round 1's player phase. Adventure 3 is under way with an action in round 1.
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'A', 'en', 4, 'CODE0001', '2026-12-01T00:00:00Z', 'active'),
+                       (2, 1, 'B', 'en', 4, 'CODE0002', '2026-12-01T00:00:00Z', 'finished'),
+                       (3, 1, 'C', 'en', 4, 'CODE0003', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES
+                    (1, 1, 0, '2026-12-01T00:00:00Z'), (2, 1, 1, '2026-12-01T00:00:00Z'), (3, 1, 2, '2026-12-01T00:00:00Z'),
+                    (4, 2, 0, '2026-12-01T00:00:00Z'), (5, 2, 1, '2026-12-01T00:00:00Z'),
+                    (6, 3, 0, '2026-12-01T00:00:00Z'), (7, 3, 1, '2026-12-01T00:00:00Z');
+                INSERT INTO actions (round_id, character_name, kind, text, created_at, updated_at) VALUES
+                    (2, 'Mira', 'action', 'Acted.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (7, 'Mira', 'action', 'Acting.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES
+                    (1, 1, 1, 'done', 'Opening.', '2026-12-01T00:00:00Z'), (2, 2, 1, 'failed', '', '2026-12-01T00:00:00Z'),
+                    (3, 2, 2, 'done', 'Round one.', '2026-12-01T00:00:00Z'), (4, 4, 1, 'done', 'Opening.', '2026-12-01T00:00:00Z'),
+                    (5, 6, 1, 'done', 'Opening.', '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        // Final: adventure 1's opening (attempt 1), adventure 2's last written turn, adventure 3's opening; open: adventure 1's round 1.
+        Assert.Equal(3, app.Scalar("SELECT COUNT(*) FROM rounds WHERE final_dm_turn_id IS NOT NULL AND final_handled_at IS NOT NULL"));
+        Assert.Equal(3, app.Scalar("SELECT COUNT(*) FROM rounds WHERE id IN (1, 4, 6) AND final_dm_turn_id IS NOT NULL"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM rounds WHERE id = 2 AND final_dm_turn_id IS NOT NULL"));
+        Assert.Equal("generated", app.Text("SELECT kind FROM dm_turns WHERE id = 3"));
+        // A new action in adventure 1's round 2 still needs round 1 to become final first.
+        Assert.Contains("edit window", Assert.Throws<SqliteException>(() => app.Scalar(
+            "INSERT INTO actions (round_id, character_name, kind, text, created_at, updated_at) VALUES (3, 'Mira', 'action', 'x', '', '') RETURNING 0")).Message);
     }
 }
