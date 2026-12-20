@@ -147,8 +147,9 @@ public sealed class TurnFinality(
             tried.Add(job.Run.JobId);
             await RunAsync(job, ct);
         }
+        // A failed run always sets the job's next try (its backoff), so a job run in this pass that is still due with none was not marked at all.
         var now = clock.GetUtcNow();
-        var stuck = (await CandidatesAsync(adventureId, ct)).Exists(c => tried.Contains(c.Run.JobId) && (c.DueAt is null || c.DueAt <= now));
+        var stuck = (await CandidatesAsync(adventureId, ct)).Exists(c => tried.Contains(c.Run.JobId) && c.DueAt is null);
         var wake = await NextWakeAsync(adventureId, ct);
         if (stuck)
         {

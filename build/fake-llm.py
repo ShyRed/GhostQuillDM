@@ -42,16 +42,27 @@ def names_in(prompt):
 CONDENSE_DELAY = float(os.environ.get("FAKE_LLM_CONDENSE_DELAY", "0"))
 FAIL_DELAY = float(os.environ.get("FAKE_LLM_FAIL_DELAY", "0"))
 SEEN = {}
+WRITTEN = {}
 SEEN_LOCK = threading.Lock()
 FAIL_NEXT = [0]
 
 
-def times_seen(messages):
-    """How often this exact prompt has been asked for, this one included."""
+def count(table, messages):
+    """Counts this exact prompt in table and returns how often it is in there now, this one included."""
     key = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
     with SEEN_LOCK:
-        SEEN[key] = SEEN.get(key, 0) + 1
-        return SEEN[key]
+        table[key] = table.get(key, 0) + 1
+        return table[key]
+
+
+def times_seen(messages):
+    """How often this exact prompt has been asked for, failed requests included (for the fail-once and fail-twice markers)."""
+    return count(SEEN, messages)
+
+
+def times_written(messages):
+    """How often a reply to this exact prompt has been written, this one included (failed requests do not count)."""
+    return count(WRITTEN, messages)
 
 
 def take_failure():
@@ -106,8 +117,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         if self.path.startswith("/fail-next/"):
+            times = self.path.rsplit("/", 1)[1]
+            if not times.isdigit():
+                self.send_response(400)
+                self.end_headers()
+                return
             with SEEN_LOCK:
-                FAIL_NEXT[0] = int(self.path.rsplit("/", 1)[1])
+                FAIL_NEXT[0] = int(times)
             self.send_response(204)
             self.end_headers()
             return
@@ -138,9 +154,10 @@ class Handler(BaseHTTPRequestHandler):
             text = REPLIES[reply_for(prompt)].replace("{names}", names_in(prompt))
             if "condensed-by-fake-llm" in prompt:
                 text += " read-condensed"
-            if seen > 1:
+            written = times_written(messages)
+            if written > 1:
                 german = reply_for(prompt).endswith("-de")
-                text += f" ({'Fassung' if german else 'version'} {seen})"
+                text += f" ({'Fassung' if german else 'version'} {written})"
         for word in text.split(" "):
             send({"choices": [{"index": 0, "delta": {"content": word + " "}}]})
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
