@@ -96,22 +96,17 @@ public sealed class MechanicalTagTests
     [Fact]
     public void Tags_are_hidden_from_the_stream_however_the_text_is_split_into_deltas()
     {
-        var expected = MechanicalTags.Parse(Turn).Narration;
+        // As a model streams it, with LF line breaks whatever the checkout made of this file.
+        var turn = Turn.ReplaceLineEndings("\n");
+        var expected = MechanicalTags.Parse(turn).Narration;
         for (var size = 1; size <= 7; size++)
         {
             for (var offset = 0; offset < size; offset++)
             {
                 var filter = new TagFilter();
-                var visible = new System.Text.StringBuilder();
-                var pieces = Split(Turn, size, offset);
-                foreach (var piece in pieces)
-                {
-                    var shown = filter.Push(piece);
-                    Assert.DoesNotContain("[", shown);
-                    visible.Append(shown);
-                }
-                visible.Append(filter.Finish());
-                Assert.Equal(expected, visible.ToString().TrimEnd());
+                var shown = Split(turn, size, offset).Select(filter.Push).ToList();
+                Assert.All(shown, piece => Assert.DoesNotContain("[", piece));
+                Assert.Equal(expected, (string.Concat(shown) + filter.Finish()).TrimEnd());
             }
         }
     }

@@ -372,7 +372,7 @@ public sealed class StoryPanelTests : IDisposable
     [InlineData("player", false)]
     public void Only_the_host_sees_the_open_turns_tag_lines_and_edits_them_with_its_text(string role, bool sees)
     {
-        var text = Story(role, "[['dm_turn', { roundId: 7, round: 1, attempt: 1, text: 'TURN', kind: 'generated' }]]",
+        Story(role, "[['dm_turn', { roundId: 7, round: 1, attempt: 1, text: 'TURN', kind: 'generated' }]]",
             "story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable' });");
 
         var withoutError = _engine.Evaluate(
@@ -380,7 +380,7 @@ public sealed class StoryPanelTests : IDisposable
         Assert.Equal(sees, withoutError.Contains("[[item+: Mira | rope]]", StringComparison.Ordinal));
         Assert.DoesNotContain("story.hostMechanics.unreadable", withoutError);
         _engine.Execute("story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable' });");
-        text = _engine.Evaluate("visible(story.node)").AsString();
+        var text = _engine.Evaluate("visible(story.node)").AsString();
         Assert.Equal(sees, text.Contains("[[hp: Mira | -3]]", StringComparison.Ordinal));
         Assert.Equal(sees, text.Contains("story.hostMechanics.unreadable", StringComparison.Ordinal));
         if (sees)

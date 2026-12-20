@@ -181,15 +181,17 @@ public sealed class DmWork(
                     }
                     continue;
                 }
-                if (reply.Error is { } failure)
+                if (reply.Error is not null || turn is null)
                 {
+                    // A reply without an error always has its parsed turn; anything else is recorded as a failure, never left pending.
+                    var failure = reply.Error ?? TurnErrors.ServerError;
                     await queue.RunAsync(attempt.AdventureId, () => fail(attempt, failure));
                     settled = true;
                     return;
                 }
                 // Tags that did not parse are extracted by the utility model before the attempt is recorded (ADR-0019), so it carries its
                 // mechanics from the start; null: cancelled meanwhile, and nothing is recorded.
-                if ((turn!.Malformed ? await extractor.ExtractAsync(providerId, attempt.AdventureId, language, reply.Text, cancel)
+                if ((turn.Malformed ? await extractor.ExtractAsync(providerId, attempt.AdventureId, language, reply.Text, cancel)
                     : new ExtractedTags(turn.Tags, null)) is not { } mechanics)
                 {
                     return;
