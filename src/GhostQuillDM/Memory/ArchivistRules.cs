@@ -148,10 +148,13 @@ public static class ArchivistRules
         return [.. names.Select(n => Clean(n, multiline: false)).Where(n => n.Length > 0 && seen.Add(n))];
     }
 
+    /// <summary>A thread open while a reply's changes apply: an open thread (<see cref="Id"/>), or one the reply's <see cref="OpenedBy"/>th change opened.</summary>
+    private readonly record struct ThreadState(long? Id, int? OpenedBy, string Title);
+
     private static List<ValidThreadChange> ValidateThreads(List<ArchivistThreadChange> changes, IReadOnlyList<OpenThread> open, List<string> dropped)
     {
         // The threads open as the changes apply one after another: the open threads, and those this result opens (by their operation's index).
-        var state = open.Select(t => (Id: (long?)t.Id, OpenedBy: (int?)null, t.Title)).ToList();
+        var state = open.Select(t => new ThreadState(t.Id, null, t.Title)).ToList();
         var valid = new List<ValidThreadChange>();
         foreach (var (change, index) in changes.Select((c, i) => (c, i)))
         {
@@ -184,7 +187,7 @@ public static class ArchivistRules
                     dropped.Add(ArchivistDrops.ThreadExists);
                     continue;
                 }
-                state.Add((null, valid.Count, named));
+                state.Add(new ThreadState(null, valid.Count, named));
                 valid.Add(new ValidThreadChange(ArchivistSchema.Open, null, null, named, note));
                 continue;
             }
@@ -207,7 +210,7 @@ public static class ArchivistRules
     /// <summary>
     /// The open thread a change names: by its number ("#2", "2", "[2]", "#2 The heir"), else by its title ignoring case; -1 if none is open.
     /// </summary>
-    private static int Find(List<(long? Id, int? OpenedBy, string Title)> state, string named)
+    private static int Find(List<ThreadState> state, string named)
     {
         var digits = new string([.. named.TrimStart('#', '[', ' ').TakeWhile(char.IsAsciiDigit)]);
         if (digits.Length > 0 && long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
