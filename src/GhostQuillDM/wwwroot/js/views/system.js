@@ -21,14 +21,14 @@ export async function systemView() {
     await backupsSection());
 }
 
-/** A file size in the reader's language: kB below a megabyte, MB above. */
+/** A file size in the reader's language, in SI units (1 kB = 1000 bytes): kB below a megabyte, MB above. */
 function formatSize(bytes) {
-  const megabytes = bytes >= 1024 * 1024;
+  const megabytes = bytes >= 1e6;
   return new Intl.NumberFormat(language(), {
     style: 'unit',
     unit: megabytes ? 'megabyte' : 'kilobyte',
     maximumFractionDigits: 1,
-  }).format(bytes / (megabytes ? 1024 * 1024 : 1024));
+  }).format(bytes / (megabytes ? 1e6 : 1e3));
 }
 
 // "Backup now" writes on the server (docs/spec.md §11); the browser only lists and prunes the files.
@@ -47,8 +47,17 @@ async function backupsSection() {
       el('div', {},
         el('div', { class: 'mono' }, backup.name),
         el('small', { class: 'muted' }, `${formatSize(backup.size)} · ${formatDate(backup.createdAt)}`)),
-      confirmButton(t('common.delete'), t('common.confirmDelete'),
-        () => run(() => api('DELETE', `/api/admin/backups/${encodeURIComponent(backup.name)}`)))))));
+      deleteButton(backup)))));
+  }
+
+  // Disabled while its request runs, so a further click cannot send a second delete.
+  function deleteButton(backup) {
+    const button = confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
+      button.disabled = true;
+      await run(() => api('DELETE', `/api/admin/backups/${encodeURIComponent(backup.name)}`));
+      button.disabled = false;
+    });
+    return button;
   }
 
   async function run(action, after) {

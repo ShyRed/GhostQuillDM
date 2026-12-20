@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Globalization;
+using GhostQuillDM.Data;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GhostQuillDM.Tests;
 
@@ -14,6 +17,17 @@ public sealed class BackupTests : IDisposable
     public void Dispose() => _app.Dispose();
 
     private string BackupsDirectory => Path.Join(_app.DataDirectory, "backups");
+
+    private BackupService Service => _app.Services.GetRequiredService<BackupService>();
+
+    private string[] BackupsFolderEntries() => Directory.GetFileSystemEntries(BackupsDirectory).Select(path => Path.GetFileName(path)).ToArray();
+
+    /// <summary>The copy as the server does it, plus something to do once it has written the partial file.</summary>
+    private static Action<SqliteConnection, SqliteConnection> CopyThen(Action<string> afterCopy) => (source, destination) =>
+    {
+        source.BackupDatabase(destination);
+        afterCopy(destination.DataSource);
+    };
 
     private static async Task<BackupRow> BackupOk(HttpClient admin)
     {
@@ -63,9 +77,12 @@ public sealed class BackupTests : IDisposable
         var (admin, _) = await _app.Admin();
         await _app.Browser().RegisterOk("mira");
 
-        var backup = await BackupOk(admin);
+        var response = await admin.PostAsync("/api/admin/backups", null);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var backup = (await response.Content.ReadFromJsonAsync<BackupRow>())!;
 
         Assert.Matches(@"^ghostquill-\d{8}-\d{6}(-\d+)?\.db$", backup.Name);
+        Assert.Equal($"/api/admin/backups/{backup.Name}", response.Headers.Location?.OriginalString);
         Assert.Equal(new FileInfo(Path.Join(BackupsDirectory, backup.Name)).Length, backup.Size);
         using var copy = OpenBackup(backup.Name);
         Assert.Equal("ok", Scalar(copy, "PRAGMA integrity_check"));
@@ -226,5 +243,158 @@ public sealed class BackupTests : IDisposable
         Assert.Equal("in the way", await File.ReadAllTextAsync(BackupsDirectory));
         Assert.Empty((await admin.GetFromJsonAsync<List<BackupRow>>("/api/admin/backups"))!);
         Assert.NotNull(await admin.MeOrNull());
+    }
+
+    [Fact]
+    public async Task The_list_takes_order_and_time_from_the_names()
+    {
+        var (admin, _) = await _app.Admin();
+        Directory.CreateDirectory(BackupsDirectory);
+        string[] newestFirst =
+        [
+            "ghostquill-20260101-000000-10.db",
+            "ghostquill-20260101-000000-9.db",
+            "ghostquill-20260101-000000-2.db",
+            "ghostquill-20260101-000000.db",
+            "ghostquill-20251231-235959.db",
+        ];
+        // File times in the opposite order, as after a copy that does not keep them.
+        for (var i = 0; i < newestFirst.Length; i++)
+        {
+            var path = Path.Join(BackupsDirectory, newestFirst[i]);
+            await File.WriteAllTextAsync(path, "x");
+            File.SetLastWriteTimeUtc(path, new DateTime(2030, 1, 1, 0, 0, i, DateTimeKind.Utc));
+        }
+        await File.WriteAllTextAsync(Path.Join(BackupsDirectory, "ghostquill-20261399-999999.db"), "not a real time");
+
+        var list = (await admin.GetFromJsonAsync<List<BackupRow>>("/api/admin/backups"))!;
+
+        Assert.Equal(newestFirst, list.Select(b => b.Name));
+        Assert.Equal(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), list[0].CreatedAt);
+        Assert.Equal(new DateTimeOffset(2025, 12, 31, 23, 59, 59, TimeSpan.Zero), list[^1].CreatedAt);
+    }
+
+    [Fact]
+    public async Task A_folder_with_the_next_name_moves_the_backup_to_the_next_number()
+    {
+        var (admin, _) = await _app.Admin();
+        var now = DateTime.UtcNow;
+        for (var second = -1; second <= 3; second++)
+        {
+            Directory.CreateDirectory(Path.Join(BackupsDirectory,
+                string.Create(CultureInfo.InvariantCulture, $"ghostquill-{now.AddSeconds(second):yyyyMMdd-HHmmss}.db")));
+        }
+
+        var backup = await BackupOk(admin);
+
+        Assert.EndsWith("-2.db", backup.Name);
+        using var copy = OpenBackup(backup.Name);
+        Assert.Equal("ok", Scalar(copy, "PRAGMA integrity_check"));
+    }
+
+    [Fact]
+    public async Task Files_left_by_a_backup_that_never_finished_are_removed_before_the_next()
+    {
+        var (admin, _) = await _app.Admin();
+        Directory.CreateDirectory(BackupsDirectory);
+        string[] leftovers = ["ghostquill-20260101-000000.db.partial", "ghostquill-20260101-000000.db.partial-journal", "ghostquill-20260101-000000-2.db.partial-wal"];
+        foreach (var name in leftovers)
+        {
+            await File.WriteAllTextAsync(Path.Join(BackupsDirectory, name), "killed mid-backup");
+        }
+        await File.WriteAllTextAsync(Path.Join(BackupsDirectory, "notes.partial"), "not ours");
+
+        var backup = await BackupOk(admin);
+
+        Assert.Equal([backup.Name, "notes.partial"], BackupsFolderEntries().Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_copy_that_fails_leaves_no_files_behind()
+    {
+        var (admin, _) = await _app.Admin();
+        Service.CopyDatabase = CopyThen(partial =>
+        {
+            File.WriteAllText(partial + "-journal", "half a transaction");
+            throw new SqliteException("disk I/O error", 10);
+        });
+
+        var response = await admin.PostAsync("/api/admin/backups", null);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("backup_failed", await response.ErrorCode());
+        Assert.Empty(BackupsFolderEntries());
+    }
+
+    [Fact]
+    public async Task A_backup_never_overwrites_a_file_that_appears_under_its_name()
+    {
+        var (admin, _) = await _app.Admin();
+        Service.CopyDatabase = CopyThen(partial => File.WriteAllText(partial[..^".partial".Length], "someone else's file"));
+
+        var response = await admin.PostAsync("/api/admin/backups", null);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("backup_failed", await response.ErrorCode());
+        var left = Assert.Single(BackupsFolderEntries());
+        Assert.Equal("someone else's file", await File.ReadAllTextAsync(Path.Join(BackupsDirectory, left)));
+    }
+
+    [Fact]
+    public async Task A_busy_database_is_retried_until_the_timeout_then_reported()
+    {
+        var (admin, _) = await _app.Admin();
+        var attempts = 0;
+        Service.BusyTimeout = TimeSpan.FromMilliseconds(200);
+        Service.CopyDatabase = (_, _) =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new SqliteException("database is locked", 5);
+        };
+
+        var response = await admin.PostAsync("/api/admin/backups", null);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("backup_failed", await response.ErrorCode());
+        Assert.True(attempts > 1, $"only {attempts} attempt(s)");
+        Assert.Empty(BackupsFolderEntries());
+    }
+
+    [Fact]
+    public async Task A_briefly_busy_database_still_gets_its_backup()
+    {
+        var (admin, _) = await _app.Admin();
+        var attempts = 0;
+        Service.CopyDatabase = (source, destination) =>
+        {
+            if (++attempts <= 2)
+            {
+                // SQLITE_BUSY_RECOVERY: an extended code whose primary code is SQLITE_BUSY.
+                throw new SqliteException("database is locked", 5 | (1 << 8));
+            }
+            source.BackupDatabase(destination);
+        };
+
+        var backup = await BackupOk(admin);
+
+        Assert.Equal(3, attempts);
+        AssertIntactCopy(backup.Name, minUsers: 1, maxUsers: 1);
+    }
+
+    [Fact]
+    public async Task A_locked_database_is_not_retried()
+    {
+        var (admin, _) = await _app.Admin();
+        var attempts = 0;
+        Service.CopyDatabase = (_, _) =>
+        {
+            attempts++;
+            throw new SqliteException("database table is locked", 6);
+        };
+
+        var response = await admin.PostAsync("/api/admin/backups", null);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal(1, attempts);
     }
 }

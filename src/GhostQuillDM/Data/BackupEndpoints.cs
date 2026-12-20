@@ -18,7 +18,9 @@ public static class BackupEndpoints
         backups.List() is { } list ? TypedResults.Ok(list) : Failed();
 
     private static async Task<Results<Created<BackupInfo>, JsonHttpResult<ApiError>>> Create(BackupService backups, CancellationToken ct) =>
-        await backups.CreateAsync(ct) is { } backup ? TypedResults.Created("/api/admin/backups", backup) : Failed();
+        await backups.CreateAsync(ct) is { } backup
+            ? TypedResults.Created($"/api/admin/backups/{Uri.EscapeDataString(backup.Name)}", backup)
+            : Failed();
 
     private static Results<NoContent, NotFound<ApiError>, JsonHttpResult<ApiError>> Delete(string name, BackupService backups) =>
         backups.Delete(name) switch
