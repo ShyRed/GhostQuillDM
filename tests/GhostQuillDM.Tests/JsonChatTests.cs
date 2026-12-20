@@ -264,6 +264,7 @@ public sealed class JsonChatTests : IAsyncDisposable
     [Theory]
     [InlineData(400, """{"error":{"message":"bad request"}}""")]
     [InlineData(422, """{"detail":[{"loc":["body","messages"],"msg":"field required"}]}""")]
+    [InlineData(400, """{"error":{"message":"Unknown parameter: 'response_format.json_schema.strictness'."}}""")]
     public async Task A_400_or_422_that_does_not_reject_the_format_type_neither_steps_down_nor_is_remembered(int status, string body)
     {
         var llm = await Server(HttpError(status, body));
@@ -276,6 +277,7 @@ public sealed class JsonChatTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData(400, """{"error":{"message":"`json_schema` response format is not supported by this model","type":"invalid_request_error"}}""")]
     [InlineData(422, """{"detail":"response_format type 'json_schema' is not supported"}""")]
     [InlineData(400, """{"error":{"message":"Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.","type":"invalid_request_error"}}""")]
     [InlineData(400, """{"error":{"message":"response_format type must be one of \"text\" or \"json_object\", but got: json_schema"}}""")]

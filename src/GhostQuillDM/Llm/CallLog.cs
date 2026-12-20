@@ -169,9 +169,10 @@ internal sealed class CallRecorder
 /// The call log's inbox: every LLM call adds its entry here when it ends, and <see cref="CallLogWriter"/> writes it in the background, so
 /// a slow write never holds up a call (a DM turn keeps streaming) and a failed one never fails it. Bounded by the text it holds
 /// (<c>GhostQuill:CallLogQueueBytes</c>, default 64 MB, a DM prompt can be a whole context): while the database is that far behind,
-/// further entries are dropped, counted, and reported in one warning a minute at most.
+/// further entries are dropped, counted, and reported: the first drop at once, later ones once a minute by a timer, so no drop goes
+/// unreported and the log is not flooded.
 /// </summary>
-public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions> options, TimeProvider clock)
+public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions> options, TimeProvider clock) : IDisposable
 {
     /// <summary>What an entry costs besides its text (the record, its strings' headers, the numbers).</summary>
     private const long EntryOverhead = 512;
@@ -184,7 +185,7 @@ public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions>
     private readonly Lock _warningLock = new();
     private long _queuedBytes;
     private long _dropped;
-    private long? _lastWarning;
+    private ITimer? _reporter;
 
     public void Add(CallRecord record)
     {
@@ -208,19 +209,37 @@ public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions>
     private static long SizeOf(CallRecord r) =>
         EntryOverhead + 2L * (r.Messages.Sum(m => (long)m.Content.Length) + r.Response.Length + (r.Reasoning?.Length ?? 0) + (r.Error?.Length ?? 0));
 
+    /// <summary>Counts a dropped entry; the first drop is reported at once and starts the timer that reports later ones each minute.</summary>
     private void Drop()
     {
         Interlocked.Increment(ref _dropped);
         lock (_warningLock)
         {
-            var now = clock.GetTimestamp();
-            if (_lastWarning is { } last && clock.GetElapsedTime(last, now) < WarningInterval)
+            if (_reporter is not null)
             {
                 return;
             }
-            _lastWarning = now;
-            logger.LogWarning("The call log is too far behind: {Count} entries were dropped.", Interlocked.Exchange(ref _dropped, 0));
+            _reporter = clock.CreateTimer(_ => Report(), null, WarningInterval, WarningInterval);
         }
+        Report();
+    }
+
+    /// <summary>Reports the drops counted since the last report, if any.</summary>
+    internal void Report()
+    {
+        if (Interlocked.Exchange(ref _dropped, 0) is var count and > 0)
+        {
+            logger.LogWarning("The call log is too far behind: {Count} entries were dropped.", count);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_warningLock)
+        {
+            _reporter?.Dispose();
+        }
+        Report();
     }
 }
 

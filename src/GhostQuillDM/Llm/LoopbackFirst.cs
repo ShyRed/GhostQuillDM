@@ -48,34 +48,40 @@ internal static class LoopbackFirst
             AttemptAsync(new IPEndPoint(IPAddress.IPv6Loopback, port), race.Token),
         };
         SocketException? failure = null;
-        while (attempts.Count > 0)
+        try
         {
-            var done = await Task.WhenAny(attempts);
-            attempts.Remove(done);
-            try
+            while (attempts.Count > 0)
             {
-                var socket = await done;
-                await race.CancelAsync();
-                // An attempt that connected just before the cancellation reached it still closes its socket; a failed one is observed.
-                foreach (var loser in attempts)
+                var done = await Task.WhenAny(attempts);
+                attempts.Remove(done);
+                try
                 {
-                    _ = loser.ContinueWith(static t => Discard(t), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default);
+                    return await done;
                 }
-                return socket;
+                catch (SocketException ex)
+                {
+                    failure ??= ex;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // This attempt timed out (it hangs); the other may still connect.
+                    failure ??= new SocketException((int)SocketError.TimedOut);
+                }
             }
-            catch (SocketException ex)
+            ct.ThrowIfCancellationRequested();
+            throw failure!;
+        }
+        finally
+        {
+            // However the race ended (a winner, a failure, the caller's cancellation), stop what is left; an attempt that connects at the
+            // same instant still closes its socket, and a failed one is observed.
+            await race.CancelAsync();
+            foreach (var loser in attempts)
             {
-                failure ??= ex;
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                // This attempt timed out (it hangs); the other may still connect.
-                failure ??= new SocketException((int)SocketError.TimedOut);
+                _ = loser.ContinueWith(static t => Discard(t), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
         }
-        ct.ThrowIfCancellationRequested();
-        throw failure!;
     }
 
     /// <summary>Closes the socket of an attempt that lost the race, or observes its failure.</summary>

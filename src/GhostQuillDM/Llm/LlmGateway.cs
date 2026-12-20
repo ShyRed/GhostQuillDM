@@ -294,22 +294,32 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// <summary>
     /// Whether the server rejected the <c>response_format</c> type itself (an HTTP 400 or 422 saying so: LM Studio's
     /// <c>'response_format.type' must be 'json_schema' or 'text'</c>, llama.cpp's <c>response_format type must be one of …</c>, OpenAI's
-    /// <c>'response_format' of type 'json_schema' is not supported</c>), so the chain steps down; never for the last mode, which sends
-    /// none. A 400 that merely mentions the format, e.g. about the schema, is no reason to give up a stronger mode for good.
+    /// <c>'response_format' of type 'json_schema' is not supported</c>, Groq's <c>`json_schema` response format is not supported by this
+    /// model</c>), so the chain steps down; never for the last mode, which sends none. A 400 that merely mentions the format, e.g. about the schema, is no reason to give up a stronger mode for good.
     /// </summary>
     private static bool RejectsMode(LlmException failure, string mode) =>
         mode != JsonModes.Prompt
         && failure is { Code: LlmErrors.HttpError, Status: 400 or 422 }
         && TypeRejection().IsMatch(failure.Message);
 
-    /// <summary>Whether a <c>json_schema</c> call failed because the server refused the schema (an HTTP 400 or 422 about the schema).</summary>
+    /// <summary>
+    /// Whether a <c>json_schema</c> call failed because the server refused the schema: an HTTP 400 or 422 that speaks of the schema
+    /// itself ("Invalid schema", "JSON schema error"), not merely of the <c>json_schema</c> format by name.
+    /// </summary>
     private static bool RejectsSchema(LlmException failure, string mode) =>
         mode == JsonModes.JsonSchema
         && failure is { Code: LlmErrors.HttpError, Status: 400 or 422 }
-        && failure.Message.Contains("schema", StringComparison.OrdinalIgnoreCase);
+        && SchemaWord().IsMatch(failure.Message);
 
-    [GeneratedRegex(@"response_format[._ ]type|unsupported response[_ ]format|(json_schema|json_object)'? (is )?not supported", RegexOptions.IgnoreCase)]
+    /// <summary>A server's words for "this response_format type is not supported", the type in quotes or backticks or bare.</summary>
+    [GeneratedRegex(
+        @"response_format[._ ]type|unsupported response[_ ]format|[`'""]?(json_schema|json_object)[`'""]?( response[_ ]format)? (is )?(not supported|unsupported)",
+        RegexOptions.IgnoreCase)]
     private static partial Regex TypeRejection();
+
+    /// <summary>The word "schema" on its own, not as part of the format's name <c>json_schema</c>.</summary>
+    [GeneratedRegex(@"(?<!json_)schema", RegexOptions.IgnoreCase)]
+    private static partial Regex SchemaWord();
 
     /// <summary>
     /// The messages with the JSON instruction in <paramref name="language"/> and the schema added to the system message (a new one

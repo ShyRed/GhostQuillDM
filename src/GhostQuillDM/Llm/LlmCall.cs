@@ -37,8 +37,9 @@ public static partial class LlmModels
     /// <summary>
     /// Whether <paramref name="answered"/> names the model that was <paramref name="requested"/>. Both names are compared without a
     /// publisher prefix (<c>ibm/granite</c> and <c>granite</c> are the same) and in any case. Beyond that, the answer may only add what
-    /// names the same model: Ollama's <c>:latest</c> tag, or a date that marks a snapshot (<c>gpt-4o-2024-08-06</c>,
-    /// <c>claude-x-20250101</c>, <c>gpt-4-0613</c>). Anything else is a substitution, also a bigger sibling (<c>llama3-70b</c> for
+    /// names the same model: Ollama's <c>:latest</c> tag, a date that marks a snapshot (<c>gpt-4o-2024-08-06</c>,
+    /// <c>claude-x-20250101</c>, <c>gpt-4-0613</c>), or a quantisation (<c>@q4_k_m</c>, <c>-q4_k_m</c>, <c>:8b-q4_K_M</c>, <c>@4bit</c>,
+    /// <c>-f16</c>). Anything else is a substitution, also a bigger sibling (<c>llama3-70b</c> for
     /// <c>llama3</c>): LM Studio answers an unknown model id with the only model it has loaded, and the response's <c>model</c> is the only
     /// sign of it.
     /// </summary>
@@ -55,7 +56,7 @@ public static partial class LlmModels
             return false;
         }
         var rest = got[wanted.Length..];
-        return string.Equals(rest, ":latest", StringComparison.OrdinalIgnoreCase) || SnapshotSuffix().IsMatch(rest);
+        return string.Equals(rest, ":latest", StringComparison.OrdinalIgnoreCase) || SnapshotSuffix().IsMatch(rest) || QuantisationSuffix().IsMatch(rest);
     }
 
     /// <summary>The name without a publisher or path prefix (everything up to the last <c>/</c>).</summary>
@@ -64,4 +65,11 @@ public static partial class LlmModels
     /// <summary>A snapshot date after the name: <c>-YYYY-MM-DD</c>, <c>-YYYYMMDD</c> or <c>-MMDD</c>.</summary>
     [GeneratedRegex(@"^-(\d{4}-\d{2}-\d{2}|\d{8}|\d{4})$")]
     private static partial Regex SnapshotSuffix();
+
+    /// <summary>
+    /// A quantisation after the name, behind <c>@</c>, <c>:</c> or <c>-</c>, optionally after the size it belongs to (<c>:8b-q4_K_M</c>):
+    /// llama.cpp's <c>q4_k_m</c>/<c>iq3_xs</c>, float and integer widths, MLX's <c>4bit</c>, and the usual formats.
+    /// </summary>
+    [GeneratedRegex(@"^[@:-](\d+(\.\d+)?b-)?(i?q\d+(_[a-z0-9]+)*|b?f(p)?(16|32)|fp8|int[48]|\d+bit|awq|gptq|gguf|mlx)$", RegexOptions.IgnoreCase)]
+    private static partial Regex QuantisationSuffix();
 }
