@@ -75,13 +75,6 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     }
 
     /// <summary>The adventure's open threads, oldest first, each with its newest note.</summary>
-    public async Task<List<OpenThread>> OpenThreadsAsync(long adventureId, CancellationToken ct = default)
-    {
-        await using var connection = await db.OpenAsync(ct);
-        await using var transaction = connection.BeginTransaction(deferred: true);
-        return await OpenThreadsAsync(connection, transaction, adventureId, ct);
-    }
-
     private static async Task<List<OpenThread>> OpenThreadsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
         CancellationToken ct) =>
         [.. (await ThreadStatesAsync(connection, transaction, adventureId, ct)).Where(t => t.Status == "open").Select(t => new OpenThread(t.Id, t.Title, t.Note))];
