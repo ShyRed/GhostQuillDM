@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { usageTotal } from './usage.js';
 
 export async function providersView() {
   const status = el('div');
@@ -174,6 +175,7 @@ export async function providersView() {
   }
 
   await load();
+  const usage = await usageSection();
   const view = el('div', { class: 'stack' },
     el('h1', {}, t('providers.title')),
     el('p', { class: 'muted' }, t('providers.intro')),
@@ -181,7 +183,33 @@ export async function providersView() {
     status,
     listHost,
     formHost,
-    testHost);
+    testHost,
+    usage);
   view.cleanup = stopStream;
   return view;
+}
+
+/**
+ * The token totals per provider over the call log's retention (#29): worked out from the call log, so older calls no longer count. A
+ * provider appears under each name its calls were made with.
+ */
+async function usageSection() {
+  const report = await api('GET', '/api/admin/usage');
+  const num = (value) => el('td', { class: 'num' }, formatNumber(value));
+  const table = report.providers.length === 0
+    ? el('p', { class: 'muted' }, t('usage.providersNone'))
+    : el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, t('usage.provider')), el('th', { class: 'num' }, t('usage.calls')), el('th', { class: 'num' }, t('usage.prompt')),
+        el('th', { class: 'num' }, t('usage.completion')), el('th', { class: 'num' }, t('usage.total')))),
+      el('tbody', {}, report.providers.map((p) => el('tr', {},
+        el('td', {}, p.providerName),
+        num(p.usage.calls),
+        num(p.usage.promptTokens),
+        num(p.usage.completionTokens),
+        el('td', { class: 'num' }, usageTotal(p.usage)))))));
+  return el('section', { class: 'stack' },
+    el('h2', {}, t('usage.providersTitle')),
+    el('p', { class: 'muted' }, t('usage.providersIntro', { days: report.retentionDays, since: formatDate(report.since) })),
+    table);
 }

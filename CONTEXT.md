@@ -265,7 +265,7 @@ The admin-visible record of every LLM call: its purpose, adventure and models, t
 _Avoid_: Audit log
 
 **Usage**:
-The tokens LLM calls used, per call and per adventure, as the server reports them, or an **estimate** (marked as such) when it reports none.
+The tokens LLM calls used, per call, per adventure and per provider, as the server reports them, or an **estimate** (marked as such) when it reports none. The host sees their adventure's totals; admins see every adventure's, each call's, and each provider's over the call log's retention.
 _Avoid_: Cost, consumption
 
 **JSON chat**:

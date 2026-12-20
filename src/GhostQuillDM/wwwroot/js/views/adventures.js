@@ -1,8 +1,9 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { errorText, formatDate, language, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { charactersPanel, signed } from './characters.js';
+import { usageFacts, usageTotal } from './usage.js';
 
 const LANGUAGES = ['de', 'en'];
 
@@ -113,6 +114,8 @@ export async function adventureView(app, id) {
     api('GET', `/api/adventures/${id}/round`),
   ]);
   const isHost = adventure.role === 'host';
+  // Only the host may read the token totals (players get 403), so only the host asks.
+  const usage = isHost ? await api('GET', `/api/adventures/${id}/usage`) : null;
   const root = el('div', { class: 'stack' });
   const status = el('div');
 
@@ -155,7 +158,7 @@ export async function adventureView(app, id) {
   }
   const finished = adventure.state === 'finished';
   if (isHost) {
-    root.append(hostControls(adventure, characters, run, status, providers));
+    root.append(hostControls(adventure, characters, run, status, providers), usagePanel(usage));
     // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
     if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
@@ -236,6 +239,14 @@ function hostControls(adventure, characters, run, status, providers) {
         : el('button', { type: 'button', class: 'btn', onclick: () => run(action('pause'), t('lifecycle.pausedNote')) }, t('lifecycle.pause')),
       confirmButton(t('lifecycle.finish'), t('lifecycle.confirmFinish'), () => run(action('finish'), t('lifecycle.finishedNote')))));
   return section;
+}
+
+/** The host's view of the adventure's token totals: numbers only, never the prompts or calls behind them (#29, ADR-0020). */
+function usagePanel(usage) {
+  return el('section', { class: 'card usage-panel' },
+    el('h2', {}, t('usage.title')),
+    el('p', { class: 'muted' }, t('usage.hostHint')),
+    usageFacts(usage));
 }
 
 /**
@@ -462,7 +473,7 @@ function settingsForm(adventure, providers, reload) {
   return form;
 }
 
-/** Admins: every adventure on the server, with delete. */
+/** Admins: every adventure on the server, with its token totals, its call log and delete. */
 export async function adminAdventuresView() {
   const status = el('div');
   const host = el('div', { class: 'table-wrap' });
@@ -476,12 +487,16 @@ export async function adminAdventuresView() {
     host.replaceChildren(el('table', { class: 'table' },
       el('thead', {}, el('tr', {},
         el('th', {}, t('adventures.field.title')), el('th', {}, t('adventures.host')), el('th', {}, t('users.status')),
-        el('th', {}, t('adventures.playersShort')), el('th', {}, t('adventures.created')), el('th', {}, t('users.actions')))),
+        el('th', {}, t('adventures.playersShort')), el('th', { class: 'num' }, t('usage.tokensColumn')), el('th', {}, t('adventures.created')),
+        el('th', {}, t('users.actions')))),
       el('tbody', {}, adventures.map((a) => el('tr', {},
         el('td', {}, a.title),
         el('td', {}, a.hostName),
         el('td', {}, badge('state', t(`adventures.state.${a.state}`))),
         el('td', {}, String(a.playerCount)),
+        el('td', { class: 'num', title: t('usage.breakdown', {
+          prompt: formatNumber(a.usage.promptTokens), completion: formatNumber(a.usage.completionTokens), calls: formatNumber(a.usage.calls),
+        }) }, usageTotal(a.usage)),
         el('td', {}, formatDate(a.createdAt)),
         el('td', { class: 'row-actions' },
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),

@@ -5,10 +5,17 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Llm;
 
-/// <summary>Token totals: of an adventure (<see cref="CallLogStore.AdventureUsageAsync"/>, never pruned) for the usage display.</summary>
+/// <summary>
+/// Token totals for the usage display (#29): of an adventure (<see cref="CallLogStore.AdventureUsageAsync"/>, never pruned) or of a
+/// provider over the call log's retention (<see cref="CallLogStore.ProviderUsageAsync"/>). Completion tokens include reasoning tokens;
+/// <see cref="EstimatedCalls"/> counts the calls whose tokens the server did not report.
+/// </summary>
 public sealed record UsageTotals(long Calls, long PromptTokens, long CompletionTokens, long ReasoningTokens, long EstimatedCalls)
 {
     public static readonly UsageTotals None = new(0, 0, 0, 0, 0);
+
+    /// <summary>Prompt and completion tokens together.</summary>
+    public long TotalTokens => PromptTokens + CompletionTokens;
 }
 
 /// <summary>One call in the inspector's list.</summary>
@@ -51,6 +58,19 @@ public sealed record CallDetail(
 /// tests). <see cref="Next"/> is the <c>before</c> of the next page, null on the last.
 /// </summary>
 public sealed record CallLogPage(long? AdventureId, string? AdventureTitle, int RetentionDays, UsageTotals? Usage, List<CallSummary> Calls, long? Next);
+
+/// <summary>
+/// One provider's token totals over the call log's retention, under the name the calls were made with: a renamed provider, or a new
+/// provider that SQLite gave a deleted one's id, has a row per name.
+/// </summary>
+public sealed record ProviderUsage(long ProviderId, string ProviderName, UsageTotals Usage);
+
+/// <summary>
+/// The token totals per provider of the calls since <see cref="Since"/>, the start of the call log's retention of
+/// <see cref="RetentionDays"/> days (#29). Unlike an adventure's totals they are worked out from the call log, so they cover only what
+/// it still keeps.
+/// </summary>
+public sealed record ProviderUsageReport(int RetentionDays, DateTimeOffset Since, List<ProviderUsage> Providers);
 
 /// <summary>The call log in the database (ADR-0020): written by <see cref="CallLogWriter"/>, read by admins, pruned by <see cref="CallLogPruner"/>.</summary>
 public sealed class CallLogStore(Db db)
@@ -139,6 +159,46 @@ public sealed class CallLogStore(Db db)
     {
         await using var connection = await db.OpenAsync(ct);
         return await UsageAsync(connection, adventureId, ct);
+    }
+
+    /// <summary>The token totals of every adventure that has made a call, by adventure id, for the admin's adventure list.</summary>
+    public async Task<Dictionary<long, UsageTotals>> AllAdventureUsageAsync(CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(
+            "SELECT adventure_id, calls, prompt_tokens, completion_tokens, reasoning_tokens, estimated_calls FROM adventure_usage");
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var totals = new Dictionary<long, UsageTotals>();
+        while (await reader.ReadAsync(ct))
+        {
+            totals[reader.GetInt64(0)] = ReadTotals(reader, 1);
+        }
+        return totals;
+    }
+
+    /// <summary>
+    /// The token totals per provider (and provider name, as logged) of the calls since <paramref name="since"/>, provider tests
+    /// included, ordered by name in any case.
+    /// </summary>
+    public async Task<List<ProviderUsage>> ProviderUsageAsync(DateTimeOffset since, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(
+            """
+            SELECT provider_id, provider_name, COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
+                COALESCE(SUM(reasoning_tokens), 0), SUM(usage_estimated)
+            FROM call_log
+            WHERE at >= $since
+            GROUP BY provider_id, provider_name
+            ORDER BY provider_name COLLATE NOCASE, provider_id
+            """).With("$since", Timestamp(since));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var providers = new List<ProviderUsage>();
+        while (await reader.ReadAsync(ct))
+        {
+            providers.Add(new ProviderUsage(reader.GetInt64(0), reader.GetString(1), ReadTotals(reader, 2)));
+        }
+        return providers;
     }
 
     /// <summary>
@@ -230,10 +290,12 @@ public sealed class CallLogStore(Db db)
             "SELECT calls, prompt_tokens, completion_tokens, reasoning_tokens, estimated_calls FROM adventure_usage WHERE adventure_id = $id")
             .With("$id", adventureId);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct)
-            ? new UsageTotals(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4))
-            : UsageTotals.None;
+        return await reader.ReadAsync(ct) ? ReadTotals(reader, 0) : UsageTotals.None;
     }
+
+    /// <summary>Calls, prompt, completion and reasoning tokens and estimated calls, in five columns from <paramref name="first"/> on.</summary>
+    private static UsageTotals ReadTotals(SqliteDataReader r, int first) =>
+        new(r.GetInt64(first), r.GetInt64(first + 1), r.GetInt64(first + 2), r.GetInt64(first + 3), r.GetInt64(first + 4));
 
     private static CallSummary ReadSummary(SqliteDataReader r)
     {

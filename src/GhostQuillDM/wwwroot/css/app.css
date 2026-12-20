@@ -203,6 +203,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .table th, .table td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .table th { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
 .table tr:last-child td { border-bottom: 0; }
+.table .num, .facts .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 
 .badge { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--surface-2); }
@@ -483,3 +484,7 @@ a.call-item:hover { border-color: var(--accent); }
   .call-facts { grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 0.4rem 1.25rem; }
   .call-facts dd { margin-bottom: 0; }
 }
+
+/* Token usage (#29): totals as a short list of numbers, right-aligned so the digits line up. */
+.usage-facts { grid-template-columns: minmax(0, max-content) max-content; }
+.usage .hint { margin: 0.5rem 0 0; }

@@ -1,6 +1,7 @@
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Adventures;
@@ -39,7 +40,7 @@ public sealed record AdventureDetails(
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
-    AdventureCommandQueue queue, FeedHub feed, TimeProvider clock)
+    AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -72,6 +73,16 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         return Outcome<AdventureDetails>.Ok(new AdventureDetails(
             adventure, role, await store.PlayersAsync(id, ct), await store.JoinRequestsAsync(id, ct), limit,
             adventure.State == AdventureState.Setup ? await turns.StartFailureAsync(id, ct) : null));
+    }
+
+    /// <summary>
+    /// The adventure's token totals for its host (#29), pruned calls included; never the calls themselves, which only admins read
+    /// (ADR-0020). A player gets NotHost, everyone else NotFound.
+    /// </summary>
+    public async Task<Outcome<UsageTotals>> GetUsageAsync(long userId, long id, CancellationToken ct = default)
+    {
+        var host = await RequireHostAsync<UsageTotals>(userId, id, ct);
+        return host.Failure == Failure.None ? Outcome<UsageTotals>.Ok(await callLog.AdventureUsageAsync(id, ct)) : host;
     }
 
     /// <summary>The host replaces the settings; only in Setup, and never changing the adventure language.</summary>
@@ -227,8 +238,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         return deleted;
     }
 
-    private async Task<Outcome<T>> RequireHostAsync<T>(long userId, long id) =>
-        await store.RoleAsync(id, userId) switch
+    private async Task<Outcome<T>> RequireHostAsync<T>(long userId, long id, CancellationToken ct = default) =>
+        await store.RoleAsync(id, userId, ct) switch
         {
             AdventureRole.Host => new Outcome<T>(),
             AdventureRole.Player => Outcome<T>.NotHost(),

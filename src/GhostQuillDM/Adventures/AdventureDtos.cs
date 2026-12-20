@@ -1,3 +1,4 @@
+using GhostQuillDM.Llm;
 using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Adventures;
@@ -128,4 +129,6 @@ public sealed record InviteCodeResponse(string InviteCode);
 /// <summary>A provider as offered in the setup form: no URL, models or key.</summary>
 public sealed record ProviderChoice(long Id, string Name);
 
-public sealed record AdminAdventureItem(long Id, string Title, string State, string HostName, int PlayerCount, DateTimeOffset CreatedAt);
+/// <summary>An adventure in the admin's list, with its token totals over all its calls (#29).</summary>
+public sealed record AdminAdventureItem(long Id, string Title, string State, string HostName, int PlayerCount, DateTimeOffset CreatedAt,
+    UsageTotals Usage);
