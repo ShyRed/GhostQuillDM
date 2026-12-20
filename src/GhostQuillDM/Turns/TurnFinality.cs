@@ -129,8 +129,8 @@ public sealed class TurnFinality(
 
     /// <summary>
     /// Part of a command of the adventure (after the commit that made a turn final, or a scheduled pass): takes back running jobs whose
-    /// lease ran out, runs every job of the adventure that is due and whose hook has finished its earlier rounds, one after another, then
-    /// schedules a pass for the earliest such job still to come. Hook failures are recorded, never thrown.
+    /// lease ran out, runs every job of the adventure that is due and whose hook has finished its earlier rounds, one after another and
+    /// each at most once, then schedules a pass for the earliest such job still to come. Hook failures are recorded, never thrown.
     /// </summary>
     public async Task RunDueAsync(long adventureId, CancellationToken ct = default)
     {
@@ -139,13 +139,26 @@ public sealed class TurnFinality(
         {
             await RecordFailureAsync(expired, "running", TurnErrors.LeaseExpired, ct);
         }
-        while (await NextAsync(adventureId, ct) is { } job)
+        // A job is tried once per pass: if marking it changed nothing (it stays pending and due), the pass must not spin on it inside
+        // its command. Such a job is tried again in a later pass, after the retry delay.
+        var tried = new HashSet<long>();
+        while (await NextAsync(adventureId, tried, ct) is { } job)
         {
+            tried.Add(job.Run.JobId);
             await RunAsync(job, ct);
         }
-        if (await NextWakeAsync(adventureId, ct) is { } at)
+        var now = clock.GetUtcNow();
+        var stuck = (await CandidatesAsync(adventureId, ct)).Exists(c => tried.Contains(c.Run.JobId) && (c.DueAt is null || c.DueAt <= now));
+        var wake = await NextWakeAsync(adventureId, ct);
+        if (stuck)
         {
-            Schedule(adventureId, at);
+            logger.LogWarning("A turn final job of adventure {Adventure} is still due after its run; it is tried again later.", adventureId);
+            var later = now + options.Value.TurnFinalRetryDelay;
+            wake = wake is { } at && at < later ? at : later;
+        }
+        if (wake is { } next)
+        {
+            Schedule(adventureId, next);
         }
     }
 
@@ -335,11 +348,11 @@ public sealed class TurnFinality(
         return candidates;
     }
 
-    /// <summary>The adventure's next candidate that is due now, if any.</summary>
-    private async Task<Candidate?> NextAsync(long adventureId, CancellationToken ct)
+    /// <summary>The adventure's next candidate that is due now and not among <paramref name="tried"/> (this pass ran it already), if any.</summary>
+    private async Task<Candidate?> NextAsync(long adventureId, HashSet<long> tried, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
-        return (await CandidatesAsync(adventureId, ct)).Find(c => c.DueAt is null || c.DueAt <= now);
+        return (await CandidatesAsync(adventureId, ct)).Find(c => (c.DueAt is null || c.DueAt <= now) && !tried.Contains(c.Run.JobId));
     }
 
     /// <summary>

@@ -7,10 +7,13 @@ using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
 
-/// <summary>A model's reply: its text, usage and why it stopped (<c>length</c>: cut off by max_tokens), or the error code it failed with.</summary>
-public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReason, string? Error)
+/// <summary>
+/// A model's reply: its text, usage and why it stopped (<c>length</c>: cut off by max_tokens), or the error code it failed with and
+/// whether that failure is <see cref="Transient"/> (worth one automatic retry, #11).
+/// </summary>
+public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReason, string? Error, bool Transient = false)
 {
-    public static DmReply Failed(string error) => new(string.Empty, null, null, error);
+    public static DmReply Failed(string error, bool transient = false) => new(string.Empty, null, null, error, transient);
 }
 
 /// <summary>The messages of a DM turn's prompt, and what it shows of each of the round's actions (recorded with the attempt).</summary>
@@ -111,34 +114,59 @@ public sealed class DmWork(
     }
 
     /// <summary>
-    /// Streams attempt <paramref name="job"/> at a DM turn to the feed and stores it with a new command. A failure is recorded by
-    /// <paramref name="fail"/>, run as a command with the error code; whatever goes wrong, the attempt does not stay pending. Nothing is
-    /// recorded once <paramref name="cancel"/> is cancelled. The prompt is built by <paramref name="prompt"/> inside the guarded part
-    /// (it may wait, e.g. for the round's condensed actions),
-    /// so a failure building it is recorded too; no prompt (null) means the provider's context is too small for one, and the attempt
-    /// fails with <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default
-    /// <c>GhostQuill:DmMaxTokens</c>). What the prompt shows of each action is stored with the finished attempt.
+    /// Streams attempt <paramref name="job"/> at a DM turn to the feed and stores it with a new command. The prompt is built by
+    /// <paramref name="prompt"/> inside the guarded part (it may wait, e.g. for the round's condensed actions), so a failure building it is
+    /// recorded too; no prompt (null) means the provider's context is too small for one, and the attempt fails with
+    /// <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default <c>GhostQuill:DmMaxTokens</c>). What
+    /// the prompt shows of each action is stored with the finished attempt.
+    /// <list type="bullet">
+    /// <item>A call that fails with a transient error (<see cref="IsTransient"/>) is tried once more by itself (#11): a command records the
+    /// failed attempt and adds the retry (<see cref="TurnStore.RetryTurnAsync"/>), whose event ends the failed attempt's live text, and the
+    /// same prompt streams again under the retry's own live key.</item>
+    /// <item>A failure that is not retried, or the retry's, is recorded by <paramref name="fail"/>, run as a command with the attempt and
+    /// the error code; whatever goes wrong, the attempt does not stay pending.</item>
+    /// <item>Nothing is recorded once <paramref name="cancel"/> is cancelled.</item>
+    /// </list>
     /// </summary>
-    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<Task<TurnPrompt?>> prompt, Func<string, Task> fail,
+    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<Task<TurnPrompt?>> prompt, Func<TurnJob, string, Task> fail,
         CancellationToken cancel, int? maxTokens = null)
     {
         var settled = false;
+        var current = job;
         try
         {
             if (await prompt() is not { } built)
             {
-                await queue.RunAsync(job.AdventureId, () => fail(TurnErrors.ContextTooSmall));
+                await queue.RunAsync(job.AdventureId, () => fail(job, TurnErrors.ContextTooSmall));
                 settled = true;
                 return;
             }
-            using var live = new LiveTurn(hub, job, clock);
-            if (await GenerateAsync(providerId, job.AdventureId, built.Messages, live.Append, cancel, maxTokens) is not { } reply)
+            while (true)
             {
+                var attempt = current;
+                // Disposed after the attempt's own event ended its live text, so a stream subscribing meanwhile still gets the text so far.
+                using var live = new LiveTurn(hub, attempt, clock);
+                if (await GenerateAsync(providerId, attempt.AdventureId, built.Messages, live.Append, cancel, maxTokens) is not { } reply)
+                {
+                    return;
+                }
+                live.Flush();
+                if (reply is { Error: { } error, Transient: true } && !attempt.AutoRetry)
+                {
+                    logger.LogInformation("The DM's call for adventure {Adventure} is tried once more after {Code}.", attempt.AdventureId, error);
+                    if (await queue.RunAsync(attempt.AdventureId, () => RetryAsync(attempt, error)) is not { } next)
+                    {
+                        // Settled meanwhile (a finish dropped it): there is nothing left to write.
+                        settled = true;
+                        return;
+                    }
+                    current = next;
+                    continue;
+                }
+                await queue.RunAsync(attempt.AdventureId, () => reply.Error is { } failure ? fail(attempt, failure) : RecordTurnAsync(attempt, reply, built.Reads));
+                settled = true;
                 return;
             }
-            live.Flush();
-            await queue.RunAsync(job.AdventureId, () => reply.Error is { } error ? fail(error) : RecordTurnAsync(job, reply, built.Reads));
-            settled = true;
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
@@ -148,10 +176,35 @@ public sealed class DmWork(
         {
             if (!settled && !cancel.IsCancellationRequested)
             {
-                await queue.RunAsync(job.AdventureId, () => fail(TurnErrors.ServerError));
+                var attempt = current;
+                await queue.RunAsync(attempt.AdventureId, () => fail(attempt, TurnErrors.ServerError));
             }
         }
     }
+
+    /// <summary>Command: records the failed attempt and adds the automatic retry, whose event ends the failed attempt's live text.</summary>
+    private async Task<TurnJob?> RetryAsync(TurnJob failed, string error)
+    {
+        var (next, appended) = await store.RetryTurnAsync(failed, error, clock.GetUtcNow());
+        if (appended is not null)
+        {
+            hub.Publish(failed.AdventureId, appended);
+        }
+        return next;
+    }
+
+    /// <summary>
+    /// Whether a failed DM call is worth one automatic retry (#11): a timeout, a failed or lost connection, an unreadable stream, an empty
+    /// reply, an error the provider reported inside its stream, or HTTP 5xx or 429. Not an HTTP 4xx otherwise, which would fail the same way
+    /// again, nor our own codes (no provider, an unreadable API key, a server error).
+    /// </summary>
+    public static bool IsTransient(string code, int? status) => code switch
+    {
+        TurnErrors.Timeout or TurnErrors.ConnectionFailed or TurnErrors.EmptyReply => true,
+        "connection_lost" or "malformed_stream" or "provider_error" => true,
+        "http_error" => status is >= 500 or 429,
+        _ => false,
+    };
 
     /// <summary>Command: stores the finished turn; its feed event ends the live text everywhere.</summary>
     private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads)
@@ -202,12 +255,12 @@ public sealed class DmWork(
         {
             // Only the code: the provider's message is remote text and stays out of the log.
             logger.LogWarning("The DM's call for adventure {Adventure} failed: {Code}", adventureId, ex.Code);
-            return DmReply.Failed(ex.Code);
+            return DmReply.Failed(ex.Code, IsTransient(ex.Code, ex.Status));
         }
         catch (HttpRequestException)
         {
             logger.LogWarning("The DM's provider for adventure {Adventure} cannot be reached.", adventureId);
-            return DmReply.Failed(TurnErrors.ConnectionFailed);
+            return DmReply.Failed(TurnErrors.ConnectionFailed, transient: true);
         }
         catch (CryptographicException)
         {
@@ -219,7 +272,7 @@ public sealed class DmWork(
             return null;
         }
         var reply = text.ToString();
-        return string.IsNullOrWhiteSpace(reply) ? DmReply.Failed(TurnErrors.EmptyReply) : new DmReply(reply, usage, finishReason, null);
+        return string.IsNullOrWhiteSpace(reply) ? DmReply.Failed(TurnErrors.EmptyReply, transient: true) : new DmReply(reply, usage, finishReason, null);
     }
 
     /// <summary>Logs background work that failed in a way its own clean-up could not record.</summary>

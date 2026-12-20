@@ -63,6 +63,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(DmTurnFailedEvent))]
 [JsonSerializable(typeof(DmTurnRegeneratingEvent))]
 [JsonSerializable(typeof(DmTurnFinalEvent))]
+[JsonSerializable(typeof(DmTurnRetryingEvent))]
 [JsonSerializable(typeof(RegenerateRequest))]
 [JsonSerializable(typeof(TurnEditRequest))]
 [JsonSerializable(typeof(BackupInfo))]

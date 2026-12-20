@@ -197,6 +197,60 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     public static object StreamError(string message) => new { error = new { code = 500, message, type = "server_error" } };
 
+    /// <summary>Drops the connection before any response (a provider that crashes as the request arrives): <c>connection_failed</c>.</summary>
+    public static Func<HttpContext, Task> Refuse() => context =>
+    {
+        context.Abort();
+        return Task.CompletedTask;
+    };
+
+    /// <summary>
+    /// The ways a provider fails, each scripted, with the error code LlmClient (or the DM's work) reports for it and whether the DM
+    /// retries it by itself (#11): transient failures are, deterministic ones (HTTP 4xx other than 429) are not.
+    /// </summary>
+    public static Func<HttpContext, Task> Failing(string how) => how switch
+    {
+        "http_500" => HttpError(500, """{"error":{"message":"model not loaded"}}"""),
+        "http_503" => HttpError(503, "Service Unavailable"),
+        "http_429" => HttpError(429, """{"error":{"message":"slow down"}}"""),
+        "http_400" => HttpError(400, """{"error":{"message":"bad request"}}"""),
+        "http_401" => HttpError(401, """{"error":{"message":"invalid api key"}}"""),
+        "http_404" => HttpError(404, """{"error":{"message":"no such model"}}"""),
+        "error_in_200_stream" => Stream(Delta("Partial "), StreamError("context size exceeded")),
+        "refused" => Refuse(),
+        "cut_off" => Stream(Delta("Partial ")),
+        "dropped_mid_stream" => StreamThenDrop(Task.Delay(TimeSpan.FromMilliseconds(200)), Delta("Partial ")),
+        "not_a_stream" => HttpError(200, """{"choices":[]}"""),
+        "unreadable_event" => Stream(Delta("Partial "), "{not json"),
+        "stalls" => StreamThenStall(Delta("Partial ")),
+        "empty" => Stream(Finish(), "[DONE]"),
+        _ => throw new ArgumentOutOfRangeException(nameof(how)),
+    };
+
+    /// <summary>Every transient failure the DM retries once by itself, with its error code (needs an idle timeout of about a second for <c>stalls</c>).</summary>
+    public static TheoryData<string, string> TransientFailures() => new()
+    {
+        { "http_500", "http_error" },
+        { "http_503", "http_error" },
+        { "http_429", "http_error" },
+        { "error_in_200_stream", "provider_error" },
+        { "refused", "connection_failed" },
+        { "cut_off", "connection_lost" },
+        { "dropped_mid_stream", "connection_lost" },
+        { "not_a_stream", "malformed_stream" },
+        { "unreadable_event", "malformed_stream" },
+        { "stalls", "timeout" },
+        { "empty", "empty_reply" },
+    };
+
+    /// <summary>Failures that would fail the same way again, so the DM does not retry them.</summary>
+    public static TheoryData<string, string> DeterministicFailures() => new()
+    {
+        { "http_400", "http_error" },
+        { "http_401", "http_error" },
+        { "http_404", "http_error" },
+    };
+
     public static Func<HttpContext, Task> HttpError(int status, string body) => async context =>
     {
         context.Response.StatusCode = status;
