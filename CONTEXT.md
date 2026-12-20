@@ -202,10 +202,10 @@ The DM's record of one NPC, place, item, faction or quest, with names and aliase
 _Avoid_: Lorebook entry, story card, world info
 
 **Memory**:
-A small piece of remembered story: either a round summary or a fact, with an importance score and the entities it concerns.
+A small piece of remembered story: either a round summary or a fact, with an importance score (1–10), a visibility and the entities it concerns, tied to the round it came from. Memory is derived from the event log and can be rebuilt from it.
 
 **Fact**:
-A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed").
+A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed"). The entities it concerns are names until entity cards link them.
 
 **Round summary**:
 A few sentences recording what happened in one round.
@@ -222,11 +222,19 @@ The whole adventure so far in brief, rebuilt from chapter summaries.
 _Avoid_: Story summary, recap
 
 **Open thread**:
-An unresolved plot line or quest the DM should keep in mind.
+An unresolved plot line or quest the DM should keep in mind. The Archivist opens, updates and resolves threads; each change is kept in the thread's **history** with its round, never overwritten, and a thread's state is its newest change.
+_Avoid_: Quest log, plot hook
 
 **Archivist**:
-The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes.
+The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again, and play never waits for it beyond a short bound before the next DM turn.
 _Avoid_: Summarizer, memory agent
+
+**Archived round**:
+A final round the Archivist has recorded: its memories and thread changes are stored, with whether it ended a scene.
+
+**Rebuild**:
+An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log.
+_Avoid_: Reindex, refresh
 
 **Visibility**:
 Whether a memory or card note is **public** (players may see it) or **DM-only** (secret).
