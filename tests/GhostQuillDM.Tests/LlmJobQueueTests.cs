@@ -33,7 +33,7 @@ public sealed class LlmJobQueueTests
         var endpoint = new LlmEndpoint(llm.BaseUrl, null, "qwen3:8b");
 
         var replies = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ =>
-            Text(_queue.StreamAsync(Job(), ct => client.StreamChatAsync(endpoint, [new("user", "Hello")], ct)))));
+            Text(_queue.StreamAsync(Job(), ct => client.StreamChatAsync(endpoint, [new("user", "Hello")], ct: ct)))));
 
         Assert.All(replies, reply => Assert.Equal("Hi", reply));
         Assert.Equal(maxParallel, probe.Peak);

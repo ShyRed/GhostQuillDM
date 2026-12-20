@@ -68,11 +68,15 @@ The host's content boundaries for an adventure: lines are never crossed; veils h
 _Avoid_: Content filter
 
 **Campaign bible**:
-The DM's hidden plan for an adventure (setting, key NPCs, factions, secrets, loose arc), generated from the premise when the adventure starts.
+The DM's hidden plan for an adventure (setting, key NPCs, factions, secrets, loose arc), generated from the premise when the adventure starts. Only the host may read and edit it.
 _Avoid_: World doc, lore
 
 **Adventure state**:
-Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finished**.
+Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finished**. A start that fails returns the adventure to Setup.
+
+**Prompt template**:
+One piece of the DM's instructions in one adventure language, with placeholders filled in when a prompt is built; every language has the same set.
+_Avoid_: System prompt (that is only one of the messages)
 
 ### Characters and mechanics
 
@@ -123,6 +127,9 @@ _Avoid_: Turn (a turn belongs to one participant)
 **DM turn**:
 The DM's narration that closes a round.
 _Avoid_: DM response, reply
+
+**Attempt**:
+One try at writing a round's DM turn: the first generation, a retry or a regeneration. The round's DM turn is its newest finished attempt; a failed attempt keeps only its error.
 
 **Action**:
 What one player's character does in a round, written in free text of any length.
@@ -233,7 +240,7 @@ One call to a provider's model, waiting its turn in that provider's job queue al
 _Avoid_: Request, task
 
 **Interactive job**:
-An LLM job someone is waiting on: a DM turn, or an admin's provider test. It goes ahead of background jobs.
+An LLM job someone is waiting on: a DM turn, the campaign bible while the adventure starts, or an admin's provider test. It goes ahead of background jobs.
 _Avoid_: Foreground job, urgent job
 
 **Background job**:

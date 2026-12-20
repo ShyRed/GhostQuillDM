@@ -147,6 +147,11 @@ public sealed class CharacterStore(Db db)
         return await LoadAsync(connection, transaction, AllInAdventure, adventureId, 0, ct);
     }
 
+    /// <summary>Every character of the adventure, read inside the caller's transaction (e.g. starting the adventure, #8).</summary>
+    public static Task<List<Character>> ListAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId,
+        CancellationToken ct = default) =>
+        LoadAsync(connection, transaction, AllInAdventure, adventureId, 0, ct);
+
     /// <summary>
     /// Whether every character with a player has attribute values that fit the adventure's current attribute list and range.
     /// Characters without a player are ignored: nobody can re-set their values, and they are written out (#14).

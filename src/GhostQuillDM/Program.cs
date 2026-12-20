@@ -8,6 +8,7 @@ using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Turns;
 using GhostQuillDM.Web;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration.Json;
@@ -63,6 +64,9 @@ builder.Services.AddSingleton<CharacterService>();
 builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), options.LlmIdleTimeout));
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<LlmGateway>();
+builder.Services.AddSingleton<TurnStore>();
+builder.Services.AddSingleton<OpeningRunner>();
+builder.Services.AddSingleton<LifecycleService>();
 
 builder.Services.AddDataProtection()
     .SetApplicationName("GhostQuillDM")
@@ -93,6 +97,12 @@ if (await app.Services.GetRequiredService<UserStore>().CountAsync() == 0)
 {
     app.Logger.LogWarning("No users yet: the first person to register becomes the admin. Register before exposing this server.");
 }
+// Background work (a campaign bible or DM turn being generated) died with the previous process: record it, so nothing waits forever.
+var interrupted = await app.Services.GetRequiredService<TurnStore>().RecoverInterruptedAsync(TimeProvider.System.GetUtcNow());
+if (interrupted > 0)
+{
+    app.Logger.LogWarning("{Count} DM call(s) were interrupted by the last shutdown and are recorded as failed.", interrupted);
+}
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.
 var feedHub = app.Services.GetRequiredService<FeedHub>();
@@ -112,6 +122,7 @@ app.MapProviderEndpoints();
 app.MapAdventureEndpoints();
 app.MapFeedEndpoints();
 app.MapCharacterEndpoints();
+app.MapTurnEndpoints();
 
 app.Run();
 return 0;

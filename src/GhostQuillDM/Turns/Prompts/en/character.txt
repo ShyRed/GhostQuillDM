@@ -1,0 +1,8 @@
+### {{name}}
+Concept: {{concept}}
+Appearance: {{appearance}}
+Background: {{background}}
+Attributes: {{attributes}}
+HP: {{hp}} of {{maxHp}}
+Conditions: {{conditions}}
+Inventory: {{inventory}}

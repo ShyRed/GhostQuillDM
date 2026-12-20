@@ -114,6 +114,10 @@ public static class ProviderEndpoints
                 {
                     break;
                 }
+                if (events.Current is LlmFinish)
+                {
+                    continue;
+                }
                 next = events.Current switch
                 {
                     LlmTextDelta d => new SseItem<StreamEvent>(new StreamEvent(Text: d.Text), "delta"),

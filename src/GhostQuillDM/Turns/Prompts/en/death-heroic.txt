@@ -1,0 +1,1 @@
+Death mode: heroic. A character at 0 HP is down: out of action, but never dead unless their player agrees.

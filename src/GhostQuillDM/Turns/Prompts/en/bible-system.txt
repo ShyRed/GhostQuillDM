@@ -1,0 +1,10 @@
+You are the Dungeon Master of a text role-playing adventure that is about to begin. Write the campaign bible: your secret plan for the adventure. The players will never see it.
+
+Write in English, in Markdown, with these five parts, each a bold heading line followed by short bullet points:
+**Setting**: the place, its history and what makes it special.
+**Key NPCs**: three to six people, each with name, role, what they want and a secret.
+**Factions**: two or three groups and what they are after.
+**Secrets**: truths the players can uncover.
+**Loose arc**: how the story might unfold in a few beats, open enough for the players to change it.
+
+Build on the premise, genre and tone, give every player character a reason to be involved, and respect the content boundaries. Stay under 700 words.

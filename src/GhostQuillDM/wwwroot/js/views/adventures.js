@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, language, t } from '../i18n.js';
+import { renderMarkdown } from '../markdown.js';
 import { charactersPanel, signed } from './characters.js';
 
 const LANGUAGES = ['de', 'en'];
@@ -144,11 +145,15 @@ export async function adventureView(app, id) {
 
   status.dataset.status = '';
   root.append(head, status);
+  const finished = adventure.state === 'finished';
   if (isHost) {
-    root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
+    root.append(hostControls(adventure, characters, run, status));
+    // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
+    if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
+    if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
   root.append(charactersPanel(adventure, characters, app.me), playersPanel(adventure));
-  root.append(isHost ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
+  root.append(isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
   if (isHost) {
     root.append(el('section', { class: 'card danger-zone' },
       el('h2', {}, t('adventures.deleteTitle')),
@@ -163,6 +168,127 @@ export async function adventureView(app, id) {
       })));
   }
   return root;
+}
+
+/**
+ * The host's controls for the adventure's life: start it from Setup (the DM writes the campaign bible, then the opening), pause and
+ * resume it, and finish it for good.
+ */
+function hostControls(adventure, characters, run, status) {
+  const id = adventure.id;
+  const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
+  const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
+  if (adventure.state === 'setup') {
+    const ready = adventure.providerId !== null && characters.some((c) => c.player);
+    const start = el('button', { type: 'button', class: 'btn btn-primary' },
+      adventure.startFailure ? t('lifecycle.startAgain') : t('lifecycle.start'));
+    start.addEventListener('click', async () => {
+      start.disabled = true;
+      status.replaceChildren();
+      try {
+        await api('POST', `/api/adventures/${id}/start`);
+        location.hash = `#/adventures/${id}/feed`;
+      } catch (error) {
+        status.replaceChildren(message('error', errorText(error.code)));
+        start.disabled = false;
+      }
+    });
+    section.append(
+      el('p', { class: 'muted' }, t('lifecycle.startHint')),
+      adventure.startFailure
+        ? message('error', t('lifecycle.startFailed', { reason: errorText(adventure.startFailure.error) }))
+        : '',
+      ready ? '' : el('small', { class: 'hint' }, t('lifecycle.notReady')),
+      el('div', { class: 'actions' }, start));
+    return section;
+  }
+  if (adventure.state === 'finished') {
+    section.append(el('p', { class: 'muted' }, t('lifecycle.finishedHint')));
+    return section;
+  }
+  const paused = adventure.state === 'paused';
+  section.append(
+    el('p', { class: 'muted' }, t(paused ? 'lifecycle.pausedHint' : 'lifecycle.activeHint')),
+    el('div', { class: 'actions' },
+      paused
+        ? el('button', { type: 'button', class: 'btn btn-primary', onclick: () => run(action('resume'), t('lifecycle.resumed')) }, t('lifecycle.resume'))
+        : el('button', { type: 'button', class: 'btn', onclick: () => run(action('pause'), t('lifecycle.pausedNote')) }, t('lifecycle.pause')),
+      confirmButton(t('lifecycle.finish'), t('lifecycle.confirmFinish'), () => run(action('finish'), t('lifecycle.finishedNote')))));
+  return section;
+}
+
+/**
+ * The campaign bible, the DM's secret plan. Hidden until the host asks for it, so a host who plays can stay surprised; nothing is
+ * loaded before that.
+ */
+function biblePanel(adventure) {
+  const url = `/api/adventures/${adventure.id}/bible`;
+  const body = el('div', { class: 'bible-body' });
+  const status = el('div');
+  const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
+  const section = el('section', { class: 'card bible' },
+    el('h2', {}, t('bible.title')),
+    el('p', { class: 'muted' }, t('bible.hint')),
+    status, body,
+    el('div', { class: 'actions' }, reveal));
+
+  function hide() {
+    body.replaceChildren();
+    status.replaceChildren();
+    reveal.textContent = t('bible.reveal');
+    reveal.onclick = load;
+  }
+
+  async function load() {
+    status.replaceChildren();
+    try {
+      show(await api('GET', url));
+    } catch (error) {
+      status.replaceChildren(message('error', errorText(error.code)));
+    }
+  }
+
+  function show(bible) {
+    reveal.textContent = t('bible.hide');
+    reveal.onclick = hide;
+    if (bible.status !== 'done') {
+      const note = bible.status === 'failed' ? message('error', errorText(bible.error)) : message('info', t(`bible.status.${bible.status}`));
+      body.replaceChildren(note, bible.status === 'pending'
+        ? el('button', { type: 'button', class: 'btn btn-small', onclick: load }, t('bible.refresh')) : '');
+      return;
+    }
+    const editable = adventure.state !== 'finished';
+    body.replaceChildren(
+      el('div', { class: 'bible-text' }, renderMarkdown(bible.text)),
+      bible.editedAt ? el('small', { class: 'hint' }, t('bible.edited', { date: formatDate(bible.editedAt) })) : '',
+      editable ? el('div', { class: 'actions' }, el('button', { type: 'button', class: 'btn btn-small', onclick: () => edit(bible) }, t('common.edit'))) : '');
+  }
+
+  function edit(bible) {
+    const text = el('textarea', { name: 'bible', rows: 16, maxlength: 20000, 'aria-label': t('bible.title') }, bible.text);
+    const save = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
+    const form = el('form', { class: 'bible-form', novalidate: true },
+      text,
+      el('small', { class: 'hint' }, t('bible.editHint')),
+      el('div', { class: 'actions' }, save, el('button', { type: 'button', class: 'btn', onclick: () => show(bible) }, t('common.cancel'))));
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      status.replaceChildren();
+      try {
+        show(await api('PUT', url, { text: text.value }));
+        status.replaceChildren(message('success', t('bible.saved')));
+      } catch (error) {
+        status.replaceChildren(message('error', errorText(error.code)));
+        save.disabled = false;
+      }
+    });
+    body.replaceChildren(form);
+    text.focus();
+  }
+
+  reveal.onclick = load;
+  return section;
 }
 
 function invitePanel(adventure, run) {
