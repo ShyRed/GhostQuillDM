@@ -1,0 +1,349 @@
+using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
+using GhostQuillDM.Llm;
+using GhostQuillDM.Turns;
+using Microsoft.Data.Sqlite;
+
+namespace GhostQuillDM.Memory;
+
+/// <summary>
+/// The Archivist's memory in the database (migration 0014, ADR-0021): reads what a job needs from the event log, stores a validated result with
+/// its round as provenance, drops and re-enqueues rounds for a rebuild, and shows it all to admins. Every row is derived from the event log.
+/// </summary>
+public sealed class MemoryStore(Db db, ProviderStore providers)
+{
+    /// <summary>The context size a provider gets when it has none (the default of a new provider).</summary>
+    private const int DefaultContextSize = 8192;
+
+    /// <summary>
+    /// What the Archivist reads for the final turn <paramref name="turn"/>; null when the adventure is gone. The round's actions are read as the
+    /// players wrote them (<c>actions.text</c>), never their condensed versions.
+    /// </summary>
+    public async Task<ArchivistInput?> ReadInputAsync(TurnFinal turn, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        string language;
+        long? providerId;
+        await using (var find = connection.Command("SELECT language, provider_id FROM adventures WHERE id = $id", transaction).With("$id", turn.AdventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return null;
+            }
+            language = reader.GetString(0);
+            providerId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+        }
+        var characters = new List<string>();
+        await using (var find = connection.Command(
+            "SELECT name FROM characters WHERE adventure_id = $id AND user_id IS NOT NULL ORDER BY created_at, id", transaction).With("$id", turn.AdventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                characters.Add(reader.GetString(0));
+            }
+        }
+        var actions = new List<RevealedAction>();
+        await using (var find = connection.Command(
+            "SELECT character_id, character_name, kind, text FROM actions WHERE round_id = $round ORDER BY character_id IS NULL, character_id, id", transaction)
+            .With("$round", turn.RoundId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                actions.Add(new RevealedAction(reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.GetString(1), reader.GetString(2) == "holding_back",
+                    reader.GetString(3)));
+            }
+        }
+        var rolls = new List<ArchivedRoll>();
+        await using (var find = connection.Command(
+            "SELECT character_name, attribute, difficulty, die, modifier, total, success FROM rolls WHERE round_id = $round ORDER BY check_index", transaction)
+            .With("$round", turn.RoundId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                rolls.Add(new ArchivedRoll(reader.GetString(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4),
+                    reader.GetInt32(5), reader.GetBoolean(6)));
+            }
+        }
+        var open = await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct);
+        var contextSize = providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : DefaultContextSize;
+        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open);
+    }
+
+    /// <summary>The adventure's open threads, oldest first, each with its newest note.</summary>
+    public async Task<List<OpenThread>> OpenThreadsAsync(long adventureId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        return await OpenThreadsAsync(connection, transaction, adventureId, ct);
+    }
+
+    private static async Task<List<OpenThread>> OpenThreadsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct) =>
+        [.. (await ThreadStatesAsync(connection, transaction, adventureId, ct)).Where(t => t.Status == "open").Select(t => new OpenThread(t.Id, t.Title, t.Note))];
+
+    /// <summary>Every thread of the adventure with its state: the status and note of its newest entry.</summary>
+    private static async Task<List<(long Id, string Title, int Round, string Status, string Note)>> ThreadStatesAsync(SqliteConnection connection,
+        SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    {
+        var threads = new List<(long, string, int, string, string)>();
+        await using var find = connection.Command(
+            """
+            SELECT t.id, t.title, t.round, e.status, e.note FROM threads t
+            JOIN thread_entries e ON e.id = (SELECT x.id FROM thread_entries x WHERE x.thread_id = t.id ORDER BY x.round DESC, x.id DESC LIMIT 1)
+            WHERE t.adventure_id = $id ORDER BY t.id
+            """, transaction).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            threads.Add((reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetString(3), reader.GetString(4)));
+        }
+        return threads;
+    }
+
+    /// <summary>
+    /// Stores a validated result for the final turn <paramref name="turn"/>, in the transaction that marks its Archivist job done (ADR-0017), so it
+    /// is stored exactly once: the archived round, the summary, the facts with their entities, and the thread changes in order. A change to a
+    /// thread that is no longer open (defensively: the jobs of an adventure run one after another) is dropped and counted.
+    /// </summary>
+    public static async Task ApplyAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinal turn, ArchivistResult result,
+        DateTimeOffset now, CancellationToken ct = default)
+    {
+        var at = AdventureStore.Timestamp(now);
+        // Which changes still hold, applied one after another to the threads open now (and those the result opens itself).
+        var open = (await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct)).Select(t => t.Id).ToHashSet();
+        var openedHere = new HashSet<int>();
+        var kept = new List<(ValidThreadChange Change, int Index)>();
+        var dropped = result.Dropped.Count;
+        foreach (var (change, index) in result.ThreadChanges.Select((c, i) => (c, i)))
+        {
+            if (change.Change == ArchivistSchema.Open)
+            {
+                openedHere.Add(index);
+                kept.Add((change, index));
+                continue;
+            }
+            var holds = change.OpenedBy is { } by ? openedHere.Contains(by) : change.ThreadId is { } id && open.Contains(id);
+            if (!holds)
+            {
+                dropped++;
+                continue;
+            }
+            kept.Add((change, index));
+            if (change.Change == ArchivistSchema.Resolve && change.OpenedBy is { } opener)
+            {
+                openedHere.Remove(opener);
+            }
+            else if (change.Change == ArchivistSchema.Resolve)
+            {
+                open.Remove(change.ThreadId!.Value);
+            }
+        }
+        await using (var insert = connection.Command(
+            """
+            INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, dropped, archived_at)
+            VALUES ($round_id, $adventure, $round, $turn, $scene, $dropped, $at)
+            """, transaction)
+            .With("$round_id", turn.RoundId).With("$adventure", turn.AdventureId).With("$round", turn.Round).With("$turn", turn.DmTurnId)
+            .With("$scene", result.SceneEnded).With("$dropped", dropped).With("$at", at))
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        if (result.Summary is { } summary)
+        {
+            await InsertMemoryAsync(connection, transaction, turn, "round_summary", summary, result.SummaryImportance, ArchivistSchema.Public, [], at, ct);
+        }
+        foreach (var fact in result.Facts)
+        {
+            await InsertMemoryAsync(connection, transaction, turn, "fact", fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
+        }
+        var ids = new Dictionary<int, long>();
+        foreach (var (change, index) in kept)
+        {
+            long threadId;
+            if (change.Change == ArchivistSchema.Open)
+            {
+                await using var insert = connection.Command(
+                    "INSERT INTO threads (adventure_id, round_id, round, title, created_at) VALUES ($adventure, $round_id, $round, $title, $at) RETURNING id",
+                    transaction)
+                    .With("$adventure", turn.AdventureId).With("$round_id", turn.RoundId).With("$round", turn.Round).With("$title", change.Title).With("$at", at);
+                threadId = (long)(await insert.ExecuteScalarAsync(ct))!;
+                ids[index] = threadId;
+            }
+            else
+            {
+                threadId = change.OpenedBy is { } by ? ids[by] : change.ThreadId!.Value;
+            }
+            await using (var entry = connection.Command(
+                """
+                INSERT INTO thread_entries (thread_id, round_id, round, change, status, note, created_at)
+                VALUES ($thread, $round_id, $round, $change, $status, $note, $at)
+                """, transaction)
+                .With("$thread", threadId).With("$round_id", turn.RoundId).With("$round", turn.Round).With("$change", change.Change)
+                .With("$status", change.Change == ArchivistSchema.Resolve ? "resolved" : "open").With("$note", change.Note).With("$at", at))
+            {
+                await entry.ExecuteNonQueryAsync(ct);
+            }
+        }
+    }
+
+    private static async Task InsertMemoryAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinal turn, string kind, string text,
+        int importance, string visibility, IReadOnlyList<string> entities, string at, CancellationToken ct)
+    {
+        long id;
+        await using (var insert = connection.Command(
+            """
+            INSERT INTO memories (adventure_id, round_id, round, kind, text, importance, visibility, created_at)
+            VALUES ($adventure, $round_id, $round, $kind, $text, $importance, $visibility, $at) RETURNING id
+            """, transaction)
+            .With("$adventure", turn.AdventureId).With("$round_id", turn.RoundId).With("$round", turn.Round).With("$kind", kind).With("$text", text)
+            .With("$importance", importance).With("$visibility", visibility).With("$at", at))
+        {
+            id = (long)(await insert.ExecuteScalarAsync(ct))!;
+        }
+        foreach (var (name, position) in entities.Select((n, i) => (n, i)))
+        {
+            await using var entity = connection.Command("INSERT INTO memory_entities (memory_id, position, name) VALUES ($memory, $position, $name)", transaction)
+                .With("$memory", id).With("$position", position).With("$name", name);
+            await entity.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    /// <summary>
+    /// The rebuild (ADR-0021), part of a command of the adventure: drops what the Archivist derived from round <paramref name="fromRound"/> and
+    /// every later round (their archived rounds, memories, threads they opened and thread entries), and replaces those rounds' Archivist jobs
+    /// with new pending ones for every final round from <paramref name="fromRound"/> on, which the outbox then runs in round order. Later rounds
+    /// go too because each round's Archivist reads the threads the rounds before it left. New job ids mean a run still under way for a dropped
+    /// job can no longer record anything. Returns the rounds queued, or null when the adventure does not exist.
+    /// </summary>
+    public async Task<int?> RebuildAsync(long adventureId, int fromRound, string hook, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        await using (var exists = connection.Command("SELECT 1 FROM adventures WHERE id = $id", transaction).With("$id", adventureId))
+        {
+            if (await exists.ExecuteScalarAsync(ct) is null)
+            {
+                return null;
+            }
+        }
+        await using (var drop = connection.Command("DELETE FROM round_archives WHERE adventure_id = $id AND round >= $from", transaction)
+            .With("$id", adventureId).With("$from", fromRound))
+        {
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+        await using (var drop = connection.Command("DELETE FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook AND round >= $from", transaction)
+            .With("$id", adventureId).With("$hook", hook).With("$from", fromRound))
+        {
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+        int queued;
+        await using (var enqueue = connection.Command(
+            """
+            INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at)
+            SELECT adventure_id, id, number, $hook, $now FROM rounds
+            WHERE adventure_id = $id AND number >= $from AND final_dm_turn_id IS NOT NULL ORDER BY number
+            """, transaction)
+            .With("$id", adventureId).With("$hook", hook).With("$from", fromRound).With("$now", AdventureStore.Timestamp(now)))
+        {
+            queued = await enqueue.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return queued;
+    }
+
+    /// <summary>The adventure's memory as admins see it (DM-only facts included), and its Archivist jobs; null when the adventure does not exist.</summary>
+    public async Task<AdventureMemoryResponse?> ViewAsync(long adventureId, string hook, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        string title;
+        await using (var find = connection.Command("SELECT title FROM adventures WHERE id = $id", transaction).With("$id", adventureId))
+        {
+            if (await find.ExecuteScalarAsync(ct) is not string found)
+            {
+                return null;
+            }
+            title = found;
+        }
+        var rounds = new List<ArchivedRoundView>();
+        await using (var find = connection.Command(
+            "SELECT round, scene_ended, dropped, archived_at FROM round_archives WHERE adventure_id = $id ORDER BY round", transaction).With("$id", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                rounds.Add(new ArchivedRoundView(reader.GetInt32(0), reader.GetBoolean(1), reader.GetInt32(2), AdventureStore.ParseTime(reader.GetString(3))));
+            }
+        }
+        var entities = new Dictionary<long, List<string>>();
+        await using (var find = connection.Command(
+            """
+            SELECT e.memory_id, e.name FROM memory_entities e JOIN memories m ON m.id = e.memory_id
+            WHERE m.adventure_id = $id ORDER BY e.memory_id, e.position
+            """, transaction).With("$id", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var memoryId = reader.GetInt64(0);
+                if (!entities.TryGetValue(memoryId, out var names))
+                {
+                    entities[memoryId] = names = [];
+                }
+                names.Add(reader.GetString(1));
+            }
+        }
+        var memories = new List<MemoryItem>();
+        await using (var find = connection.Command(
+            """
+            SELECT id, round, kind, text, importance, visibility FROM memories WHERE adventure_id = $id
+            ORDER BY round, kind <> 'round_summary', id
+            """, transaction).With("$id", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var id = reader.GetInt64(0);
+                memories.Add(new MemoryItem(id, reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4), reader.GetString(5),
+                    entities.GetValueOrDefault(id) ?? []));
+            }
+        }
+        var history = new Dictionary<long, List<ThreadEntryView>>();
+        await using (var find = connection.Command(
+            """
+            SELECT e.thread_id, e.round, e.change, e.status, e.note FROM thread_entries e JOIN threads t ON t.id = e.thread_id
+            WHERE t.adventure_id = $id ORDER BY e.thread_id, e.round, e.id
+            """, transaction).With("$id", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var threadId = reader.GetInt64(0);
+                if (!history.TryGetValue(threadId, out var entries))
+                {
+                    history[threadId] = entries = [];
+                }
+                entries.Add(new ThreadEntryView(reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetString(4)));
+            }
+        }
+        var threads = (await ThreadStatesAsync(connection, transaction, adventureId, ct))
+            .Select(t => new ThreadView(t.Id, t.Title, t.Round, t.Status, history.GetValueOrDefault(t.Id) ?? [])).ToList();
+        var jobs = new List<ArchivistJobView>();
+        await using (var find = connection.Command(
+            "SELECT round, state, attempts, last_error FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook ORDER BY round", transaction)
+            .With("$id", adventureId).With("$hook", hook))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                jobs.Add(new ArchivistJobView(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.GetNullableString(3)));
+            }
+        }
+        return new AdventureMemoryResponse(adventureId, title, rounds, memories, threads, jobs);
+    }
+}

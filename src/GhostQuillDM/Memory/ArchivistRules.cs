@@ -1,0 +1,258 @@
+using System.Globalization;
+using System.Text;
+using GhostQuillDM.Turns;
+
+namespace GhostQuillDM.Memory;
+
+/// <summary>An open thread as the Archivist sees it: its number (id), title and newest note.</summary>
+public sealed record OpenThread(long Id, string Title, string Note);
+
+/// <summary>A validated fact: cleaned text, importance, visibility and entity names (distinct, in order).</summary>
+public sealed record ValidFact(string Text, int Importance, string Visibility, IReadOnlyList<string> Entities);
+
+/// <summary>
+/// A validated thread change: <see cref="Change"/> (open, update, resolve) of the open thread <see cref="ThreadId"/>, or of the thread opened by
+/// the <see cref="OpenedBy"/>th operation of the same result; <see cref="Title"/> is the new thread's title (open only).
+/// </summary>
+public sealed record ValidThreadChange(string Change, long? ThreadId, int? OpenedBy, string Title, string Note);
+
+/// <summary>
+/// What of an Archivist reply may be stored: the summary (null if it was invalid), the valid facts and thread changes, the scene flag, and the
+/// codes of the operations that were dropped (logged, never with their text).
+/// </summary>
+public sealed record ArchivistResult(string? Summary, int SummaryImportance, IReadOnlyList<ValidFact> Facts, IReadOnlyList<ValidThreadChange> ThreadChanges,
+    bool SceneEnded, IReadOnlyList<string> Dropped)
+{
+    /// <summary>Nothing valid to store: the job fails and the outbox tries it again.</summary>
+    public bool IsEmpty => Summary is null && Facts.Count == 0 && ThreadChanges.Count == 0;
+}
+
+/// <summary>The codes of operations the server refuses in an Archivist reply (logged, and counted with the round).</summary>
+public static class ArchivistDrops
+{
+    public const string SummaryEmpty = "summary_empty";
+    public const string SummaryTooLong = "summary_too_long";
+    public const string SummaryImportance = "summary_importance";
+    public const string FactEmpty = "fact_empty";
+    public const string FactTooLong = "fact_too_long";
+    public const string FactImportance = "fact_importance";
+    public const string FactVisibility = "fact_visibility";
+    public const string FactDuplicate = "fact_duplicate";
+    public const string FactEntity = "fact_entity";
+    public const string ThreadOp = "thread_op";
+    public const string ThreadTitle = "thread_title";
+    public const string ThreadNote = "thread_note";
+    public const string ThreadUnknown = "thread_unknown";
+    public const string ThreadExists = "thread_exists";
+    public const string TooMany = "too_many";
+}
+
+/// <summary>
+/// The server's validation of an Archivist reply (spec §6, ADR-0021): every operation is checked before anything is applied, invalid ones are
+/// dropped and the rest is kept. The JSON chat has checked the schema already (types, enums, integer bounds, item counts), but a reply in the
+/// prompt mode had no grammar, so those are checked again; on top come what no schema can say: lengths, no duplicate facts, and that an update
+/// or resolve names a thread that is open. Texts are cleaned: control and bidirectional override characters go, and double square brackets
+/// become look-alikes (⟦ ⟧), so a memory can never carry a mechanical tag back into a prompt (ADR-0019).
+/// </summary>
+public static class ArchivistRules
+{
+    /// <summary>The longest round summary, in code points: a few sentences.</summary>
+    public const int SummaryMax = 1500;
+
+    /// <summary>The longest fact, in code points.</summary>
+    public const int FactMax = 400;
+
+    /// <summary>The longest thread title, in code points.</summary>
+    public const int TitleMax = 120;
+
+    /// <summary>The longest thread note, in code points.</summary>
+    public const int NoteMax = 400;
+
+    /// <summary>The longest entity name, in code points (as long as a character name may be).</summary>
+    public const int EntityMax = 60;
+
+    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open)
+    {
+        var dropped = new List<string>();
+        var summary = Clean(reply.RoundSummary, multiline: true);
+        var summaryImportance = reply.SummaryImportance;
+        if (summary.Length == 0)
+        {
+            dropped.Add(ArchivistDrops.SummaryEmpty);
+        }
+        else if (DmPrompts.Length(summary) > SummaryMax)
+        {
+            dropped.Add(ArchivistDrops.SummaryTooLong);
+        }
+        else if (summaryImportance is < 1 or > 10)
+        {
+            dropped.Add(ArchivistDrops.SummaryImportance);
+        }
+        var keepSummary = dropped.Count == 0;
+        var facts = ValidateFacts(reply.Facts, dropped);
+        var changes = ValidateThreads(reply.ThreadChanges, open, dropped);
+        return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, dropped);
+    }
+
+    private static List<ValidFact> ValidateFacts(List<ArchivistFact> facts, List<string> dropped)
+    {
+        var valid = new List<ValidFact>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (fact, index) in facts.Select((f, i) => (f, i)))
+        {
+            if (index >= ArchivistSchema.MaxFacts)
+            {
+                dropped.Add(ArchivistDrops.TooMany);
+                continue;
+            }
+            if (Fact(fact, seen) is { } error)
+            {
+                dropped.Add(error);
+                continue;
+            }
+            valid.Add(new ValidFact(Clean(fact.Text, multiline: false), fact.Importance, fact.Visibility, Entities(fact.Entities)));
+        }
+        return valid;
+    }
+
+    /// <summary>Why a fact is refused, or null (then its normalised text joins <paramref name="seen"/>).</summary>
+    private static string? Fact(ArchivistFact fact, HashSet<string> seen)
+    {
+        if (Clean(fact.Text, multiline: false) is not { Length: > 0 } text)
+        {
+            return ArchivistDrops.FactEmpty;
+        }
+        if (DmPrompts.Length(text) > FactMax)
+        {
+            return ArchivistDrops.FactTooLong;
+        }
+        if (fact.Importance is < 1 or > 10)
+        {
+            return ArchivistDrops.FactImportance;
+        }
+        if (fact.Visibility is not (ArchivistSchema.Public or ArchivistSchema.DmOnly))
+        {
+            return ArchivistDrops.FactVisibility;
+        }
+        if (fact.Entities.Count > ArchivistSchema.MaxEntities || fact.Entities.Exists(e => DmPrompts.Length(Clean(e, multiline: false)) > EntityMax))
+        {
+            return ArchivistDrops.FactEntity;
+        }
+        return seen.Add(Normalized(text)) ? null : ArchivistDrops.FactDuplicate;
+    }
+
+    /// <summary>A fact's entity names: cleaned, empty ones left out, each once (ignoring case), in order.</summary>
+    private static List<string> Entities(List<string> names)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return [.. names.Select(n => Clean(n, multiline: false)).Where(n => n.Length > 0 && seen.Add(n))];
+    }
+
+    private static List<ValidThreadChange> ValidateThreads(List<ArchivistThreadChange> changes, IReadOnlyList<OpenThread> open, List<string> dropped)
+    {
+        // The threads open as the changes apply one after another: the open threads, and those this result opens (by their operation's index).
+        var state = open.Select(t => (Id: (long?)t.Id, OpenedBy: (int?)null, t.Title)).ToList();
+        var valid = new List<ValidThreadChange>();
+        foreach (var (change, index) in changes.Select((c, i) => (c, i)))
+        {
+            if (index >= ArchivistSchema.MaxThreadChanges)
+            {
+                dropped.Add(ArchivistDrops.TooMany);
+                continue;
+            }
+            if (change.Op is not (ArchivistSchema.Open or ArchivistSchema.Update or ArchivistSchema.Resolve))
+            {
+                dropped.Add(ArchivistDrops.ThreadOp);
+                continue;
+            }
+            var note = Clean(change.Note, multiline: false);
+            if (DmPrompts.Length(note) > NoteMax)
+            {
+                dropped.Add(ArchivistDrops.ThreadNote);
+                continue;
+            }
+            var named = Clean(change.Thread, multiline: false);
+            if (change.Op == ArchivistSchema.Open)
+            {
+                if (named.Length == 0 || DmPrompts.Length(named) > TitleMax)
+                {
+                    dropped.Add(ArchivistDrops.ThreadTitle);
+                    continue;
+                }
+                if (state.Exists(t => SameTitle(t.Title, named)))
+                {
+                    dropped.Add(ArchivistDrops.ThreadExists);
+                    continue;
+                }
+                state.Add((null, valid.Count, named));
+                valid.Add(new ValidThreadChange(ArchivistSchema.Open, null, null, named, note));
+                continue;
+            }
+            var found = Find(state, named);
+            if (found < 0)
+            {
+                dropped.Add(ArchivistDrops.ThreadUnknown);
+                continue;
+            }
+            var thread = state[found];
+            valid.Add(new ValidThreadChange(change.Op, thread.Id, thread.OpenedBy, thread.Title, note));
+            if (change.Op == ArchivistSchema.Resolve)
+            {
+                state.RemoveAt(found);
+            }
+        }
+        return valid;
+    }
+
+    /// <summary>
+    /// The open thread a change names: by its number ("#2", "2", "[2]", "#2 The heir"), else by its title ignoring case; -1 if none is open.
+    /// </summary>
+    private static int Find(List<(long? Id, int? OpenedBy, string Title)> state, string named)
+    {
+        var digits = new string([.. named.TrimStart('#', '[', ' ').TakeWhile(char.IsAsciiDigit)]);
+        if (digits.Length > 0 && long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+        {
+            var byId = state.FindIndex(t => t.Id == id);
+            if (byId >= 0)
+            {
+                return byId;
+            }
+        }
+        return state.FindIndex(t => SameTitle(t.Title, named));
+    }
+
+    private static bool SameTitle(string a, string b) => string.Equals(Normalized(a), Normalized(b), StringComparison.Ordinal);
+
+    /// <summary>A text for comparing: trimmed, inner whitespace collapsed, lower case (any script).</summary>
+    private static string Normalized(string text) =>
+        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+
+    /// <summary>
+    /// Model text as it is stored: without control characters (line breaks kept where <paramref name="multiline"/>, else spaces), without
+    /// bidirectional override and isolate characters, with double square brackets as look-alikes, trimmed.
+    /// </summary>
+    internal static string Clean(string text, bool multiline)
+    {
+        var builder = new StringBuilder(text.Length);
+        foreach (var c in text)
+        {
+            if (c is (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))
+            {
+                continue;
+            }
+            if (c == '\n' && multiline)
+            {
+                builder.Append(c);
+            }
+            else if (char.IsControl(c))
+            {
+                builder.Append(' ');
+            }
+            else
+            {
+                builder.Append(c);
+            }
+        }
+        return builder.ToString().Replace("[[", "⟦", StringComparison.Ordinal).Replace("]]", "⟧", StringComparison.Ordinal).Trim();
+    }
+}

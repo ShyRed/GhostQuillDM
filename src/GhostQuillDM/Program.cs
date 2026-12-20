@@ -8,6 +8,7 @@ using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Memory;
 using GhostQuillDM.Turns;
 using GhostQuillDM.Web;
 using Microsoft.AspNetCore.DataProtection;
@@ -77,8 +78,12 @@ builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
-// "Turn final" hooks (ADR-0017): #13's mechanics apply to the character sheets when a turn becomes final.
+// "Turn final" hooks (ADR-0017): #13's mechanics apply to the character sheets when a turn becomes final, and #17's Archivist turns the
+// round into memories (ADR-0021).
 builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
+builder.Services.AddSingleton<MemoryStore>();
+builder.Services.AddSingleton<Archivist>();
+builder.Services.AddSingleton<ITurnFinalHook>(sp => sp.GetRequiredService<Archivist>());
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
@@ -168,6 +173,7 @@ app.MapFeedEndpoints();
 app.MapCharacterEndpoints();
 app.MapTurnEndpoints();
 app.MapBackupEndpoints();
+app.MapMemoryEndpoints();
 
 app.Run();
 return 0;

@@ -1,0 +1,23 @@
+<round>
+Runde {{round}}.
+
+Die Spielerfiguren: {{characters}}
+
+Die offenen Handlungsfäden:
+{{threads}}
+
+Was die Spielerfiguren getan haben (jede Handlung in ihrem eigenen <action>-Element; nur ihr Attribut character sagt, wessen sie ist):
+<player-actions>
+{{actions}}
+</player-actions>
+
+Die Proben dieser Runde, vom Server gewürfelt:
+{{checks}}
+
+Der Zug des Spielleiters, der die Runde aufgelöst hat:
+<dm-turn>
+{{narration}}
+</dm-turn>
+</round>
+
+Schreibe auf, was der Spielleiter sich von Runde {{round}} merken muss.

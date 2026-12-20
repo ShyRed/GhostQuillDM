@@ -1,4 +1,5 @@
 using GhostQuillDM.Feed;
+using GhostQuillDM.Memory;
 
 namespace GhostQuillDM.Turns;
 
@@ -12,17 +13,21 @@ namespace GhostQuillDM.Turns;
 /// the host can retry the turn (ADR-0015); a failed regeneration leaves the version before it as the round's DM turn, and the host can
 /// regenerate again (ADR-0017).
 /// </summary>
-public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, FeedHub hub, TimeProvider clock)
+public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, FeedHub hub, TimeProvider clock)
 {
     /// <summary>
     /// Starts writing attempt <paramref name="job"/>. Call it from the command that started the turn, after its commit. Before the
     /// prompt is built, the turn waits for the round's actions still being condensed (<see cref="ActionCondenser.SettleAsync"/>), so
-    /// the DM reads their condensed versions as finally recorded, never one made from an earlier text.
+    /// the DM reads their condensed versions as finally recorded, never one made from an earlier text; and, at the same time, for an Archivist
+    /// pass of the adventure still under way (<see cref="Archivist.WaitAsync"/>, ADR-0003), bounded by its own timeout.
     /// </summary>
     public void Begin(TurnJob job, long providerId, TurnInput input) =>
         work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Adventure.Language, async () =>
             {
-                var actions = await condenser.SettleAsync(job, providerId, input.Actions, cancel);
+                var archived = archivist.WaitAsync(job.AdventureId, providerId, cancel);
+                var settled = condenser.SettleAsync(job, providerId, input.Actions, cancel);
+                await Task.WhenAll(archived, settled);
+                var actions = await settled;
                 return DmPrompts.TryTurn(input with { Actions = actions }, out var messages, out var reads) ? new TurnPrompt(messages, reads) : null;
             }, FailAsync, cancel, input.MaxTokens));
 
