@@ -81,7 +81,7 @@ _Avoid_: System prompt (that is only one of the messages)
 ### Characters and mechanics
 
 **Character**:
-A player's persona in one adventure; each player has exactly one per adventure. The player who built it is **the character's player**; a character can outlive its player's user and stay in the story without a player.
+A player's persona in one adventure; each player has exactly one per adventure. The player who built it is **the character's player**; a character can outlive its player's user and stay in the story without a player. Its name is unique in the adventure (ignoring case): mechanical tags find it by name.
 _Avoid_: PC, avatar, hero
 
 **NPC**:
@@ -102,21 +102,24 @@ A host-defined numeric trait (e.g. Agility −2…+3) used as a roll modifier; e
 _Avoid_: Stat, ability score
 
 **Check request**:
-The DM asking a specific character to roll against an attribute and difficulty.
+The DM asking a specific character to roll against an attribute and difficulty, with a check tag in its turn. It gives that character's player a Roll in the next round; it must name a character with a player and an attribute of its sheet.
 _Avoid_: Skill check prompt
 
 **Roll**:
-The server's dice result for a check request, made when the player presses Roll; never produced by the DM.
+The server's dice result for a check request, made when the player presses Roll: d20 plus the attribute against the difficulty, a success when the total reaches it. Rolled once per check request; only its player sees it until the round's DM turn starts, which reveals it to everyone and to the DM. It closes the edit window like the round's first action. Never produced by the DM; a check not rolled by then stays unrolled.
 
 **Mechanical tag**:
-A structured line at the end of a DM turn that states a game-state change (check request, HP change, condition, item gained or lost).
+A structured line at the end of a DM turn that states a game-state change (check request, HP change, condition, item gained or lost) in one fixed format with English keywords, e.g. `[[hp: Mira | -3]]`. Players never see it and cannot write one; it applies to the character it named when the turn was stored, and only when the turn becomes final.
 _Avoid_: Command, directive
 
 **Down**:
-The state of a character at 0 HP in a heroic adventure: out of action, but not dead without the player's consent.
+The state of a character at 0 HP in a heroic adventure: out of action, but not dead without the player's consent. It cannot act or roll and holds back, and the round does not wait for it; it ends when the character is healed.
+
+**Dead**:
+The state of a character at 0 HP in a deadly adventure, for good: it can no longer act and holds back for the rest of the adventure.
 
 **Death mode**:
-An adventure's rule for 0 HP: **heroic** (characters go down) or **deadly** (characters can die).
+An adventure's rule for 0 HP: **heroic** (characters go Down) or **deadly** (characters die).
 
 ### Play
 
@@ -157,7 +160,7 @@ An optional time limit per player phase, after which the DM turn starts.
 A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist), run in round order and retried until it succeeds or is given up.
 
 **Edit window**:
-The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.
+The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action or roll of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.
 _Avoid_: Grace period, draft
 
 **Condensed action**:

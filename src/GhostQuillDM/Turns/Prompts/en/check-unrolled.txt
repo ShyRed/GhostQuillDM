@@ -1,0 +1,1 @@
+- {{name}}: {{attribute}} against difficulty {{difficulty}}: not rolled (the player did not press Roll before the round ended), so there is no result

@@ -27,6 +27,9 @@ public static class LlmPurposes
     /// <summary>Condensing a long action (#23).</summary>
     public const string Condense = "condense";
 
+    /// <summary>Rewriting the broken mechanical tags of a DM turn on the utility model (#13, ADR-0019).</summary>
+    public const string TagExtraction = "tag_extraction";
+
     /// <summary>An admin's provider test (streamed, or the structured-output test).</summary>
     public const string ProviderTest = "provider_test";
 }

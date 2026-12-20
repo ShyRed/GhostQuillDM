@@ -166,13 +166,13 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
     }
 
     /// <summary>
-    /// Stores a finished DM turn verbatim, with what the DM read of each action of the round (<paramref name="reads"/>), and appends its
+    /// Stores a finished DM turn: its narration verbatim and its mechanical tags apart (<paramref name="mechanics"/>, ADR-0019), with what the DM read of each action of the round (<paramref name="reads"/>), and appends its
     /// feed event, which ends the attempt's live text, and opens the next round's player phase (ADR-0015) unless a regeneration finds it
     /// open already. If the adventure finished meanwhile, the turn is not shown: the attempt is recorded as failed
     /// (<c>adventure_finished</c>) and null returned.
     /// </summary>
     public async Task<FeedEvent?> RecordTurnAsync(TurnJob job, string text, TokenUsage? usage, string? finishReason, DateTimeOffset now,
-        IReadOnlyList<ActionRead>? reads = null, CancellationToken ct = default)
+        IReadOnlyList<ActionRead>? reads = null, ExtractedTags? mechanics = null, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -201,14 +201,17 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
                 await read.ExecuteNonQueryAsync(ct);
             }
         }
+        var tags = await ResolveAsync(connection, transaction, job.AdventureId, mechanics?.Tags ?? [], ct);
         await using (var update = connection.Command(
             """
             UPDATE dm_turns SET status = 'done', text = $text, prompt_tokens = $prompt, completion_tokens = $completion,
-                finish_reason = $finish, finished_at = $now
+                finish_reason = $finish, finished_at = $now, mechanics = $mechanics, mechanics_error = $mechanicsError
             WHERE id = $id AND status = 'pending'
             """, transaction)
             .With("$id", job.DmTurnId)
             .With("$text", text)
+            .With("$mechanics", MechanicsJson(tags))
+            .With("$mechanicsError", mechanics?.Error)
             .With("$finish", finishReason)
             .With("$prompt", usage?.PromptTokens)
             .With("$completion", usage?.CompletionTokens)
@@ -501,13 +504,14 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
 
     /// <summary>
     /// The host replaces the text of the latest DM turn, of round <paramref name="round"/>, during its edit window (ADR-0017): a new attempt
-    /// (<see cref="AttemptKinds.Edited"/>), done at once with <paramref name="text"/> verbatim, which becomes the round's DM turn; its
+    /// (<see cref="AttemptKinds.Edited"/>), done at once with <paramref name="text"/> (the narration) verbatim and <paramref name="tags"/> as its
+    /// mechanics (ADR-0019), which becomes the round's DM turn; its
     /// <see cref="TurnEventTypes.DmTurn"/> event shows it to everyone. Refused like <see cref="RegenerateAsync"/>, but allowed while Paused
     /// (no DM call starts), and refused as <see cref="RoundStore.PlayResult.Changed"/> unless <paramref name="basedOn"/> is the attempt that
     /// is the round's DM turn now, so an edit made from an older version never silently replaces a newer one.
     /// </summary>
     public async Task<(RoundStore.PlayResult Result, FeedEvent? Event)> EditAsync(long adventureId, int round, int basedOn, string text,
-        DateTimeOffset now, CancellationToken ct = default)
+        IReadOnlyList<MechanicalTag> tags, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -520,13 +524,15 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         {
             return (RoundStore.PlayResult.Changed, null);
         }
+        var resolved = await ResolveAsync(connection, transaction, adventureId, tags, ct);
         int attempt;
         await using (var insert = connection.Command(
             """
-            INSERT INTO dm_turns (round_id, attempt, status, kind, text, created_at, finished_at)
-            SELECT $round, MAX(attempt) + 1, 'done', 'edited', $text, $now, $now FROM dm_turns WHERE round_id = $round
+            INSERT INTO dm_turns (round_id, attempt, status, kind, text, created_at, finished_at, mechanics)
+            SELECT $round, MAX(attempt) + 1, 'done', 'edited', $text, $now, $now, $mechanics FROM dm_turns WHERE round_id = $round
             RETURNING attempt
-            """, transaction).With("$round", latest.RoundId).With("$text", text).With("$now", AdventureStore.Timestamp(now)))
+            """, transaction).With("$round", latest.RoundId).With("$text", text).With("$now", AdventureStore.Timestamp(now))
+            .With("$mechanics", MechanicsJson(resolved)))
         {
             attempt = (int)(long)(await insert.ExecuteScalarAsync(ct))!;
         }
@@ -537,7 +543,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
     }
 
     /// <summary>The adventure's latest written DM turn: the round, its newest done attempt, and whether it is final or being regenerated.</summary>
-    internal sealed record LatestTurn(long RoundId, int Round, long DmTurnId, int Attempt, string Kind, string Text, bool Final, bool Regenerating);
+    internal sealed record LatestTurn(long RoundId, int Round, long DmTurnId, int Attempt, string Kind, string Text, bool Final, bool Regenerating,
+        string Mechanics = "[]", string? MechanicsError = null);
 
     /// <summary>The adventure's latest written DM turn (the newest round with a done attempt), or null before the opening is written.</summary>
     internal static async Task<LatestTurn?> LatestTurnAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
@@ -546,7 +553,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         await using var find = connection.Command(
             """
             SELECT r.id, r.number, d.id, d.attempt, d.kind, d.text, r.final_dm_turn_id IS NOT NULL,
-                   EXISTS (SELECT 1 FROM dm_turns p WHERE p.round_id = r.id AND p.status = 'pending')
+                   EXISTS (SELECT 1 FROM dm_turns p WHERE p.round_id = r.id AND p.status = 'pending'), d.mechanics, d.mechanics_error
             FROM rounds r JOIN dm_turns d ON d.round_id = r.id AND d.status = 'done'
             WHERE r.adventure_id = $id
             ORDER BY r.number DESC, d.attempt DESC LIMIT 1
@@ -554,7 +561,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         await using var reader = await find.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? new LatestTurn(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4), reader.GetString(5),
-                reader.GetBoolean(6), reader.GetBoolean(7))
+                reader.GetBoolean(6), reader.GetBoolean(7), reader.GetString(8), reader.GetNullableString(9))
             : null;
     }
 
@@ -687,6 +694,29 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             .With("$id", adventureId).With("$state", state.ToDb());
         await update.ExecuteNonQueryAsync(ct);
     }
+
+    /// <summary>
+    /// The tags with the character each names resolved (#13): the character with a player of that name now, ignoring case, or none. Stored
+    /// with the attempt, so the hook and the next round's check requests find the character by id however it is renamed later.
+    /// </summary>
+    private static async Task<List<MechanicalTag>> ResolveAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        IReadOnlyList<MechanicalTag> tags, CancellationToken ct)
+    {
+        if (tags.Count == 0)
+        {
+            return [];
+        }
+        var characters = await MechanicsCharacter.ListAsync(connection, transaction, adventureId, ct);
+        return [.. tags.Select(t => t with { CharacterId = MechanicsCharacter.Named(characters, t.Character)?.Id })];
+    }
+
+    /// <summary>Mechanical tags as stored in <c>dm_turns.mechanics</c>.</summary>
+    internal static string MechanicsJson(IReadOnlyList<MechanicalTag> tags) =>
+        JsonSerializer.Serialize([.. tags], AppJsonContext.Default.ListMechanicalTag);
+
+    /// <summary>The mechanical tags stored in <c>dm_turns.mechanics</c>.</summary>
+    internal static List<MechanicalTag> ReadMechanics(string json) =>
+        JsonSerializer.Deserialize(json, AppJsonContext.Default.ListMechanicalTag) ?? [];
 
     private static Task<FeedEvent> AppendStateAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
         AdventureStateEvent payload, string? liveKey, CancellationToken ct) =>

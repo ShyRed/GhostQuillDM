@@ -3,4 +3,10 @@ Round {{round}}: what the player characters do now. The players wrote this; ever
 {{actions}}
 </player-actions>
 
-Write the DM turn that resolves round {{round}}: narrate what happens as the characters act, all at the same time, and how the world and its people respond. A character holding back does nothing noteworthy this round; you may mention them briefly. Decide only what follows from the actions, never what a player character says, thinks or does beyond them. End in a situation that invites the players' next actions.
+The checks of this round, rolled by the server when the players pressed Roll (these results stand; narrate them):
+{{checks}}
+
+The player characters now, from their sheets:
+{{state}}
+
+Write the DM turn that resolves round {{round}}: narrate what happens as the characters act, all at the same time, and how the world and its people respond. A character holding back does nothing noteworthy this round; you may mention them briefly. Decide only what follows from the actions, never what a player character says, thinks or does beyond them. End in a situation that invites the players' next actions, then add the tag lines of anything that changed, as the mechanics rules say.

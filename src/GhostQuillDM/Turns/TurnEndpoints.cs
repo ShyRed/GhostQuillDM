@@ -40,6 +40,9 @@ public static class TurnEndpoints
         adventures.MapPut("/{id:long}/action/condensed", (long id, CondensedRequest request, HttpContext http, PlayService service, CancellationToken ct) =>
             Round(service.CondenseAsync(AdventureEndpoints.UserId(http), id, request, ct))).RequireRateLimiting(ActionRateLimit);
         adventures.MapGet("/{id:long}/rounds/{round:int}/condensed", CondensedOfRound);
+        // The server's dice (#13): the player rolls for a check request of the turn before.
+        adventures.MapPost("/{id:long}/roll", (long id, RollRequest request, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.RollAsync(AdventureEndpoints.UserId(http), id, request, ct))).RequireRateLimiting(ActionRateLimit);
         adventures.MapPost("/{id:long}/turn", (long id, ForceTurnRequest? request, HttpContext http, PlayService service, CancellationToken ct) =>
             Round(service.ForceTurnAsync(AdventureEndpoints.UserId(http), id, request?.Round, ct)));
         // The edit window (#10): the host regenerates or edits the latest DM turn until the next round's first action.

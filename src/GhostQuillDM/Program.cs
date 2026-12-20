@@ -70,14 +70,19 @@ builder.Services.AddSingleton<CallLogPruner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CallLogPruner>());
 builder.Services.AddSingleton<LlmGateway>();
 builder.Services.AddSingleton<TurnStore>();
+builder.Services.AddSingleton<TagExtractor>();
+builder.Services.AddSingleton<IDice, CryptoDice>();
 builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
+// "Turn final" hooks (ADR-0017): #13's mechanics apply to the character sheets when a turn becomes final.
+builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
+builder.Services.AddSingleton<IRoundStarter>(sp => sp.GetRequiredService<PlayService>());
 builder.Services.AddSingleton<LifecycleService>();
 builder.Services.AddSingleton<BackupService>();
 
@@ -110,6 +115,12 @@ builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o,
 var app = builder.Build();
 
 Migrator.Migrate(app.Services.GetRequiredService<Db>());
+// Character names are unique per adventure since #13, compared as the server compares them (any script's case); SQL could not do that.
+var renamedCharacters = await app.Services.GetRequiredService<CharacterStore>().RepairDuplicateNamesAsync();
+if (renamedCharacters > 0)
+{
+    app.Logger.LogWarning("{Count} character(s) shared a name within their adventure and were renamed with a number.", renamedCharacters);
+}
 if (await app.Services.GetRequiredService<UserStore>().CountAsync() == 0)
 {
     app.Logger.LogWarning("No users yet: the first person to register becomes the admin. Register before exposing this server.");

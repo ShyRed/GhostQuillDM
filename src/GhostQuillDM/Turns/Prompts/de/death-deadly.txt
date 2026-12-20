@@ -1,1 +1,1 @@
-Todesmodus: tödlich. Eine Figur mit 0 TP kann sterben.
+Todesmodus: tödlich. Eine Figur mit 0 TP stirbt und kann nicht mehr handeln.

@@ -16,9 +16,12 @@ public sealed record StartedAdventure(long Id, string State, StartFailureRow? St
 public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
 public sealed record CondensedRow(string State, string? Text, string? Error);
 public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt, CondensedRow? Condensed = null);
-public sealed record EditWindowRow(int Round, int Attempt, string Kind);
+public sealed record EditWindowRow(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null, string? Unresolved = null);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
-    OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null, EditWindowRow? EditWindow = null);
+    OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null, EditWindowRow? EditWindow = null, bool MyCharacterDead = false,
+    List<CheckRow>? MyChecks = null, bool MyCharacterDown = false);
+public sealed record RollRow(int Die, int Modifier, int Total, bool Success);
+public sealed record CheckRow(string Id, int Index, string Attribute, int Difficulty, RollRow? Roll = null);
 public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
 public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text, bool Condensed = false);
 public sealed record CondensedActionRow(long? CharacterId, string CharacterName, string State, string? Text, string? Error, string? Read = null);
@@ -52,7 +55,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
 
     /// <summary>Sets up the table; the fake LLM answers with <paramref name="script"/>.</summary>
     public static async Task<Table> CreateAsync(TestApp app, Func<HttpContext, Task> script, string language = "en", string providerUrl = "",
-        int maxParallel = 2, string? utilityModel = null)
+        int maxParallel = 2, string? utilityModel = null, string deathMode = "heroic")
     {
         var llm = await FakeLlmServer.StartAsync(script);
         var (admin, _) = await app.Admin();
@@ -78,7 +81,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
             lines = Lines,
             veils = Veils,
             providerId,
-            deathMode = "heroic",
+            deathMode,
             attributes = new[] { "Strength", "Agility", "Wits", "Charm" },
             attributeMin = -2,
             attributeMax = 3,
@@ -152,11 +155,18 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
         return system.Contains("condense", StringComparison.OrdinalIgnoreCase) || system.Contains("verdicht", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Whether an LLM request asks the utility model to extract a DM turn's mechanical tags (#13).</summary>
+    public static bool IsExtracting(System.Text.Json.JsonElement body)
+    {
+        var system = body.GetProperty("messages")[0].GetProperty("content").GetString() ?? "";
+        return system.Contains("mechanical tag lines", StringComparison.Ordinal) || system.Contains("mechanischen Tag-Zeilen", StringComparison.Ordinal);
+    }
+
     /// <summary>The LLM requests that condensed an action, in arrival order.</summary>
     public List<CapturedRequest> CondenseRequests => [.. Llm.Requests.Where(r => IsCondensing(r.Body))];
 
     /// <summary>The LLM requests of the DM (bible, opening, DM turns), in arrival order.</summary>
-    public List<CapturedRequest> DmRequests => [.. Llm.Requests.Where(r => !IsCondensing(r.Body))];
+    public List<CapturedRequest> DmRequests => [.. Llm.Requests.Where(r => !IsCondensing(r.Body) && !IsExtracting(r.Body))];
 
     /// <summary>The messages of the <paramref name="index"/>th DM request, as (role, content).</summary>
     public List<(string Role, string Content)> DmMessages(int index) =>

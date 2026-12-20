@@ -20,7 +20,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
     /// the DM reads their condensed versions as finally recorded, never one made from an earlier text.
     /// </summary>
     public void Begin(TurnJob job, long providerId, TurnInput input) =>
-        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, async () =>
+        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Adventure.Language, async () =>
             {
                 var actions = await condenser.SettleAsync(job, providerId, input.Actions, cancel);
                 return DmPrompts.TryTurn(input with { Actions = actions }, out var messages, out var reads) ? new TurnPrompt(messages, reads) : null;
@@ -31,7 +31,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
     /// as it is now. Unlike a failed start, a failed regeneration never returns the adventure to Setup: the opening stays as it was.
     /// </summary>
     public void BeginOpening(TurnJob job, long providerId, OpeningInput input, string bible) =>
-        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId,
+        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Language,
             () => Task.FromResult<TurnPrompt?>(TurnPrompt.Of(DmPrompts.Opening(input, bible))), FailAsync, cancel));
 
     /// <summary>Command: records the failed attempt; its event ends the live text everywhere.</summary>

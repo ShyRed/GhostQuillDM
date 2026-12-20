@@ -6,8 +6,11 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Turns;
 
-/// <summary>A round's DM turn that has just started: the attempt to write, and the round's actions it resolves.</summary>
-public sealed record TurnStart(TurnJob Job, IReadOnlyList<RevealedAction> Actions);
+/// <summary>
+/// A round's DM turn that has just started: the attempt to write, the round's actions it resolves, and the round's check requests with the
+/// server's rolls (#13).
+/// </summary>
+public sealed record TurnStart(TurnJob Job, IReadOnlyList<RevealedAction> Actions, IReadOnlyList<CheckOutcome>? Checks = null);
 
 /// <summary>
 /// What storing an action did to its condensed version, for the condenser to follow after the commit (ADR-0016): start a condense
@@ -29,6 +32,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     public enum PlayResult
     {
         Done, NotFound, Finished, NotActive, NoCharacter, DmTurnStarted, InvalidRound, NotCondensed, CondensedTooLong, Regenerating, Final, Changed,
+        CharacterDead, CharacterDown, NoCheck, AlreadyRolled,
     }
 
     /// <summary>The columns <see cref="Revealed"/> reads, in its order.</summary>
@@ -58,13 +62,18 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         }
         long characterId;
         string name;
-        await using (var find = connection.Command("SELECT id, name FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+        await using (var find = connection.Command("SELECT id, name, dead, hp FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
             .With("$id", adventureId).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             if (!await reader.ReadAsync(ct))
             {
                 return (PlayResult.NoCharacter, events, null, null, null);
+            }
+            // Out of action (#13): dead in a deadly adventure, Down at 0 HP in a heroic one; it holds back until healed (Down) or for good.
+            if (OutOfAction(reader.GetBoolean(2), reader.GetInt32(3)) is { } outOfAction)
+            {
+                return (outOfAction, events, null, null, null);
             }
             characterId = reader.GetInt64(0);
             name = reader.GetString(1);
@@ -98,21 +107,61 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             events.Add(await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.ActionSubmitted, data, now, null, ct));
         }
         TurnStart? start = null;
-        await using (var waiting = connection.Command(
-            """
-            SELECT COUNT(*) FROM characters c
-            WHERE c.adventure_id = $id AND c.user_id IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id)
-            """, transaction).With("$id", adventureId).With("$round", current.RoundId))
+        if (await EveryoneActedAsync(connection, transaction, adventureId, current.RoundId, ct))
         {
-            if ((long)(await waiting.ExecuteScalarAsync(ct))! == 0)
-            {
-                (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: false, now, ct);
-                events.Add(started);
-            }
+            (start, var started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: false, now, ct);
+            events.Add(started);
         }
         await transaction.CommitAsync(ct);
         return (PlayResult.Done, events, start, condense, final);
+    }
+
+    /// <summary>Why a character cannot act or roll (#13): dead, or Down at 0 HP (only a heroic adventure leaves one alive at 0 HP); null if it can.</summary>
+    private static PlayResult? OutOfAction(bool dead, int hp) => dead ? PlayResult.CharacterDead : hp <= 0 ? PlayResult.CharacterDown : null;
+
+    /// <summary>
+    /// Whether every character with a player that can act has an action in the round: dead and Down characters (#13) hold back and are not
+    /// waited for.
+    /// </summary>
+    private static async Task<bool> EveryoneActedAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, long roundId,
+        CancellationToken ct)
+    {
+        await using var waiting = connection.Command(
+            """
+            SELECT COUNT(*) FROM characters c
+            WHERE c.adventure_id = $id AND c.user_id IS NOT NULL AND c.dead = 0 AND c.hp > 0
+              AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id)
+            """, transaction).With("$id", adventureId).With("$round", roundId);
+        return (long)(await waiting.ExecuteScalarAsync(ct))! == 0;
+    }
+
+    /// <summary>
+    /// Starts the newest round's DM turn if its player phase is open, it has at least one action, and every character that can act has acted.
+    /// Run after the "turn final" hooks of a command (ADR-0017): a character the mechanics just killed (#13) is no longer waited for, so the
+    /// round may be complete now although it was not when the command's own transaction checked. Nothing otherwise.
+    /// </summary>
+    public async Task<(List<FeedEvent> Events, TurnStart? Start)> StartIfEveryoneActedAsync(long adventureId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        if (await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct) != PlayResult.Done
+            || await CurrentAsync(connection, transaction, adventureId, ct) is not { Phase: Phases.Players } current)
+        {
+            return ([], null);
+        }
+        bool acted;
+        await using (var any = connection.Command("SELECT EXISTS (SELECT 1 FROM actions WHERE round_id = $round AND kind = 'action')", transaction)
+            .With("$round", current.RoundId))
+        {
+            acted = (long)(await any.ExecuteScalarAsync(ct))! != 0;
+        }
+        if (!acted || !await EveryoneActedAsync(connection, transaction, adventureId, current.RoundId, ct))
+        {
+            return ([], null);
+        }
+        var (start, started) = await StartTurnAsync(connection, transaction, adventureId, current, forced: false, now, ct);
+        await transaction.CommitAsync(ct);
+        return ([started], start);
     }
 
     /// <summary>A character's action in a round as stored: its id, text, version and condensed state.</summary>
@@ -442,36 +491,63 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         return (PlayResult.Done, events, start, final);
     }
 
+    /// <summary>
+    /// The latest DM turn's edit window as the viewer sees it; the host also gets its tag lines (what applies once it is final), the tags that
+    /// name no character with a player (they will apply to nobody), and whether its tags could not all be read (ADR-0019).
+    /// </summary>
+    private static EditWindowView WindowView(TurnStore.LatestTurn latest, bool isHost)
+    {
+        if (!isHost)
+        {
+            return new EditWindowView(latest.Round, latest.Attempt, latest.Kind);
+        }
+        var tags = TurnStore.ReadMechanics(latest.Mechanics);
+        var unresolved = tags.Where(t => t.CharacterId is null).ToList();
+        return new EditWindowView(latest.Round, latest.Attempt, latest.Kind, tags.Count > 0 ? MechanicalTags.Format(tags) : null, latest.MechanicsError,
+            unresolved.Count > 0 ? MechanicalTags.Format(unresolved) : null);
+    }
+
     /// <summary>The adventure's newest round as <paramref name="userId"/> sees it (see <see cref="RoundResponse"/>).</summary>
-    public async Task<RoundResponse> ViewAsync(long adventureId, long userId, int actionMaxLength, CancellationToken ct = default)
+    public async Task<RoundResponse> ViewAsync(long adventureId, long userId, int actionMaxLength, bool isHost, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: true);
         var finished = await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct) == PlayResult.Finished;
-        long? myCharacterId;
-        await using (var mine = connection.Command("SELECT id FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+        long? myCharacterId = null;
+        var myCharacterDead = false;
+        var myCharacterDown = false;
+        await using (var mine = connection.Command("SELECT id, dead, hp FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
             .With("$id", adventureId).With("$user", userId))
+        await using (var reader = await mine.ExecuteReaderAsync(ct))
         {
-            myCharacterId = await mine.ExecuteScalarAsync(ct) as long?;
+            if (await reader.ReadAsync(ct))
+            {
+                myCharacterId = reader.GetInt64(0);
+                myCharacterDead = reader.GetBoolean(1);
+                myCharacterDown = !myCharacterDead && reader.GetInt32(2) <= 0;
+            }
         }
         var current = await CurrentAsync(connection, transaction, adventureId, ct);
         if (current is null)
         {
-            return new RoundResponse(null, null, Phases.None, null, [], myCharacterId, null, actionMaxLength);
+            return new RoundResponse(null, null, Phases.None, null, [], myCharacterId, null, actionMaxLength, MyCharacterDead: myCharacterDead,
+                MyCharacterDown: myCharacterDown);
         }
+        // Only the host sees the tags the turn will apply once final (ADR-0019), and whether they could not be read.
         var editWindow = !finished && await TurnStore.LatestTurnAsync(connection, transaction, adventureId, ct) is { Final: false } latest
-            ? new EditWindowView(latest.Round, latest.Attempt, latest.Kind)
+            ? WindowView(latest, isHost)
             : null;
         // During the player phase: who acts in it now. Afterwards: the round's actions as recorded when its DM turn started.
         await using var list = connection.Command(current.Phase is Phases.Players or Phases.Regenerating
             ? """
-              SELECT c.id, c.name, u.username, EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id)
+              SELECT c.id, c.name, u.username, EXISTS (SELECT 1 FROM actions a WHERE a.round_id = $round AND a.character_id = c.id), c.dead,
+                     c.dead = 0 AND c.hp <= 0
               FROM characters c JOIN users u ON u.id = c.user_id
               WHERE c.adventure_id = $id
               ORDER BY c.id
               """
             : """
-              SELECT a.character_id, a.character_name, u.username, a.kind = 'action'
+              SELECT a.character_id, a.character_name, u.username, a.kind = 'action', COALESCE(c.dead, 0), COALESCE(c.dead = 0 AND c.hp <= 0, 0)
               FROM actions a LEFT JOIN characters c ON c.id = a.character_id LEFT JOIN users u ON u.id = c.user_id
               WHERE a.round_id = $round
               ORDER BY a.character_id IS NULL, a.character_id, a.id
@@ -482,7 +558,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
             while (await reader.ReadAsync(ct))
             {
                 characters.Add(new PhaseCharacter(reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.GetString(1), reader.GetNullableString(2),
-                    reader.GetInt64(3) != 0));
+                    reader.GetInt64(3) != 0, reader.GetBoolean(4), reader.GetBoolean(5)));
             }
         }
         OwnAction? own = null;
@@ -503,8 +579,158 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
                 own = new OwnAction(reader.GetString(0), AdventureStore.ParseTime(reader.GetString(1)), condensed);
             }
         }
+        // The viewer's own check requests and rolls only: the others' stay private until the DM turn starts reveals them.
+        var myChecks = myCharacterId is { } me && !finished
+            ? (await ChecksOfRoundAsync(connection, transaction, adventureId, current.RoundId, current.Round, ct)).Where(c => c.CharacterId == me)
+                .Select(c => c.View).ToList()
+            : [];
         return new RoundResponse(current.RoundId, current.Round, finished ? Phases.Finished : current.Phase, current.Error, characters,
-            myCharacterId, own, actionMaxLength, EditWindow: editWindow);
+            myCharacterId, own, actionMaxLength, EditWindow: editWindow, MyCharacterDead: myCharacterDead, MyChecks: myChecks.Count > 0 ? myChecks : null,
+            MyCharacterDown: myCharacterDown);
+    }
+
+    /// <summary>
+    /// The check requests of round <paramref name="round"/> with their rolls (#13): the check tags of the round before's current turn (its
+    /// newest done attempt, final once anyone rolled) that name a character with a player and an attribute of its sheet, numbered by their
+    /// place among the turn's check tags. Others (an NPC, a typo, an attribute no sheet has) are no check request.
+    /// </summary>
+    internal static async Task<List<RoundCheck>> ChecksOfRoundAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        long roundId, int round, CancellationToken ct)
+    {
+        if (round == 0)
+        {
+            return [];
+        }
+        long turnId;
+        string mechanics;
+        await using (var find = connection.Command(
+            """
+            SELECT d.id, d.mechanics FROM rounds p JOIN dm_turns d ON d.round_id = p.id AND d.status = 'done'
+            WHERE p.adventure_id = $id AND p.number = $previous ORDER BY d.attempt DESC LIMIT 1
+            """, transaction).With("$id", adventureId).With("$previous", round - 1))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return [];
+            }
+            turnId = reader.GetInt64(0);
+            mechanics = reader.GetString(1);
+        }
+        var requests = TurnStore.ReadMechanics(mechanics).Where(t => t.Kind == MechanicalTagKinds.Check).ToList();
+        if (requests.Count == 0)
+        {
+            return [];
+        }
+        var characters = await MechanicsCharacter.ListAsync(connection, transaction, adventureId, ct);
+        var rolls = new Dictionary<int, RollView>();
+        await using (var find = connection.Command("SELECT check_index, die, modifier, total, success FROM rolls WHERE round_id = $round AND dm_turn_id = $turn",
+            transaction).With("$round", roundId).With("$turn", turnId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                rolls[reader.GetInt32(0)] = new RollView(reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetBoolean(4));
+            }
+        }
+        var checks = new List<RoundCheck>();
+        for (var index = 0; index < requests.Count; index++)
+        {
+            var request = requests[index];
+            if (characters.Find(c => c.Id == request.CharacterId) is { } character && character.Attribute(request.Attribute!) is { } attribute)
+            {
+                checks.Add(new RoundCheck(index, turnId, character.Id, character.Name, attribute.Name, attribute.Value, request.Difficulty!.Value,
+                    rolls.GetValueOrDefault(index), character.Dead ? CheckUnable.Dead : character.Hp <= 0 ? CheckUnable.Down : null));
+            }
+        }
+        return checks;
+    }
+
+    /// <summary>The check requests of a round with their rolls, as the DM reads them (a regeneration reads them as recorded).</summary>
+    public async Task<List<CheckOutcome>> CheckOutcomesAsync(long adventureId, long roundId, int round, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        return [.. (await ChecksOfRoundAsync(connection, transaction, adventureId, roundId, round, ct)).Select(c => c.Outcome)];
+    }
+
+    /// <summary>
+    /// The user's character rolls for check request <paramref name="check"/> of round <paramref name="round"/> (#13): d20 from
+    /// <paramref name="dice"/> plus the attribute's modifier against the difficulty, stored with the round (the character's action) and seen
+    /// only by its player until the DM turn starts. A roll starts the character's part of the round, so like the first action it closes the edit
+    /// window of the turn before, which becomes final (<see cref="TurnFinal"/>) and cannot change the request any more. Refused like a submit,
+    /// for a check request that does not ask this character (<see cref="PlayResult.NoCheck"/>) and for one rolled already
+    /// (<see cref="PlayResult.AlreadyRolled"/>).
+    /// </summary>
+    public async Task<(PlayResult Result, List<FeedEvent> Events, TurnFinal? Final)> RollAsync(long adventureId, long userId, int round, string check,
+        IDice dice, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var events = new List<FeedEvent>();
+        var refusal = await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct);
+        if (refusal != PlayResult.Done)
+        {
+            return (refusal, events, null);
+        }
+        long characterId;
+        await using (var find = connection.Command("SELECT id, dead, hp FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+            .With("$id", adventureId).With("$user", userId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return (PlayResult.NoCharacter, events, null);
+            }
+            if (OutOfAction(reader.GetBoolean(1), reader.GetInt32(2)) is { } outOfAction)
+            {
+                return (outOfAction, events, null);
+            }
+            characterId = reader.GetInt64(0);
+        }
+        var current = await CurrentAsync(connection, transaction, adventureId, ct);
+        if (current is not null && round == current.Round && current.Phase == Phases.Regenerating)
+        {
+            return (PlayResult.Regenerating, events, null);
+        }
+        if (current is null || round < current.Round || (round == current.Round && current.Phase != Phases.Players))
+        {
+            return (PlayResult.DmTurnStarted, events, null);
+        }
+        if (round > current.Round)
+        {
+            return (PlayResult.InvalidRound, events, null);
+        }
+        if ((await ChecksOfRoundAsync(connection, transaction, adventureId, current.RoundId, current.Round, ct))
+            .Find(c => c.Id == check && c.CharacterId == characterId) is not { } request)
+        {
+            return (PlayResult.NoCheck, events, null);
+        }
+        if (request.Roll is not null)
+        {
+            return (PlayResult.AlreadyRolled, events, null);
+        }
+        var (final, closed) = await TurnStore.CloseEditWindowAsync(connection, transaction, adventureId, hooks.Names, now, ct);
+        if (closed is not null)
+        {
+            events.Add(closed);
+        }
+        var die = dice.D20();
+        var total = die + request.Modifier;
+        await using (var insert = connection.Command(
+            """
+            INSERT INTO rolls (round_id, dm_turn_id, check_index, character_id, character_name, attribute, difficulty, modifier, die, total, success, rolled_at)
+            VALUES ($round, $turn, $index, $character, $name, $attribute, $difficulty, $modifier, $die, $total, $success, $now)
+            """, transaction)
+            .With("$round", current.RoundId).With("$turn", request.DmTurnId).With("$index", request.Index).With("$character", characterId)
+            .With("$name", request.CharacterName).With("$attribute", request.Attribute).With("$difficulty", request.Difficulty)
+            .With("$modifier", request.Modifier).With("$die", die).With("$total", total).With("$success", total >= request.Difficulty)
+            .With("$now", AdventureStore.Timestamp(now)))
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return (PlayResult.Done, events, final);
     }
 
     /// <summary>
@@ -627,10 +853,12 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         }
         var job = await TurnStore.NewAttemptAsync(connection, transaction, adventureId, current.Round, now, AttemptKinds.Generated, autoRetry: false, ct);
         var actions = await ActionsOfRoundAsync(connection, transaction, current.RoundId, ct);
-        var data = JsonSerializer.Serialize(new DmTurnStartedEvent(job.RoundId, job.Round, job.Attempt, forced, actions, now),
-            AppJsonContext.Default.DmTurnStartedEvent);
+        // The round's rolls are revealed with its actions (#13); a check nobody rolled for stays unrolled, and the DM is told so.
+        var checks = await ChecksOfRoundAsync(connection, transaction, adventureId, current.RoundId, current.Round, ct);
+        var data = JsonSerializer.Serialize(new DmTurnStartedEvent(job.RoundId, job.Round, job.Attempt, forced, actions, now,
+            checks.Count > 0 ? [.. checks.Select(c => c.Revealed)] : null), AppJsonContext.Default.DmTurnStartedEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.DmTurnStarted, data, now, null, ct);
-        return (new TurnStart(job, actions), appended);
+        return (new TurnStart(job, actions, [.. checks.Select(c => c.Outcome)]), appended);
     }
 
     /// <summary>An action read from the columns of <see cref="RevealedColumns"/>, starting at <paramref name="first"/>.</summary>

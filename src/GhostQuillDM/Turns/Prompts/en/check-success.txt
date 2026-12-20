@@ -1,0 +1,1 @@
+- {{name}}: {{attribute}} against difficulty {{difficulty}}: rolled {{die}}, {{modifier}} = {{total}}: success

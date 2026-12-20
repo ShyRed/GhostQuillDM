@@ -13,6 +13,8 @@ public sealed record CharacterDetails(string Name, string Concept, string Appear
 /// by the DM (#13), never by the player. <see cref="AttributesNeedUpdating"/> is set when the host has since changed the
 /// attribute list or range so that the stored values no longer fit; the character's player re-sets them during Setup.
 /// <see cref="UserId"/> is null once the player's user was deleted: the character stays in the story without a player.
+/// <see cref="Dead"/>: killed at 0 HP in a deadly adventure, for good; it holds back for the rest of the adventure. <see cref="Down"/>: at
+/// 0 HP in a heroic adventure, out of action but never dead without the player's consent (derived, never stored).
 /// </summary>
 public sealed record Character(
     long Id,
@@ -28,7 +30,9 @@ public sealed record Character(
     IReadOnlyList<string> Inventory,
     string Notes,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    bool Dead = false,
+    bool Down = false);
 
 /// <summary>Validation rules for characters. Pure functions, no I/O.</summary>
 public static class CharacterRules
@@ -38,6 +42,12 @@ public static class CharacterRules
     public const int AppearanceMax = 1000;
     public const int BackgroundMax = 4000;
 
+    /// <summary>
+    /// Characters a name may not hold (#13, ADR-0019): names are written into mechanical tags (<c>[[hp: Mira | -3]]</c>) and into the DM's
+    /// prompts, so brackets, the argument separator, angle brackets and double quotes could forge or break a tag or a fence.
+    /// </summary>
+    public const string NameReserved = "[]|<>\"";
+
     /// <summary>Checks and trims the player-owned fields. Returns an error code, or null and the fields to store.</summary>
     public static (string? Error, CharacterDetails? Details) CheckDetails(string? name, string? concept, string? appearance, string? background)
     {
@@ -45,6 +55,10 @@ public static class CharacterRules
         if (cleanName.Length is 0 or > NameMax || !AdventureRules.IsCleanLine(name))
         {
             return (CharacterErrors.InvalidName, null);
+        }
+        if (cleanName.IndexOfAny(NameReserved.ToCharArray()) >= 0)
+        {
+            return (CharacterErrors.NameReserved, null);
         }
         var texts = new (string? Value, int Max, string Error)[]
         {
@@ -92,6 +106,9 @@ public static class CharacterRules
     /// </summary>
     public static List<AttributeValue>? Fit(IReadOnlyList<AttributeValue> stored, IReadOnlyList<string> attributes, int min, int max) =>
         CheckAttributes(stored.Select(v => new AttributeValueInput(v.Name, v.Value)).ToList(), attributes, min, max);
+
+    /// <summary>Whether two character names are the same name in an adventure: equal ignoring case (any script) and surrounding spaces.</summary>
+    public static bool SameName(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static string Clean(string? text) => text?.Trim() ?? string.Empty;
 }
