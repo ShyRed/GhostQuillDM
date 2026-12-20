@@ -18,7 +18,9 @@ stream word by word, so a tag is split across deltas): "tag-hp-3" / "tag-hp+2" g
 "tag-item-rope" [[item+: Name | rope]], "tag-cond-poisoned" [[condition+: Name | poisoned]], "tag-check-Agility-13"
 [[check: Name | Agility | 13]], and "tag-broken" a tag that does not parse ([[hp: Name | minus 1]]), which the server hands to the utility
 model: asked to rewrite broken tags, this server answers with [[hp: Name | -N]] for every broken "minus N" hp tag it is shown. A DM turn whose prompt holds a
-rolled check (#13) says "read-roll" at its end, so a test can see that the DM read the roll.
+rolled check (#13) says "read-roll" at its end, so a test can see that the DM read the roll. Likewise a DM turn told about changes to the
+cast (#14: a character joined, left or became an NPC) says "read-cast-changes", and one whose system message lists former player characters
+as NPCs says "read-npcs".
 A non-streamed request is a JSON chat (#16): like LM Studio, "response_format": {"type": "json_object"} is refused with HTTP 400; a
 json_schema request gets a JSON object built from its schema, unless the model's name contains "no-schema" (then json_schema is refused
 too, so the chat falls back to no response_format and gets the object in a ```json fence, built from the schema in its system message).
@@ -230,6 +232,10 @@ class Handler(BaseHTTPRequestHandler):
                 text += " read-condensed"
             if re.search(r"(rolled|gewürfelt) \d+, [+-]\d+ = -?\d+", prompt):
                 text += " read-roll"
+            if "Changes at the table" in prompt or "Änderungen am Tisch" in prompt:
+                text += " read-cast-changes"
+            if "<npc-sheets>\n###" in (messages[0].get("content", "") if messages else ""):
+                text += " read-npcs"
             written = times_written(messages)
             if written > 1:
                 german = reply_for(prompt).endswith("-de")

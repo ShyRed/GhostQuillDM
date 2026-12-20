@@ -1,0 +1,1 @@
+- {{name}} stößt als neue Spielerfigur zur Gruppe: Führe {{name}} in diesem Zug passend ein (der Bogen steht oben).

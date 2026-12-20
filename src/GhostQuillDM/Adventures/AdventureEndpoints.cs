@@ -33,6 +33,12 @@ public static class AdventureEndpoints
         adventures.MapPost("/{id:long}/invite-code", RegenerateInviteCode);
         adventures.MapPost("/{id:long}/join-requests/{userId:long}/approve", Approve);
         adventures.MapPost("/{id:long}/join-requests/{userId:long}/reject", Reject);
+        adventures.MapPost("/{id:long}/leave", (long id, HttpContext http, AdventureService service, CancellationToken ct) =>
+            AsNoContent(service.LeaveAsync(UserId(http), id, ct)));
+        adventures.MapPost("/{id:long}/players/{userId:long}/kick", (long id, long userId, KickRequest request, HttpContext http, AdventureService service,
+            CancellationToken ct) => AsNoContent(service.KickAsync(UserId(http), id, userId, request.Npc == true, request.Block == true, ct)));
+        adventures.MapDelete("/{id:long}/blocks/{userId:long}", (long id, long userId, HttpContext http, AdventureService service, CancellationToken ct) =>
+            AsNoContent(service.UnblockAsync(UserId(http), id, userId, ct)));
 
         var admin = app.MapGroup("/api/admin/adventures").RequireAuthorization(Policies.Admin);
         admin.MapGet("/", AdminList);
@@ -117,6 +123,8 @@ public static class AdventureEndpoints
 
     private static Results<Ok<AdventureResponse>, JsonHttpResult<ApiError>> ToDetails(Outcome<AdventureDetails> outcome) =>
         outcome.Value is { } details ? TypedResults.Ok(AdventureResponse.From(details)) : Problem(outcome);
+
+    private static async Task<Results<NoContent, JsonHttpResult<ApiError>>> AsNoContent(Task<Outcome<bool>> outcome) => ToNoContent(await outcome);
 
     private static Results<NoContent, JsonHttpResult<ApiError>> ToNoContent(Outcome<bool> outcome) =>
         outcome.Failure == Failure.None ? TypedResults.NoContent() : Problem(outcome);

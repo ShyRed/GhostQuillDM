@@ -321,6 +321,64 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Migration_0015_writes_out_characters_without_a_player_keeps_the_others_playing_and_lets_only_unrevealed_actions_go()
+    {
+        // A populated database from just before #14 (schema version 14): a character played, one whose user was deleted, a round played and
+        // one in its player phase, each with an action.
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number < 15))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'HOST', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z'),
+                       (2, 'bob', 'BOB', 'x', 0, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'One', 'en', 4, 'CODE0001', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO adventure_players (adventure_id, user_id, joined_at) VALUES (1, 2, '2026-12-01T00:00:00Z');
+                INSERT INTO characters (id, adventure_id, user_id, name, hp, max_hp, created_at, updated_at) VALUES
+                    (1, 1, 2, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (2, 1, NULL, 'Ghost', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (1, 1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 1, final_at = '2026-12-01T00:00:00Z' WHERE id = 1;
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (2, 1, 1, '2026-12-01T00:00:00Z');
+                INSERT INTO actions (id, round_id, character_id, character_name, kind, text, created_at, updated_at)
+                VALUES (1, 2, 1, 'Mira', 'action', 'Mira rows.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (2, 2, 1, 'done', 'Waves.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 2, final_at = '2026-12-01T00:00:00Z' WHERE id = 2;
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (3, 1, 2, '2026-12-01T00:00:00Z');
+                INSERT INTO actions (id, round_id, character_id, character_name, kind, text, created_at, updated_at)
+                VALUES (2, 3, 1, 'Mira', 'action', 'Mira rests.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
+        Assert.Equal("playing", app.Text("SELECT status FROM characters WHERE id = 1"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM characters WHERE id = 1 AND (departure IS NOT NULL OR left_round IS NOT NULL OR joined_round IS NOT NULL)"));
+        Assert.Equal(("written_out", "deleted"), (app.Text("SELECT status FROM characters WHERE id = 2"), app.Text("SELECT departure FROM characters WHERE id = 2")));
+        // The DM was never told about the deleted user's character, and is not now.
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM characters WHERE left_round IS NOT NULL"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventure_blocks"));
+        // Only one current character per player: the written-out Ghost frees nobody's place, and a second current one for bob is refused.
+        Assert.Throws<SqliteException>(() => app.Scalar(
+            "INSERT INTO characters (adventure_id, user_id, name, hp, max_hp, created_at, updated_at) VALUES (1, 2, 'Nell', 10, 10, '', '') RETURNING id"));
+        // The action of the open round may go (its player left), the revealed one never.
+        Assert.Contains("never deleted", Assert.Throws<SqliteException>(() => app.Scalar("DELETE FROM actions WHERE id = 1 RETURNING id")).Message);
+        Assert.Equal(2, app.Scalar("DELETE FROM actions WHERE id = 2 RETURNING id"));
+    }
+
+    [Fact]
     public void The_embedded_scripts_are_numbered_from_1_without_gaps()
     {
         var numbers = Migrator.Scripts().Select(s => s.Number).ToList();

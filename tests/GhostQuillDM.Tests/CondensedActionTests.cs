@@ -390,6 +390,21 @@ public sealed class CondensedActionTests : IAsyncDisposable
         await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task A_player_who_leaves_takes_their_action_with_them_and_its_running_condense_job_stops()
+    {
+        var aborted = new TaskCompletionSource();
+        var never = new TaskCompletionSource();
+        var table = await Playing(NoticeAbort(aborted, Stream(Delta("x"), never.Task, Finish(), "[DONE]")), [Reply("Waves.")]);
+        await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Bob.PostAsync($"/api/adventures/{table.Id}/leave", null)).StatusCode);
+
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM actions"));
+    }
+
     [Theory]
     [InlineData("finish")]
     [InlineData("delete")]

@@ -1,0 +1,1 @@
+- {{name}} ist keine Spielerfigur mehr: Ab jetzt sprichst du {{name}} als Nichtspielerfigur (der Bogen steht unter den ehemaligen Spielerfiguren). Behalte {{name}} in der Geschichte, wie es passt.

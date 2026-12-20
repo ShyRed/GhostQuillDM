@@ -1,4 +1,5 @@
 using GhostQuillDM.Adventures;
+using GhostQuillDM.Feed;
 
 namespace GhostQuillDM.Characters;
 
@@ -7,9 +8,12 @@ namespace GhostQuillDM.Characters;
 /// Only the adventure's host and players see its characters; everyone else gets NotFound, as for the adventure itself.
 /// Every change runs as a command of the adventure (<see cref="AdventureCommandQueue"/>, ADR-0010) and checks access inside it.
 /// </summary>
-public sealed class CharacterService(AdventureStore adventures, CharacterStore store, AdventureCommandQueue queue, TimeProvider clock)
+public sealed class CharacterService(AdventureStore adventures, CharacterStore store, AdventureCommandQueue queue, FeedHub hub, TimeProvider clock)
 {
-    /// <summary>A player (or the host, who thereby becomes a player) builds their one character for the adventure.</summary>
+    /// <summary>
+    /// A player (or the host, who thereby becomes a player) builds their one character for the adventure; a player whose character is dead
+    /// builds a new one, and the dead one is written out (#14).
+    /// </summary>
     public Task<Outcome<Character>> CreateAsync(long userId, long adventureId, CreateCharacterRequest input, CancellationToken ct = default) =>
         queue.RunAsync(adventureId, () => CreateCommandAsync(userId, adventureId, input), ct);
 
@@ -25,7 +29,11 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
         {
             return Outcome<Character>.Fail(Failure.Invalid, error);
         }
-        var (result, id) = await store.CreateAsync(adventureId, userId, details!, input.Attributes, clock.GetUtcNow(), ct);
+        var (result, id, appended) = await store.CreateAsync(adventureId, userId, details!, input.Attributes, clock.GetUtcNow(), ct);
+        if (appended is not null)
+        {
+            hub.Publish(adventureId, appended);
+        }
         return result switch
         {
             CharacterStore.CreateResult.Created => await GetAsync(userId, adventureId, id, ct),
@@ -104,6 +112,72 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
             _ => Outcome<Character>.NotFound(),
         };
     }
+
+    /// <summary>
+    /// The host decides whether a character whose player left or was kicked is written out or kept as an NPC (#14), until the DM turn that
+    /// is told about it starts. Refused for players (<c>not_host</c>), for another status (<c>invalid_character_status</c>), for a character
+    /// still played or written out after its death (<c>not_departed</c>) and once it is settled (<c>departure_settled</c>).
+    /// </summary>
+    public Task<Outcome<Character>> SetStatusAsync(long userId, long adventureId, long characterId, string? status, CancellationToken ct = default) =>
+        queue.RunAsync(adventureId, async () =>
+        {
+            switch (await adventures.RoleAsync(adventureId, userId))
+            {
+                case AdventureRole.Host:
+                    break;
+                case AdventureRole.Player:
+                    return Outcome<Character>.NotHost();
+                default:
+                    return Outcome<Character>.NotFound();
+            }
+            if (status is not (CharacterStatuses.WrittenOut or CharacterStatuses.Npc))
+            {
+                return Outcome<Character>.Fail(Failure.Invalid, CharacterErrors.InvalidStatus);
+            }
+            var (result, appended) = await store.SetDepartedStatusAsync(adventureId, characterId, status, clock.GetUtcNow());
+            if (appended is not null)
+            {
+                hub.Publish(adventureId, appended);
+            }
+            return result switch
+            {
+                CharacterStore.StatusResult.Done => await GetAsync(userId, adventureId, characterId),
+                CharacterStore.StatusResult.NotDeparted => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.NotDeparted),
+                CharacterStore.StatusResult.Settled => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.DepartureSettled),
+                _ => Outcome<Character>.NotFound(),
+            };
+        }, ct);
+
+    /// <summary>
+    /// The character's player lets their Down character die, confirmed (#14, spec §4). Refused without <c>confirm: true</c>
+    /// (<c>confirmation_required</c>), for anyone but its player, the host included (<c>not_your_character</c>), unless it is Down
+    /// (<c>character_not_down</c>) and once the adventure is finished.
+    /// </summary>
+    public Task<Outcome<Character>> LetDieAsync(long userId, long adventureId, long characterId, bool confirmed, CancellationToken ct = default) =>
+        queue.RunAsync(adventureId, async () =>
+        {
+            if (!await CanSeeAdventureAsync(userId, adventureId, CancellationToken.None))
+            {
+                return Outcome<Character>.NotFound();
+            }
+            if (!confirmed)
+            {
+                return Outcome<Character>.Fail(Failure.Invalid, CharacterErrors.ConfirmationRequired);
+            }
+            var (result, appended) = await store.LetDieAsync(adventureId, characterId, userId, clock.GetUtcNow());
+            if (appended is not null)
+            {
+                hub.Publish(adventureId, appended);
+            }
+            return result switch
+            {
+                CharacterStore.DieResult.Done => await GetAsync(userId, adventureId, characterId),
+                CharacterStore.DieResult.NotYours => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotYourCharacter),
+                CharacterStore.DieResult.NotDown => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.NotDown),
+                CharacterStore.DieResult.Finished => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.AdventureFinished),
+                _ => Outcome<Character>.NotFound(),
+            };
+        }, ct);
 
     /// <summary>
     /// Whether every character with a player has attribute values that fit the adventure's current list and range. Starting

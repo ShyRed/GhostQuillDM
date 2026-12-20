@@ -28,7 +28,7 @@ public sealed record TurnJob(long AdventureId, long DmTurnId, long RoundId, int 
 /// <summary>
 /// What a start sets in motion: either the campaign bible's generation <see cref="BibleGeneration"/> (then the opening), or, when a
 /// finished bible from an earlier start is kept, the <see cref="Opening"/> attempt straight away, written from <see cref="Bible"/>.
-/// <see cref="Characters"/> are the characters with a player, whom the prompts show as player characters.
+/// <see cref="Characters"/> are all the adventure's characters; the prompts show those with a player as player characters, and the NPCs (#14) apart.
 /// </summary>
 public sealed record StartPlan(long ProviderId, IReadOnlyList<Character> Characters, long BibleGeneration, TurnJob? Opening, string Bible);
 
@@ -108,9 +108,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         }
         var appended = await AppendStateAsync(connection, transaction, adventureId, new AdventureStateEvent("active", now), null, ct);
         await transaction.CommitAsync(ct);
-        // Characters whose player was deleted stay in the story (#14 writes them out) but are nobody's to play.
-        var players = characters.Where(c => c.UserId is not null).ToList();
-        return (StartResult.Started, new StartPlan(provider, players, generation, opening, kept ?? string.Empty), appended);
+        // The opening shows the player characters and the NPCs a kick in Setup left (#14); OpeningInput.From picks them.
+        return (StartResult.Started, new StartPlan(provider, characters, generation, opening, kept ?? string.Empty), appended);
     }
 
     /// <summary>

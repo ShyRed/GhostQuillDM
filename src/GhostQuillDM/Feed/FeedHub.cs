@@ -54,11 +54,11 @@ public sealed class FeedHub(TimeProvider? clock = null)
 
     /// <summary>
     /// Starts receiving the adventure's events: first a snapshot of every live text in progress, then each new event.
-    /// Dispose the subscription when the stream ends.
+    /// Dispose the subscription when the stream ends. <paramref name="userId"/>: whose stream it is, so <see cref="CloseUser"/> can end it.
     /// </summary>
-    public Subscription Subscribe(long adventureId)
+    public Subscription Subscribe(long adventureId, long? userId = null)
     {
-        var subscription = new Subscription(this, adventureId);
+        var subscription = new Subscription(this, adventureId, userId);
         lock (_lock)
         {
             if (_closed || _closedAdventures.Contains(adventureId))
@@ -178,6 +178,31 @@ public sealed class FeedHub(TimeProvider? clock = null)
         }
     }
 
+    /// <summary>
+    /// Ends the open streams of one user in the adventure, at once (#14: they left or were kicked). Events already queued for them are still
+    /// read; nothing later reaches them. A stream that reconnects is refused by its access check.
+    /// </summary>
+    public void CloseUser(long adventureId, long userId)
+    {
+        lock (_lock)
+        {
+            if (!_rooms.TryGetValue(adventureId, out var room))
+            {
+                return;
+            }
+            room.Subscriptions.RemoveWhere(s =>
+            {
+                if (s.UserId != userId)
+                {
+                    return false;
+                }
+                s.End();
+                return true;
+            });
+            ForgetIfEmpty(adventureId, room);
+        }
+    }
+
     /// <summary>Ends every stream and refuses new ones (the server is stopping, and must not wait for open streams).</summary>
     public void CloseAll()
     {
@@ -288,13 +313,17 @@ public sealed class FeedHub(TimeProvider? clock = null)
         private int _persisted;
         private int _live;
 
-        internal Subscription(FeedHub hub, long adventureId)
+        internal Subscription(FeedHub hub, long adventureId, long? userId)
         {
             _hub = hub;
             AdventureId = adventureId;
+            UserId = userId;
         }
 
         public long AdventureId { get; }
+
+        /// <summary>Whose stream it is, if known.</summary>
+        public long? UserId { get; }
 
         /// <summary>Waits until an event can be read; false once the stream is ended and every event read.</summary>
         public ValueTask<bool> WaitToReadAsync(CancellationToken ct) => _channel.Reader.WaitToReadAsync(ct);

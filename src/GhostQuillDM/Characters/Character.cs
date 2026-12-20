@@ -12,9 +12,10 @@ public sealed record CharacterDetails(string Name, string Concept, string Appear
 /// A player's character in one adventure, with its whole character sheet. HP, conditions, inventory and notes are changed
 /// by the DM (#13), never by the player. <see cref="AttributesNeedUpdating"/> is set when the host has since changed the
 /// attribute list or range so that the stored values no longer fit; the character's player re-sets them during Setup.
-/// <see cref="UserId"/> is null once the player's user was deleted: the character stays in the story without a player.
+/// <see cref="UserId"/> is null once the character lost its player (it left, was kicked, died and was replaced, or the user was deleted).
 /// <see cref="Dead"/>: killed at 0 HP in a deadly adventure, for good; it holds back for the rest of the adventure. <see cref="Down"/>: at
 /// 0 HP in a heroic adventure, out of action but never dead without the player's consent (derived, never stored).
+/// <see cref="Cast"/> says whether it is still played, written out or an NPC, and when the DM is told about it (#14, ADR-0022).
 /// </summary>
 public sealed record Character(
     long Id,
@@ -32,7 +33,52 @@ public sealed record Character(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     bool Dead = false,
-    bool Down = false);
+    bool Down = false,
+    CastState? Cast = null)
+{
+    /// <summary>Where the character stands in the cast; a character still played when not given.</summary>
+    public CastState CastOrPlaying => Cast ?? CastState.Playing;
+}
+
+/// <summary>Where a character stands (<c>characters.status</c>, #14): played by its player, written out of the story, or an NPC the DM voices.</summary>
+public static class CharacterStatuses
+{
+    public const string Playing = "playing";
+    public const string WrittenOut = "written_out";
+    public const string Npc = "npc";
+}
+
+/// <summary>Why a character lost its player (<c>characters.departure</c>, #14).</summary>
+public static class Departures
+{
+    public const string Left = "left";
+    public const string Kicked = "kicked";
+
+    /// <summary>It died, and its player built a new character.</summary>
+    public const string Dead = "dead";
+
+    /// <summary>Its player's user was deleted.</summary>
+    public const string Deleted = "deleted";
+}
+
+/// <summary>
+/// A character's place in the cast (#14, ADR-0022): its <see cref="Status"/> (<see cref="CharacterStatuses"/>), who played it before it lost its
+/// player and why (<see cref="Departure"/>), and the rounds whose DM turns are told that it joined, lost its player, or died with its player's
+/// consent. <see cref="DepartureOpen"/>: the host may still switch it between written out and NPC (its <see cref="LeftRound"/>'s DM turn has
+/// not started).
+/// </summary>
+public sealed record CastState(
+    string Status,
+    long? FormerUserId = null,
+    string? FormerUsername = null,
+    string? Departure = null,
+    int? JoinedRound = null,
+    int? LeftRound = null,
+    int? DiedRound = null,
+    bool DepartureOpen = false)
+{
+    public static readonly CastState Playing = new(CharacterStatuses.Playing);
+}
 
 /// <summary>Validation rules for characters. Pure functions, no I/O.</summary>
 public static class CharacterRules

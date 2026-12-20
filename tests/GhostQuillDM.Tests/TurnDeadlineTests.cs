@@ -704,7 +704,7 @@ public sealed class TurnDeadlineTests : IDisposable
         using var app = new TestApp(dataDirectory: _directory);
         (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
 
-        Assert.Equal(13, app.Scalar("PRAGMA user_version"));
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL AND id = 1"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL AND id = 2"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventures WHERE turn_deadline_seconds IS NOT NULL"));

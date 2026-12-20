@@ -99,7 +99,8 @@ public sealed class FeedService(
     /// </list>
     /// Every keep-alive interval, however busy the adventure is, the stream checks that the session
     /// (<paramref name="securityStamp"/>) is still valid and the user still the host or a player, and ends if not; it sends
-    /// <see cref="FeedEvent.KeepAlive"/> if nothing else went out in that interval.
+    /// <see cref="FeedEvent.KeepAlive"/> if nothing else went out in that interval. A player who leaves or is kicked has their streams ended at
+    /// once (<see cref="FeedHub.CloseUser"/>), without waiting for that check.
     /// A user may hold at most <c>GhostQuill:MaxStreamsPerUser</c> streams at once (TooMany beyond that).
     /// </summary>
     public async Task<Outcome<FeedFollow>> FollowAsync(long userId, string? securityStamp, long adventureId, long afterId,
@@ -122,7 +123,7 @@ public sealed class FeedService(
         // The slot is released when the stream ends, and again (without effect) when the request ends, in case it never started.
         using var ownSlot = slot;
         // Subscribe before reading the database: an event committed meanwhile shows up in both and is skipped the second time.
-        using var subscription = hub.Subscribe(adventureId);
+        using var subscription = hub.Subscribe(adventureId, userId);
         // Check again now that the subscription exists: a delete that ran in between closed the adventure's streams without it.
         if (!await MayFollowAsync(userId, securityStamp, adventureId, ct))
         {

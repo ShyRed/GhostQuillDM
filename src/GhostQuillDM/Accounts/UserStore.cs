@@ -1,4 +1,5 @@
 using System.Globalization;
+using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using Microsoft.Data.Sqlite;
 
@@ -154,9 +155,15 @@ public sealed class UserStore(Db db, TimeProvider clock)
         + "EXISTS (SELECT 1 FROM adventure_players p WHERE p.adventure_id = a.id AND p.user_id <> $id)"
         + " OR EXISTS (SELECT 1 FROM join_requests r WHERE r.adventure_id = a.id)))";
 
+    /// <summary>
+    /// Deletes the user, unless that would leave no active admin or they host an adventure others take part in. In the same transaction their
+    /// characters in other adventures lose their player and are written out, like a player who left (#14, ADR-0022): the DM's next turn there is
+    /// told, the host may keep the character as an NPC instead, and their unrevealed action and rolls are deleted. This runs outside those
+    /// adventures' command queues (changes to a user are not their commands), so nothing starts a round there; the next action or the host does.
+    /// </summary>
     public async Task<ChangeResult> DeleteAsync(long id, CancellationToken ct = default)
     {
-        if (await ExecuteAsync("DELETE FROM users WHERE id = $id" + KeepsAnAdmin + HostsNoSharedAdventure, ct, ("$id", id)))
+        if (await DeleteWithCharactersAsync(id, ct))
         {
             return ChangeResult.Done;
         }
@@ -167,6 +174,34 @@ public sealed class UserStore(Db db, TimeProvider clock)
         return await ExecuteScalarExistsAsync("SELECT 1 WHERE 1" + HostsNoSharedAdventure, id, ct)
             ? ChangeResult.LastAdmin
             : ChangeResult.HostsAdventures;
+    }
+
+    private async Task<bool> DeleteWithCharactersAsync(long id, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var adventures = new List<long>();
+        await using (var find = connection.Command("SELECT adventure_id FROM characters WHERE user_id = $id", transaction).With("$id", id))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                adventures.Add(reader.GetInt64(0));
+            }
+        }
+        foreach (var adventure in adventures)
+        {
+            await CharacterStore.DetachAsync(connection, transaction, adventure, id, CharacterStatuses.WrittenOut, Departures.Deleted, clock.GetUtcNow(), ct);
+        }
+        await using var delete = connection.Command("DELETE FROM users WHERE id = $id" + KeepsAnAdmin + HostsNoSharedAdventure, transaction).With("$id", id);
+        if (await delete.ExecuteNonQueryAsync(ct) == 0)
+        {
+            // Refused: the characters stay as they were.
+            await transaction.RollbackAsync(ct);
+            return false;
+        }
+        await transaction.CommitAsync(ct);
+        return true;
     }
 
     private async Task<bool> ExecuteScalarExistsAsync(string sql, long id, CancellationToken ct)
