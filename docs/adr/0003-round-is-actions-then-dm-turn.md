@@ -6,4 +6,5 @@ The intuitive definition ("DM narrates, then players act") would put the Archivi
 
 ## Consequences
 
-- "Only if it is somehow still running" is bounded (#17, [ADR-0021](0021-archivist-memory-rows-thread-history-and-rebuild.md)): a DM turn waits for the adventure's running Archivist pass at most `GhostQuill:ArchivistWaitTimeout` (default 60 s), then stops it and goes ahead; the pass is retried after the turn.
+- "Only if it is somehow still running" is bounded (#17, [ADR-0021](0021-archivist-memory-rows-thread-history-and-rebuild.md)): a DM turn waits for the adventure's running Archivist pass at most `GhostQuill:ArchivistWaitTimeout` (default 60 s), then stops it and goes ahead; the pass is set aside without counting as a try and runs again after the turn is stored. The wait applies only once the DM prompt reads memory (#19, `GhostQuill:DmTurnReadsMemory`); until then a turn never waits, and a pass gives way to a DM turn being written instead.
+- In solo play there are no other players to write meanwhile: the action that makes a round final also starts the next turn, so the pass and the turn always meet. Giving way keeps the turn first; with the wait on, the turn pays for memory with up to the wait's bound.

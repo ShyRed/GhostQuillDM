@@ -227,7 +227,7 @@ An unresolved plot line or quest the DM should keep in mind. The Archivist opens
 _Avoid_: Quest log, plot hook
 
 **Archivist**:
-The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again, and play never waits for it beyond a short bound before the next DM turn.
+The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again. Play never waits for it: it gives way to a DM turn being written, and once the DM reads memory the next DM turn waits for it only up to a short bound, then sets it aside to run after the turn.
 _Avoid_: Summarizer, memory agent
 
 **Archived round**:
