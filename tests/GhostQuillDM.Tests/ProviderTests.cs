@@ -356,4 +356,117 @@ public sealed class ProviderTests : IDisposable
 
         Assert.Equal("connection_failed", JsonDocument.Parse(Assert.Single(events).Data).RootElement.GetProperty("error").GetString());
     }
+
+    [Fact]
+    public async Task An_error_sent_as_a_bare_string_is_reported_with_its_message()
+    {
+        // LM Studio sends some errors as {"error": "..."} rather than an error object.
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.HttpError(400, """{"error":"'messages' field is required"}"""));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var error = await SingleError(admin, provider.Id);
+
+        Assert.Equal(("http_error", "HTTP 400: 'messages' field is required"), (error.GetProperty("error").GetString(), error.GetProperty("message").GetString()));
+    }
+
+    [Fact]
+    public async Task A_context_overflow_is_recognised_even_nested_in_a_string()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.HttpError(400,
+            """{"error":"Engine protocol predict request returned 400: {\"error\":{\"code\":400,\"message\":\"request (141424 tokens) exceeds the available context size (131072 tokens), try increasing it\",\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":141424,\"n_ctx\":131072}}"}"""));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        Assert.Equal("context_overflow", (await SingleError(admin, provider.Id)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_streamed_context_overflow_error_event_without_done_is_recognised()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.RawStream(FakeLlmServer.ContextOverflowEvent));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal("context_overflow", JsonDocument.Parse(Assert.Single(events).Data).RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task A_named_error_event_that_ends_the_stream_without_done_is_a_provider_error()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.RawStream(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Once \"}}]}\n\nevent: error\ndata: {\"error\":{\"message\":\"model crashed\"}}\n\n"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "error"], events.Select(e => e.Type));
+        var error = JsonDocument.Parse(events[1].Data).RootElement;
+        Assert.Equal(("provider_error", "model crashed"), (error.GetProperty("error").GetString(), error.GetProperty("message").GetString()));
+    }
+
+    [Fact]
+    public async Task The_test_warns_when_another_model_answered_than_the_one_configured()
+    {
+        // LM Studio answers an unknown model id with the only model it has loaded; only the response's model field shows it.
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(
+            FakeLlmServer.DeltaFrom("ibm/granite-4.1-8b", "Hi"), FakeLlmServer.DeltaFrom("ibm/granite-4.1-8b", "!"), FakeLlmServer.Finish(), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["model", "delta", "delta", "done"], events.Select(e => e.Type));
+        var warning = JsonDocument.Parse(events[0].Data).RootElement;
+        Assert.Equal(("ibm/granite-4.1-8b", "qwen3:8b"), (warning.GetProperty("model").GetString(), warning.GetProperty("requestedModel").GetString()));
+    }
+
+    [Theory]
+    [InlineData("qwen3:8b")]
+    [InlineData("QWEN3:8B")]
+    [InlineData("library/qwen3:8b")]
+    public async Task The_same_model_under_its_full_name_gives_no_warning(string answered)
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.DeltaFrom(answered, "Hi"), FakeLlmServer.Finish(), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "done"], events.Select(e => e.Type));
+    }
+
+    [Fact]
+    public async Task A_reasoning_models_thinking_is_not_relayed_as_reply_text()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(
+            FakeLlmServer.Reasoning("Let me think."), FakeLlmServer.Delta("Hello!"), FakeLlmServer.Finish(), "[DONE]"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, llm.BaseUrl);
+
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "done"], events.Select(e => e.Type));
+        Assert.Equal("Hello!", JsonDocument.Parse(events[0].Data).RootElement.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task A_localhost_provider_connects_over_ipv4_at_once_although_the_server_listens_on_127_0_0_1_only()
+    {
+        // On Windows, localhost tries ::1 first, and the refused connect costs about 2 s before the IPv4 fallback (research §6).
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Reply("Hi"));
+        var (admin, _) = await _app.Admin();
+        var warm = await Create(admin, llm.BaseUrl);
+        await (await admin.GetAsync($"/api/admin/providers/{warm.Id}/test-stream")).ReadEvents();
+        var provider = await Create(admin, llm.BaseUrl.Replace("127.0.0.1", "localhost", StringComparison.Ordinal));
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "usage", "done"], events.Select(e => e.Type));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"The call took {watch.Elapsed}.");
+    }
 }

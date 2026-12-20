@@ -16,6 +16,18 @@ public sealed record LlmUsage(TokenUsage Usage) : LlmStreamEvent;
 /// <summary>Why the model stopped, e.g. <c>stop</c>, or <c>length</c> when the reply hit <c>max_tokens</c>.</summary>
 public sealed record LlmFinish(string Reason) : LlmStreamEvent;
 
+/// <summary>A piece of a reasoning model's thinking (<c>reasoning_content</c>), sent before its reply; never part of the reply.</summary>
+public sealed record LlmReasoningDelta(string Text) : LlmStreamEvent;
+
+/// <summary>
+/// The model that answered, as the server names it (once, from the first chunk that says). It can differ from the requested one: LM
+/// Studio answers an unknown model id with the only model it has loaded.
+/// </summary>
+public sealed record LlmModel(string Model) : LlmStreamEvent;
+
+/// <summary>A non-streamed reply: its text, a reasoning model's thinking, why it stopped, its usage and the model that answered.</summary>
+public sealed record LlmCompletion(string Content, string? Reasoning, string? FinishReason, TokenUsage? Usage, string? Model);
+
 /// <summary>The error codes of <see cref="LlmClient"/> and <see cref="LlmGateway"/>.</summary>
 public static class LlmErrors
 {
@@ -25,8 +37,23 @@ public static class LlmErrors
     /// <summary>The provider reported an error inside its stream (llama.cpp does so inside an HTTP 200).</summary>
     public const string ProviderError = "provider_error";
 
-    /// <summary>The reply was not an event stream, or held an unreadable event.</summary>
+    /// <summary>The reply was not an event stream, or held an unreadable event (or, not streamed, was no readable completion).</summary>
     public const string MalformedStream = "malformed_stream";
+
+    /// <summary>
+    /// The prompt did not fit the context the server has loaded (llama.cpp's <c>exceed_context_size_error</c>, also when LM Studio nests
+    /// it in a string or sends it inside an HTTP 200 stream). Not retried: the same prompt fails the same way.
+    /// </summary>
+    public const string ContextOverflow = "context_overflow";
+
+    /// <summary>The reply had no text because it reached its token cap first (a reasoning model that spent it thinking).</summary>
+    public const string EmptyReplyCutOff = "empty_reply_cut_off";
+
+    /// <summary>A JSON reply was cut off by its token cap before it was complete.</summary>
+    public const string ReplyCutOff = "reply_cut_off";
+
+    /// <summary>A JSON reply did not match its schema, also after the one retry that told the model what was wrong.</summary>
+    public const string InvalidJsonReply = "invalid_json_reply";
 
     /// <summary>The stream broke or ended before the reply was complete.</summary>
     public const string ConnectionLost = "connection_lost";
@@ -61,8 +88,8 @@ public sealed class LlmException(string code, string message, int? status = null
 
 /// <summary>
 /// Thin client for OpenAI-compatible servers (ADR-0007). Handles the quirks of local servers:
-/// errors inside an HTTP 200 event stream (llama.cpp), replies that are not streams at all,
-/// connections that break mid-reply, and replies that stall.
+/// errors inside an HTTP 200 event stream (llama.cpp) or in an HTTP 200 JSON body (LM Studio), errors sent as a bare string,
+/// replies that are not streams at all, connections that break mid-reply, and replies that stall.
 /// </summary>
 public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvider? clock = null)
 {
@@ -70,10 +97,14 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
 
     private const int MaxErrorBodyChars = 500;
 
+    /// <summary>How llama.cpp names a prompt too long for the loaded context; LM Studio nests it inside a string.</summary>
+    private const string ContextOverflowMarker = "exceed_context_size_error";
+
     public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler
     {
         ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        ConnectCallback = LoopbackFirst.ConnectAsync,
     })
     {
         // Covers the wait for response headers only; slow local models may process a long prompt first.
@@ -89,25 +120,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
     {
         var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: true, StreamOptions: new StreamOptions(IncludeUsage: true),
             MaxTokens: maxTokens);
-        // Buffered body with Content-Length: some local servers do not accept chunked request bodies.
-        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body, OpenAiJsonContext.Default.ChatCompletionRequest));
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var request = new HttpRequestMessage(HttpMethod.Post, ChatCompletionsUrl(endpoint.BaseUrl)) { Content = content };
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-        if (!string.IsNullOrEmpty(endpoint.ApiKey))
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", endpoint.ApiKey);
-        }
-
+        using var request = Request(endpoint, body, "text/event-stream");
         using var response = await SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
-            var (message, providerCode) = await DescribeErrorAsync(response, ct);
-            throw new LlmException(LlmErrors.HttpError, message, (int)response.StatusCode)
-            {
-                RetryAfter = RetryAfterOf(response),
-                ProviderCode = providerCode,
-            };
+            throw await HttpErrorAsync(response, ct);
         }
         var mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
@@ -123,6 +140,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         await using var events = SseParser.Create(stream).EnumerateAsync(idle.Token).GetAsyncEnumerator(idle.Token);
 
         var finished = false;
+        var modelSeen = false;
         while (await NextAsync(events, idle, ct))
         {
             idle.CancelAfter(idleTimeout);
@@ -136,13 +154,23 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
                 continue;
             }
 
+            // The event name is not looked at: LM Studio sends its errors as "event: error" with the error in the data.
             var chunk = ParseChunk(data);
             if (chunk.Error is { } error)
             {
-                throw new LlmException(LlmErrors.ProviderError, error.Message ?? "The provider reported an error.");
+                throw ProviderError(error, data);
+            }
+            if (!modelSeen && !string.IsNullOrEmpty(chunk.Model))
+            {
+                modelSeen = true;
+                yield return new LlmModel(chunk.Model);
             }
             foreach (var choice in chunk.Choices ?? [])
             {
+                if (!string.IsNullOrEmpty(choice.Delta?.ReasoningContent))
+                {
+                    yield return new LlmReasoningDelta(choice.Delta.ReasoningContent);
+                }
                 if (!string.IsNullOrEmpty(choice.Delta?.Content))
                 {
                     yield return new LlmTextDelta(choice.Delta.Content);
@@ -166,8 +194,67 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
     }
 
-    /// <summary>Joins the admin-entered base URL (e.g. http://localhost:11434/v1) with the endpoint path.</summary>
+    /// <summary>
+    /// One chat completion, not streamed (for JSON replies, which are of no use until complete). <paramref name="responseFormat"/>, if given,
+    /// asks for JSON (<c>json_schema</c> or <c>json_object</c>). An HTTP 200 whose body is only an error is an error too.
+    /// </summary>
+    public async Task<LlmCompletion> ChatAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, int? maxTokens = null,
+        ResponseFormat? responseFormat = null, CancellationToken ct = default)
+    {
+        var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: false, MaxTokens: maxTokens, ResponseFormat: responseFormat);
+        using var request = Request(endpoint, body, "application/json");
+        using var response = await SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await HttpErrorAsync(response, ct);
+        }
+        string text;
+        try
+        {
+            text = await response.Content.ReadAsStringAsync(ct);
+        }
+        catch (IOException ex)
+        {
+            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}");
+        }
+        ChatCompletionResponse? completion;
+        try
+        {
+            completion = JsonSerializer.Deserialize(text, OpenAiJsonContext.Default.ChatCompletionResponse);
+        }
+        catch (JsonException ex)
+        {
+            throw new LlmException(LlmErrors.MalformedStream, $"Unreadable reply from the provider: {ex.Message}");
+        }
+        if (completion is null)
+        {
+            throw new LlmException(LlmErrors.MalformedStream, "Empty reply from the provider.");
+        }
+        if (completion.Error is { } error)
+        {
+            throw ProviderError(error, text);
+        }
+        var choice = completion.Choices?.FirstOrDefault();
+        return new LlmCompletion(choice?.Message?.Content ?? string.Empty, choice?.Message?.ReasoningContent, choice?.FinishReason,
+            completion.Usage, completion.Model);
+    }
+
+    /// <summary>Joins the admin-entered base URL (e.g. http://127.0.0.1:11434/v1) with the endpoint path.</summary>
     internal static Uri ChatCompletionsUrl(string baseUrl) => new(baseUrl.TrimEnd('/') + "/chat/completions");
+
+    private static HttpRequestMessage Request(LlmEndpoint endpoint, ChatCompletionRequest body, string accept)
+    {
+        // Buffered body with Content-Length: some local servers do not accept chunked request bodies.
+        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body, OpenAiJsonContext.Default.ChatCompletionRequest));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        var request = new HttpRequestMessage(HttpMethod.Post, ChatCompletionsUrl(endpoint.BaseUrl)) { Content = content };
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
+        if (!string.IsNullOrEmpty(endpoint.ApiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", endpoint.ApiKey);
+        }
+        return request;
+    }
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
@@ -211,14 +298,22 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
     }
 
+    /// <summary>An error the provider reported in a successful response (<paramref name="raw"/>: the event or body it came in).</summary>
+    private static LlmException ProviderError(WireError error, string raw) => new(
+        raw.Contains(ContextOverflowMarker, StringComparison.Ordinal) ? LlmErrors.ContextOverflow : LlmErrors.ProviderError,
+        error.Message ?? "The provider reported an error.");
+
     private static async Task<string> SnippetAsync(HttpResponseMessage response, CancellationToken ct)
     {
         var text = await response.Content.ReadAsStringAsync(ct);
         return text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text;
     }
 
-    /// <summary>The error's message for the exception, and the provider's own error code (or type) if its body is an OpenAI-style error.</summary>
-    private static async Task<(string Message, string? ProviderCode)> DescribeErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>
+    /// The exception for an HTTP error status: <c>http_error</c> with the error's message, the provider's own error code (or type) if its
+    /// body says, and its <c>Retry-After</c>; <c>context_overflow</c> when the body names a context overflow, however deeply nested.
+    /// </summary>
+    private async Task<LlmException> HttpErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
         var text = await response.Content.ReadAsStringAsync(ct);
         WireError? error = null;
@@ -230,9 +325,17 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         {
             // Not JSON (or not an error object); fall back to the raw text.
         }
-        var message = error?.Message ?? (text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text);
+        var message = $"HTTP {(int)response.StatusCode}: {error?.Message ?? (text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text)}";
+        if (text.Contains(ContextOverflowMarker, StringComparison.Ordinal))
+        {
+            return new LlmException(LlmErrors.ContextOverflow, message, (int)response.StatusCode);
+        }
         var code = error?.Code is { ValueKind: JsonValueKind.String } named ? named.GetString() : null;
-        return ($"HTTP {(int)response.StatusCode}: {message}", code ?? error?.Type);
+        return new LlmException(LlmErrors.HttpError, message, (int)response.StatusCode)
+        {
+            RetryAfter = RetryAfterOf(response),
+            ProviderCode = code ?? error?.Type,
+        };
     }
 
     /// <summary>

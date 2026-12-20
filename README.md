@@ -24,7 +24,7 @@ With Docker:
 docker run -p 8080:8080 -v ghostquill-data:/data -e GhostQuill__TrustedProxies=172.16.0.0/12 ghcr.io/shyred/ghostquilldm
 ```
 
-Under **Admin → Providers**, add any OpenAI-compatible endpoint, with the base URL including its version path (e.g. `http://localhost:11434/v1` for Ollama). Use **Test** there to watch a streamed reply.
+Under **Admin → Providers**, add any OpenAI-compatible endpoint, with the base URL including its version path (e.g. `http://127.0.0.1:11434/v1` for Ollama; write `127.0.0.1` rather than `localhost` for a server on the same machine, because on Windows `localhost` tries IPv6 first and can cost two seconds per connection). Use **Test** there to watch a streamed reply.
 
 ## Develop
 

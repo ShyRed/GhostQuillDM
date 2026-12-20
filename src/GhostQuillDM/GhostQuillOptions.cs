@@ -63,6 +63,11 @@ public sealed class GhostQuillOptions
     /// <summary>How many times a "turn final" job is tried before it is given up and left failed for admins (ADR-0017).</summary>
     public int TurnFinalMaxAttempts { get; set; } = 8;
 
+    /// <summary>
+    /// How often call log entries older than the admin's retention are deleted (besides at startup and when the retention is changed).
+    /// </summary>
+    public TimeSpan CallLogPruneInterval { get; set; } = TimeSpan.FromHours(1);
+
     /// <summary>The most tokens a DM call (a DM turn or the campaign bible) asks the model for (<c>max_tokens</c>).</summary>
     public int DmMaxTokens { get; set; } = 2048;
 
