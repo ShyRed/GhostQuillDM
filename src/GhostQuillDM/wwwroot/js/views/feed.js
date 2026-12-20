@@ -12,12 +12,16 @@ const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
 const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed'];
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed', 'player_joined', 'player_left',
+  'character_joined', 'character_status', 'character_died'];
+// Changes to the players and the cast (#14): a line in the story each.
+const CAST_CHANGES = new Set(['player_joined', 'player_left', 'character_joined', 'character_status', 'character_died']);
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
-  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed']);
-// Events after which the character sheets (HP, conditions, inventory, Down or dead) are fetched again (#13).
-const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state']);
+  'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed', 'player_left', 'character_joined',
+  'character_died']);
+// Events after which the character sheets (HP, conditions, inventory, Down or dead, who still plays) are fetched again (#13, #14).
+const SHEET_CHANGES = new Set(['mechanics_applied', 'adventure_state', 'player_left', 'character_joined', 'character_died']);
 // The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
 const DM_TURN_MAX = 20000;
 const PHASE_REFRESH_MS = 150;
@@ -698,19 +702,43 @@ export function storyPanel(adventure) {
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
   }
 
-  /** A line in the story when the host sets or clears the turn deadline (#12), or when it passed and started a round's DM turn. */
-  function deadlineEvent(text, at) {
+  /**
+   * A line in the story: the host set or cleared the turn deadline (#12), or it passed and started a round's DM turn; a player joined, left or
+   * was kicked, a character joined, became an NPC or was written out, or died (#14).
+   */
+  function storyEvent(text, at) {
     list.append(el('p', { class: 'story-event' }, el('span', {}, text), el('time', { datetime: at }, ` · ${formatTime(at)}`)));
+  }
+
+  /** The story's line for a change to the players or the cast (#14). */
+  function castText(type, data) {
+    switch (type) {
+      case 'player_joined': return t('story.playerJoined', { name: data.username });
+      case 'player_left': {
+        const who = t(data.kicked ? 'story.playerKicked' : 'story.playerLeft', { name: data.username });
+        if (!data.characterName) return who;
+        return `${who} ${t(data.status === 'npc' ? 'story.characterNpc' : 'story.characterWrittenOut', { name: data.characterName })}`;
+      }
+      case 'character_joined': return data.replaces
+        ? t('story.characterReplaces', { name: data.name, player: data.player, dead: data.replaces })
+        : t('story.characterJoined', { name: data.name, player: data.player });
+      case 'character_status': return t(data.status === 'npc' ? 'story.characterNpc' : 'story.characterWrittenOut', { name: data.name });
+      default: return t('story.characterDied', { name: data.name });
+    }
   }
 
   function handle(type, data) {
     keepScrolled(() => {
+      if (CAST_CHANGES.has(type)) {
+        storyEvent(castText(type, data), data.at);
+        return;
+      }
       if (type === 'turn_deadline') {
-        deadlineEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
+        storyEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
         return;
       }
       if (type === 'turn_deadline_passed') {
-        deadlineEvent(t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round }), data.at);
+        storyEvent(t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round }), data.at);
         return;
       }
       if (type === 'adventure_state') {
@@ -722,7 +750,7 @@ export function storyPanel(adventure) {
         if (!(turn.good && turn.good.attempt >= data.attempt)) showFinished(turn, data);
         turn.note.replaceChildren();
       } else if (type === 'dm_turn_started') {
-        if (data.deadline) deadlineEvent(t('story.deadlinePassed', { number: data.round }), data.at);
+        if (data.deadline) storyEvent(t('story.deadlinePassed', { number: data.round }), data.at);
         const turn = turnFor(data);
         showActions(turn, data.round, data.actions);
         showChecks(turn, data.checks ?? []);
@@ -835,11 +863,14 @@ export function phasePanel(adventure, onRound) {
     el('h3', { id: 'checks-title', class: 'condensed-title' }, t('phase.checks.title')),
     checksList, checksErrors, el('small', { class: 'hint' }, t('phase.checks.hint')));
   const deadNote = el('p', { class: 'phase-dead', hidden: true });
+  // What a Down or dead character's player can do (#14): let a Down character die (heroic, confirmed), or build a new character after death.
+  const outActions = el('div', { class: 'out-actions', hidden: true });
+  let outShown = '';
   const force = el('button', { type: 'button', class: 'btn' });
   const forceHint = el('small', { class: 'hint' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, deadline.node, people, yourTurn, deadNote, errors, checksBox, form, condensedBox, hostBox);
+    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, condensedBox, hostBox);
 
   const dirty = () => text.value !== saved;
   const condensedDirty = () => condensedText.value !== savedCondensed;
@@ -939,6 +970,32 @@ export function phasePanel(adventure, onRound) {
     }
   }
 
+  /** The Down or dead player's way on (#14); rebuilt only when it changes, so a confirmation in progress survives a refresh. */
+  function renderOutActions(out) {
+    const key = out && state !== 'finished' ? `${out}:${round.myCharacterId}` : '';
+    outActions.hidden = !key;
+    if (key === outShown) return;
+    outShown = key;
+    if (out === 'down') {
+      const mine = round.characters.find((c) => c.id === round.myCharacterId);
+      outActions.replaceChildren(
+        el('small', { class: 'hint' }, t('characters.letDieHint')),
+        confirmButton(t('characters.letDie'), t('characters.letDieConfirm', { name: mine?.name ?? '' }), async () => {
+          errors.replaceChildren();
+          try {
+            await api('POST', `/api/adventures/${id}/characters/${round.myCharacterId}/die`, { confirm: true });
+            await refresh();
+          } catch (error) {
+            errors.replaceChildren(message('error', errorText(error.code)));
+          }
+        }));
+    } else if (out === 'dead') {
+      outActions.replaceChildren(el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/characters/new` }, t('characters.buildNew')));
+    } else {
+      outActions.replaceChildren();
+    }
+  }
+
   function badgeFor(character) {
     if (character.dead) return el('span', { class: 'badge badge-warning' }, t('characters.dead'));
     if (character.down) return el('span', { class: 'badge badge-warning' }, t('characters.down'));
@@ -973,6 +1030,7 @@ export function phasePanel(adventure, onRound) {
       const mine = round.characters.find((c) => c.id === round.myCharacterId);
       deadNote.textContent = t(`phase.${out}`, { name: mine?.name ?? '' });
     }
+    renderOutActions(out);
     renderChecks(canAct);
     form.hidden = !canAct;
     if (canAct) {
