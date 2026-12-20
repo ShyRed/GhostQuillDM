@@ -13,6 +13,8 @@ public sealed record CharacterDetails(string Name, string Concept, string Appear
 /// by the DM (#13), never by the player. <see cref="AttributesNeedUpdating"/> is set when the host has since changed the
 /// attribute list or range so that the stored values no longer fit; the character's player re-sets them during Setup.
 /// <see cref="UserId"/> is null once the player's user was deleted: the character stays in the story without a player.
+/// <see cref="Dead"/>: killed at 0 HP in a deadly adventure, for good; it holds back for the rest of the adventure. <see cref="Down"/>: at
+/// 0 HP in a heroic adventure, out of action but never dead without the player's consent (derived, never stored).
 /// </summary>
 public sealed record Character(
     long Id,
@@ -28,7 +30,9 @@ public sealed record Character(
     IReadOnlyList<string> Inventory,
     string Notes,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    bool Dead = false,
+    bool Down = false);
 
 /// <summary>Validation rules for characters. Pure functions, no I/O.</summary>
 public static class CharacterRules

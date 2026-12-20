@@ -65,11 +65,14 @@ builder.Services.AddSingleton(services => new LlmClient(LlmClient.CreateHttpClie
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<LlmGateway>();
 builder.Services.AddSingleton<TurnStore>();
+builder.Services.AddSingleton<TagExtractor>();
 builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
+// "Turn final" hooks (ADR-0017): #13's mechanics apply to the character sheets when a turn becomes final.
+builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();

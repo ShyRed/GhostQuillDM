@@ -43,6 +43,7 @@ public sealed class DmWork(
     TurnStore store,
     ProviderStore providers,
     LlmGateway llm,
+    TagExtractor extractor,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock,
@@ -121,6 +122,9 @@ public sealed class DmWork(
     /// <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default <c>GhostQuill:DmMaxTokens</c>). What
     /// the prompt shows of each action is stored with the finished attempt.
     /// <list type="bullet">
+    /// <item>Mechanical tags (ADR-0019) never stream (<see cref="LiveTurn"/>); the attempt is stored with its narration and its tags apart.
+    /// Tags that do not parse, or a reply ending in the middle of a tag, are extracted by the utility model in <paramref name="language"/>
+    /// (<see cref="TagExtractor"/>) before the attempt is recorded. A reply with no narration besides its tags fails like an empty one.</item>
     /// <item>A call that fails with a transient error (<see cref="LlmFailures.IsTransient"/>) is tried once more by itself (#11): a command
     /// records the failed attempt and adds the retry (<see cref="TurnStore.RetryTurnAsync"/>), whose event ends the failed attempt's live
     /// text, and the same prompt streams again under the retry's own live key, after the wait a busy provider asked for
@@ -131,7 +135,7 @@ public sealed class DmWork(
     /// <item>Nothing is recorded once <paramref name="cancel"/> is cancelled.</item>
     /// </list>
     /// </summary>
-    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<Task<TurnPrompt?>> prompt, Func<TurnJob, string, Task> fail,
+    public async Task StreamTurnAsync(TurnJob job, long providerId, string language, Func<Task<TurnPrompt?>> prompt, Func<TurnJob, string, Task> fail,
         CancellationToken cancel, int? maxTokens = null)
     {
         var settled = false;
@@ -153,7 +157,13 @@ public sealed class DmWork(
                 {
                     return;
                 }
-                live.Flush();
+                live.Complete();
+                // The narration is what players see; a reply that is nothing but tags has none and fails like an empty one.
+                var turn = reply.Error is null ? MechanicalTags.Parse(reply.Text) : null;
+                if (turn is not null && string.IsNullOrWhiteSpace(turn.Narration))
+                {
+                    reply = DmReply.Failed(TurnErrors.EmptyReply, transient: true);
+                }
                 if (reply is { Error: { } error, Transient: true } && !attempt.AutoRetry)
                 {
                     logger.LogInformation("The DM's call for adventure {Adventure} is tried once more after {Code}.", attempt.AdventureId, error);
@@ -171,7 +181,20 @@ public sealed class DmWork(
                     }
                     continue;
                 }
-                await queue.RunAsync(attempt.AdventureId, () => reply.Error is { } failure ? fail(attempt, failure) : RecordTurnAsync(attempt, reply, built.Reads));
+                if (reply.Error is { } failure)
+                {
+                    await queue.RunAsync(attempt.AdventureId, () => fail(attempt, failure));
+                    settled = true;
+                    return;
+                }
+                // Tags that did not parse are extracted by the utility model before the attempt is recorded (ADR-0019), so it carries its
+                // mechanics from the start; null: cancelled meanwhile, and nothing is recorded.
+                if ((turn!.Malformed ? await extractor.ExtractAsync(providerId, attempt.AdventureId, language, reply.Text, cancel)
+                    : new ExtractedTags(turn.Tags, null)) is not { } mechanics)
+                {
+                    return;
+                }
+                await queue.RunAsync(attempt.AdventureId, () => RecordTurnAsync(attempt, reply with { Text = turn.Narration }, built.Reads, mechanics));
                 settled = true;
                 return;
             }
@@ -202,9 +225,9 @@ public sealed class DmWork(
     }
 
     /// <summary>Command: stores the finished turn; its feed event ends the live text everywhere.</summary>
-    private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads)
+    private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads, ExtractedTags mechanics)
     {
-        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow(), reads) is { } appended)
+        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow(), reads, mechanics) is { } appended)
         {
             hub.Publish(job.AdventureId, appended);
         }

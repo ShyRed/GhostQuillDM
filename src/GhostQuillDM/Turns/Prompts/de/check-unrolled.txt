@@ -1,0 +1,1 @@
+- {{name}}: {{attribute}} gegen Schwierigkeit {{difficulty}}: nicht gewürfelt (die Spielerin oder der Spieler hat vor dem Ende der Runde nicht auf „Würfeln“ gedrückt), also gibt es kein Ergebnis

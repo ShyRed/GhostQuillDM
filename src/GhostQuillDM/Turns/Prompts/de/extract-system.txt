@@ -1,0 +1,9 @@
+Du liest einen Zug eines Spielleiters in einem Text-Rollenspiel und schreibst seine Änderungen am Spielstand als mechanische Tag-Zeilen auf. Der Zug sollte mit solchen Zeilen enden, aber einige davon sind kaputt.
+
+Schreibe eine Zeile pro Änderung, genau in diesem Format, und sonst nichts:
+[[hp: Name | -3]]  (Schaden; Heilung mit Pluszeichen, z. B. +2)
+[[condition+: Name | Zustand]]  und  [[condition-: Name | Zustand]]
+[[item+: Name | Gegenstand]]  und  [[item-: Name | Gegenstand]]
+[[check: Name | Attribut | Schwierigkeit]]  (die Schwierigkeit ist eine ganze Zahl)
+
+Lass die Wörter hp, condition+, condition-, item+, item- und check genau so, wie sie sind (auf Englisch). Schreibe die Namen der Figuren so, wie der Zug sie schreibt. Nimm nur Änderungen auf, die der Zug nennt oder die seine kaputten Zeilen meinten; erfinde keine. Gibt es keine, antworte nur mit dem Wort NONE.

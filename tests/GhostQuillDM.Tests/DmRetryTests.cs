@@ -452,7 +452,7 @@ public sealed class DmRetryTests : IAsyncDisposable
         await PlayEvents.WaitUntilAsync(() => _hook.Finals.Count == 2, "round 1's final hook");
         var final = _hook.Finals[1];
         Assert.Equal((1, 2, "Round one."), (final.Round, final.Attempt, final.Text));
-        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE round = 1"));
+        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE round = 1 AND hook = 'recording'"));
     }
 
     [Fact]

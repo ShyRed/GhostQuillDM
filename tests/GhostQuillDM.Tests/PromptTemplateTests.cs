@@ -27,7 +27,7 @@ public sealed class PromptTemplateTests
         var values = new Dictionary<string, string>
         {
             ["name"] = "Mira", ["concept"] = "Cartographer", ["appearance"] = "Inky", ["background"] = "Exiled",
-            ["attributes"] = "Wits +3", ["hp"] = "10", ["maxHp"] = "10", ["conditions"] = "(none)", ["inventory"] = "(none)",
+            ["attributes"] = "Wits +3", ["hp"] = "10", ["maxHp"] = "10", ["status"] = "able to act", ["conditions"] = "(none)", ["inventory"] = "(none)",
         };
 
         var text = PromptTemplates.Render("en", "character", values);
@@ -322,7 +322,7 @@ public sealed class PromptTemplateTests
         foreach (var name in new[] { "Jörg", "Mira", "Ada", "Bo" })
         {
             var sheet = system[system.IndexOf($"### {name}\n", StringComparison.Ordinal)..];
-            Assert.Contains("Konzept: Kartograf\nAttribute: Kraft -1, Witz +3\nTP: 7 von 10\nZustände: vergiftet\nInventar: Seil\n", sheet);
+            Assert.Contains("Konzept: Kartograf\nAttribute: Kraft -1, Witz +3\nTP: 7 von 10\nVerfassung: handlungsfähig\nZustände: vergiftet\nInventar: Seil\n", sheet);
         }
         AssertFits(messages, "de", 8192, 2048);
     }

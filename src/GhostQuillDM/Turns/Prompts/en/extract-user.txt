@@ -1,0 +1,5 @@
+<dm-turn>
+{{text}}
+</dm-turn>
+
+Write the mechanical tag lines of this turn now.

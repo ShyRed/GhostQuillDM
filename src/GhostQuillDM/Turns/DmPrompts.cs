@@ -15,10 +15,24 @@ public sealed record PromptCharacter(
     int Hp,
     int MaxHp,
     IReadOnlyList<string> Conditions,
-    IReadOnlyList<string> Inventory)
+    IReadOnlyList<string> Inventory,
+    bool Down = false,
+    bool Dead = false)
 {
     public static PromptCharacter From(Character c) => new(
-        c.Details.Name, c.Details.Concept, c.Details.Appearance, c.Details.Background, c.Attributes, c.Hp, c.MaxHp, c.Conditions, c.Inventory);
+        c.Details.Name, c.Details.Concept, c.Details.Appearance, c.Details.Background, c.Attributes, c.Hp, c.MaxHp, c.Conditions, c.Inventory,
+        c.Down, c.Dead);
+}
+
+/// <summary>
+/// A check request of the round as the DM reads it in the round's prompt (#13): who was asked to roll which attribute against which
+/// difficulty, and the server's roll if the player pressed Roll (<see cref="Die"/> null: not rolled).
+/// </summary>
+public sealed record CheckOutcome(string CharacterName, string Attribute, int Difficulty, int? Die = null, int Modifier = 0)
+{
+    public int Total => (Die ?? 0) + Modifier;
+
+    public bool Success => Die is not null && Total >= Difficulty;
 }
 
 /// <summary>Everything the start of an adventure is built from, read once when the host starts it.</summary>
@@ -47,8 +61,8 @@ public sealed record OpeningInput(
 
 /// <summary>
 /// Everything a DM turn after the opening is written from, read by the command that started it: the adventure and its player
-/// characters, the campaign bible as it was then, the recent rounds of the event log (oldest first) and this round's actions, plus
-/// the provider's context size and the reply's token cap, which bound how many recent rounds fit.
+/// characters, the campaign bible as it was then, the recent rounds of the event log (oldest first), this round's actions and the
+/// check requests of the turn before with the server's rolls (<see cref="Checks"/>, #13), plus the provider's context size and the reply's token cap, which bound how many recent rounds fit.
 /// </summary>
 public sealed record TurnInput(
     OpeningInput Adventure,
@@ -57,7 +71,8 @@ public sealed record TurnInput(
     IReadOnlyList<PastRound> History,
     IReadOnlyList<RevealedAction> Actions,
     int ContextSize,
-    int MaxTokens);
+    int MaxTokens,
+    IReadOnlyList<CheckOutcome>? Checks = null);
 
 /// <summary>
 /// Builds the DM's prompts from the templates of the adventure language (<see cref="PromptTemplates"/>). Deterministic: the same
@@ -173,7 +188,9 @@ public static class DmPrompts
         var budget = Budget(language, input.ContextSize, input.MaxTokens);
         var system = TurnSystem(input.Adventure, input.Bible, budget, marker);
         var newest = input.History.Count > 0 ? input.History[^1] : null;
-        var room = Room(language, Length(system), input.Round, input.Actions, newest is null ? 2 : 4, budget);
+        var checks = Checks(language, input.Checks ?? []);
+        var state = State(input.Adventure);
+        var room = Room(language, Length(system), input.Round, input.Actions, checks, state, newest is null ? 2 : 4, budget);
         if (room < MinRoom(budget, input.Actions))
         {
             return false;
@@ -217,7 +234,7 @@ public static class DmPrompts
         {
             kept.AddRange([new ChatMessage("user", newestAsked), new ChatMessage("assistant", newestNarration)]);
         }
-        var instruction = PromptTemplates.Render(language, "turn-user", RoundValues(language, input.Round, current));
+        var instruction = PromptTemplates.Render(language, "turn-user", RoundValues(input.Round, current, checks, state));
         messages = [new ChatMessage("system", system), .. kept, new ChatMessage("user", instruction)];
         reads = [.. input.Actions.Select((a, i) => (Action: a, Index: i))
             .Where(x => !x.Action.HoldingBack && x.Action.ActionId is not null)
@@ -241,7 +258,7 @@ public static class DmPrompts
         var language = adventure.Language;
         var budget = Budget(language, contextSize, maxTokens);
         var system = Length(TurnSystem(adventure, "", budget, PromptTemplates.Text(language, "cut-marker"))) + (int)(budget * BibleShare);
-        var room = Room(language, system, round, actions, 4, budget);
+        var room = Room(language, system, round, actions, PromptTemplates.Text(language, "none"), State(adventure), 4, budget);
         if (room < MinRoom(budget, actions))
         {
             return 0;
@@ -260,10 +277,11 @@ public static class DmPrompts
     /// The characters left for the rounds and this round's action texts: the budget less the system message, the instruction with
     /// empty actions and the overhead of <paramref name="messages"/> messages.
     /// </summary>
-    private static int Room(string language, int systemLength, int round, IReadOnlyList<RevealedAction> actions, int messages, int budget)
+    private static int Room(string language, int systemLength, int round, IReadOnlyList<RevealedAction> actions, string checks, string state,
+        int messages, int budget)
     {
         var empty = PromptTemplates.Render(language, "turn-user",
-            RoundValues(language, round, RenderActions(language, actions, new string[actions.Count], new int[actions.Count], "")));
+            RoundValues(round, RenderActions(language, actions, new string[actions.Count], new int[actions.Count], ""), checks, state));
         return budget - systemLength - Length(empty) - (messages * Overhead(language));
     }
 
@@ -302,9 +320,9 @@ public static class DmPrompts
             return PromptTemplates.Text(language, "opening-user");
         }
         var empty = PromptTemplates.Render(language, "round-user",
-            RoundValues(language, round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
+            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
         var (texts, limits, _) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
-        return PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
+        return PromptTemplates.Render(language, "round-user", RoundValues(round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
     }
 
     /// <summary>The actions, each in its own element, each text cut to its limit (ending in <paramref name="marker"/>).</summary>
@@ -411,11 +429,51 @@ public static class DmPrompts
         return at;
     }
 
-    private static Dictionary<string, string> RoundValues(string language, int round, string actions) => new(StringComparer.Ordinal)
+    private static Dictionary<string, string> RoundValues(int round, string actions, string checks = "", string state = "") => new(StringComparer.Ordinal)
     {
         ["round"] = round.ToString(CultureInfo.InvariantCulture),
         ["actions"] = actions,
+        ["checks"] = checks,
+        ["state"] = state,
     };
+
+    /// <summary>
+    /// The round's check requests and the server's rolls, one line each (#13): server data, not player text, so outside the actions' fence;
+    /// a check whose player never pressed Roll says so. The character's name is player-written and neutralised as in the fence.
+    /// </summary>
+    private static string Checks(string language, IReadOnlyList<CheckOutcome> checks) =>
+        checks.Count == 0
+            ? PromptTemplates.Text(language, "none")
+            : string.Join("\n", checks.Select(c => PromptTemplates.Render(language, c.Die is null ? "check-unrolled" : c.Success ? "check-success" : "check-failure",
+                new Dictionary<string, string>
+                {
+                    ["name"] = UnfencedName(c.CharacterName),
+                    ["attribute"] = UnfencedName(c.Attribute),
+                    ["difficulty"] = c.Difficulty.ToString(CultureInfo.InvariantCulture),
+                    ["die"] = (c.Die ?? 0).ToString(CultureInfo.InvariantCulture),
+                    ["modifier"] = Signed(c.Modifier),
+                    ["total"] = c.Total.ToString(CultureInfo.InvariantCulture),
+                })));
+
+    /// <summary>
+    /// The compact state block (#13): one line per player character with HP, Down or dead, conditions and inventory, from the sheets as
+    /// they are when the turn starts (after the mechanics of the turn before applied).
+    /// </summary>
+    private static string State(OpeningInput input) =>
+        input.Characters.Count == 0
+            ? PromptTemplates.Text(input.Language, "none")
+            : string.Join("\n", input.Characters.Select(c => PromptTemplates.Render(input.Language, "state-line", new Dictionary<string, string>
+            {
+                ["name"] = Unfenced(c.Name),
+                ["hp"] = c.Hp.ToString(CultureInfo.InvariantCulture),
+                ["maxHp"] = c.MaxHp.ToString(CultureInfo.InvariantCulture),
+                ["status"] = Status(input.Language, c),
+                ["conditions"] = OrNone(input.Language, Unfenced(string.Join(", ", c.Conditions))),
+                ["inventory"] = OrNone(input.Language, Unfenced(string.Join(", ", c.Inventory))),
+            })));
+
+    private static string Status(string language, PromptCharacter c) =>
+        PromptTemplates.Text(language, c.Dead ? "status-dead" : c.Down ? "status-down" : "status-active");
 
     private static Dictionary<string, string> AdventureValues(OpeningInput input) => new(StringComparer.Ordinal)
     {
@@ -439,8 +497,9 @@ public static class DmPrompts
         ["attributes"] = OrNone(language, string.Join(", ", c.Attributes.Select(a => $"{a.Name} {Signed(a.Value)}"))),
         ["hp"] = c.Hp.ToString(CultureInfo.InvariantCulture),
         ["maxHp"] = c.MaxHp.ToString(CultureInfo.InvariantCulture),
-        ["conditions"] = OrNone(language, string.Join(", ", c.Conditions)),
-        ["inventory"] = OrNone(language, string.Join(", ", c.Inventory)),
+        ["status"] = Status(language, c),
+        ["conditions"] = OrNone(language, Unfenced(string.Join(", ", c.Conditions))),
+        ["inventory"] = OrNone(language, Unfenced(string.Join(", ", c.Inventory))),
     });
 
     /// <summary>

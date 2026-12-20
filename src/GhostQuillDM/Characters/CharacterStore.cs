@@ -229,7 +229,8 @@ public sealed class CharacterStore(Db db)
         await using (var command = connection.Command(
             $"""
             SELECT c.id, c.adventure_id, c.user_id, u.username, c.name, c.concept, c.appearance, c.background,
-                   c.hp, c.max_hp, c.notes, c.created_at, c.updated_at
+                   c.hp, c.max_hp, c.notes, c.created_at, c.updated_at, c.dead,
+                   (SELECT a.death_mode FROM adventures a WHERE a.id = c.adventure_id) = 'heroic'
             FROM characters c LEFT JOIN users u ON u.id = c.user_id
             WHERE {filter}
             ORDER BY c.created_at, c.id
@@ -252,7 +253,10 @@ public sealed class CharacterStore(Db db)
                     Inventory: [],
                     Notes: reader.GetString(10),
                     CreatedAt: AdventureStore.ParseTime(reader.GetString(11)),
-                    UpdatedAt: AdventureStore.ParseTime(reader.GetString(12))));
+                    UpdatedAt: AdventureStore.ParseTime(reader.GetString(12)),
+                    Dead: reader.GetBoolean(13),
+                    // Heroic: at 0 HP a character is Down (out of action), never dead without the player's consent.
+                    Down: !reader.GetBoolean(13) && reader.GetBoolean(14) && reader.GetInt32(8) <= 0));
             }
         }
         if (characters.Count == 0)

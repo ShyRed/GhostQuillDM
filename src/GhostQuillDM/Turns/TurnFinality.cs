@@ -1,5 +1,6 @@
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
+using GhostQuillDM.Feed;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
 
@@ -44,8 +45,18 @@ public readonly record struct TurnFinalRun(long JobId, int Attempt);
 /// </summary>
 public sealed record TurnFinalJob(TurnFinalRun Run, SqliteConnection Connection, SqliteTransaction Transaction)
 {
+    private readonly List<FeedEvent> _published = [];
+
     /// <summary>Which try of the job this run is, from 1.</summary>
     public int Attempt => Run.Attempt;
+
+    /// <summary>
+    /// A feed event the hook appended in <see cref="Transaction"/> (<see cref="FeedStore.AppendAsync"/>): the dispatcher publishes it once
+    /// the job's mark has committed with it, and never if the run is rolled back (ADR-0013's append-then-publish rule).
+    /// </summary>
+    public void Publish(FeedEvent appended) => _published.Add(appended);
+
+    internal IReadOnlyList<FeedEvent> Published => _published;
 }
 
 /// <summary>
@@ -57,7 +68,8 @@ public sealed record TurnFinalJob(TurnFinalRun Run, SqliteConnection Connection,
 /// <item>Jobs of one adventure run per hook strictly in round order, each as a command of the adventure, right after the command
 /// that made the turn final (before it hands the next DM turn over) or later, after a retry or a restart.</item>
 /// <item>Database work: do it with <see cref="TurnFinalJob.Connection"/> and <see cref="TurnFinalJob.Transaction"/> and return
-/// <see cref="TurnFinalResult.Done"/>; it commits with the job's mark, so it happens exactly once. Do not commit it yourself.</item>
+/// <see cref="TurnFinalResult.Done"/>; it commits with the job's mark, so it happens exactly once. Do not commit it yourself. Feed events it
+/// appends there go to <see cref="TurnFinalJob.Publish"/>, published after that commit.</item>
 /// <item>Slow work (an LLM call): start it with <see cref="AdventureCommandQueue.StartBackground"/> and return
 /// <see cref="TurnFinalResult.Started"/>. That work must always end in <see cref="TurnFinality.CompleteAsync"/> (its database work then
 /// commits with the mark) or <see cref="TurnFinality.FailAsync"/>, with <see cref="TurnFinalJob.Run"/>, also when it is cancelled or
@@ -109,6 +121,7 @@ public sealed class TurnFinality(
     TurnFinalHooks hooks,
     Db db,
     AdventureCommandQueue queue,
+    FeedHub hub,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options,
     IHostApplicationLifetime lifetime,
@@ -394,7 +407,8 @@ public sealed class TurnFinality(
     /// <summary>
     /// Runs one job: the hook's work and the job's mark in one transaction. A failure, returned or thrown, rolls that transaction back and
     /// is recorded with backoff; the exception's type is logged, never its message, which may quote player or provider text. False when
-    /// the job could not be marked (its run no longer held it): then the job is as it was, and still due.
+    /// the job could not be marked (its run no longer held it): then the job, and the hook's database work with it, are as they were, and
+    /// the job is still due.
     /// </summary>
     private async Task<bool> RunAsync(Candidate due, CancellationToken ct)
     {
@@ -406,14 +420,24 @@ public sealed class TurnFinality(
             {
                 return true;
             }
-            var run = InvokeAsync(hooks.ByName[due.Hook], final, new TurnFinalJob(due.Run, connection, transaction), ct);
+            var job = new TurnFinalJob(due.Run, connection, transaction);
+            var run = InvokeAsync(hooks.ByName[due.Hook], final, job, ct);
             // Waits for the run without throwing its failure: it is recorded below.
             await Task.WhenAny(run);
             if (run.IsCompletedSuccessfully && run.Result.Outcome is TurnFinalOutcome.Done or TurnFinalOutcome.Started)
             {
                 var marked = await StartRunAsync(connection, transaction, due.Run, run.Result.Outcome == TurnFinalOutcome.Done ? "done" : "running", ct);
+                if (!marked)
+                {
+                    // The run no longer holds the job: its work is rolled back with it, so it never happens without the mark.
+                    return false;
+                }
                 await transaction.CommitAsync(ct);
-                return marked;
+                foreach (var appended in job.Published)
+                {
+                    hub.Publish(due.AdventureId, appended);
+                }
+                return true;
             }
             if (run.IsCompletedSuccessfully)
             {

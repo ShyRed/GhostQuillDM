@@ -5,6 +5,7 @@ using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 
 namespace GhostQuillDM.Tests;
@@ -32,10 +33,17 @@ public sealed class TurnFinalJobTests : IDisposable
         }
     }
 
-    /// <summary>The app on this test's data directory with <paramref name="hook"/>, retrying failed jobs quickly.</summary>
+    /// <summary>
+    /// The app on this test's data directory with <paramref name="hook"/> as its only hook (the outbox is tested on its own, without #13's
+    /// mechanics), retrying failed jobs quickly.
+    /// </summary>
     private TestApp App(RecordingFinalHook hook, int maxAttempts = 50, string lease = "00:30:00", string retryDelay = "00:00:00.020") => new(
         dataDirectory: _directory,
-        services: s => s.AddSingleton<ITurnFinalHook>(hook),
+        services: s =>
+        {
+            s.RemoveAll<ITurnFinalHook>();
+            s.AddSingleton<ITurnFinalHook>(hook);
+        },
         settings: new Dictionary<string, string>
         {
             ["GhostQuill:TurnFinalRetryDelay"] = retryDelay,

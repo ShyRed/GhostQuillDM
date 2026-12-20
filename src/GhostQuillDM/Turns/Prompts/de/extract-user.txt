@@ -1,0 +1,5 @@
+<dm-turn>
+{{text}}
+</dm-turn>
+
+Schreibe jetzt die mechanischen Tag-Zeilen dieses Zugs.
