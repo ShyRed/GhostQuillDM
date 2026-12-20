@@ -269,7 +269,7 @@ public sealed class ActionCondenser(
     {
         var messages = CondensePrompts.Messages(job.Language, job.CharacterName, text, limit, part, parts);
         var maxTokens = CondensePrompts.MaxTokens(job.Language, limit);
-        var (reply, transient, delay) = await CallOnceAsync(job, target, messages, maxTokens, cancel);
+        var (reply, transient, delay) = await CallOnceAsync(job, target, messages, maxTokens, retry: false, cancel);
         if (!transient)
         {
             return reply;
@@ -279,18 +279,18 @@ public sealed class ActionCondenser(
         {
             await Task.Delay(delay, clock, cancel);
         }
-        return (await CallOnceAsync(job, target, messages, maxTokens, cancel)).Reply;
+        return (await CallOnceAsync(job, target, messages, maxTokens, retry: true, cancel)).Reply;
     }
 
     private async Task<(Reply Reply, bool Transient, TimeSpan Delay)> CallOnceAsync(CondenseJob job, LlmTarget target, IReadOnlyList<ChatMessage> messages,
-        int maxTokens, CancellationToken cancel)
+        int maxTokens, bool retry, CancellationToken cancel)
     {
         var reply = new StringBuilder();
         string? finishReason = null;
         try
         {
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Background, job.AdventureId, messages, maxTokens,
-                options.Value.LlmCallTimeout, cancel))
+            var call = new LlmCallInfo(LlmPurposes.Condense, job.AdventureId, Retry: retry);
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Background, call, messages, maxTokens, options.Value.LlmCallTimeout, cancel))
             {
                 switch (item)
                 {

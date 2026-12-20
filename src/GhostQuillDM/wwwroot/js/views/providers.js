@@ -6,7 +6,7 @@ export async function providersView() {
   const status = el('div');
   const listHost = el('div', { class: 'table-wrap' });
   const formHost = el('div');
-  const testHost = el('div');
+  const testHost = el('div', { class: 'stack' });
   let stream = null;
 
   function stopStream() {
@@ -18,7 +18,7 @@ export async function providersView() {
     testHost.replaceChildren();
     const input = (name, attrs = {}) => el('input', { name, ...attrs });
     const name = input('name', { required: true, value: provider?.name ?? '' });
-    const baseUrl = input('baseUrl', { type: 'url', required: true, placeholder: 'http://localhost:11434/v1', value: provider?.baseUrl ?? '' });
+    const baseUrl = input('baseUrl', { type: 'url', required: true, placeholder: 'http://127.0.0.1:11434/v1', value: provider?.baseUrl ?? '' });
     const apiKey = input('apiKey', { type: 'password', autocomplete: 'off', placeholder: provider?.hasApiKey ? t('providers.apiKeyKeep') : '' });
     const clearKey = input('clearApiKey', { type: 'checkbox' });
     const narration = input('narrationModel', { required: true, value: provider?.narrationModel ?? '' });
@@ -86,6 +86,10 @@ export async function providersView() {
       stop.disabled = false;
       stream = new EventSource(`/api/admin/providers/${provider.id}/test-stream?prompt=${encodeURIComponent(prompt.value)}`);
       stream.addEventListener('delta', (e) => { output.textContent += JSON.parse(e.data).text; });
+      stream.addEventListener('model', (e) => {
+        const { model, requestedModel } = JSON.parse(e.data);
+        info.append(message('error', t('providers.testSubstituted', { answered: model, requested: requestedModel })));
+      });
       stream.addEventListener('usage', (e) => {
         const { usage } = JSON.parse(e.data);
         info.append(el('p', { class: 'muted' }, t('providers.testUsage', { prompt: usage.promptTokens, completion: usage.completionTokens })));
@@ -108,7 +112,41 @@ export async function providersView() {
       field(t('providers.testPrompt'), prompt),
       el('div', { class: 'actions' }, start, stop),
       output,
-      info));
+      info),
+    jsonTest(provider));
+  }
+
+  /** The structured-output test: the utility model answers a small JSON schema through the fallback chain. */
+  function jsonTest(provider) {
+    const result = el('div');
+    const run = el('button', { type: 'button', class: 'btn' }, t('providers.jsonTestStart'));
+    run.addEventListener('click', async () => {
+      run.disabled = true;
+      result.replaceChildren(el('p', { class: 'muted' }, t('providers.jsonTestRunning')));
+      try {
+        const answer = await api('POST', `/api/admin/providers/${provider.id}/test-json`);
+        const nodes = [];
+        if (answer.modelSubstituted) {
+          nodes.push(message('error', t('providers.testSubstituted', { answered: answer.answeringModel, requested: answer.requestedModel })));
+        }
+        if (answer.error) {
+          nodes.push(message('error', errorText(answer.error)), el('pre', { class: 'error-detail' }, answer.message ?? ''));
+        } else {
+          nodes.push(message('success', t(`providers.jsonMode.${answer.mode}`)));
+          if (answer.retried) nodes.push(el('p', { class: 'muted' }, t('providers.jsonTestRetried')));
+          nodes.push(el('pre', { class: 'stream-output call-text' }, JSON.stringify(answer.reply, null, 2)));
+        }
+        result.replaceChildren(...nodes);
+      } catch (error) {
+        result.replaceChildren(message('error', errorText(error.code)));
+      }
+      run.disabled = false;
+    });
+    return el('section', { class: 'card' },
+      el('h2', {}, t('providers.jsonTestTitle')),
+      el('p', { class: 'muted' }, t('providers.jsonTestIntro', { model: provider.utilityModel || provider.narrationModel })),
+      el('div', { class: 'actions' }, run),
+      result);
   }
 
   async function load() {

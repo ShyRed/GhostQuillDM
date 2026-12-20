@@ -24,7 +24,9 @@ With Docker:
 docker run -p 8080:8080 -v ghostquill-data:/data -e GhostQuill__TrustedProxies=172.16.0.0/12 ghcr.io/shyred/ghostquilldm
 ```
 
-Under **Admin → Providers**, add any OpenAI-compatible endpoint, with the base URL including its version path (e.g. `http://localhost:11434/v1` for Ollama). Use **Test** there to watch a streamed reply.
+Under **Admin → Providers**, add any OpenAI-compatible endpoint, with the base URL including its version path (e.g. `http://127.0.0.1:11434/v1` for Ollama; write `127.0.0.1` rather than `localhost` for a server on the same machine, because on Windows `localhost` tries IPv6 first and can cost two seconds per connection). Use **Test** there to watch a streamed reply, and **Test JSON** to check that the utility model can answer in JSON.
+
+Every LLM call is logged with its full prompt and reply, tokens and timing, for admins only: open an adventure's call log under **Admin → All adventures**. Entries are deleted after 30 days; change that under **Admin → System**.
 
 ## Develop
 
@@ -37,7 +39,7 @@ dotnet publish src/GhostQuillDM -c Release -r win-x64 -o artifacts/publish/win-x
 build/smoke-test.sh artifacts/publish/win-x64/GhostQuillDM.exe
 ```
 
-`python build/fake-llm.py` starts a fake streaming LLM on port 5099 for trying out the provider test without a real model.
+`python build/fake-llm.py` starts a fake LLM on port 5099 for trying out the provider tests without a real model (see the script's header for its markers, e.g. a model named `wrong-model` to see the substitution warning).
 
 - [Spec](docs/spec.md): what v1 does
 - [Glossary](CONTEXT.md): the project's vocabulary

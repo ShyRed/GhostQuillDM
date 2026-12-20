@@ -50,10 +50,11 @@ public sealed class FakeLlmServer : IAsyncDisposable
     /// <summary>How the server answers the next requests; a test may switch it between steps.</summary>
     public Func<HttpContext, Task> Script { get; set; } = _ => Task.CompletedTask;
 
-    public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script)
+    /// <summary>Starts the server on <paramref name="url"/> (default: a free port on 127.0.0.1; <c>http://[::1]:0</c> for IPv6 only).</summary>
+    public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script, string url = "http://127.0.0.1:0")
     {
         var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.WebHost.UseUrls(url);
         builder.Logging.ClearProviders();
         var app = builder.Build();
         FakeLlmServer? server = null;
@@ -201,6 +202,56 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     public static object StreamError(string message) => new { error = new { code = 500, message, type = "server_error" } };
 
+    /// <summary>A delta of a reasoning model's thinking (<c>reasoning_content</c>), sent before its reply.</summary>
+    public static object Reasoning(string text) => new { choices = new[] { new { index = 0, delta = new { reasoning_content = text } } } };
+
+    /// <summary>A delta naming the model that answered, as servers put it into every chunk.</summary>
+    public static object DeltaFrom(string model, string text) => new { model, choices = new[] { new { index = 0, delta = new { content = text } } } };
+
+    /// <summary>Usage with reasoning tokens counted apart (<c>completion_tokens_details.reasoning_tokens</c>).</summary>
+    public static object UsageWithReasoning(int prompt, int completion, int reasoning) => new
+    {
+        choices = Array.Empty<object>(),
+        usage = new { prompt_tokens = prompt, completion_tokens = completion, total_tokens = prompt + completion, completion_tokens_details = new { reasoning_tokens = reasoning } },
+    };
+
+    /// <summary>Sends <paramref name="text"/> as the whole event stream, as it is (e.g. named <c>event: error</c> blocks).</summary>
+    public static Func<HttpContext, Task> RawStream(string text) => async context =>
+    {
+        context.Response.ContentType = "text/event-stream";
+        await context.Response.WriteAsync(text);
+    };
+
+    /// <summary>
+    /// A non-streamed completion (HTTP 200 JSON) with <paramref name="content"/>, as a JSON chat gets it. <paramref name="usage"/> false
+    /// leaves the usage out; <paramref name="reasoning"/> is a reasoning model's thinking.
+    /// </summary>
+    public static Func<HttpContext, Task> Completion(string content, string finish = "stop", string model = "fake-7b", bool usage = true,
+        string? reasoning = null) => async context =>
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["id"] = "chatcmpl-1",
+            ["object"] = "chat.completion",
+            ["model"] = model,
+            ["choices"] = new[] { new { index = 0, message = new { role = "assistant", content, reasoning_content = reasoning }, finish_reason = finish } },
+        };
+        if (usage)
+        {
+            body["usage"] = new { prompt_tokens = 50, completion_tokens = 10, total_tokens = 60 };
+        }
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(body));
+    };
+
+    /// <summary>The <c>response_format.type</c> of a request, or null without one.</summary>
+    public static string? ResponseFormatOf(JsonElement body) =>
+        body.TryGetProperty("response_format", out var format) ? format.GetProperty("type").GetString() : null;
+
+    /// <summary>LM Studio's answer to a <c>response_format</c> type it does not support (it takes only json_schema and text).</summary>
+    public static Func<HttpContext, Task> RejectResponseFormat() =>
+        HttpError(400, """{"error":"'response_format.type' must be 'json_schema' or 'text'"}""");
+
     /// <summary>Drops the connection before any response (a provider that crashes as the request arrives): <c>connection_failed</c>.</summary>
     public static Func<HttpContext, Task> Refuse() => context =>
     {
@@ -235,6 +286,8 @@ public sealed class FakeLlmServer : IAsyncDisposable
         "empty_cut_off" => Stream(Finish("length"), "[DONE]"),
         // Busy all along, past the whole-call cap (needs a cap of a few seconds): never silent long enough to stall.
         "past_the_call_cap" => Endless(TimeSpan.FromMilliseconds(200)),
+        // LM Studio's streamed context overflow: an HTTP 200 stream with one named error event and no [DONE].
+        "context_overflow_in_stream" => RawStream(ContextOverflowEvent),
         _ => throw new ArgumentOutOfRangeException(nameof(how)),
     };
 
@@ -267,7 +320,14 @@ public sealed class FakeLlmServer : IAsyncDisposable
         { "http_429_quota", "http_error" },
         { "empty_cut_off", "empty_reply_cut_off" },
         { "past_the_call_cap", "timeout" },
+        { "context_overflow_in_stream", "context_overflow" },
     };
+
+    /// <summary>LM Studio's streamed context overflow, verbatim but for the numbers (docs/research/local-llm-servers.md, A5).</summary>
+    public const string ContextOverflowEvent =
+        "event: error\n"
+        + """data: {"error":{"message":"Engine protocol predict request returned 400: {\"error\":{\"code\":400,\"message\":\"request (141415 tokens) exceeds the available context size (131072 tokens), try increasing it\",\"type\":\"exceed_context_size_error\",\"n_prompt_tokens\":141415,\"n_ctx\":131072}}"},"message":"Engine protocol predict request returned 400"}"""
+        + "\n\n";
 
     public static Func<HttpContext, Task> HttpError(int status, string body, string? retryAfter = null) => async context =>
     {

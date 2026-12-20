@@ -15,8 +15,8 @@ public sealed record Provider(
     int ContextSize,
     int MaxParallel);
 
-/// <summary>One model of a provider, and which provider's job queue its calls wait in.</summary>
-public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint);
+/// <summary>One model of a provider, which provider's job queue its calls wait in, and the provider's name (for the call log).</summary>
+public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint, string ProviderName = "");
 
 public sealed record ProviderInput(
     string? Name,
@@ -81,7 +81,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     private async Task<LlmTarget?> TargetAsync(long id, string model, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command($"SELECT base_url, api_key_protected, {model} FROM providers WHERE id = $id")
+        await using var command = connection.Command($"SELECT base_url, api_key_protected, {model}, name FROM providers WHERE id = $id")
             .With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -90,7 +90,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         }
         var protectedKey = reader.GetNullableString(1);
         var endpoint = new LlmEndpoint(reader.GetString(0), protectedKey is null ? null : _protector.Unprotect(protectedKey), reader.GetString(2));
-        return new LlmTarget(id, endpoint);
+        return new LlmTarget(id, endpoint, reader.GetString(3));
     }
 
     /// <summary>The provider's max parallel calls, read by the job queue when it first meets the provider.</summary>

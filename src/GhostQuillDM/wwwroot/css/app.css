@@ -464,3 +464,22 @@ a.character-name:hover { color: var(--accent); }
 .action-condensed summary:hover, .action-condensed summary:focus-visible { color: var(--accent); }
 .action-condensed-body { margin-top: 0.25rem; padding-left: 0.6rem; border-left: 2px dashed var(--border); }
 .action-condensed-body > p.muted { font-size: 0.85rem; margin: 0; }
+
+/* Call log inspector (admins): a list of cards on every screen size, each call's texts verbatim. */
+.call-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.call-item { display: grid; gap: 0.3rem; padding: 0.7rem 1rem; color: var(--text); text-decoration: none; }
+a.call-item:hover { border-color: var(--accent); }
+.call-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; }
+.call-head time { margin-left: auto; font-size: 0.85rem; }
+.call-meta { display: flex; flex-wrap: wrap; gap: 0.15rem 0.9rem; font-size: 0.88rem; overflow-wrap: anywhere; }
+.call-substituted { color: var(--danger); font-weight: 600; overflow-wrap: anywhere; }
+.call-message { padding: 0.7rem 1rem; min-width: 0; }
+.call-message .turn-title { margin-bottom: 0.4rem; }
+.call-message summary { cursor: pointer; font-weight: 600; }
+.call-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.88rem/1.5 var(--mono); max-height: 32rem; overflow-y: auto; }
+.call-facts { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+.call-facts dd { overflow-wrap: anywhere; margin-bottom: 0.45rem; }
+@media (min-width: 560px) {
+  .call-facts { grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 0.4rem 1.25rem; }
+  .call-facts dd { margin-bottom: 0; }
+}

@@ -7,3 +7,5 @@ The official OpenAI SDK and Microsoft.Extensions.AI are AOT-compatible, but loca
 ## Consequences
 
 - Request bodies are sent buffered with `Content-Length`; the walking skeleton found that chunked request bodies are rejected by simple servers.
+- The JSON-schema chat is not streamed: a JSON reply is of no use until it is complete. Its fallback chain, schema check and mode memory live in `LlmGateway` ([ADR-0020](0020-call-log-stores-full-prompts-and-json-chat-remembers-its-mode.md)).
+- Local servers report errors in three shapes (an OpenAI error object, a bare string, an engine error nested in a string), sometimes in an HTTP 200 body or stream (research: [local-llm-servers.md](../research/local-llm-servers.md) §4); the client reads all of them and names a context overflow `context_overflow`.

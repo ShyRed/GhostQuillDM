@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatDate, language, t } from '../i18n.js';
+import { callLogSection } from './calls.js';
 
 export async function systemView() {
   const report = await api('GET', '/api/admin/diagnostics');
@@ -18,6 +19,7 @@ export async function systemView() {
         el('td', { class: 'mono' }, c.name),
         el('td', {}, el('span', { class: `badge ${c.passed ? 'badge-active' : 'badge-locked'}` },
           c.passed ? t('system.passed') : t('system.failed')), c.detail ? ` ${c.detail}` : '')))))),
+    await callLogSection(),
     await backupsSection());
 }
 

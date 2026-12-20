@@ -13,6 +13,11 @@ Set FAKE_LLM_CONDENSE_DELAY (seconds) to make condensing slow, for trying a turn
 FAKE_LLM_FAIL_DELAY (seconds) to hold a failing reply's partial text on screen before its error.
 A DM prompt sent again unchanged (the host regenerating a turn, #10) gets a reply that ends in "(version N)" / "(Fassung N)", so the
 new version can be told from the old one.
+A non-streamed request is a JSON chat (#16): like LM Studio, "response_format": {"type": "json_object"} is refused with HTTP 400; a
+json_schema request gets a JSON object built from its schema, unless the model's name contains "no-schema" (then json_schema is refused
+too, so the chat falls back to no response_format and gets the object in a ```json fence, built from the schema in its system message).
+Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
+answers an unknown model with the one it has loaded (for trying the provider test's warning).
 """
 import hashlib
 import threading
@@ -97,6 +102,36 @@ def condensed_for(prompt):
     return "condensed-by-fake-llm: " + " ".join(words)
 
 
+def answering_model(body):
+    model = body.get("model", "fake")
+    return "fake-loaded-model" if model == "wrong-model" else model
+
+
+def instance_of(schema):
+    """A value that matches a JSON schema of the subset the JSON chat uses."""
+    kind = schema.get("type")
+    if kind == "object":
+        return {name: instance_of(child) for name, child in schema.get("properties", {}).items()}
+    if kind == "array":
+        return [instance_of(schema["items"])] if schema.get("maxItems", 1) > 0 else []
+    if kind == "integer":
+        return schema.get("minimum", schema.get("maximum", 1))
+    if kind == "number":
+        return 0.5
+    if kind == "boolean":
+        return False
+    if "enum" in schema:
+        return schema["enum"][-1]
+    return "Willkommen, Reisende! (fake-json)"
+
+
+def schema_in_prompt(messages):
+    """The schema the JSON chat appends to the system message (its last line, in any language)."""
+    system = messages[0].get("content", "") if messages and messages[0].get("role") == "system" else ""
+    match = re.search(r"\n(\{[^\n]*\})\s*$", system)
+    return json.loads(match.group(1)) if match else {"type": "object", "properties": {}}
+
+
 def reply_for(prompt):
     if "Schreibe den DM-Zug" in prompt:
         return "turn-de"
@@ -130,11 +165,17 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length) or b"{}")
         messages = body.get("messages", [{}])
         prompt = messages[-1].get("content", "")
+        if body.get("stream") is False:
+            self.json_chat(body, messages)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
 
+        model = answering_model(body)
+
         def send(obj):
+            obj["model"] = model
             self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
             self.wfile.flush()
             time.sleep(0.05)
@@ -163,6 +204,32 @@ class Handler(BaseHTTPRequestHandler):
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         send({"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}})
         self.wfile.write(b"data: [DONE]\n\n")
+
+    def json_chat(self, body, messages):
+        kind = (body.get("response_format") or {}).get("type")
+        if kind == "json_object" or (kind == "json_schema" and "no-schema" in body.get("model", "")):
+            # LM Studio's answer to a response_format type it does not take.
+            self.answer(400, {"error": "'response_format.type' must be 'json_schema' or 'text'"})
+            return
+        if kind == "json_schema":
+            content = json.dumps(instance_of(body["response_format"]["json_schema"]["schema"]), ensure_ascii=False)
+        else:
+            content = "```json\n" + json.dumps(instance_of(schema_in_prompt(messages)), ensure_ascii=False, indent=2) + "\n```"
+        self.answer(200, {
+            "id": "chatcmpl-fake",
+            "object": "chat.completion",
+            "model": answering_model(body),
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52},
+        })
+
+    def answer(self, status, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def log_message(self, *args):
         pass
