@@ -483,6 +483,34 @@ public sealed class ProviderTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Fake LLMs on ::1 and 127.0.0.1 with the same port, or null where this machine has no IPv6 loopback. The port is free on ::1 when the OS
+    /// picks it, but may be taken on 127.0.0.1 by another process: then both are tried again with a fresh port, at most ten times.
+    /// </summary>
+    private static async Task<(FakeLlmServer Ipv6, FakeLlmServer Ipv4)?> OnBothLoopbacks(Func<HttpContext, Task> script)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            if (await OnIpv6Loopback(script) is not { } ipv6)
+            {
+                return null;
+            }
+            try
+            {
+                return (ipv6, await FakeLlmServer.StartAsync(script, $"http://127.0.0.1:{new Uri(ipv6.BaseUrl).Port}"));
+            }
+            catch (IOException)
+            {
+                // The port is in use on 127.0.0.1: give it back on ::1 and try another.
+                await ipv6.DisposeAsync();
+                if (attempt == 10)
+                {
+                    throw;
+                }
+            }
+        }
+    }
+
     private async Task AssertQuickLocalhostCall(HttpClient admin, int port)
     {
         var provider = await Create(admin, $"http://localhost:{port}/v1");
@@ -510,13 +538,13 @@ public sealed class ProviderTests : IDisposable
     [Fact]
     public async Task A_localhost_provider_listening_on_both_loopback_addresses_connects_at_once()
     {
-        await using var ipv6 = await OnIpv6Loopback(FakeLlmServer.Reply("Hi"));
-        if (ipv6 is null)
+        if (await OnBothLoopbacks(FakeLlmServer.Reply("Hi")) is not { } servers)
         {
             return;
         }
+        await using var ipv6 = servers.Ipv6;
+        await using var ipv4 = servers.Ipv4;
         var port = new Uri(ipv6.BaseUrl).Port;
-        await using var ipv4 = await FakeLlmServer.StartAsync(FakeLlmServer.Reply("Hi"), $"http://127.0.0.1:{port}");
         var (admin, _) = await _app.Admin();
         await (await admin.GetAsync($"/api/admin/providers/{(await Create(admin, ipv4.BaseUrl)).Id}/test-stream")).ReadEvents(); // Warm-up.
 

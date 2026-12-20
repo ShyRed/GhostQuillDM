@@ -132,7 +132,7 @@ public sealed record AttributeValueRow(string Name, int Value);
 public sealed record CharacterSheet(
     long Id, long AdventureId, UserRef? Player, string Name, string Concept, string Appearance, string Background,
     List<AttributeValueRow> Attributes, bool AttributesNeedUpdating, int Hp, int MaxHp, List<string> Conditions, List<string> Inventory,
-    string Notes);
+    string Notes, bool Down = false, bool Dead = false);
 
 public static class CharacterApi
 {

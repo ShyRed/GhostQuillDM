@@ -1,0 +1,10 @@
+<dm-turn>
+{{text}}
+</dm-turn>
+
+Die kaputten Tag-Zeilen:
+<broken-tags>
+{{broken}}
+</broken-tags>
+
+Schreibe die kaputten Tag-Zeilen jetzt im festen Format neu.

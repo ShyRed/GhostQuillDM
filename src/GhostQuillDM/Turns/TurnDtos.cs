@@ -86,6 +86,9 @@ public static class TurnEventTypes
     /// it names the failed attempt's live text in live_key, which ends it, and the retry streams under its own.
     /// </summary>
     public const string DmTurnRetrying = "dm_turn_retrying";
+
+    /// <summary>Persisted: the mechanics of a final DM turn changed character sheets (<see cref="MechanicsAppliedEvent"/>, #13).</summary>
+    public const string MechanicsApplied = "mechanics_applied";
 }
 
 /// <summary>How an attempt at a DM turn came about (<c>dm_turns.kind</c>, ADR-0017).</summary>

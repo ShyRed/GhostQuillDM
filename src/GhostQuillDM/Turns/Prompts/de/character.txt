@@ -2,6 +2,7 @@
 Konzept: {{concept}}
 Attribute: {{attributes}}
 TP: {{hp}} von {{maxHp}}
+Verfassung: {{status}}
 Zustände: {{conditions}}
 Inventar: {{inventory}}
 Aussehen: {{appearance}}

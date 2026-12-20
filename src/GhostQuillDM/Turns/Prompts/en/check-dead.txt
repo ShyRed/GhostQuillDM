@@ -1,0 +1,1 @@
+- {{name}}: {{attribute}} against difficulty {{difficulty}}: not rolled, because {{name}} is dead

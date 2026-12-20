@@ -4,8 +4,9 @@
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
-# failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), "Backup now"
-# (SQLite online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
+# (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), "Backup now" (SQLite online
+# backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -376,9 +377,63 @@ grep -q '"round":5,"attempt":2,"text":"Der Boden.*"autoRetry":true' "$RETRY" || 
 grep -q '"round":6,"attempt":2,"error":"provider_error"' <(grep -A2 'event: dm_turn_failed' "$RETRY") || fail "round 6's second failure did not arrive"
 grep -q '"round":6,"attempt":3,"text":"Der Boden' "$RETRY" || fail "round 6's DM turn did not arrive after the host's Retry"
 
+echo "== mechanical tags and dice: tags hidden on the stream and applied at final, a check rolled by the server (#13, new JSON paths under AOT)"
+LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$RETRY" | tail -n 1 | tr -d '\r')"
+TAGS="$WORK/tags.txt"
+curl -sS -N --max-time 40 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$TAGS" &
+TAGS_PID=$!
+wait_for grep -q 'event: ping' "$TAGS" || fail "adventure stream did not open for the mechanics"
+# The fake LLM ends a turn with tag lines for markers in the round's actions, streamed word by word (so each tag is split across deltas).
+printf '{"round":7,"text":"J\xc3\xb6rg sucht. tag-hp-3 tag-item-Seil tag-check-Witz-12"}' >"$WORK/action7.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action7.json" "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+  || fail "round 7's action was refused"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":8,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | tee "$WORK/round8.json"
+echo
+grep -q '"myChecks":\[{"id":"[0-9]*-0","index":0,"attribute":"Witz","difficulty":12}\]' "$WORK/round8.json" || fail "the player has no Roll for the check request"
+CHECK_ID="$(sed -E 's/.*"myChecks":\[\{"id":"([0-9]+-0)".*/\1/' "$WORK/round8.json")"
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"mechanics":"\[\[hp: J' || fail "the host does not see the open turn's tags"
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":10,"maxHp":10' \
+  || fail "a tag applied before the turn was final"
+curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"round\":8,\"check\":\"${CHECK_ID}\"}" "$URL/api/adventures/${ADVENTURE_ID}/roll" | tee "$WORK/rolled.json"
+echo
+"$PYTHON" - "$WORK/rolled.json" <<'PY' || fail "the server's roll is wrong"
+import json, sys
+roll = json.load(open(sys.argv[1], encoding="utf-8"))["myChecks"][0]["roll"]
+assert 1 <= roll["die"] <= 20 and roll["modifier"] == 2 and roll["total"] == roll["die"] + 2 and roll["success"] == (roll["total"] >= 12), roll
+print("roll ok", roll)
+PY
+curl -s -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"round\":8,\"check\":\"${CHECK_ID}\"}" "$URL/api/adventures/${ADVENTURE_ID}/roll" | grep -q '"error":"already_rolled"' \
+  || fail "a check could be rolled twice"
+# Rolling closed round 7's edit window: its mechanics apply.
+for _ in $(seq 1 50); do grep -q 'event: mechanics_applied' "$TAGS" && break; sleep 0.2; done
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | tee "$WORK/sheet-final.json"
+echo
+grep -q '"hp":7,"maxHp":10,"conditions":\[\],"inventory":\["Seil"\]' "$WORK/sheet-final.json" || fail "round 7's tags did not apply at final"
+printf '{"round":8,"text":"J\xc3\xb6rg klettert. tag-broken"}' >"$WORK/action8.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action8.json" "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+  || fail "round 8's action was refused"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":9,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"mechanics":"\[\[hp: J[^"]*| -1\]\]"' \
+  || fail "the broken tag was not extracted by the utility model"
+sleep 0.5
+kill "$TAGS_PID" 2>/dev/null || true
+wait "$TAGS_PID" 2>/dev/null || true
+cat "$TAGS"
+grep -q 'event: dm_turn_delta' "$TAGS" || fail "round 7's DM turn was not streamed"
+if grep -q '\[\[\|\]\]\|hp: J' "$TAGS"; then fail "a mechanical tag (or part of one) reached a player's stream"; fi
+grep -q '"round":7,"attempt":1,"text":"Der Boden[^"]*Was tut ihr?","at"' "$TAGS" || fail "round 7's stored turn is not its narration alone"
+grep -q '"checks":\[{"characterId":[0-9]*,"characterName":"J[^"]*","attribute":"Witz","difficulty":12,"roll":{"die":' "$TAGS" \
+  || fail "the roll was not revealed when round 8's DM turn started"
+grep -q '"round":8,"attempt":1,"text":"Der Boden.*read-roll' "$TAGS" || fail "round 8's DM turn did not read the roll"
+
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"
+# Finishing makes round 8's turn final: its extracted tag applies.
+for _ in $(seq 1 50); do curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' && break; sleep 0.2; done
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
+  || fail "the last turn's mechanics did not apply when the adventure finished"
 
 echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
 curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"

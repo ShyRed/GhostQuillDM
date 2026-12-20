@@ -1,0 +1,1 @@
+- {{name}}: {{attribute}} gegen Schwierigkeit {{difficulty}}: nicht gewürfelt, weil {{name}} kampfunfähig ist

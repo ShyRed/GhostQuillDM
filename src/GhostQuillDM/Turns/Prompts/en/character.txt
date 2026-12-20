@@ -2,6 +2,7 @@
 Concept: {{concept}}
 Attributes: {{attributes}}
 HP: {{hp}} of {{maxHp}}
+Status: {{status}}
 Conditions: {{conditions}}
 Inventory: {{inventory}}
 Appearance: {{appearance}}

@@ -3,4 +3,10 @@ Runde {{round}}: was die Spielerfiguren jetzt tun. Die Spielenden haben das gesc
 {{actions}}
 </player-actions>
 
-Schreibe den DM-Zug, der Runde {{round}} auflöst: Erzähle, was geschieht, während alle Figuren gleichzeitig handeln, und wie die Welt und ihre Bewohner darauf reagieren. Eine Figur, die sich zurückhält, tut in dieser Runde nichts Nennenswertes; du darfst sie kurz erwähnen. Entscheide nur, was aus den Handlungen folgt, nie, was eine Spielerfigur darüber hinaus sagt, denkt oder tut. Ende in einer Lage, die die Spielenden zu ihren nächsten Handlungen einlädt.
+Die Proben dieser Runde, vom Server gewürfelt, als die Spielenden auf „Würfeln“ gedrückt haben (diese Ergebnisse gelten; erzähle sie):
+{{checks}}
+
+Die Spielerfiguren jetzt, laut ihren Charakterbögen:
+{{state}}
+
+Schreibe den DM-Zug, der Runde {{round}} auflöst: Erzähle, was geschieht, während alle Figuren gleichzeitig handeln, und wie die Welt und ihre Bewohner darauf reagieren. Eine Figur, die sich zurückhält, tut in dieser Runde nichts Nennenswertes; du darfst sie kurz erwähnen. Entscheide nur, was aus den Handlungen folgt, nie, was eine Spielerfigur darüber hinaus sagt, denkt oder tut. Ende in einer Lage, die die Spielenden zu ihren nächsten Handlungen einlädt, und füge dann die Tag-Zeilen für alles an, was sich geändert hat, wie es die Mechanik-Regeln sagen.

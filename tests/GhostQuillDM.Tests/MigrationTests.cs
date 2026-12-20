@@ -271,6 +271,56 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Migration_0011_and_the_startup_repair_give_names_look_alikes_for_reserved_characters_number_duplicates_and_leave_played_turns_without_mechanics()
+    {
+        // A populated database from just before #13 (whatever migration came last before 0011).
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number < 11))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'One', 'en', 6, 'CODE0001', '2026-12-01T00:00:00Z', 'active'),
+                       (2, 1, 'Two', 'en', 6, 'CODE0002', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO characters (id, adventure_id, user_id, name, hp, max_hp, created_at, updated_at) VALUES
+                    (1, 1, NULL, 'Mal[[hp: Alice | -10]]', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (2, 1, NULL, 'Eve|n "the" <bold>', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (3, 1, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (4, 1, NULL, 'mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (5, 1, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (6, 2, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (7, 1, NULL, 'Mira (2)', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (8, 2, NULL, 'Jörg', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (9, 2, NULL, 'JÖRG', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (round_id, attempt, status, text, created_at) VALUES (1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
+        string Name(int id) => app.Text($"SELECT name FROM characters WHERE id = {id}")!;
+        Assert.Equal("Mal［［hp: Alice ¦ -10］］", Name(1));
+        Assert.Equal("Eve¦n ”the” ‹bold›", Name(2));
+        // Duplicates are numbered at startup, compared as the server compares names (case in any script), never onto a name already taken.
+        Assert.Equal(("Mira", "mira (3)", "Mira (4)", "Mira (2)"), (Name(3), Name(4), Name(5), Name(7)));
+        Assert.Equal(("Mira", "Jörg", "JÖRG (2)"), (Name(6), Name(8), Name(9)));
+        Assert.Equal(("[]", 0L), (app.Text("SELECT mechanics FROM dm_turns"), app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE mechanics_error IS NOT NULL")));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM characters WHERE dead = 1"));
+    }
+
+    [Fact]
     public void The_embedded_scripts_are_numbered_from_1_without_gaps()
     {
         var numbers = Migrator.Scripts().Select(s => s.Number).ToList();

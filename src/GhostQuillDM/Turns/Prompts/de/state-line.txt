@@ -1,0 +1,1 @@
+- {{name}}: TP {{hp}} von {{maxHp}}, {{status}}; Zustände: {{conditions}}; Inventar: {{inventory}}

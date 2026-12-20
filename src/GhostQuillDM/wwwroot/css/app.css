@@ -465,6 +465,36 @@ a.character-name:hover { color: var(--accent); }
 .action-condensed-body { margin-top: 0.25rem; padding-left: 0.6rem; border-left: 2px dashed var(--border); }
 .action-condensed-body > p.muted { font-size: 0.85rem; margin: 0; }
 
+/* Mechanics and dice (#13): the round's rolls and a final turn's changes in the story, the Roll in the action box, the sheets at the table */
+.turn-checks, .turn-effects { list-style: none; margin: 0 0 0.6rem; padding: 0; display: grid; gap: 0.25rem; font-size: 0.9rem; }
+.turn-effects { margin: 0.5rem 0 0; }
+.turn-checks:empty, .turn-effects:empty, .turn-mechanics:empty { display: none; }
+.turn-check, .turn-effect { padding: 0.15rem 0 0.15rem 0.6rem; border-left: 3px solid var(--border); color: var(--muted); }
+.turn-check.success { border-color: var(--success); color: var(--text); }
+.turn-check.failure { border-color: var(--danger); color: var(--text); }
+.turn-effect { border-color: var(--info); color: var(--text); }
+.turn-mechanics { margin-top: 0.5rem; }
+.host-mechanics summary { cursor: pointer; font-size: 0.85rem; color: var(--muted); }
+.host-mechanics-lines { margin: 0.35rem 0; padding: 0.5rem 0.7rem; border-radius: 8px; background: var(--surface-2); font: 0.85rem/1.5 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.phase-checks-box { margin-bottom: 0.75rem; padding: 0.6rem 0.75rem; border: 1px solid var(--accent-soft); border-radius: 8px; display: grid; gap: 0.4rem; }
+.phase-checks-box .hint { margin: 0; }
+.phase-checks { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.phase-check { display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; align-items: center; justify-content: space-between; }
+.phase-check-result { font-family: var(--mono); }
+.phase-check.success .phase-check-result { color: var(--success); }
+.phase-check.failure .phase-check-result { color: var(--danger); }
+.phase-dead { margin: 0 0 0.5rem; font-weight: 600; color: var(--danger); }
+.party-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; }
+.party-member { display: grid; gap: 0.35rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+.party-member:last-child { padding-bottom: 0; border-bottom: 0; }
+.party-member.own .character-name { color: var(--accent); }
+.party-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: baseline; justify-content: space-between; }
+.party-hp { font-size: 1rem; }
+.party-lists { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 0.6rem; margin: 0; font-size: 0.88rem; align-items: baseline; }
+.party-lists dt { color: var(--muted); }
+.party-lists dd { margin: 0; }
+.hp-bar-low span { background: var(--danger); }
 /* Call log inspector (admins): a list of cards on every screen size, each call's texts verbatim. */
 .call-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .call-item { display: grid; gap: 0.3rem; padding: 0.7rem 1rem; color: var(--text); text-decoration: none; }
