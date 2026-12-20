@@ -444,5 +444,8 @@
   "error.dm_turn_final": "This DM turn is final: the next round has begun, so it can no longer be changed.",
   "error.dm_turn_regenerating": "The DM is rewriting the last turn. Wait until it is done.",
   "error.invalid_dm_turn": "A DM turn cannot be empty.",
-  "error.dm_turn_too_long": "That text is too long for a DM turn (at most 20,000 characters)."
+  "error.dm_turn_too_long": "That text is too long for a DM turn (at most 20,000 characters).",
+  "story.editChanged": "This turn changed while you were editing (a new version arrived). Your draft is kept, but it cannot replace the new version until you load it.",
+  "story.editLoadNew": "Load the new version",
+  "error.dm_turn_changed": "This DM turn has changed since you started editing it. Load the new version first."
 }

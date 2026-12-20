@@ -182,6 +182,34 @@ public sealed class EditWindowTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task An_edit_made_from_an_older_version_is_refused_so_it_never_silently_undoes_a_regeneration()
+    {
+        var table = await InRound2([Reply("First version."), Reply("Second version.")]);
+        Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(1)).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => table.TurnText(1) == "Second version.", "the regenerated turn");
+
+        // The host's other tab still has attempt 1 open in its editor.
+        await Refused(table.EditTurn(1, "Edited from the first version.", attempt: 1), HttpStatusCode.Conflict, "dm_turn_changed");
+        await Refused(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/turn", new { round = 1, text = "No attempt named." }),
+            HttpStatusCode.Conflict, "dm_turn_changed");
+        Assert.Equal("Second version.", table.TurnText(1));
+
+        Assert.Equal(HttpStatusCode.OK, (await table.EditTurn(1, "Edited from the second version.", attempt: 2)).StatusCode);
+        Assert.Equal("Edited from the second version.", table.TurnText(1));
+        await Refused(table.EditTurn(1, "Again from the second.", attempt: 2), HttpStatusCode.Conflict, "dm_turn_changed");
+    }
+
+    [Fact]
+    public async Task Bidirectional_override_characters_are_removed_from_an_edited_turn_and_nothing_else_changes()
+    {
+        var table = await InRound2([Reply("Original.")]);
+
+        Assert.Equal(HttpStatusCode.OK, (await table.EditTurn(1, "  The \u202Egate\u202C *opens*\u2066.\u2069\n")).StatusCode);
+
+        Assert.Equal("  The gate *opens*.\n", table.TurnText(1));
+    }
+
+    [Fact]
     public async Task Editing_and_regenerating_are_refused_with_error_codes_outside_the_hosts_edit_window()
     {
         var table = await InRound2([Reply("Original.")]);
@@ -387,6 +415,14 @@ public sealed class EditWindowTests : IAsyncDisposable
         Assert.Equal((1, "First version."), (final.Attempt, final.Text));
         Assert.Equal("First version.", table.TurnText(1));
         Assert.Equal("finished", (await table.Round()).Phase);
+        // A dropped regeneration says so, so every browser settles back on the good version, also when it replays the feed.
+        if (regenerated.StatusCode == HttpStatusCode.OK)
+        {
+            await using var replay = await table.Stream(table.Bob);
+            var (failed, _) = await replay.UntilAsync("dm_turn_failed");
+            Assert.Equal(("adventure_finished", true, 2), (failed.Data<DmTurnFailedRow>().Error, failed.Data<DmTurnFailedRow>().Regeneration,
+                failed.Data<DmTurnFailedRow>().Attempt));
+        }
         Assert.Null((await table.Round()).EditWindow);
     }
 

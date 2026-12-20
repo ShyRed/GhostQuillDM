@@ -93,11 +93,11 @@ public sealed class EditWindowRecoveryTests : IDisposable
     }
 
     [Fact]
-    public async Task A_turn_made_final_just_before_a_stop_gets_its_hooks_at_the_next_start_once()
+    public async Task A_turn_made_final_just_before_a_stop_gets_its_job_run_at_the_next_start_once()
     {
         await using var llm = await FakeLlmServer.StartAsync(Sequence(Reply("The bible."), Reply(Opening), Reply("Round one.")));
         var id = await InEditWindowBeforeAStop(llm, new RecordingFinalHook());
-        // The command that closed the window committed, and the server stopped before the hooks ran.
+        // The command that closed the window committed its mark and its job, and the server stopped before the job ran.
         using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
         {
             connection.Open();
@@ -105,16 +105,19 @@ public sealed class EditWindowRecoveryTests : IDisposable
             command.CommandText = """
                 UPDATE rounds SET final_at = '2026-12-20T00:00:00Z',
                     final_dm_turn_id = (SELECT id FROM dm_turns WHERE round_id = rounds.id AND status = 'done')
-                WHERE adventure_id = $id AND number = 1
+                WHERE adventure_id = $id AND number = 1;
+                INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at)
+                SELECT adventure_id, id, number, 'recording', '2026-12-20T00:00:00Z' FROM rounds WHERE adventure_id = $id AND number = 1;
                 """;
             command.Parameters.AddWithValue("$id", id);
-            Assert.Equal(1, command.ExecuteNonQuery());
+            Assert.Equal(2, command.ExecuteNonQuery());
         }
 
         var hook = new RecordingFinalHook();
         using (var after = App(hook))
         {
             (await after.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+            await PlayEvents.WaitUntilAsync(() => hook.Finals.Count > 0, "the resumed job");
             var final = Assert.Single(hook.Finals);
             Assert.Equal((id, 1, "Round one."), (final.AdventureId, final.Round, final.Text));
         }

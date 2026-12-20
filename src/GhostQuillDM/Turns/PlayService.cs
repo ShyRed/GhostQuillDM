@@ -165,14 +165,18 @@ public sealed class PlayService(
     }
 
     /// <summary>
-    /// Part of a command, after its commit: runs the hooks of the turn it made final (before anything reads the game state for the next
-    /// turn, ADR-0017), then hands the DM turn it started to the runner. The turn is handed over even if a hook throws.
+    /// Part of a command, after its commit: runs the "turn final" jobs of the turn it made final (before anything reads the game state
+    /// for the next turn, ADR-0017), then hands the DM turn it started to the runner. A failing hook is recorded and retried by the
+    /// dispatcher; it never fails the command or holds the turn back.
     /// </summary>
     private async Task FinalThenTurnAsync(long id, TurnFinal? final, TurnStart? start)
     {
         try
         {
-            await finality.RaiseAsync(final);
+            if (final is not null)
+            {
+                await finality.RunDueAsync(id);
+            }
         }
         finally
         {
@@ -314,9 +318,11 @@ public sealed class PlayService(
     /// <summary>
     /// The host replaces the text of the latest DM turn, of round <see cref="TurnEditRequest.Round"/>, during its edit window: stored
     /// verbatim as a new attempt that everyone sees and later prompts read as the DM's (ADR-0017); no LLM call. Refused like
-    /// <see cref="RegenerateAsync"/> (but allowed while Paused), and when the text is empty (<c>invalid_dm_turn</c>), longer than
-    /// <see cref="DmTurnMax"/> code points (<c>dm_turn_too_long</c>) or holds control characters other than line breaks and tabs.
-    /// Nothing else is changed in it: the story renders it as the same sanitized Markdown as every DM turn.
+    /// <see cref="RegenerateAsync"/> (but allowed while Paused), when <see cref="TurnEditRequest.Attempt"/> is not the version that is the
+    /// turn now (<c>dm_turn_changed</c>: a regeneration or another edit came in between), and when the text is empty
+    /// (<c>invalid_dm_turn</c>), longer than <see cref="DmTurnMax"/> code points (<c>dm_turn_too_long</c>) or holds control characters other
+    /// than line breaks and tabs. Bidirectional override and isolate characters are removed, as in OOC chat; nothing else is changed:
+    /// the story renders the text as the same sanitized Markdown as every DM turn.
     /// </summary>
     public async Task<Outcome<RoundResponse>> EditTurnAsync(long userId, long id, TurnEditRequest request, CancellationToken ct = default)
     {
@@ -324,7 +330,11 @@ public sealed class PlayService(
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
         }
-        var text = request.Text ?? "";
+        if (request.Attempt is not (>= 1 and <= int.MaxValue and var basedOn))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnChanged);
+        }
+        var text = WithoutBidiControls(request.Text ?? "");
         if (!OocText.HasVisibleText(text))
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidDmTurn);
@@ -343,7 +353,7 @@ public sealed class PlayService(
             {
                 return refused;
             }
-            var (result, appended) = await turns.EditAsync(id, (int)number, text, clock.GetUtcNow());
+            var (result, appended) = await turns.EditAsync(id, (int)number, (int)basedOn, text, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done || appended is null)
             {
                 return Refused(result);
@@ -352,6 +362,10 @@ public sealed class PlayService(
             return await GetRoundAsync(userId, id);
         }, ct);
     }
+
+    /// <summary>The text without bidirectional override and isolate characters (U+202A–U+202E, U+2066–U+2069), which could disguise it.</summary>
+    private static string WithoutBidiControls(string text) =>
+        string.Concat(text.Where(c => c is not ((>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))));
 
     /// <summary>Null for the host; the refusal for everyone else (players: <c>not_host</c>; others: NotFound).</summary>
     private async Task<Outcome<RoundResponse>?> RequireHostAsync(long userId, long id) =>
@@ -425,6 +439,7 @@ public sealed class PlayService(
         RoundStore.PlayResult.NotCondensed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.ActionNotCondensed),
         RoundStore.PlayResult.Regenerating => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnRegenerating),
         RoundStore.PlayResult.Final => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnFinal),
+        RoundStore.PlayResult.Changed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnChanged),
         _ => Outcome<RoundResponse>.NotFound(),
     };
 }

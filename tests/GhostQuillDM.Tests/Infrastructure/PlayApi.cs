@@ -185,9 +185,13 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
     public Task<HttpResponseMessage> Regenerate(long? round, HttpClient? who = null) =>
         (who ?? Alice).PostAsJsonAsync($"/api/adventures/{Id}/turn/regenerate", new { round });
 
-    /// <summary>The host replaces the text of the latest DM turn, of round <paramref name="round"/>.</summary>
-    public Task<HttpResponseMessage> EditTurn(long? round, string? text, HttpClient? who = null) =>
-        (who ?? Alice).PutAsJsonAsync($"/api/adventures/{Id}/turn", new { round, text });
+    /// <summary>
+    /// The host replaces the text of the latest DM turn, of round <paramref name="round"/>, editing <paramref name="attempt"/> (by default
+    /// the attempt that is the turn now, as the round's view says).
+    /// </summary>
+    public async Task<HttpResponseMessage> EditTurn(long? round, string? text, HttpClient? who = null, long? attempt = null) =>
+        await (who ?? Alice).PutAsJsonAsync($"/api/adventures/{Id}/turn",
+            new { round, attempt = attempt ?? (await Round(Alice)).EditWindow?.Attempt ?? 1, text });
 
     /// <summary>The text of the round's DM turn as the event log holds it now: its newest finished attempt.</summary>
     public string? TurnText(int round) => App.Text(

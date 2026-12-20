@@ -24,11 +24,11 @@ public sealed record PastRound(int Number, IReadOnlyList<RevealedAction> Actions
 /// round's DM turn starts. Each write and its feed event commit in one transaction (ADR-0013); the caller publishes the returned
 /// events after the commit.
 /// </summary>
-public sealed class RoundStore(Db db)
+public sealed class RoundStore(Db db, TurnFinalHooks hooks)
 {
     public enum PlayResult
     {
-        Done, NotFound, Finished, NotActive, NoCharacter, DmTurnStarted, InvalidRound, NotCondensed, CondensedTooLong, Regenerating, Final,
+        Done, NotFound, Finished, NotActive, NoCharacter, DmTurnStarted, InvalidRound, NotCondensed, CondensedTooLong, Regenerating, Final, Changed,
     }
 
     /// <summary>The columns <see cref="Revealed"/> reads, in its order.</summary>
@@ -83,7 +83,7 @@ public sealed class RoundStore(Db db)
             return (PlayResult.InvalidRound, events, null, null, null);
         }
         // The round's first action closes the edit window of the DM turn before it (later ones find it final).
-        var (final, closed) = await TurnStore.CloseEditWindowAsync(connection, transaction, adventureId, now, ct);
+        var (final, closed) = await TurnStore.CloseEditWindowAsync(connection, transaction, adventureId, hooks.Names, now, ct);
         if (closed is not null)
         {
             events.Add(closed);
@@ -430,7 +430,7 @@ public sealed class RoundStore(Db db)
         TurnFinal? final = null;
         if (current.Phase == Phases.Players)
         {
-            (final, var closed) = await TurnStore.CloseEditWindowAsync(connection, transaction, adventureId, now, ct);
+            (final, var closed) = await TurnStore.CloseEditWindowAsync(connection, transaction, adventureId, hooks.Names, now, ct);
             if (closed is not null)
             {
                 events.Add(closed);

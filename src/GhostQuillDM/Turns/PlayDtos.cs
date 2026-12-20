@@ -55,6 +55,12 @@ public static class PlayErrors
     /// </summary>
     public const string DmTurnRegenerating = "dm_turn_regenerating";
 
+    /// <summary>
+    /// The host's edit was made from a version of the DM turn that is no longer the round's DM turn (a regeneration or another edit came
+    /// in between), or named none.
+    /// </summary>
+    public const string DmTurnChanged = "dm_turn_changed";
+
     /// <summary>The host's text for a DM turn is empty, or only white space and invisible characters.</summary>
     public const string InvalidDmTurn = "invalid_dm_turn";
 
@@ -143,8 +149,11 @@ public sealed record ForceTurnRequest(long? Round);
 /// <summary>The host regenerates the latest DM turn, of round <see cref="Round"/> (<c>POST /api/adventures/{id}/turn/regenerate</c>).</summary>
 public sealed record RegenerateRequest(long? Round);
 
-/// <summary>The host replaces the text of the latest DM turn, of round <see cref="Round"/> (<c>PUT /api/adventures/{id}/turn</c>).</summary>
-public sealed record TurnEditRequest(long? Round, string? Text);
+/// <summary>
+/// The host replaces the text of the latest DM turn, of round <see cref="Round"/> (<c>PUT /api/adventures/{id}/turn</c>), with an edit of
+/// attempt <see cref="Attempt"/>, the version the host started from.
+/// </summary>
+public sealed record TurnEditRequest(long? Round, long? Attempt, string? Text);
 
 /// <summary>
 /// The latest DM turn while it is in its edit window: its round, the attempt that is the round's DM turn now and how that came about

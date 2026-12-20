@@ -274,8 +274,13 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "${JSON[@]}" -
 [[ "$STATUS" == "403" ]] || fail "a player's regenerate returned $STATUS instead of 403"
 curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":3}' "$URL/api/adventures/${ADVENTURE_ID}/turn/regenerate" | grep -q '"phase":"regenerating"' \
   || fail "the host could not regenerate round 3's DM turn"
-for _ in $(seq 1 100); do grep -q '"round":3,"attempt":2,.*"kind":"regenerated"' "$WINDOW" && break; sleep 0.2; done
-printf '{"round":3,"text":"Smoke-edit: Der Drache *schl\xc3\xa4ft*."}' >"$WORK/edit.json"
+wait_regenerated() { grep -q '"round":3,"attempt":2,.*"kind":"regenerated"' "$WINDOW"; }
+for _ in $(seq 1 100); do wait_regenerated && break; sleep 0.2; done
+wait_regenerated || { cat "$WINDOW" >&2; fail "the regenerated turn did not arrive in time"; }
+# An edit names the version it was made from: the regenerated attempt 2. One made from attempt 1 is refused.
+curl -s -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":1,"text":"stale"}' "$URL/api/adventures/${ADVENTURE_ID}/turn" \
+  | grep -q '"error":"dm_turn_changed"' || fail "an edit of a superseded version was not refused"
+printf '{"round":3,"attempt":2,"text":"Smoke-edit: Der Drache *schl\xc3\xa4ft*."}' >"$WORK/edit.json"
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/edit.json" "$URL/api/adventures/${ADVENTURE_ID}/turn" \
   | grep -q '"editWindow":{"round":3,"attempt":3,"kind":"edited"}' || fail "the host could not edit round 3's DM turn"
 printf '{"round":4,"text":"J\xc3\xb6rg weckt den Drachen. smoke-final"}' >"$WORK/action4.json"
@@ -284,6 +289,7 @@ curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action4.jso
 curl -s -b "$JAR" "${JSON[@]}" -d '{"round":3}' "$URL/api/adventures/${ADVENTURE_ID}/turn/regenerate" | grep -q '"error":"dm_turn_final"' \
   || fail "a final DM turn could still be regenerated"
 for _ in $(seq 1 50); do grep -q 'event: dm_turn_final' "$WINDOW" && break; sleep 0.2; done
+grep -q 'event: dm_turn_final' "$WINDOW" || { cat "$WINDOW" >&2; fail "no dm_turn_final event arrived in time"; }
 sleep 0.5
 kill "$WINDOW_PID" 2>/dev/null || true
 wait "$WINDOW_PID" 2>/dev/null || true

@@ -200,11 +200,13 @@ function feedConnection(app, id, on) {
  * edit window or final; while it is open, the host can regenerate it (the new version streams in place of the shown one, which comes
  * back if regenerating fails) or edit its text (#10).
  */
-function storyPanel(adventure) {
+export function storyPanel(adventure) {
   const isHost = adventure.role === 'host';
   let state = adventure.state;
   /** The latest DM turn while it is in its edit window ({ round, attempt, kind }), as the round's view last said; null once final. */
   let editWindow = null;
+  /** Whether the round's view has said yet: until then the latest turn shows neither "open" nor "final". */
+  let windowKnown = false;
   /**
    * roundId → { round, attempt, settled, text, kind, good, regenerating, editing, actions, body, label, controls, badge, note }. `settled`:
    * the text shown is a finished attempt's; `good`: the round's DM turn (its newest finished attempt), shown again if a regeneration fails.
@@ -247,7 +249,7 @@ function storyPanel(adventure) {
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
       list.append(el('article', { class: 'turn', 'aria-label': title },
         el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, body, label, controls, note));
-      turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, editing: false,
+      turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, editing: false, editor: null,
         actions, body, label, controls, badge, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
@@ -269,7 +271,7 @@ function storyPanel(adventure) {
     for (const turn of turns.values()) {
       const isLatest = turn === latest;
       const open = isLatest && editWindow?.round === turn.round && state !== 'finished';
-      turn.badge.hidden = !isLatest;
+      turn.badge.hidden = !isLatest || (!windowKnown && state !== 'finished');
       turn.badge.className = open ? 'badge badge-pending turn-window' : 'badge turn-window';
       turn.badge.textContent = t(open ? 'story.window.open' : 'story.window.final');
       turn.badge.title = t(open ? 'story.window.openHint' : 'story.window.finalHint');
@@ -308,12 +310,18 @@ function storyPanel(adventure) {
     }
   }
 
-  /** The host edits the latest turn's text in place: its Markdown source, counted in code points like the server does. */
+  /**
+   * The host edits the latest turn's text in place: its Markdown source, counted in code points like the server does. The edit names
+   * the version it started from; if a newer one arrives meanwhile (a regeneration, an edit in another tab), the editor says so and can
+   * load it, and the server refuses to save over it (dm_turn_changed).
+   */
   function startEditing(turn) {
     turn.editing = true;
     turn.note.replaceChildren();
+    let base = turn.good?.attempt ?? turn.attempt;
     const text = el('textarea', { rows: 10, id: `turn-edit-${turn.round}`, name: 'turn' });
     text.value = turn.good?.text ?? turn.text;
+    const changed = el('div', { class: 'turn-edit-changed' });
     const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
     const count = () => {
       const length = [...text.value].length;
@@ -325,6 +333,7 @@ function storyPanel(adventure) {
     const errors = el('div');
     const form = el('form', { class: 'action-form turn-edit', novalidate: true },
       el('label', { class: 'field-label', for: text.id }, t('story.editLabel')),
+      changed,
       text,
       el('div', { class: 'action-form-foot' }, counter, el('div', { class: 'actions' }, cancel, save)),
       el('small', { class: 'hint' }, t('story.editHint')),
@@ -339,16 +348,31 @@ function storyPanel(adventure) {
       save.disabled = true;
       errors.replaceChildren();
       try {
-        await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, text: text.value });
+        await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt: base, text: text.value });
         // The edited version arrives through the stream as a dm_turn event, for everyone alike.
         turn.editing = false;
         showSettled(turn);
         renderWindow();
       } catch (error) {
         errors.replaceChildren(message('error', errorText(error.code)));
+        if (error.code === 'dm_turn_changed') warnChanged();
         save.disabled = false;
       }
     });
+    /** A newer version of the turn exists: keep the draft, say so, and offer to load the new version (then saving works again). */
+    function warnChanged() {
+      if (!turn.good || turn.good.attempt === base) return;
+      const load = el('button', { type: 'button', class: 'btn btn-small' }, t('story.editLoadNew'));
+      load.addEventListener('click', () => {
+        base = turn.good.attempt;
+        text.value = turn.good.text;
+        changed.replaceChildren();
+        errors.replaceChildren();
+        count();
+      });
+      changed.replaceChildren(message('error', t('story.editChanged')), load);
+    }
+    turn.editor = { warnChanged };
     text.addEventListener('input', count);
     count();
     turn.body.replaceChildren(form);
@@ -366,7 +390,9 @@ function storyPanel(adventure) {
     turn.text = turn.good.text;
     turn.kind = turn.good.kind;
     turn.body.classList.remove('streaming');
-    if (!turn.editing) turn.body.replaceChildren(renderMarkdown(turn.text));
+    if (turn.editing) return;
+    turn.editor = null;
+    turn.body.replaceChildren(renderMarkdown(turn.text));
     turn.label.textContent = turn.kind === 'edited' || turn.kind === 'regenerated' ? t(`story.kind.${turn.kind}`) : '';
   }
 
@@ -441,11 +467,12 @@ function storyPanel(adventure) {
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
   }
 
-  /** A finished attempt becomes the round's DM turn and is shown at once. */
+  /** A finished attempt becomes the round's DM turn and is shown at once (an open editor is told it changed). */
   function showFinished(turn, data) {
     turn.good = { attempt: data.attempt, text: data.text, kind: data.kind ?? 'generated' };
     turn.regenerating = null;
     showSettled(turn);
+    if (turn.editing) turn.editor?.warnChanged();
   }
 
   /** Streamed text of an attempt being written, drawn at most once per frame however fast pieces arrive. */
@@ -459,11 +486,18 @@ function storyPanel(adventure) {
     turn.frame = requestAnimationFrame(() => keepScrolled(() => turn.body.replaceChildren(renderMarkdown(turn.text))));
   }
 
-  /** A regeneration failed: the round's DM turn shown before comes back, and the host is told why. */
+  /**
+   * A regeneration failed: the round's DM turn shown before comes back, and the host is told why. One dropped because the adventure
+   * finished just ends quietly: the story's state line says it is finished.
+   */
   function showRegenerationFailure(turn, data) {
     turn.failed = Math.max(turn.failed ?? 0, data.attempt);
     turn.regenerating = null;
     showSettled(turn);
+    if (data.error === 'adventure_finished') {
+      turn.note.replaceChildren();
+      return;
+    }
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
       el('span', {}, isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer')),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
@@ -475,8 +509,12 @@ function storyPanel(adventure) {
    */
   function dropUnfinished() {
     for (const [roundId, turn] of turns) {
+      if (turn.regenerating !== null) {
+        // A regeneration that never streamed (or was replayed) leaves the turn settled; its note must not stay.
+        turn.regenerating = null;
+        turn.note.replaceChildren();
+      }
       if (turn.settled) continue;
-      turn.regenerating = null;
       if (turn.good) {
         showSettled(turn);
         turn.note.replaceChildren();
@@ -553,6 +591,7 @@ function storyPanel(adventure) {
 
   function setEditWindow(next) {
     editWindow = next;
+    windowKnown = true;
     renderWindow();
   }
 

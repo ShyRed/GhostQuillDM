@@ -35,7 +35,7 @@ public sealed record StartPlan(long ProviderId, IReadOnlyList<Character> Charact
 /// announce the changes (ADR-0013): each write and its feed event commit in one transaction; the caller publishes the returned
 /// event after the commit.
 /// </summary>
-public sealed class TurnStore(Db db)
+public sealed class TurnStore(Db db, TurnFinalHooks hooks)
 {
     public enum StartResult { Started, NotFound, NotInSetup, Finished, NoProvider, NoCharacters, AttributesNeedUpdating }
 
@@ -293,15 +293,22 @@ public sealed class TurnStore(Db db)
             await FailBibleAsync(connection, transaction, adventureId, null, AdventureErrors.AdventureFinished, now, ct);
             await using var writing = connection.Command(
                 """
-                SELECT r.id, d.attempt FROM dm_turns d JOIN rounds r ON r.id = d.round_id
+                SELECT r.id, d.attempt, d.id, r.number, d.kind FROM dm_turns d JOIN rounds r ON r.id = d.round_id
                 WHERE r.adventure_id = $id AND d.status = 'pending' ORDER BY d.id DESC LIMIT 1
                 """, transaction).With("$id", adventureId);
+            TurnJob? dropped = null;
             await using (var reader = await writing.ExecuteReaderAsync(ct))
             {
                 if (await reader.ReadAsync(ct))
                 {
                     liveKey = TurnJob.LiveKeyFor(reader.GetInt64(0), reader.GetInt32(1));
+                    dropped = new TurnJob(adventureId, reader.GetInt64(2), reader.GetInt64(0), reader.GetInt32(3), reader.GetInt32(1), reader.GetString(4));
                 }
+            }
+            // A dropped regeneration says so explicitly, so every browser, replaying or live, settles back on the version before it.
+            if (dropped is { Regeneration: true } && await FailTurnAsync(connection, transaction, dropped, AdventureErrors.AdventureFinished, now, ct) is { } failed)
+            {
+                events.Add(failed);
             }
             await using var drop = connection.Command(
                 """
@@ -317,7 +324,7 @@ public sealed class TurnStore(Db db)
                 """, transaction).With("$id", adventureId).With("$error", AdventureErrors.AdventureFinished);
             await uncondensed.ExecuteNonQueryAsync(ct);
             // The story is over: its last turn is final, so it is remembered (ADR-0017).
-            (final, var closed) = await CloseEditWindowAsync(connection, transaction, adventureId, now, ct);
+            (final, var closed) = await CloseEditWindowAsync(connection, transaction, adventureId, hooks.Names, now, ct);
             if (closed is not null)
             {
                 events.Add(closed);
@@ -467,10 +474,11 @@ public sealed class TurnStore(Db db)
     /// The host replaces the text of the latest DM turn, of round <paramref name="round"/>, during its edit window (ADR-0017): a new attempt
     /// (<see cref="AttemptKinds.Edited"/>), done at once with <paramref name="text"/> verbatim, which becomes the round's DM turn; its
     /// <see cref="TurnEventTypes.DmTurn"/> event shows it to everyone. Refused like <see cref="RegenerateAsync"/>, but allowed while Paused
-    /// (no DM call starts).
+    /// (no DM call starts), and refused as <see cref="RoundStore.PlayResult.Changed"/> unless <paramref name="basedOn"/> is the attempt that
+    /// is the round's DM turn now, so an edit made from an older version never silently replaces a newer one.
     /// </summary>
-    public async Task<(RoundStore.PlayResult Result, FeedEvent? Event)> EditAsync(long adventureId, int round, string text, DateTimeOffset now,
-        CancellationToken ct = default)
+    public async Task<(RoundStore.PlayResult Result, FeedEvent? Event)> EditAsync(long adventureId, int round, int basedOn, string text,
+        DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -478,6 +486,10 @@ public sealed class TurnStore(Db db)
         if (refusal != RoundStore.PlayResult.Done || latest is null)
         {
             return (refusal, null);
+        }
+        if (latest.Attempt != basedOn)
+        {
+            return (RoundStore.PlayResult.Changed, null);
         }
         int attempt;
         await using (var insert = connection.Command(
@@ -549,13 +561,14 @@ public sealed class TurnStore(Db db)
     }
 
     /// <summary>
-    /// Closes the edit window of the adventure's latest written DM turn, if it is still open: its newest done attempt becomes final, and a
-    /// <see cref="TurnEventTypes.DmTurnFinal"/> event says so. Part of the transaction of the next round's first action, of the next
-    /// round's DM turn starting with everyone holding back, or of the finish; the caller runs the hooks with the returned
-    /// <see cref="TurnFinal"/> after the commit (<see cref="TurnFinality"/>). Nothing when there is no such turn or it is final already.
+    /// Closes the edit window of the adventure's latest written DM turn, if it is still open: its newest done attempt becomes final, one
+    /// "turn final" job per hook in <paramref name="hooks"/> is added (the outbox, ADR-0017), and a <see cref="TurnEventTypes.DmTurnFinal"/>
+    /// event says so. Part of the transaction of the next round's first action, of the next round's DM turn starting with everyone
+    /// holding back, or of the finish; after the commit the caller lets <see cref="TurnFinality.RunDueAsync"/> run the jobs. Nothing when
+    /// there is no such turn or it is final already.
     /// </summary>
     internal static async Task<(TurnFinal? Final, FeedEvent? Event)> CloseEditWindowAsync(SqliteConnection connection, SqliteTransaction transaction,
-        long adventureId, DateTimeOffset now, CancellationToken ct)
+        long adventureId, IEnumerable<string> hooks, DateTimeOffset now, CancellationToken ct)
     {
         if (await LatestTurnAsync(connection, transaction, adventureId, ct) is not { Final: false } latest)
         {
@@ -566,40 +579,23 @@ public sealed class TurnStore(Db db)
         {
             await update.ExecuteNonQueryAsync(ct);
         }
+        await using (var job = connection.Command(
+            """
+            INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES ($id, $round, $number, $hook, $now)
+            ON CONFLICT (round_id, hook) DO NOTHING
+            """, transaction)
+            .With("$id", adventureId).With("$round", latest.RoundId).With("$number", latest.Round).With("$hook", "")
+            .With("$now", AdventureStore.Timestamp(now)))
+        {
+            foreach (var hook in hooks)
+            {
+                job.Parameters["$hook"].Value = hook;
+                await job.ExecuteNonQueryAsync(ct);
+            }
+        }
         var data = JsonSerializer.Serialize(new DmTurnFinalEvent(latest.RoundId, latest.Round, latest.Attempt, now), AppJsonContext.Default.DmTurnFinalEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.DmTurnFinal, data, now, null, ct);
         return (new TurnFinal(adventureId, latest.RoundId, latest.Round, latest.DmTurnId, latest.Attempt, latest.Kind, latest.Text, now), appended);
-    }
-
-    /// <summary>Records that the hooks of the round's final DM turn have run (once).</summary>
-    public async Task MarkFinalHandledAsync(long roundId, DateTimeOffset now, CancellationToken ct = default)
-    {
-        await using var connection = await db.OpenAsync(ct);
-        await using var update = connection.Command(
-            "UPDATE rounds SET final_handled_at = $now WHERE id = $id AND final_dm_turn_id IS NOT NULL AND final_handled_at IS NULL")
-            .With("$id", roundId).With("$now", AdventureStore.Timestamp(now));
-        await update.ExecuteNonQueryAsync(ct);
-    }
-
-    /// <summary>Final DM turns whose hooks have not run (a server stop came between), oldest first.</summary>
-    public async Task<List<TurnFinal>> UnhandledFinalsAsync(CancellationToken ct = default)
-    {
-        await using var connection = await db.OpenAsync(ct);
-        await using var find = connection.Command(
-            """
-            SELECT r.adventure_id, r.id, r.number, d.id, d.attempt, d.kind, d.text, r.final_at
-            FROM rounds r JOIN dm_turns d ON d.id = r.final_dm_turn_id
-            WHERE r.final_handled_at IS NULL
-            ORDER BY r.adventure_id, r.number
-            """);
-        await using var reader = await find.ExecuteReaderAsync(ct);
-        var finals = new List<TurnFinal>();
-        while (await reader.ReadAsync(ct))
-        {
-            finals.Add(new TurnFinal(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt64(3), reader.GetInt32(4),
-                reader.GetString(5), reader.GetString(6), AdventureStore.ParseTime(reader.GetString(7))));
-        }
-        return finals;
     }
 
     /// <summary>Opens round <paramref name="round"/> if needed and adds a pending attempt of <paramref name="kind"/> at its DM turn.</summary>

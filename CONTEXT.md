@@ -146,7 +146,7 @@ _Avoid_: Skip, pass
 An optional time limit per player phase, after which the DM turn starts.
 
 **Final**:
-A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final runs the **turn final hook** once, which mechanics and the Archivist attach to.
+A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist), run in round order and retried until it succeeds or is given up.
 
 **Edit window**:
 The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.

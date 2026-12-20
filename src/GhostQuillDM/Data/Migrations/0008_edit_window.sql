@@ -11,9 +11,36 @@ ALTER TABLE dm_turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'generated' CHECK (ki
 -- holding back, or finishing the adventure): the attempt that became final, which is the round's DM turn then, and when.
 -- No REFERENCES clause: dm_turns references rounds, and the adventure's delete cascades to both; the triggers below check it.
 ALTER TABLE rounds ADD COLUMN final_dm_turn_id INTEGER;
-ALTER TABLE rounds ADD COLUMN final_at TEXT;
--- When the "turn final" hook ran for the round (ADR-0017). A final round without it gets its hook at the next start.
-ALTER TABLE rounds ADD COLUMN final_handled_at TEXT;
+ALTER TABLE rounds ADD COLUMN final_at TEXT CHECK ((final_at IS NULL) = (final_dm_turn_id IS NULL));
+
+-- The "turn final" outbox (ADR-0017): when a round's DM turn becomes final, the same transaction adds one job per registered hook
+-- (e.g. #13's mechanics, #17's Archivist), keyed by (round, hook). A dispatcher runs each adventure's jobs per hook strictly in round
+-- order. 'pending': waiting to run (again, at next_attempt_at after a failure); 'running': the hook started background work that
+-- has not recorded its result yet; 'done': the hook's effect is recorded (a hook's database work commits with this mark); 'failed':
+-- given up after the last attempt, kept for admins with its error code (never player or provider text). It holds back that hook's
+-- later rounds of the adventure.
+CREATE TABLE turn_final_jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    adventure_id    INTEGER NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
+    round_id        INTEGER NOT NULL REFERENCES rounds(id) ON DELETE CASCADE,
+    round           INTEGER NOT NULL,
+    hook            TEXT    NOT NULL,
+    state           TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'running', 'done', 'failed')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    next_attempt_at TEXT,
+    created_at      TEXT    NOT NULL,
+    finished_at     TEXT,
+    UNIQUE (round_id, hook)
+);
+CREATE INDEX turn_final_jobs_open ON turn_final_jobs (adventure_id, hook, round) WHERE state <> 'done';
+
+-- A job belongs to a final round.
+CREATE TRIGGER turn_final_jobs_for_final_rounds BEFORE INSERT ON turn_final_jobs
+WHEN (SELECT final_dm_turn_id FROM rounds WHERE id = NEW.round_id) IS NULL
+BEGIN
+    SELECT RAISE(ABORT, 'turn final jobs belong to a final DM turn');
+END;
 
 -- What the DM read of each action of the round when it wrote an attempt (#23's reading rule): the full text or the condensed version,
 -- whole or cut with the marker. Written in the transaction that stores the attempt as done; edited attempts have none.
@@ -25,17 +52,16 @@ CREATE TABLE dm_turn_reads (
 );
 
 -- Rounds already played are final up to the one whose next round has an action or a DM turn, and in a finished adventure its last
--- written round too (the rules from now on). No hook ever ran for them, and none will: nothing was attached to it before #10.
+-- written round too (the rules from now on). They get no turn final jobs: nothing was attached to the hook before #10.
 UPDATE rounds SET
     final_dm_turn_id = (SELECT d.id FROM dm_turns d WHERE d.round_id = rounds.id AND d.status = 'done' ORDER BY d.attempt DESC LIMIT 1),
-    final_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-    final_handled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    final_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE EXISTS (SELECT 1 FROM dm_turns d WHERE d.round_id = rounds.id AND d.status = 'done')
   AND (EXISTS (SELECT 1 FROM rounds n WHERE n.adventure_id = rounds.adventure_id AND n.number = rounds.number + 1
                AND (EXISTS (SELECT 1 FROM actions a WHERE a.round_id = n.id) OR EXISTS (SELECT 1 FROM dm_turns d WHERE d.round_id = n.id)))
        OR (SELECT state FROM adventures WHERE id = rounds.adventure_id) = 'finished');
 
--- Final once, for good.
+-- Final once, for good (final_at goes with final_dm_turn_id: the CHECK above).
 CREATE TRIGGER rounds_final_once BEFORE UPDATE OF final_dm_turn_id, final_at ON rounds
 WHEN OLD.final_dm_turn_id IS NOT NULL
 BEGIN
@@ -51,18 +77,20 @@ BEGIN
     SELECT RAISE(ABORT, 'only the round''s current DM turn becomes final');
 END;
 
--- The hook runs once a round is final, and is recorded once.
-CREATE TRIGGER rounds_final_handled_once BEFORE UPDATE OF final_handled_at ON rounds
-WHEN OLD.final_handled_at IS NOT NULL OR NEW.final_dm_turn_id IS NULL
-BEGIN
-    SELECT RAISE(ABORT, 'the turn final hook runs once, for a final turn');
-END;
 
 -- A final turn gets no new attempt (no regeneration, no edit, no retry).
 CREATE TRIGGER dm_turns_closed_when_final BEFORE INSERT ON dm_turns
 WHEN (SELECT final_dm_turn_id FROM rounds WHERE id = NEW.round_id) IS NOT NULL
 BEGIN
     SELECT RAISE(ABORT, 'the round''s DM turn is final');
+END;
+
+-- A round's DM turn starts only once the turn before it is final: its first action, or the forced start, closed the window.
+CREATE TRIGGER dm_turns_after_final BEFORE INSERT ON dm_turns
+WHEN NEW.kind = 'generated' AND EXISTS (SELECT 1 FROM rounds r JOIN rounds p ON p.adventure_id = r.adventure_id AND p.number = r.number - 1
+                                        WHERE r.id = NEW.round_id AND p.final_dm_turn_id IS NULL)
+BEGIN
+    SELECT RAISE(ABORT, 'the DM turn before this round is still in its edit window');
 END;
 
 -- A regeneration or an edit replaces a turn that was written: the round has a done attempt.

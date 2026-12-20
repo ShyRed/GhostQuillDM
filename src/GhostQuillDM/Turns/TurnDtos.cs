@@ -35,6 +35,9 @@ public static class TurnErrors
 
     /// <summary>Something unexpected went wrong on the server.</summary>
     public const string ServerError = "server_error";
+
+    /// <summary>A "turn final" hook threw (ADR-0017); its exception's type is logged, never its message.</summary>
+    public const string HookFailed = "hook_failed";
 }
 
 /// <summary>The SSE event names of starting and running an adventure (ADR-0013).</summary>

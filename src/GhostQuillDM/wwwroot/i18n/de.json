@@ -444,5 +444,8 @@
   "error.dm_turn_final": "Dieser DM-Zug ist endgültig: Die nächste Runde hat begonnen, er kann nicht mehr geändert werden.",
   "error.dm_turn_regenerating": "Der DM schreibt den letzten Zug neu. Warte, bis er fertig ist.",
   "error.invalid_dm_turn": "Ein DM-Zug darf nicht leer sein.",
-  "error.dm_turn_too_long": "Der Text ist zu lang für einen DM-Zug (höchstens 20.000 Zeichen)."
+  "error.dm_turn_too_long": "Der Text ist zu lang für einen DM-Zug (höchstens 20.000 Zeichen).",
+  "story.editChanged": "Dieser Zug hat sich geändert, während du ihn bearbeitet hast (eine neue Fassung kam). Dein Entwurf bleibt, kann die neue Fassung aber erst ersetzen, wenn du sie lädst.",
+  "story.editLoadNew": "Neue Fassung laden",
+  "error.dm_turn_changed": "Dieser DM-Zug hat sich geändert, seit du ihn bearbeitest. Lade zuerst die neue Fassung."
 }

@@ -140,7 +140,10 @@ public sealed class LifecycleService(
                         work.Cancel(id);
                         condenser.CancelAdventure(id);
                     }
-                    await finality.RaiseAsync(final);
+                    if (final is not null)
+                    {
+                        await finality.RunDueAsync(id);
+                    }
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:
                     return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);

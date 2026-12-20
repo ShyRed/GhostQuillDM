@@ -70,6 +70,7 @@ builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
+builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
 builder.Services.AddSingleton<LifecycleService>();
@@ -123,11 +124,11 @@ if (uncondensed + recondensing + unneeded > 0)
         uncondensed + recondensing + unneeded, recondensing, unneeded, uncondensed);
 }
 
-// A DM turn that became final just before the last shutdown may not have had its hooks run (ADR-0017): run them now, once.
-var finals = await app.Services.GetRequiredService<TurnFinality>().RecoverAsync();
-if (finals > 0)
+// "Turn final" jobs still open at the last shutdown (ADR-0017) are resumed in the background; no hook runs before the server is up.
+var resumedFinals = await app.Services.GetRequiredService<TurnFinality>().ResumeAsync();
+if (resumedFinals > 0)
 {
-    app.Logger.LogWarning("{Count} final DM turn(s) get their turn-final hooks after the last shutdown.", finals);
+    app.Logger.LogInformation("Turn final jobs of {Count} adventure(s) are resumed.", resumedFinals);
 }
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.
