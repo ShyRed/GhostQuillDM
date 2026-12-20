@@ -16,7 +16,7 @@ namespace GhostQuillDM.Turns;
 /// <item>The opening streams as a live text of the feed (<see cref="LiveTurn"/>), and its finished text is stored in the event log
 /// together with the feed event that ends the live text.</item>
 /// <item>Each call asks for at most <c>GhostQuill:DmMaxTokens</c> tokens and ends as <c>timeout</c> after
-/// <c>GhostQuill:LlmCallTimeout</c>, waiting in the provider's queue included.</item>
+/// <c>GhostQuill:LlmCallTimeout</c>, counted from when it leaves the provider's queue.</item>
 /// <item>If either step fails, the adventure returns to Setup with the error code (<see cref="TurnStore.FailStartAsync"/>), so the
 /// host can fix the cause and start again. Automatic retries and the host's Retry button are #11's.</item>
 /// <item>Finishing or deleting the adventure cancels its work (<see cref="Cancel"/>): a queued call never runs, a running one stops,
@@ -36,10 +36,10 @@ public sealed class OpeningRunner(
     IHostApplicationLifetime lifetime,
     ILogger<OpeningRunner> logger)
 {
-    /// <summary>A model's reply: its text and usage, or the error code it failed with.</summary>
-    private sealed record Reply(string Text, TokenUsage? Usage, string? Error)
+    /// <summary>A model's reply: its text, usage and why it stopped (<c>length</c>: cut off by max_tokens), or the error code it failed with.</summary>
+    private sealed record Reply(string Text, TokenUsage? Usage, string? FinishReason, string? Error)
     {
-        public static Reply Failed(string error) => new(string.Empty, null, error);
+        public static Reply Failed(string error) => new(string.Empty, null, null, error);
     }
 
     private readonly Lock _lock = new();
@@ -97,12 +97,19 @@ public sealed class OpeningRunner(
     /// </summary>
     public void Cancel(long adventureId)
     {
+        CancellationTokenSource? cancel;
         lock (_lock)
         {
-            if (_starts.TryGetValue(adventureId, out var cancel))
-            {
-                cancel.Cancel();
-            }
+            _starts.TryGetValue(adventureId, out cancel);
+        }
+        // Outside the lock: cancelling runs the callbacks registered on the token (aborting the HTTP call) right here.
+        try
+        {
+            cancel?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The start ended between the lookup and now: there is nothing left to cancel.
         }
     }
 
@@ -164,7 +171,7 @@ public sealed class OpeningRunner(
     /// <summary>Command: stores the finished turn; its feed event ends the live text everywhere.</summary>
     private async Task RecordTurnAsync(TurnJob job, Reply reply)
     {
-        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, clock.GetUtcNow()) is { } appended)
+        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow()) is { } appended)
         {
             hub.Publish(job.AdventureId, appended);
         }
@@ -189,25 +196,29 @@ public sealed class OpeningRunner(
     {
         var text = new StringBuilder();
         TokenUsage? usage = null;
-        using var call = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        call.CancelAfter(options.Value.LlmCallTimeout);
+        string? finishReason = null;
         try
         {
-            if (await providers.GetNarrationTargetAsync(providerId, call.Token) is not { } target)
+            if (await providers.GetNarrationTargetAsync(providerId, cancel) is not { } target)
             {
                 return Reply.Failed(TurnErrors.NoProvider);
             }
+            // The time cap starts when the job leaves the provider's queue (LlmGateway): waiting behind others is no fault of this call.
             await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, options.Value.DmMaxTokens,
-                call.Token))
+                options.Value.LlmCallTimeout, cancel))
             {
-                if (item is LlmTextDelta delta)
+                switch (item)
                 {
-                    text.Append(delta.Text);
-                    onText?.Invoke(delta.Text);
-                }
-                else if (item is LlmUsage used)
-                {
-                    usage = used.Usage;
+                    case LlmTextDelta delta:
+                        text.Append(delta.Text);
+                        onText?.Invoke(delta.Text);
+                        break;
+                    case LlmUsage used:
+                        usage = used.Usage;
+                        break;
+                    case LlmFinish finish:
+                        finishReason = finish.Reason;
+                        break;
                 }
             }
         }
@@ -231,13 +242,8 @@ public sealed class OpeningRunner(
         {
             return null;
         }
-        catch (OperationCanceledException) when (call.IsCancellationRequested)
-        {
-            logger.LogWarning("The DM's call for adventure {Adventure} took longer than {Limit}.", adventureId, options.Value.LlmCallTimeout);
-            return Reply.Failed(TurnErrors.Timeout);
-        }
         var reply = text.ToString();
-        return string.IsNullOrWhiteSpace(reply) ? Reply.Failed(TurnErrors.EmptyReply) : new Reply(reply, usage, null);
+        return string.IsNullOrWhiteSpace(reply) ? Reply.Failed(TurnErrors.EmptyReply) : new Reply(reply, usage, finishReason, null);
     }
 
     /// <summary>Logs a background step that failed in a way its own clean-up could not record.</summary>

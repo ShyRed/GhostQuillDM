@@ -161,7 +161,8 @@ public sealed class TurnStore(Db db)
     /// Stores a finished DM turn verbatim and appends its feed event, which ends the attempt's live text. If the adventure finished
     /// meanwhile, the turn is not shown: the attempt is recorded as failed (<c>adventure_finished</c>) and null returned.
     /// </summary>
-    public async Task<FeedEvent?> RecordTurnAsync(TurnJob job, string text, TokenUsage? usage, DateTimeOffset now, CancellationToken ct = default)
+    public async Task<FeedEvent?> RecordTurnAsync(TurnJob job, string text, TokenUsage? usage, string? finishReason, DateTimeOffset now,
+        CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -178,11 +179,13 @@ public sealed class TurnStore(Db db)
         }
         await using (var update = connection.Command(
             """
-            UPDATE dm_turns SET status = 'done', text = $text, prompt_tokens = $prompt, completion_tokens = $completion, finished_at = $now
+            UPDATE dm_turns SET status = 'done', text = $text, prompt_tokens = $prompt, completion_tokens = $completion,
+                finish_reason = $finish, finished_at = $now
             WHERE id = $id AND status = 'pending'
             """, transaction)
             .With("$id", job.DmTurnId)
             .With("$text", text)
+            .With("$finish", finishReason)
             .With("$prompt", usage?.PromptTokens)
             .With("$completion", usage?.CompletionTokens)
             .With("$now", AdventureStore.Timestamp(now)))

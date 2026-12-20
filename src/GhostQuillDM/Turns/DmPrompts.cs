@@ -103,10 +103,11 @@ public static class DmPrompts
         ["inventory"] = OrNone(language, string.Join(", ", c.Inventory)),
     });
 
-    /// <summary>Player text with any opening or closing <see cref="SheetsTag"/> taken out, so it cannot end the fence early.</summary>
-    internal static string Unfenced(string text) =>
-        text.Replace($"<{SheetsTag}>", string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Replace($"</{SheetsTag}>", string.Empty, StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Player text with its angle brackets turned into look-alikes (‹ ›), so no spelling of a tag in it, however nested, spaced or
+    /// cased, can open or close the <see cref="SheetsTag"/> fence.
+    /// </summary>
+    internal static string Unfenced(string text) => text.Replace('<', '‹').Replace('>', '›');
 
     private static string Signed(int value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
 

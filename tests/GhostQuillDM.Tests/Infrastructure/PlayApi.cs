@@ -34,7 +34,8 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
     public long ProviderId { get; } = providerId;
 
     /// <summary>Sets up the table; the fake LLM answers with <paramref name="script"/>.</summary>
-    public static async Task<Table> CreateAsync(TestApp app, Func<HttpContext, Task> script, string language = "en", string providerUrl = "")
+    public static async Task<Table> CreateAsync(TestApp app, Func<HttpContext, Task> script, string language = "en", string providerUrl = "",
+        int maxParallel = 2)
     {
         var llm = await FakeLlmServer.StartAsync(script);
         var (admin, _) = await app.Admin();
@@ -43,7 +44,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
             name = "fake",
             baseUrl = providerUrl.Length > 0 ? providerUrl : llm.BaseUrl,
             narrationModel = "fake-7b",
-            maxParallel = 2,
+            maxParallel,
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var providerId = (await created.Content.ReadFromJsonAsync<ProviderRow>())!.Id;

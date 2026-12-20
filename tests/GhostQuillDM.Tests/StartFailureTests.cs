@@ -28,8 +28,8 @@ public sealed class StartFailureTests : IAsyncDisposable
         _app.Dispose();
     }
 
-    private async Task<Table> Table(Func<HttpContext, Task> script, string providerUrl = "") =>
-        _table = await Infrastructure.Table.CreateAsync(_app, script, providerUrl: providerUrl);
+    private async Task<Table> Table(Func<HttpContext, Task> script, string providerUrl = "", int maxParallel = 2) =>
+        _table = await Infrastructure.Table.CreateAsync(_app, script, providerUrl: providerUrl, maxParallel: maxParallel);
 
     /// <summary>Scripted ways a provider fails, with the error code LlmClient reports for each.</summary>
     public static TheoryData<string, string> Failures() => new()
@@ -186,5 +186,37 @@ public sealed class StartFailureTests : IAsyncDisposable
 
         Assert.Equal(3, table.Llm.Requests.Count);
         Assert.Equal("The second bible.", (await table.Alice.GetFromJsonAsync<BibleRow>($"/api/adventures/{table.Id}/bible"))!.Text);
+    }
+
+    [Fact]
+    public async Task Waiting_in_the_providers_queue_does_not_count_toward_the_call_time_cap()
+    {
+        // One call at a time: the admin's provider test holds the provider for 4.5 s, longer than the 3 s cap, then the start's
+        // calls run quickly.
+        var table = await Table(Sequence(Trickle(TimeSpan.FromSeconds(4.5), TimeSpan.FromMilliseconds(200)), Reply("The bible."), Reply("The tide turns.")),
+            maxParallel: 1);
+        var test = table.Admin.GetAsync($"/api/admin/providers/{table.ProviderId}/test-stream");
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count > 0, "the provider test's request");
+        var started = DateTime.UtcNow;
+
+        await table.StartOk();
+        var settled = await table.WaitForOpeningAsync();
+
+        Assert.Equal(("active", null), (settled.State, settled.StartFailure));
+        Assert.True(DateTime.UtcNow - started > TimeSpan.FromSeconds(3), "The start should have waited behind the provider test.");
+        Assert.Equal(3, table.Llm.Requests.Count);
+        (await test).Dispose();
+    }
+
+    [Fact]
+    public async Task A_reply_cut_off_by_max_tokens_is_kept_and_marked_as_such()
+    {
+        var table = await Table(Sequence(Reply("The bible."), Stream(Delta("The tide tu"), Finish("length"), "[DONE]")));
+
+        await table.StartOk();
+        await table.WaitForOpeningAsync();
+
+        Assert.Equal("The tide tu", _app.Text("SELECT text FROM dm_turns WHERE status = 'done'"));
+        Assert.Equal("length", _app.Text("SELECT finish_reason FROM dm_turns"));
     }
 }

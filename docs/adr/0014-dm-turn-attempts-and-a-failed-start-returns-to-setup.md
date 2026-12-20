@@ -26,7 +26,7 @@ Then it starts background work with `AdventureCommandQueue.StartBackground` (ADR
 3. Stream the opening.
 4. In a new command, store the finished turn together with its feed event.
 
-Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait. Each call asks for at most `GhostQuill:DmMaxTokens` tokens and ends as `timeout` after `GhostQuill:LlmCallTimeout` in all, the wait in the queue included.
+Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait. Each call asks for at most `GhostQuill:DmMaxTokens` tokens. It ends as `timeout` after `GhostQuill:LlmCallTimeout`, counted from when it leaves the provider's queue. The wait in the queue depends on other adventures, so it does not count; only finishing or deleting the adventure ends it. A reply cut off by `max_tokens` is kept, and its attempt records the finish reason `length`.
 
 **A failed start returns to Setup.** If the bible or the opening fails, a command does three things:
 - records the error code: LlmClient's `provider_error`, `http_error`, `connection_failed`, `connection_lost`, `malformed_stream` or `timeout`, or our own `empty_reply`, `no_provider`, `api_key_unreadable` or `server_error`;
@@ -57,4 +57,5 @@ Pausing does not stop a call already under way: the turn finishes and is recorde
 - #9–#11 extend `rounds` and `dm_turns` with columns and new rows; they never rewrite settled rows.
 - A late result can only settle its own bible generation or attempt. One that arrives after a finish, a delete, a restart or a newer start finds nothing to settle.
 - A user deleted while they host an adventure alone takes the adventure with them outside its queue. That path does not cancel the adventure's work; the work then finds nothing to record.
-- A host who changes the premise after a failed opening keeps the bible written for the old premise unless they edit it. A failed bible is always written anew.
+- A host who changes the premise after a failed opening keeps the bible written for the old premise unless they edit it. A failed or missing bible is always written anew; there is no host action to regenerate a finished one yet.
+- A turn is written from the bible as it was when the turn began. An edit made while the opening runs applies from the next turn.

@@ -112,6 +112,20 @@ public sealed class FakeLlmServer : IAsyncDisposable
         return script(context);
     };
 
+    /// <summary>Streams a piece of text every <paramref name="interval"/> for <paramref name="total"/>, then finishes: a busy, slow call.</summary>
+    public static Func<HttpContext, Task> Trickle(TimeSpan total, TimeSpan interval) => async context =>
+    {
+        context.Response.ContentType = "text/event-stream";
+        var until = DateTime.UtcNow + total;
+        while (DateTime.UtcNow < until)
+        {
+            await context.Response.WriteAsync($"data: {JsonSerializer.Serialize(Delta("more "))}\n\n", context.RequestAborted);
+            await context.Response.Body.FlushAsync(context.RequestAborted);
+            await Task.Delay(interval, context.RequestAborted);
+        }
+        await context.Response.WriteAsync($"data: {JsonSerializer.Serialize(Finish())}\n\ndata: [DONE]\n\n", context.RequestAborted);
+    };
+
     /// <summary>Streams a piece of text every <paramref name="interval"/> for up to 30 s: a model that never stops.</summary>
     public static Func<HttpContext, Task> Endless(TimeSpan interval) => async context =>
     {
@@ -163,7 +177,8 @@ public sealed class FakeLlmServer : IAsyncDisposable
         await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
     };
 
-    public static object Finish() => new { choices = new[] { new { index = 0, delta = new { content = default(string) }, finish_reason = "stop" } } };
+    public static object Finish(string reason = "stop") =>
+        new { choices = new[] { new { index = 0, delta = new { content = default(string) }, finish_reason = reason } } };
 
     public static object Delta(string text) => new { choices = new[] { new { index = 0, delta = new { content = text } } } };
 

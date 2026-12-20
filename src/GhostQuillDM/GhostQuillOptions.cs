@@ -30,8 +30,8 @@ public sealed class GhostQuillOptions
     public TimeSpan LlmIdleTimeout { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// The longest a DM call (a DM turn or the campaign bible) may take in all, waiting in its provider's queue included, before it
-    /// ends as <c>timeout</c>, so a model that loops or a provider that never gets to it cannot hold an adventure for ever.
+    /// The longest a DM call (a DM turn or the campaign bible) may run once it has left its provider's queue before it ends as
+    /// <c>timeout</c>, so a model that loops cannot hold an adventure for ever. Waiting in the queue does not count.
     /// </summary>
     public TimeSpan LlmCallTimeout { get; set; } = TimeSpan.FromMinutes(10);
 

@@ -13,6 +13,9 @@ public abstract record LlmStreamEvent;
 public sealed record LlmTextDelta(string Text) : LlmStreamEvent;
 public sealed record LlmUsage(TokenUsage Usage) : LlmStreamEvent;
 
+/// <summary>Why the model stopped, e.g. <c>stop</c>, or <c>length</c> when the reply hit <c>max_tokens</c>.</summary>
+public sealed record LlmFinish(string Reason) : LlmStreamEvent;
+
 /// <summary>The provider failed: bad HTTP status, an error inside the stream, or unreadable data.</summary>
 public sealed class LlmException(string code, string message) : Exception(message)
 {
@@ -100,7 +103,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
                 {
                     yield return new LlmTextDelta(choice.Delta.Content);
                 }
-                finished |= choice.FinishReason is not null;
+                if (choice.FinishReason is { } reason)
+                {
+                    finished = true;
+                    yield return new LlmFinish(reason);
+                }
             }
             if (chunk.Usage is { } usage)
             {

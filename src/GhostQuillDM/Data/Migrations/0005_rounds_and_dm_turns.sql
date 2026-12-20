@@ -40,6 +40,7 @@ CREATE TABLE dm_turns (
     error             TEXT,                          -- failed: the error code
     prompt_tokens     INTEGER,
     completion_tokens INTEGER,
+    finish_reason     TEXT,                          -- done: why the model stopped, as it said ('stop', or 'length' when cut off by max_tokens)
     created_at        TEXT    NOT NULL,
     finished_at       TEXT,
     UNIQUE (round_id, attempt)
