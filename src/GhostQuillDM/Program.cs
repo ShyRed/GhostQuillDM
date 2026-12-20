@@ -71,6 +71,7 @@ builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<TurnRunner>();
 builder.Services.AddSingleton<PlayService>();
 builder.Services.AddSingleton<LifecycleService>();
+builder.Services.AddSingleton<BackupService>();
 
 builder.Services.AddDataProtection()
     .SetApplicationName("GhostQuillDM")
@@ -128,6 +129,7 @@ app.MapAdventureEndpoints();
 app.MapFeedEndpoints();
 app.MapCharacterEndpoints();
 app.MapTurnEndpoints();
+app.MapBackupEndpoints();
 
 app.Run();
 return 0;

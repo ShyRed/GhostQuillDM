@@ -14,7 +14,9 @@ Linux binaries need glibc 2.39 or newer (Ubuntu 24.04, Debian 13).
 
 **HTTPS:** put the server behind a reverse proxy, or configure a certificate for Kestrel (`Kestrel__Endpoints__Https__Url`, `...__Certificate__Path`, `...__Certificate__KeyPath`). If the proxy isn't on the same machine (e.g. another container), list it in `GhostQuill__TrustedProxies` (IPs or networks, e.g. `172.16.0.0/12`). Otherwise the session cookie isn't marked Secure and all users share the proxy's sign-in rate limit.
 
-**Backups:** `data/ghostquill.db` holds everything. `data/keys` decrypts the stored provider API keys: keep it out of backups that might leak, and keep a separate copy if you want to restore the API keys too.
+**Backups:** as an admin, open **Admin → System** and press **Backup now**. It writes a consistent copy of the database to `data/backups/` while the server keeps running. Alternatively, copy `data/ghostquill.db` after a clean stop (after a crash, copy `ghostquill.db-wal` and `ghostquill.db-shm` along with it). `data/keys` decrypts the stored provider API keys and is not part of a backup: keep it out of backups that might leak, and keep a separate copy if you want to restore the API keys too.
+
+**Restore:** stop the server, delete `ghostquill.db-wal` and `ghostquill.db-shm` if they exist, replace `ghostquill.db` with the backup file, and put back the `keys` folder from the same time (or enter the API keys again). Use the same or a newer version of GhostQuillDM. With Docker, the file must be owned by the container's user (`$APP_UID`).
 
 With Docker:
 

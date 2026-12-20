@@ -55,17 +55,29 @@ public sealed class PlatformTests : IDisposable
         Assert.Equal("Anmelden", german!["auth.login.submit"]);
     }
 
+    private static Dictionary<string, string> LoadDictionary(string lang)
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream($"GhostQuillDM.wwwroot.i18n.{lang}.json")
+            ?? throw new InvalidOperationException($"Missing embedded {lang}.json");
+        return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)!;
+    }
+
     [Fact]
     public void German_and_english_dictionaries_have_the_same_keys()
     {
-        static Dictionary<string, string> Load(string lang)
-        {
-            using var stream = typeof(Program).Assembly.GetManifestResourceStream($"GhostQuillDM.wwwroot.i18n.{lang}.json")
-                ?? throw new InvalidOperationException($"Missing embedded {lang}.json");
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)!;
-        }
+        Assert.Equal(LoadDictionary("en").Keys.Order(), LoadDictionary("de").Keys.Order());
+    }
 
-        Assert.Equal(Load("en").Keys.Order(), Load("de").Keys.Order());
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public void The_backups_page_explains_the_keys_folder_and_how_to_restore(string lang)
+    {
+        var dictionary = LoadDictionary(lang);
+
+        Assert.Contains("keys", dictionary["backups.keys"], StringComparison.Ordinal);
+        Assert.Contains("ghostquill.db-wal", dictionary["backups.restore"], StringComparison.Ordinal);
+        Assert.Contains("keys", dictionary["backups.restore"], StringComparison.Ordinal);
     }
 
     [Fact]

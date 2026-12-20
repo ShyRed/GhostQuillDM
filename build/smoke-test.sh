@@ -2,7 +2,8 @@
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
-# player phase (an action, the DM turns of rounds 1 and 2), and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# player phase (an action, the DM turns of rounds 1 and 2), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -230,6 +231,28 @@ grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"
+
+echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"
+echo
+BACKUP_NAME="$(sed -E 's/.*"name":"([^"]+)".*/\1/' "$WORK/backup.json")"
+[[ "$BACKUP_NAME" =~ ^ghostquill-[0-9]{8}-[0-9]{6}\.db$ ]] || fail "unexpected backup name '$BACKUP_NAME'"
+BACKUP_FILE="$WORK/data/backups/$BACKUP_NAME"
+[[ -s "$BACKUP_FILE" ]] || fail "backup file not written"
+"$PYTHON" - "$BACKUP_FILE" "$WORK/data/ghostquill.db" <<'PY' || fail "backup is not a consistent copy"
+import sqlite3, sys
+backup = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+live = sqlite3.connect(f"file:{sys.argv[2]}?mode=ro", uri=True)
+assert backup.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+assert backup.execute("PRAGMA user_version").fetchone()[0] == live.execute("PRAGMA user_version").fetchone()[0] > 0
+assert backup.execute("SELECT COUNT(*) FROM adventures").fetchone()[0] == 1
+print("backup ok")
+PY
+curl -fsS -b "$JAR" "$URL/api/admin/backups" | tee "$WORK/backups.json"
+echo
+grep -q "\"name\":\"${BACKUP_NAME}\"" "$WORK/backups.json" || fail "backup not listed"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "$URL/api/admin/backups")"
+[[ "$STATUS" == "403" ]] || fail "a player's backup request returned $STATUS instead of 403"
 
 echo "== Kestrel HTTPS from configuration"
 stop
