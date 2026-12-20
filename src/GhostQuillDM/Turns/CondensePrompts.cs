@@ -70,10 +70,11 @@ public static class CondensePrompts
     }
 
     /// <summary>
-    /// Splits <paramref name="text"/> into as few parts of at most <paramref name="capacity"/> code points as it takes, of about equal
-    /// length, each ending at a paragraph break if there is one late enough in it, else at a line break, the end of a sentence or a
-    /// space; only a text without any of these is split inside a word (never inside a surrogate pair). Null when that takes more than
-    /// <see cref="MaxParts"/> parts.
+    /// Splits <paramref name="text"/> into parts of at most <paramref name="capacity"/> code points, front to back: each part fills the
+    /// capacity up to the last paragraph break in it, else the last line break, sentence end or space, as long as that lies past half of
+    /// an equal share of what is left (so no part comes out tiny); only a text without any of these is split inside a word (never inside
+    /// a surrogate pair). The parts are therefore about capacity-sized, with a shorter tail, not of equal length. Null when that takes
+    /// more than <see cref="MaxParts"/> parts: checked before splitting (the fewest parts possible) and after (boundaries can make more).
     /// </summary>
     public static List<string>? Split(string text, int capacity)
     {
@@ -88,24 +89,24 @@ public static class CondensePrompts
         {
             var length = DmPrompts.Length(rest);
             var left = (length + capacity - 1) / capacity;
-            // Aim at an equal share of what is left, but split at a boundary anywhere up to the capacity.
-            var aim = Offset(rest, (length + left - 1) / left);
-            var end = Boundary(rest, aim, Offset(rest, capacity));
+            // A boundary as late as the capacity allows, but not before half of an equal share of what is left.
+            var share = Offset(rest, (length + left - 1) / left);
+            var end = Boundary(rest, share / 2, Offset(rest, capacity));
             parts.Add(rest[..end].Trim());
             rest = rest[end..];
         }
         parts.Add(rest.Trim());
-        return [.. parts.Where(p => p.Length > 0)];
+        List<string> kept = [.. parts.Where(p => p.Length > 0)];
+        return kept.Count > MaxParts ? null : kept;
     }
 
     /// <summary>
-    /// Where to end a part that should end near <paramref name="aim"/> and must end by <paramref name="max"/> (UTF-16 offsets): after the
-    /// last paragraph break, line break, sentence end or space up to <paramref name="max"/> that lies in the second half of the aim,
-    /// in that order of preference; otherwise at <paramref name="max"/>.
+    /// Where to end a part that must end by <paramref name="max"/> and should not end before <paramref name="from"/> (UTF-16 offsets):
+    /// after the last paragraph break, line break, sentence end or space up to <paramref name="max"/> that lies at or after
+    /// <paramref name="from"/>, in that order of preference; otherwise at <paramref name="max"/>.
     /// </summary>
-    private static int Boundary(string text, int aim, int max)
+    private static int Boundary(string text, int from, int max)
     {
-        var from = aim / 2;
         string[] breaks = ["\n\n", "\n", ". ", "! ", "? ", "… ", ".\n", "“ ", "\" ", " "];
         foreach (var mark in breaks)
         {

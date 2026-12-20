@@ -1,0 +1,526 @@
+using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Options;
+
+namespace GhostQuillDM.Turns;
+
+/// <summary>
+/// A round's DM turn that has become final (ADR-0017): attempt <see cref="Attempt"/> (<see cref="DmTurnId"/>) of round
+/// <see cref="Round"/>, how it came about (<see cref="Kind"/>, <see cref="AttemptKinds"/>) and its text, which no one can change any
+/// more.
+/// </summary>
+public sealed record TurnFinal(long AdventureId, long RoundId, int Round, long DmTurnId, int Attempt, string Kind, string Text, DateTimeOffset At);
+
+/// <summary>What a hook made of its job: done, started background work that records the result later, or failed with an error code.</summary>
+public enum TurnFinalOutcome { Done, Started, Failed }
+
+/// <summary>The result of <see cref="ITurnFinalHook.RunAsync"/>; <see cref="Error"/> is an error code (never player or provider text).</summary>
+public readonly record struct TurnFinalResult(TurnFinalOutcome Outcome, string? Error = null)
+{
+    /// <summary>The hook's effect is done; its database work, done in the job's transaction, commits with the job's mark.</summary>
+    public static TurnFinalResult Done => new(TurnFinalOutcome.Done);
+
+    /// <summary>
+    /// The hook started background work (an LLM call); the job stays open until that work calls <see cref="TurnFinality.CompleteAsync"/>
+    /// or <see cref="TurnFinality.FailAsync"/> with <see cref="TurnFinalJob.Run"/>. Nothing done in the job's transaction is kept in this
+    /// case except the mark.
+    /// </summary>
+    public static TurnFinalResult Started => new(TurnFinalOutcome.Started);
+
+    /// <summary>The hook failed: its transaction is rolled back and the job is tried again later.</summary>
+    public static TurnFinalResult Failed(string error) => new(TurnFinalOutcome.Failed, error);
+}
+
+/// <summary>
+/// One run of a job: the job and which try this is. Background work started by the run reports its result with it; a report of an
+/// earlier run (one that timed out, or whose lease ran out) is ignored.
+/// </summary>
+public readonly record struct TurnFinalRun(long JobId, int Attempt);
+
+/// <summary>
+/// One run of a hook's job, as the dispatcher hands it over: the run (for <see cref="TurnFinality.CompleteAsync"/>) and the open
+/// transaction in which the job will be marked, for the hook's own database work.
+/// </summary>
+public sealed record TurnFinalJob(TurnFinalRun Run, SqliteConnection Connection, SqliteTransaction Transaction)
+{
+    /// <summary>Which try of the job this run is, from 1.</summary>
+    public int Attempt => Run.Attempt;
+}
+
+/// <summary>
+/// Something that happens when a round's DM turn becomes final: later tickets apply its mechanical tags (#13) and run the Archivist
+/// (#17). Register one as a singleton <see cref="ITurnFinalHook"/>; the contract is ADR-0017's:
+/// <list type="bullet">
+/// <item>Each final round gets one job per hook, keyed by (round, <see cref="Name"/>): <see cref="Name"/> must be unique and never
+/// change. Jobs of a hook no longer registered wait (and are logged at startup).</item>
+/// <item>Jobs of one adventure run per hook strictly in round order, each as a command of the adventure, right after the command
+/// that made the turn final (before it hands the next DM turn over) or later, after a retry or a restart.</item>
+/// <item>Database work: do it with <see cref="TurnFinalJob.Connection"/> and <see cref="TurnFinalJob.Transaction"/> and return
+/// <see cref="TurnFinalResult.Done"/>; it commits with the job's mark, so it happens exactly once. Do not commit it yourself.</item>
+/// <item>Slow work (an LLM call): start it with <see cref="AdventureCommandQueue.StartBackground"/> and return
+/// <see cref="TurnFinalResult.Started"/>. That work must always end in <see cref="TurnFinality.CompleteAsync"/> (its database work then
+/// commits with the mark) or <see cref="TurnFinality.FailAsync"/>, with <see cref="TurnFinalJob.Run"/>, also when it is cancelled or
+/// throws (use try/finally). Work that never reports loses its job after <c>GhostQuill:TurnFinalLeaseTimeout</c>: the job counts as
+/// failed and is tried again, and the late report of the old run is ignored. A server stop meanwhile runs the job again at the next
+/// start.</item>
+/// <item>A failure (a <see cref="TurnFinalResult.Failed"/> result or an exception) rolls the job's transaction back and is retried
+/// with backoff, then left failed for admins. It never fails the user's request and never stops the adventure or the server.</item>
+/// <item>A hook runs inside a command: it must not run another command; keep it short.</item>
+/// </list>
+/// </summary>
+public interface ITurnFinalHook
+{
+    /// <summary>The hook's stable, unique name, stored with its jobs.</summary>
+    string Name { get; }
+
+    Task<TurnFinalResult> RunAsync(TurnFinal turn, TurnFinalJob job, CancellationToken ct);
+}
+
+/// <summary>
+/// The registered <see cref="ITurnFinalHook"/>s by name: each final round gets one job per name (ADR-0017). Two hooks with the same name
+/// stop the server from starting, with a message that says so.
+/// </summary>
+public sealed class TurnFinalHooks
+{
+    public TurnFinalHooks(IEnumerable<ITurnFinalHook> hooks)
+    {
+        foreach (var hook in hooks)
+        {
+            if (!ByName.TryAdd(hook.Name, hook))
+            {
+                throw new InvalidOperationException($"Two turn final hooks are named '{hook.Name}'; each hook needs its own name (ADR-0017).");
+            }
+        }
+        Names = [.. ByName.Keys];
+    }
+
+    public Dictionary<string, ITurnFinalHook> ByName { get; } = new(StringComparer.Ordinal);
+
+    public IReadOnlyList<string> Names { get; }
+}
+
+/// <summary>
+/// The dispatcher of the "turn final" outbox (<c>turn_final_jobs</c>, ADR-0017). The command that makes a turn final adds the jobs in
+/// its transaction (<see cref="TurnStore.CloseEditWindowAsync"/>); this class runs them, retries failures with backoff, takes back
+/// running jobs whose lease ran out and resumes after a restart.
+/// </summary>
+public sealed class TurnFinality(
+    TurnFinalHooks hooks,
+    Db db,
+    AdventureCommandQueue queue,
+    TimeProvider clock,
+    IOptions<GhostQuillOptions> options,
+    IHostApplicationLifetime lifetime,
+    ILogger<TurnFinality> logger)
+{
+    /// <summary>The shortest wait before a scheduled pass, so a pass never follows the one before it at once.</summary>
+    private static readonly TimeSpan MinimumWait = TimeSpan.FromMilliseconds(10);
+
+    private readonly Lock _lock = new();
+
+    /// <summary>The one scheduled pass per adventure: when it runs, and how to call it off for an earlier one.</summary>
+    private readonly Dictionary<long, (DateTimeOffset At, CancellationTokenSource Cancel)> _scheduled = [];
+
+    private long _passes;
+
+    /// <summary>How many dispatcher passes have run (for tests).</summary>
+    internal long PassCount => Interlocked.Read(ref _passes);
+
+    /// <summary>
+    /// Part of a command of the adventure (after the commit that made a turn final, or a scheduled pass): takes back running jobs whose
+    /// lease ran out, runs every job of the adventure that is due and whose hook has finished its earlier rounds, one after another, then
+    /// schedules a pass for the earliest such job still to come. Hook failures are recorded, never thrown.
+    /// </summary>
+    public async Task RunDueAsync(long adventureId, CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref _passes);
+        foreach (var expired in await ExpiredLeasesAsync(adventureId, ct))
+        {
+            await RecordFailureAsync(expired, "running", TurnErrors.LeaseExpired, ct);
+        }
+        while (await NextAsync(adventureId, ct) is { } job)
+        {
+            await RunAsync(job, ct);
+        }
+        if (await NextWakeAsync(adventureId, ct) is { } at)
+        {
+            Schedule(adventureId, at);
+        }
+    }
+
+    /// <summary>
+    /// Records the result of a run whose hook started background work (<see cref="TurnFinalResult.Started"/>): runs
+    /// <paramref name="work"/> (the hook's database work) and marks the job done in one transaction, as a command of the adventure, then
+    /// runs the adventure's jobs that waited for it. Call it from that background work, never from a command. False when the run no
+    /// longer holds the job (a later run took it over, the adventure was deleted): then nothing is recorded.
+    /// </summary>
+    public async Task<bool> CompleteAsync(TurnFinalRun run, Func<SqliteConnection, SqliteTransaction, Task>? work = null, CancellationToken ct = default)
+    {
+        if (await AdventureOfAsync(run.JobId, ct) is not { } adventureId)
+        {
+            return false;
+        }
+        return await queue.RunAsync(adventureId, async () =>
+        {
+            bool completed;
+            await using (var connection = await db.OpenAsync(ct))
+            await using (var transaction = connection.BeginTransaction(deferred: false))
+            {
+                completed = await FinishRunAsync(connection, transaction, run, ct);
+                if (completed)
+                {
+                    if (work is not null)
+                    {
+                        await work(connection, transaction);
+                    }
+                    await transaction.CommitAsync(ct);
+                }
+            }
+            await RunDueAsync(adventureId, ct);
+            return completed;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Records that the background work of a run failed with <paramref name="error"/> (an error code): the job is tried again with
+    /// backoff, or given up after the last attempt. Ignored when the run no longer holds the job. Call it from that background work,
+    /// never from a command.
+    /// </summary>
+    public async Task FailAsync(TurnFinalRun run, string error, CancellationToken ct = default)
+    {
+        if (await AdventureOfAsync(run.JobId, ct) is not { } adventureId)
+        {
+            return;
+        }
+        await queue.RunAsync(adventureId, async () =>
+        {
+            await RecordFailureAsync(run, "running", error, ct);
+            await RunDueAsync(adventureId, ct);
+        }, ct);
+    }
+
+    /// <summary>
+    /// At startup, before requests are served: jobs whose background work died with the last process run again, jobs of hooks no
+    /// longer registered are logged (they wait), and every adventure with open jobs gets a dispatcher pass in the background. Runs no
+    /// hook itself, so no hook can stop the server from starting. Returns how many adventures have open jobs.
+    /// </summary>
+    public async Task<int> ResumeAsync(CancellationToken ct = default)
+    {
+        var adventures = new List<long>();
+        var waiting = new List<(string Hook, long Jobs)>();
+        await using (var connection = await db.OpenAsync(ct))
+        {
+            await using (var reset = connection.Command("UPDATE turn_final_jobs SET state = 'pending', running_since = NULL WHERE state = 'running'"))
+            {
+                await reset.ExecuteNonQueryAsync(ct);
+            }
+            await using (var find = connection.Command("SELECT DISTINCT adventure_id FROM turn_final_jobs WHERE state = 'pending' ORDER BY adventure_id"))
+            await using (var reader = await find.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    adventures.Add(reader.GetInt64(0));
+                }
+            }
+            await using (var find = connection.Command("SELECT hook, COUNT(*) FROM turn_final_jobs WHERE state = 'pending' GROUP BY hook ORDER BY hook"))
+            await using (var reader = await find.ExecuteReaderAsync(ct))
+            {
+                while (await reader.ReadAsync(ct))
+                {
+                    waiting.Add((reader.GetString(0), reader.GetInt64(1)));
+                }
+            }
+        }
+        foreach (var (hook, jobs) in waiting.Where(w => !hooks.ByName.ContainsKey(w.Hook)))
+        {
+            logger.LogWarning("{Jobs} turn final job(s) of hook {Hook} wait: no hook of that name is registered.", jobs, hook);
+        }
+        foreach (var adventureId in adventures)
+        {
+            Schedule(adventureId, clock.GetUtcNow());
+        }
+        return adventures.Count;
+    }
+
+    /// <summary>
+    /// Makes sure a dispatcher pass for the adventure runs as a new command at <paramref name="at"/> (at least a moment from now). There
+    /// is at most one scheduled pass per adventure: an earlier one makes a later request unnecessary, a later one is called off for an
+    /// earlier request. Cancelled when the server stops.
+    /// </summary>
+    private void Schedule(long adventureId, DateTimeOffset at)
+    {
+        var now = clock.GetUtcNow();
+        if (at < now + MinimumWait)
+        {
+            at = now + MinimumWait;
+        }
+        CancellationTokenSource cancel;
+        CancellationTokenSource? replaced = null;
+        lock (_lock)
+        {
+            if (_scheduled.TryGetValue(adventureId, out var scheduled))
+            {
+                if (scheduled.At <= at)
+                {
+                    return;
+                }
+                replaced = scheduled.Cancel;
+            }
+            cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
+            _scheduled[adventureId] = (at, cancel);
+        }
+        // Outside the lock: cancelling runs the replaced pass's continuation, which takes the lock too. It no longer owns the entry.
+        try
+        {
+            replaced?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The replaced pass has just ended.
+        }
+        var pass = queue.StartBackground(async () =>
+        {
+            using (cancel)
+            {
+                await Task.Delay(at - now, clock, cancel.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                lock (_lock)
+                {
+                    if (_scheduled.TryGetValue(adventureId, out var current) && current.Cancel == cancel)
+                    {
+                        _scheduled.Remove(adventureId);
+                    }
+                }
+                if (!cancel.IsCancellationRequested)
+                {
+                    var stopping = lifetime.ApplicationStopping;
+                    await queue.RunAsync(adventureId, () => RunDueAsync(adventureId, stopping), stopping);
+                }
+            }
+        });
+        _ = pass.ContinueWith(t => logger.LogError("A turn final pass for adventure {Adventure} failed: {Error}", adventureId,
+                t.Exception?.InnerException?.GetType().Name),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    /// <summary>A job ready to run, or waiting for its time: its next run, and when that is due (null: now).</summary>
+    private sealed record Candidate(TurnFinalRun Run, long AdventureId, long RoundId, string Hook, DateTimeOffset? DueAt);
+
+    /// <summary>
+    /// The adventure's pending jobs that may run once due: of a registered hook, and with every earlier round of the same hook done (round
+    /// order per hook), in round order. Jobs of hooks no longer registered, and jobs held back by an earlier round, are not candidates.
+    /// </summary>
+    private async Task<List<Candidate>> CandidatesAsync(long adventureId, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command(
+            """
+            SELECT j.id, j.attempts, j.round_id, j.hook, j.next_attempt_at FROM turn_final_jobs j
+            WHERE j.adventure_id = $id AND j.state = 'pending'
+              AND NOT EXISTS (SELECT 1 FROM turn_final_jobs e
+                              WHERE e.adventure_id = j.adventure_id AND e.hook = j.hook AND e.round < j.round AND e.state <> 'done')
+            ORDER BY j.round, j.id
+            """).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        var candidates = new List<Candidate>();
+        while (await reader.ReadAsync(ct))
+        {
+            var hook = reader.GetString(3);
+            if (hooks.ByName.ContainsKey(hook))
+            {
+                candidates.Add(new Candidate(new TurnFinalRun(reader.GetInt64(0), reader.GetInt32(1) + 1), adventureId, reader.GetInt64(2), hook,
+                    reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));
+            }
+        }
+        return candidates;
+    }
+
+    /// <summary>The adventure's next candidate that is due now, if any.</summary>
+    private async Task<Candidate?> NextAsync(long adventureId, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        return (await CandidatesAsync(adventureId, ct)).Find(c => c.DueAt is null || c.DueAt <= now);
+    }
+
+    /// <summary>
+    /// When the adventure next needs a pass: the earliest retry of a candidate (by the same rule as <see cref="NextAsync"/>, so a pass
+    /// is never scheduled for a job it would not run) or the earliest end of a running job's lease of a registered hook.
+    /// </summary>
+    private async Task<DateTimeOffset?> NextWakeAsync(long adventureId, CancellationToken ct)
+    {
+        var retries = (await CandidatesAsync(adventureId, ct)).Where(c => c.DueAt is not null).Select(c => c.DueAt!.Value);
+        var leases = new List<DateTimeOffset>();
+        await using (var connection = await db.OpenAsync(ct))
+        await using (var find = connection.Command("SELECT hook, running_since FROM turn_final_jobs WHERE adventure_id = $id AND state = 'running'")
+            .With("$id", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                if (hooks.ByName.ContainsKey(reader.GetString(0)) && !reader.IsDBNull(1))
+                {
+                    leases.Add(AdventureStore.ParseTime(reader.GetString(1)) + options.Value.TurnFinalLeaseTimeout);
+                }
+            }
+        }
+        var all = retries.Concat(leases).ToList();
+        return all.Count == 0 ? null : all.Min();
+    }
+
+    /// <summary>The adventure's running jobs whose lease has run out: their background work never reported.</summary>
+    private async Task<List<TurnFinalRun>> ExpiredLeasesAsync(long adventureId, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command(
+            "SELECT id, attempts FROM turn_final_jobs WHERE adventure_id = $id AND state = 'running' AND running_since <= $before")
+            .With("$id", adventureId).With("$before", AdventureStore.Timestamp(clock.GetUtcNow() - options.Value.TurnFinalLeaseTimeout));
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        var expired = new List<TurnFinalRun>();
+        while (await reader.ReadAsync(ct))
+        {
+            expired.Add(new TurnFinalRun(reader.GetInt64(0), reader.GetInt32(1)));
+        }
+        return expired;
+    }
+
+    /// <summary>
+    /// Runs one job: the hook's work and the job's mark in one transaction. A failure, returned or thrown, rolls that transaction back and
+    /// is recorded with backoff; the exception's type is logged, never its message, which may quote player or provider text.
+    /// </summary>
+    private async Task RunAsync(Candidate due, CancellationToken ct)
+    {
+        string error;
+        await using (var connection = await db.OpenAsync(ct))
+        await using (var transaction = connection.BeginTransaction(deferred: false))
+        {
+            if (await FinalOfAsync(connection, transaction, due, ct) is not { } final)
+            {
+                return;
+            }
+            var run = InvokeAsync(hooks.ByName[due.Hook], final, new TurnFinalJob(due.Run, connection, transaction), ct);
+            // Waits for the run without throwing its failure: it is recorded below.
+            await Task.WhenAny(run);
+            if (run.IsCompletedSuccessfully && run.Result.Outcome is TurnFinalOutcome.Done or TurnFinalOutcome.Started)
+            {
+                await StartRunAsync(connection, transaction, due.Run, run.Result.Outcome == TurnFinalOutcome.Done ? "done" : "running", ct);
+                await transaction.CommitAsync(ct);
+                return;
+            }
+            if (run.IsCompletedSuccessfully)
+            {
+                error = run.Result.Error ?? TurnErrors.ServerError;
+            }
+            else
+            {
+                error = TurnErrors.HookFailed;
+                logger.LogError("Turn final hook {Hook} threw {Exception} for round {Round} of adventure {Adventure}.", due.Hook,
+                    run.Exception?.InnerException?.GetType().Name ?? "OperationCanceledException", final.Round, due.AdventureId);
+            }
+        }
+        await RecordFailureAsync(due.Run, "pending", error, ct);
+    }
+
+    /// <summary>The hook's run as a task, so a hook that throws before it returns one fails like one whose task fails.</summary>
+    private static async Task<TurnFinalResult> InvokeAsync(ITurnFinalHook hook, TurnFinal final, TurnFinalJob job, CancellationToken ct) =>
+        await hook.RunAsync(final, job, ct);
+
+    /// <summary>The final turn a job belongs to, read in its transaction; null if the job is no longer there.</summary>
+    private static async Task<TurnFinal?> FinalOfAsync(SqliteConnection connection, SqliteTransaction transaction, Candidate due, CancellationToken ct)
+    {
+        await using var find = connection.Command(
+            """
+            SELECT r.number, d.id, d.attempt, d.kind, d.text, r.final_at
+            FROM turn_final_jobs j JOIN rounds r ON r.id = j.round_id JOIN dm_turns d ON d.id = r.final_dm_turn_id
+            WHERE j.id = $job
+            """, transaction).With("$job", due.Run.JobId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct)
+            ? new TurnFinal(due.AdventureId, due.RoundId, reader.GetInt32(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetString(3),
+                reader.GetString(4), AdventureStore.ParseTime(reader.GetString(5)))
+            : null;
+    }
+
+    /// <summary>Counts the run's try and marks the pending job <paramref name="state"/> (done, or running with a lease from now).</summary>
+    private async Task StartRunAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinalRun run, string state, CancellationToken ct)
+    {
+        var now = AdventureStore.Timestamp(clock.GetUtcNow());
+        await using var update = connection.Command(
+            """
+            UPDATE turn_final_jobs SET state = $state, attempts = $attempt, last_error = NULL, next_attempt_at = NULL,
+                running_since = CASE WHEN $state = 'running' THEN $now END, finished_at = CASE WHEN $state = 'done' THEN $now END
+            WHERE id = $id AND state = 'pending' AND attempts = $attempt - 1
+            """, transaction).With("$id", run.JobId).With("$attempt", run.Attempt).With("$state", state).With("$now", now);
+        await update.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Marks a running job done, if <paramref name="run"/> still holds it; false otherwise.</summary>
+    private async Task<bool> FinishRunAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinalRun run, CancellationToken ct)
+    {
+        await using var update = connection.Command(
+            """
+            UPDATE turn_final_jobs SET state = 'done', running_since = NULL, finished_at = $now
+            WHERE id = $id AND state = 'running' AND attempts = $attempt
+            """, transaction).With("$id", run.JobId).With("$attempt", run.Attempt).With("$now", AdventureStore.Timestamp(clock.GetUtcNow()));
+        return await update.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>
+    /// Records a failed run of a job in state <paramref name="from"/> (pending: the run did not start; running: its background work
+    /// failed or its lease ran out), only if that run still holds the job: retried after the backoff (doubling with each try), or failed
+    /// for good after <c>GhostQuill:TurnFinalMaxAttempts</c>, which is logged as an error with the code.
+    /// </summary>
+    private async Task RecordFailureAsync(TurnFinalRun run, string from, string error, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command(
+            "SELECT hook, round, adventure_id FROM turn_final_jobs WHERE id = $id AND state = $from AND attempts = $held")
+            .With("$id", run.JobId).With("$from", from).With("$held", from == "pending" ? run.Attempt - 1 : run.Attempt);
+        string hook;
+        int round;
+        long adventureId;
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return;
+            }
+            hook = reader.GetString(0);
+            round = reader.GetInt32(1);
+            adventureId = reader.GetInt64(2);
+        }
+        var now = clock.GetUtcNow();
+        var attempts = run.Attempt;
+        var givenUp = attempts >= Math.Max(1, options.Value.TurnFinalMaxAttempts);
+        var delay = options.Value.TurnFinalRetryDelay * Math.Pow(2, Math.Min(attempts - 1, 16));
+        await using var update = connection.Command(
+            """
+            UPDATE turn_final_jobs SET state = $state, attempts = $attempts, last_error = $error, next_attempt_at = $next, running_since = NULL,
+                finished_at = CASE WHEN $state = 'failed' THEN $now END
+            WHERE id = $id AND state = $from AND attempts = $held
+            """)
+            .With("$id", run.JobId).With("$from", from).With("$held", from == "pending" ? attempts - 1 : attempts)
+            .With("$state", givenUp ? "failed" : "pending").With("$attempts", attempts).With("$error", error)
+            .With("$next", givenUp ? null : AdventureStore.Timestamp(now + delay)).With("$now", AdventureStore.Timestamp(now));
+        if (await update.ExecuteNonQueryAsync(ct) == 0)
+        {
+            return;
+        }
+        if (givenUp)
+        {
+            logger.LogError("Turn final hook {Hook} gave up on round {Round} of adventure {Adventure} after {Attempts} tries: {Error}", hook, round,
+                adventureId, attempts, error);
+        }
+        else
+        {
+            logger.LogWarning("Turn final hook {Hook} failed on round {Round} of adventure {Adventure} (try {Attempts}): {Error}", hook, round,
+                adventureId, attempts, error);
+        }
+    }
+
+    private async Task<long?> AdventureOfAsync(long jobId, CancellationToken ct)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command("SELECT adventure_id FROM turn_final_jobs WHERE id = $id").With("$id", jobId);
+        return await find.ExecuteScalarAsync(ct) as long?;
+    }
+}

@@ -9,7 +9,9 @@ namespace GhostQuillDM.Turns;
 
 /// <summary>
 /// The round loop after the opening (docs/spec.md §5, ADR-0015): the player phase, in which every character with a player submits
-/// and edits one action, and the start of the DM turn that resolves the round, once everyone has acted or the host forces it.
+/// and edits one action, and the start of the DM turn that resolves the round, once everyone has acted or the host forces it; and the
+/// edit window between them (ADR-0017), in which the host may regenerate or edit the latest DM turn until the next round's first action
+/// makes it final (<see cref="TurnFinality"/>).
 /// Free of HTTP; every change runs as a command of the adventure (ADR-0010) and checks the user's role inside it. No LLM call runs
 /// inside a command: the turn is written by <see cref="TurnRunner"/> in the background.
 /// Until the DM turn starts, an action's text reaches only its author; everyone else learns only that the character has acted.
@@ -23,11 +25,15 @@ public sealed class PlayService(
     SettingsStore settings,
     TurnRunner runner,
     ActionCondenser condenser,
+    TurnFinality finality,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options)
 {
+    /// <summary>The longest text the host may give a DM turn, in code points: several times the longest reply at the default token cap.</summary>
+    public const int DmTurnMax = 20_000;
+
     /// <summary>
     /// The adventure's newest round as the user sees it; the host and the players only (NotFound for everyone else). During the player
     /// phase it says about how much of an action the DM reads (<see cref="RoundResponse.ActionReadLimit"/>).
@@ -64,17 +70,25 @@ public sealed class PlayService(
     /// <summary>
     /// At startup, before the server takes requests: condense jobs that a server stop cut short are recorded as failed, except those of
     /// actions still in an open player phase, which start once more (ADR-0016). An action that no longer needs condensing (the read
-    /// limit grew meanwhile) is recorded as failed too, as interrupted. Returns how many failed and how many started again.
+    /// limit grew meanwhile, so the DM reads it whole) gets no condensed version, as if it had been saved now. Returns how many failed,
+    /// how many started again and how many no longer need one.
     /// </summary>
-    public async Task<(int Failed, int Resumed)> RecoverCondensingAsync(CancellationToken ct = default)
+    public async Task<(int Failed, int Resumed, int Unneeded)> RecoverCondensingAsync(CancellationToken ct = default)
     {
         var (failed, resume) = await rounds.RecoverCondensingAsync(ct);
         var resumed = 0;
+        var unneeded = 0;
         foreach (var job in resume)
         {
             var adventure = await adventures.GetAsync(job.AdventureId, ct);
             var limit = adventure is null ? 0 : await ReadLimitAsync(adventure, job.Round, ct);
-            if (adventure is null || limit <= 0 || Length(job.Text) <= limit)
+            if (limit > 0 && Length(job.Text) <= limit)
+            {
+                await rounds.DropCondensingAsync(job.ActionId, job.Version, ct);
+                unneeded++;
+                continue;
+            }
+            if (adventure is null || limit <= 0)
             {
                 await rounds.RecordCondensedAsync(job.ActionId, job.Version, null, TurnErrors.Interrupted, ct);
                 failed++;
@@ -84,7 +98,7 @@ public sealed class PlayService(
                 job.CharacterName, job.Text, limit));
             resumed++;
         }
-        return (failed, resumed);
+        return (failed, resumed, unneeded);
     }
 
     /// <summary>The length of an action as the safety cap counts it: Unicode code points, so an emoji counts once.</summary>
@@ -125,7 +139,7 @@ public sealed class PlayService(
                 return Outcome<RoundResponse>.NotFound();
             }
             var limit = await ReadLimitAsync(adventure, round);
-            var (result, events, start, condense) = await rounds.SubmitAsync(id, userId, round, text, limit, clock.GetUtcNow());
+            var (result, events, start, condense, final) = await rounds.SubmitAsync(id, userId, round, text, limit, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done)
             {
                 return Refused(result);
@@ -145,12 +159,32 @@ public sealed class PlayService(
             {
                 condenser.Cancel(condense.ActionId);
             }
+            await FinalThenTurnAsync(id, final, start);
+            return await GetRoundAsync(userId, id);
+        }, ct);
+    }
+
+    /// <summary>
+    /// Part of a command, after its commit: runs the "turn final" jobs of the turn it made final (before anything reads the game state
+    /// for the next turn, ADR-0017), then hands the DM turn it started to the runner. A failing hook is recorded and retried by the
+    /// dispatcher; it never fails the command or holds the turn back.
+    /// </summary>
+    private async Task FinalThenTurnAsync(long id, TurnFinal? final, TurnStart? start)
+    {
+        try
+        {
+            if (final is not null)
+            {
+                await finality.RunDueAsync(id);
+            }
+        }
+        finally
+        {
             if (start is not null)
             {
                 await BeginTurnAsync(id, start);
             }
-            return await GetRoundAsync(userId, id);
-        }, ct);
+        }
     }
 
     /// <summary>
@@ -236,16 +270,112 @@ public sealed class PlayService(
                 default:
                     return Outcome<RoundResponse>.NotFound();
             }
-            var (result, appended, start) = await rounds.ForceTurnAsync(id, (int)number, clock.GetUtcNow());
-            if (result != RoundStore.PlayResult.Done || appended is null || start is null)
+            var (result, events, start, final) = await rounds.ForceTurnAsync(id, (int)number, clock.GetUtcNow());
+            if (result != RoundStore.PlayResult.Done || start is null)
+            {
+                return Refused(result);
+            }
+            foreach (var appended in events)
+            {
+                hub.Publish(id, appended);
+            }
+            await FinalThenTurnAsync(id, final, start);
+            return await GetRoundAsync(userId, id);
+        }, ct);
+    }
+
+    /// <summary>
+    /// The host regenerates the latest DM turn, of round <paramref name="round"/>, during its edit window (ADR-0017): a new attempt with
+    /// the same inputs (the round's actions with their condensed versions, read by #23's rule, the rounds before it), streamed to
+    /// everyone; the version shown stays the round's DM turn until the new one is stored, and stays it if the new one fails. Refused for
+    /// players (<c>not_host</c>), unless the adventure is Active (<c>not_active</c>), for a final turn (<c>dm_turn_final</c>), while it is
+    /// regenerated (<c>dm_turn_regenerating</c>) and for a round without the latest written turn (<c>invalid_round</c>).
+    /// </summary>
+    public async Task<Outcome<RoundResponse>> RegenerateAsync(long userId, long id, long? round, CancellationToken ct = default)
+    {
+        if (round is not (>= 0 and <= int.MaxValue and var number))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
+        }
+        return await queue.RunAsync(id, async () =>
+        {
+            if (await RequireHostAsync(userId, id) is { } refused)
+            {
+                return refused;
+            }
+            var (result, job, appended) = await turns.RegenerateAsync(id, (int)number, clock.GetUtcNow());
+            if (result != RoundStore.PlayResult.Done || job is null || appended is null)
             {
                 return Refused(result);
             }
             hub.Publish(id, appended);
-            await BeginTurnAsync(id, start);
+            // The round's actions are final: they are read as recorded when its DM turn started, with their condensed versions.
+            await BeginTurnAsync(id, new TurnStart(job, job.Round == 0 ? [] : await rounds.ActionsOfRoundAsync(job.RoundId)));
             return await GetRoundAsync(userId, id);
         }, ct);
     }
+
+    /// <summary>
+    /// The host replaces the text of the latest DM turn, of round <see cref="TurnEditRequest.Round"/>, during its edit window: stored
+    /// verbatim as a new attempt that everyone sees and later prompts read as the DM's (ADR-0017); no LLM call. Refused like
+    /// <see cref="RegenerateAsync"/> (but allowed while Paused), without <see cref="TurnEditRequest.Attempt"/> (<c>invalid_attempt</c>), when
+    /// it is not the version that is the turn now (<c>dm_turn_changed</c>: a regeneration or another edit came in between), and when the
+    /// text is empty
+    /// (<c>invalid_dm_turn</c>), longer than <see cref="DmTurnMax"/> code points (<c>dm_turn_too_long</c>) or holds control characters other
+    /// than line breaks and tabs. Bidirectional override and isolate characters are removed, as in OOC chat; nothing else is changed:
+    /// the story renders the text as the same sanitized Markdown as every DM turn.
+    /// </summary>
+    public async Task<Outcome<RoundResponse>> EditTurnAsync(long userId, long id, TurnEditRequest request, CancellationToken ct = default)
+    {
+        if (request.Round is not (>= 0 and <= int.MaxValue and var number))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
+        }
+        if (request.Attempt is not (>= 1 and <= int.MaxValue and var basedOn))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidAttempt);
+        }
+        var text = WithoutBidiControls(request.Text ?? "");
+        if (!OocText.HasVisibleText(text))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidDmTurn);
+        }
+        if (Length(text) > DmTurnMax)
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.DmTurnTooLong);
+        }
+        if (!AdventureRules.IsCleanText(text))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, AdventureErrors.InvalidCharacters);
+        }
+        return await queue.RunAsync(id, async () =>
+        {
+            if (await RequireHostAsync(userId, id) is { } refused)
+            {
+                return refused;
+            }
+            var (result, appended) = await turns.EditAsync(id, (int)number, (int)basedOn, text, clock.GetUtcNow());
+            if (result != RoundStore.PlayResult.Done || appended is null)
+            {
+                return Refused(result);
+            }
+            hub.Publish(id, appended);
+            return await GetRoundAsync(userId, id);
+        }, ct);
+    }
+
+    /// <summary>The text without bidirectional override and isolate characters (U+202A–U+202E, U+2066–U+2069), which could disguise it.</summary>
+    private static string WithoutBidiControls(string text) =>
+        string.Concat(text.Where(c => c is not ((>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069'))));
+
+    /// <summary>Null for the host; the refusal for everyone else (players: <c>not_host</c>; others: NotFound).</summary>
+    private async Task<Outcome<RoundResponse>?> RequireHostAsync(long userId, long id) =>
+        await adventures.RoleAsync(id, userId) switch
+        {
+            AdventureRole.Host => null,
+            AdventureRole.Player => Outcome<RoundResponse>.NotHost(),
+            _ => Outcome<RoundResponse>.NotFound(),
+        };
 
     /// <summary>
     /// Part of the command that started the turn, after its commit: reads what the turn is written from (the settings, the campaign
@@ -274,6 +404,13 @@ public sealed class PlayService(
     {
         var adventure = await adventures.GetAsync(id) ?? throw new InvalidOperationException("The adventure is gone.");
         var providerId = adventure.Settings.ProviderId ?? 0;
+        if (start.Job.Round == 0)
+        {
+            // Regenerating the opening: its own prompt, with the campaign bible as it is now.
+            runner.BeginOpening(start.Job, providerId, OpeningInput.From(adventure, await characters.ListAsync(id)),
+                (await turns.GetBibleAsync(id))?.Text ?? string.Empty);
+            return;
+        }
         var contextSize = await ContextSizeAsync(providerId);
         var maxTokens = DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens);
         // More than can fit by any estimate: the prompt trims further.
@@ -301,6 +438,9 @@ public sealed class PlayService(
         RoundStore.PlayResult.DmTurnStarted => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnStarted),
         RoundStore.PlayResult.InvalidRound => Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound),
         RoundStore.PlayResult.NotCondensed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.ActionNotCondensed),
+        RoundStore.PlayResult.Regenerating => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnRegenerating),
+        RoundStore.PlayResult.Final => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnFinal),
+        RoundStore.PlayResult.Changed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnChanged),
         _ => Outcome<RoundResponse>.NotFound(),
     };
 }

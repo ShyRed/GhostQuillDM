@@ -61,6 +61,10 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(ActionSubmittedEvent))]
 [JsonSerializable(typeof(DmTurnStartedEvent))]
 [JsonSerializable(typeof(DmTurnFailedEvent))]
+[JsonSerializable(typeof(DmTurnRegeneratingEvent))]
+[JsonSerializable(typeof(DmTurnFinalEvent))]
+[JsonSerializable(typeof(RegenerateRequest))]
+[JsonSerializable(typeof(TurnEditRequest))]
 [JsonSerializable(typeof(BackupInfo))]
 [JsonSerializable(typeof(List<BackupInfo>))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

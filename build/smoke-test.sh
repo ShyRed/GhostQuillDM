@@ -2,7 +2,8 @@
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
-# player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
+# regenerated, edited, then final with round 4's first action), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
@@ -260,6 +261,43 @@ grep -q '"condensed":true' "$CONDENSED" || fail "the revealed action is not mark
 grep -q 'smoke-long-action' "$CONDENSED" || fail "the story does not show the full action"
 if grep -q 'condensed-by-fake-llm' "$CONDENSED"; then fail "the condensed version reached the feed"; fi
 grep -q '"round":3,"attempt":1,"text":"Der Boden.*read-condensed' "$CONDENSED" || fail "round 3's DM turn did not read the condensed version"
+
+echo "== edit window: the host regenerates and edits round 3's DM turn, round 4's first action makes it final (#10, new JSON + SSE paths under AOT)"
+LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$CONDENSED" | tail -n 1 | tr -d '\r')"
+WINDOW="$WORK/window.txt"
+curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$WINDOW" &
+WINDOW_PID=$!
+wait_for grep -q 'event: ping' "$WINDOW" || fail "adventure stream did not open for the edit window"
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"editWindow":{"round":3,"attempt":1,"kind":"generated"}' \
+  || fail "round 3's DM turn is not in its edit window"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "${JSON[@]}" -d '{"round":3}' "$URL/api/adventures/${ADVENTURE_ID}/turn/regenerate")"
+[[ "$STATUS" == "403" ]] || fail "a player's regenerate returned $STATUS instead of 403"
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":3}' "$URL/api/adventures/${ADVENTURE_ID}/turn/regenerate" | grep -q '"phase":"regenerating"' \
+  || fail "the host could not regenerate round 3's DM turn"
+wait_regenerated() { grep -q '"round":3,"attempt":2,.*"kind":"regenerated"' "$WINDOW"; }
+for _ in $(seq 1 100); do wait_regenerated && break; sleep 0.2; done
+wait_regenerated || { cat "$WINDOW" >&2; fail "the regenerated turn did not arrive in time"; }
+# An edit names the version it was made from: the regenerated attempt 2. One made from attempt 1 is refused.
+curl -s -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":1,"text":"stale"}' "$URL/api/adventures/${ADVENTURE_ID}/turn" \
+  | grep -q '"error":"dm_turn_changed"' || fail "an edit of a superseded version was not refused"
+printf '{"round":3,"attempt":2,"text":"Smoke-edit: Der Drache *schl\xc3\xa4ft*."}' >"$WORK/edit.json"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/edit.json" "$URL/api/adventures/${ADVENTURE_ID}/turn" \
+  | grep -q '"editWindow":{"round":3,"attempt":3,"kind":"edited"}' || fail "the host could not edit round 3's DM turn"
+printf '{"round":4,"text":"J\xc3\xb6rg weckt den Drachen. smoke-final"}' >"$WORK/action4.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action4.json" "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+  || fail "round 4's first action was refused"
+curl -s -b "$JAR" "${JSON[@]}" -d '{"round":3}' "$URL/api/adventures/${ADVENTURE_ID}/turn/regenerate" | grep -q '"error":"dm_turn_final"' \
+  || fail "a final DM turn could still be regenerated"
+for _ in $(seq 1 50); do grep -q 'event: dm_turn_final' "$WINDOW" && break; sleep 0.2; done
+grep -q 'event: dm_turn_final' "$WINDOW" || { cat "$WINDOW" >&2; fail "no dm_turn_final event arrived in time"; }
+sleep 0.5
+kill "$WINDOW_PID" 2>/dev/null || true
+wait "$WINDOW_PID" 2>/dev/null || true
+cat "$WINDOW"
+grep -q 'event: dm_turn_regenerating' "$WINDOW" || fail "no dm_turn_regenerating event"
+grep -q '"round":3,"attempt":2,"text":"Der Boden.*read-condensed (Fassung 2)' "$WINDOW" || fail "the regenerated turn did not stream to the player"
+grep -q '"round":3,"attempt":3,"text":"Smoke-edit: Der Drache.*"kind":"edited"' "$WINDOW" || fail "the edited turn did not reach the player"
+grep -q '"round":3,"attempt":3,' <(grep -A2 'event: dm_turn_final' "$WINDOW") || fail "round 3's edited turn did not become final"
 
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"

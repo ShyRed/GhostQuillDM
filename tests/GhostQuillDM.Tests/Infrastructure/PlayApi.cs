@@ -8,21 +8,24 @@ namespace GhostQuillDM.Tests.Infrastructure;
 
 public sealed record StartFailureRow(string Stage, string Error);
 public sealed record AdventureStateRow(string State, DateTimeOffset At, StartFailureRow? Failure);
-public sealed record DmTurnRow(long RoundId, int Round, int Attempt, string Text);
+public sealed record DmTurnRow(long RoundId, int Round, int Attempt, string Text, string Kind = "generated");
 public sealed record BibleRow(string Status, string Text, string? Error, DateTimeOffset? EditedAt);
 public sealed record StartedAdventure(long Id, string State, StartFailureRow? StartFailure);
 public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
 public sealed record CondensedRow(string State, string? Text, string? Error);
 public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt, CondensedRow? Condensed = null);
+public sealed record EditWindowRow(int Round, int Attempt, string Kind);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
-    OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null);
+    OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null, EditWindowRow? EditWindow = null);
 public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
 public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text, bool Condensed = false);
-public sealed record CondensedActionRow(long? CharacterId, string CharacterName, string State, string? Text, string? Error);
+public sealed record CondensedActionRow(long? CharacterId, string CharacterName, string State, string? Text, string? Error, string? Read = null);
 public sealed record CondensedRoundRow(int Round, List<CondensedActionRow> Actions);
 public sealed record LimitErrorBody(string Error, int? Limit);
 public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
-public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error);
+public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error, bool Regeneration = false);
+public sealed record DmTurnRegeneratingRow(long RoundId, int Round, int Attempt);
+public sealed record DmTurnFinalRow(long RoundId, int Round, int Attempt);
 
 /// <summary>
 /// An adventure ready to start: alice hosts it with a provider pointing at <see cref="Llm"/>, bob plays Mira in it.
@@ -177,6 +180,23 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
     /// <summary>The host starts the DM turn of round <paramref name="round"/> now.</summary>
     public Task<HttpResponseMessage> ForceTurn(HttpClient? who = null, long? round = 1) =>
         (who ?? Alice).PostAsJsonAsync($"/api/adventures/{Id}/turn", new { round });
+
+    /// <summary>The host regenerates the latest DM turn, of round <paramref name="round"/>.</summary>
+    public Task<HttpResponseMessage> Regenerate(long? round, HttpClient? who = null) =>
+        (who ?? Alice).PostAsJsonAsync($"/api/adventures/{Id}/turn/regenerate", new { round });
+
+    /// <summary>
+    /// The host replaces the text of the latest DM turn, of round <paramref name="round"/>, editing <paramref name="attempt"/> (by default
+    /// the attempt that is the turn now, as the round's view says).
+    /// </summary>
+    public async Task<HttpResponseMessage> EditTurn(long? round, string? text, HttpClient? who = null, long? attempt = null) =>
+        await (who ?? Alice).PutAsJsonAsync($"/api/adventures/{Id}/turn",
+            new { round, attempt = attempt ?? (await Round(Alice)).EditWindow?.Attempt ?? 1, text });
+
+    /// <summary>The text of the round's DM turn as the event log holds it now: its newest finished attempt.</summary>
+    public string? TurnText(int round) => App.Text(
+        $"SELECT d.text FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = {round} AND d.status = 'done' ORDER BY d.attempt DESC LIMIT 1",
+        Id);
 
     public async Task<RoundRow> Round(HttpClient? who = null) =>
         (await (who ?? Alice).GetFromJsonAsync<RoundRow>($"/api/adventures/{Id}/round"))!;

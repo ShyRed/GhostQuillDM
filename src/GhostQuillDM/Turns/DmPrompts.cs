@@ -157,9 +157,17 @@ public static class DmPrompts
     /// players' actions. An action with a condensed version (#23) is read in that version (see <see cref="Fitted"/>); the event log
     /// keeps everything whole.
     /// </summary>
-    public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages)
+    public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages) => TryTurn(input, out messages, out _);
+
+    /// <summary>
+    /// <see cref="TryTurn(TurnInput, out IReadOnlyList{ChatMessage})"/>, also saying what the prompt shows of each of this round's actions
+    /// that has a row (<see cref="RevealedAction.ActionId"/>): the full text or the condensed version, whole or cut
+    /// (<see cref="ActionReadings"/>). Holding back is not an action and has none.
+    /// </summary>
+    public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages, out IReadOnlyList<ActionRead> reads)
     {
         messages = [];
+        reads = [];
         var language = input.Adventure.Language;
         var marker = PromptTemplates.Text(language, "cut-marker");
         var budget = Budget(language, input.ContextSize, input.MaxTokens);
@@ -183,7 +191,7 @@ public static class DmPrompts
             newestNarration = CutStart(newestNarration, Math.Max(0, Length(newestNarration) - cut), marker);
             newestCost = Length(newestAsked) + Length(newestNarration);
         }
-        var (texts, limits) = Fitted(input.Actions, Math.Max(0, room - newestCost));
+        var (texts, limits, condensed) = Fitted(input.Actions, Math.Max(0, room - newestCost));
         if (newest is not null && Length(newestNarration) < Math.Min(MinKeptPerPart, Length(newest.Narration))
             || texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any())
         {
@@ -211,6 +219,15 @@ public static class DmPrompts
         }
         var instruction = PromptTemplates.Render(language, "turn-user", RoundValues(language, input.Round, current));
         messages = [new ChatMessage("system", system), .. kept, new ChatMessage("user", instruction)];
+        reads = [.. input.Actions.Select((a, i) => (Action: a, Index: i))
+            .Where(x => !x.Action.HoldingBack && x.Action.ActionId is not null)
+            .Select(x => new ActionRead(x.Action.ActionId!.Value, (condensed[x.Index], limits[x.Index] < Length(texts[x.Index])) switch
+            {
+                (true, false) => ActionReadings.Condensed,
+                (true, true) => ActionReadings.CondensedCut,
+                (false, false) => ActionReadings.Full,
+                (false, true) => ActionReadings.FullCut,
+            }))];
         return true;
     }
 
@@ -286,7 +303,7 @@ public static class DmPrompts
         }
         var empty = PromptTemplates.Render(language, "round-user",
             RoundValues(language, round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
-        var (texts, limits) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
+        var (texts, limits, _) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
         return PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
     }
 
@@ -310,16 +327,16 @@ public static class DmPrompts
     /// read in its condensed version if it has one, unless that was made by the model and the full text fits even if every action were
     /// read in full (others held back or wrote little): then the DM reads the full text. A text longer than its share is cut with the
     /// marker; for an action with a condensed version that is the condensed version, which keeps more than the start of the full text.
+    /// <c>Condensed</c> says for each action whether its condensed version was chosen.
     /// </summary>
-    private static (string[] Texts, int[] Limits) Fitted(IReadOnlyList<RevealedAction> actions, int room)
+    private static (string[] Texts, int[] Limits, bool[] Condensed) Fitted(IReadOnlyList<RevealedAction> actions, int room)
     {
         var full = actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
         // Shares only grow when other texts get shorter, so a full text that fits here still fits once the others are chosen.
         var fullLimits = Shares([.. full.Select(Length)], room);
-        var texts = actions.Select((a, i) => a.CondensedText is { } condensed && (a.CondensedByAuthor || Length(full[i]) > fullLimits[i])
-            ? Prepared(condensed)
-            : full[i]).ToArray();
-        return (texts, Shares([.. texts.Select(Length)], room));
+        var condensed = actions.Select((a, i) => a.CondensedText is not null && (a.CondensedByAuthor || Length(full[i]) > fullLimits[i])).ToArray();
+        var texts = actions.Select((a, i) => condensed[i] ? Prepared(a.CondensedText!) : full[i]).ToArray();
+        return (texts, Shares([.. texts.Select(Length)], room), condensed);
     }
 
     /// <summary>

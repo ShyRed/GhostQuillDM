@@ -13,6 +13,13 @@ public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReaso
     public static DmReply Failed(string error) => new(string.Empty, null, null, error);
 }
 
+/// <summary>The messages of a DM turn's prompt, and what it shows of each of the round's actions (recorded with the attempt).</summary>
+public sealed record TurnPrompt(IReadOnlyList<ChatMessage> Messages, IReadOnlyList<ActionRead> Reads)
+{
+    /// <summary>A prompt that shows no actions (the opening).</summary>
+    public static TurnPrompt Of(IReadOnlyList<ChatMessage> messages) => new(messages, []);
+}
+
 /// <summary>
 /// The DM's slow work, outside the adventure's command queue (ADR-0010), shared by starting an adventure (<see cref="OpeningRunner"/>)
 /// and the DM turns of later rounds (<see cref="TurnRunner"/>):
@@ -110,27 +117,27 @@ public sealed class DmWork(
     /// (it may wait, e.g. for the round's condensed actions),
     /// so a failure building it is recorded too; no prompt (null) means the provider's context is too small for one, and the attempt
     /// fails with <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default
-    /// <c>GhostQuill:DmMaxTokens</c>).
+    /// <c>GhostQuill:DmMaxTokens</c>). What the prompt shows of each action is stored with the finished attempt.
     /// </summary>
-    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<Task<IReadOnlyList<ChatMessage>?>> prompt, Func<string, Task> fail,
+    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<Task<TurnPrompt?>> prompt, Func<string, Task> fail,
         CancellationToken cancel, int? maxTokens = null)
     {
         var settled = false;
         try
         {
-            if (await prompt() is not { } messages)
+            if (await prompt() is not { } built)
             {
                 await queue.RunAsync(job.AdventureId, () => fail(TurnErrors.ContextTooSmall));
                 settled = true;
                 return;
             }
             using var live = new LiveTurn(hub, job, clock);
-            if (await GenerateAsync(providerId, job.AdventureId, messages, live.Append, cancel, maxTokens) is not { } reply)
+            if (await GenerateAsync(providerId, job.AdventureId, built.Messages, live.Append, cancel, maxTokens) is not { } reply)
             {
                 return;
             }
             live.Flush();
-            await queue.RunAsync(job.AdventureId, () => reply.Error is { } error ? fail(error) : RecordTurnAsync(job, reply));
+            await queue.RunAsync(job.AdventureId, () => reply.Error is { } error ? fail(error) : RecordTurnAsync(job, reply, built.Reads));
             settled = true;
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -147,9 +154,9 @@ public sealed class DmWork(
     }
 
     /// <summary>Command: stores the finished turn; its feed event ends the live text everywhere.</summary>
-    private async Task RecordTurnAsync(TurnJob job, DmReply reply)
+    private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads)
     {
-        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow()) is { } appended)
+        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow(), reads) is { } appended)
         {
             hub.Publish(job.AdventureId, appended);
         }

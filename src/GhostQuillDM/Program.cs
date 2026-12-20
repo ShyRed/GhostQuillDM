@@ -70,6 +70,8 @@ builder.Services.AddSingleton<OpeningRunner>();
 builder.Services.AddSingleton<RoundStore>();
 builder.Services.AddSingleton<ActionCondenser>();
 builder.Services.AddSingleton<TurnRunner>();
+builder.Services.AddSingleton<TurnFinalHooks>();
+builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
 builder.Services.AddSingleton<LifecycleService>();
 builder.Services.AddSingleton<BackupService>();
@@ -114,11 +116,19 @@ if (interrupted > 0)
     app.Logger.LogWarning("{Count} DM call(s) were interrupted by the last shutdown and are recorded as failed.", interrupted);
 }
 
-var (uncondensed, recondensing) = await app.Services.GetRequiredService<PlayService>().RecoverCondensingAsync();
-if (uncondensed + recondensing > 0)
+var (uncondensed, recondensing, unneeded) = await app.Services.GetRequiredService<PlayService>().RecoverCondensingAsync();
+if (uncondensed + recondensing + unneeded > 0)
 {
-    app.Logger.LogWarning("{Count} action(s) were still being condensed at the last shutdown: {Resumed} are condensed again, {Failed} recorded as failed.",
-        uncondensed + recondensing, recondensing, uncondensed);
+    app.Logger.LogWarning(
+        "{Count} action(s) were still being condensed at the last shutdown: {Resumed} are condensed again, {Unneeded} no longer need it, {Failed} recorded as failed.",
+        uncondensed + recondensing + unneeded, recondensing, unneeded, uncondensed);
+}
+
+// "Turn final" jobs still open at the last shutdown (ADR-0017) are resumed in the background; no hook runs before the server is up.
+var resumedFinals = await app.Services.GetRequiredService<TurnFinality>().ResumeAsync();
+if (resumedFinals > 0)
+{
+    app.Logger.LogInformation("Turn final jobs of {Count} adventure(s) are resumed.", resumedFinals);
 }
 
 // Open adventure streams would hold up a graceful shutdown; end them, and clients reconnect with Last-Event-ID after the restart.

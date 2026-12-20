@@ -385,13 +385,17 @@ public sealed class PromptTemplateTests
         };
         var actions = new List<RevealedAction>
         {
-            new(1, "Mira", false, "MIRA-FULL " + new string('m', 20_000), true) { CondensedText = "MIRA-CONDENSED \"Hi\"" },
-            new(2, "Jörg", false, "JÖRG-FULL " + new string('j', 20_000), true) { CondensedText = "JÖRG-CONDENSED " + new string('c', 30_000) },
-            new(3, "Ada", false, "ADA-FULL is short.", true) { CondensedText = "ADA-CONDENSED" },
-            new(4, "Bo", false, "BO-FULL is short too.", true) { CondensedText = "BO-BY-AUTHOR", CondensedByAuthor = true },
+            new(1, "Mira", false, "MIRA-FULL " + new string('m', 20_000), true) { CondensedText = "MIRA-CONDENSED \"Hi\"", ActionId = 11 },
+            new(2, "Jörg", false, "JÖRG-FULL " + new string('j', 20_000), true) { CondensedText = "JÖRG-CONDENSED " + new string('c', 30_000), ActionId = 12 },
+            new(3, "Ada", false, "ADA-FULL is short.", true) { CondensedText = "ADA-CONDENSED", ActionId = 13 },
+            new(4, "Bo", false, "BO-FULL is short too.", true) { CondensedText = "BO-BY-AUTHOR", CondensedByAuthor = true, ActionId = 14 },
+            new(5, "Cy", true, "") { ActionId = 15 },
         };
 
-        var messages = DmPrompts.Turn(Turn("en", history, actions));
+        Assert.True(DmPrompts.TryTurn(Turn("en", history, actions), out var messages, out var reads));
+        // What the DM read of each action is recorded with the attempt; holding back is no action.
+        Assert.Equal([new ActionRead(11, "condensed"), new ActionRead(12, "condensed_cut"), new ActionRead(13, "full"), new ActionRead(14, "condensed")],
+            reads);
 
         AssertFits(messages, "en", 8192, 2048);
         var current = messages[^1].Content;
@@ -424,7 +428,7 @@ public sealed class PromptTemplateTests
     }
 
     [Fact]
-    public void A_long_action_splits_into_even_parts_within_the_capacity_at_paragraph_or_sentence_ends_and_never_inside_an_emoji()
+    public void A_long_action_splits_into_parts_filling_the_capacity_at_paragraph_or_sentence_ends_and_never_inside_an_emoji()
     {
         var paragraphs = string.Join("\n\n", Enumerable.Range(1, 9).Select(n => $"Paragraph {n}. " + string.Concat(Enumerable.Repeat("Words go on. ", 20))));
         var parts = CondensePrompts.Split(paragraphs, 1200)!;
@@ -440,5 +444,15 @@ public sealed class PromptTemplateTests
         Assert.Equal(3, cut.Count);
         Assert.Equal(emoji, string.Concat(cut));
         Assert.Null(CondensePrompts.Split(new string('a', 100), 3));
+    }
+
+    [Fact]
+    public void An_action_whose_boundaries_need_more_than_32_parts_cannot_be_split_even_if_32_full_parts_would_hold_it()
+    {
+        // 50 paragraphs of 57 characters: 2,850 in all, 29 parts' worth of 100, but each part can only end at a paragraph break.
+        var paragraphs = string.Concat(Enumerable.Repeat(new string('a', 55) + "\n\n", 50));
+
+        Assert.Null(CondensePrompts.Split(paragraphs, 100));
+        Assert.Equal(32, CondensePrompts.Split(string.Concat(Enumerable.Repeat(new string('a', 55) + "\n\n", 32)), 100)!.Count);
     }
 }

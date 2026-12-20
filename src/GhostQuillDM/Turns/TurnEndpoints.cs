@@ -9,7 +9,10 @@ namespace GhostQuillDM.Turns;
 
 public static class TurnEndpoints
 {
-    /// <summary>Rate limit for submitting and editing actions, per signed-in user (all adventures together).</summary>
+    /// <summary>
+    /// Rate limit for submitting and editing actions, and the host's regenerating and editing DM turns, per signed-in user (all adventures
+    /// together).
+    /// </summary>
     public const string ActionRateLimit = "actions";
 
     public static void AddActionRateLimit(this RateLimiterOptions options, int actionsPerMinute) =>
@@ -39,6 +42,11 @@ public static class TurnEndpoints
         adventures.MapGet("/{id:long}/rounds/{round:int}/condensed", CondensedOfRound);
         adventures.MapPost("/{id:long}/turn", (long id, ForceTurnRequest? request, HttpContext http, PlayService service, CancellationToken ct) =>
             Round(service.ForceTurnAsync(AdventureEndpoints.UserId(http), id, request?.Round, ct)));
+        // The edit window (#10): the host regenerates or edits the latest DM turn until the next round's first action.
+        adventures.MapPost("/{id:long}/turn/regenerate", (long id, RegenerateRequest? request, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.RegenerateAsync(AdventureEndpoints.UserId(http), id, request?.Round, ct))).RequireRateLimiting(ActionRateLimit);
+        adventures.MapPut("/{id:long}/turn", (long id, TurnEditRequest request, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.EditTurnAsync(AdventureEndpoints.UserId(http), id, request, ct))).RequireRateLimiting(ActionRateLimit);
     }
 
     private static async Task<Results<Ok<RoundResponse>, JsonHttpResult<ApiError>>> Round(Task<Outcome<RoundResponse>> outcome)

@@ -35,6 +35,12 @@ public static class TurnErrors
 
     /// <summary>Something unexpected went wrong on the server.</summary>
     public const string ServerError = "server_error";
+
+    /// <summary>A "turn final" hook threw (ADR-0017); its exception's type is logged, never its message.</summary>
+    public const string HookFailed = "hook_failed";
+
+    /// <summary>A "turn final" job's background work did not report within <c>GhostQuill:TurnFinalLeaseTimeout</c> (ADR-0017).</summary>
+    public const string LeaseExpired = "lease_expired";
 }
 
 /// <summary>The SSE event names of starting and running an adventure (ADR-0013).</summary>
@@ -60,6 +66,25 @@ public static class TurnEventTypes
 
     /// <summary>Persisted: an attempt at a round's DM turn failed (<see cref="DmTurnFailedEvent"/>); it names its live text in live_key.</summary>
     public const string DmTurnFailed = "dm_turn_failed";
+
+    /// <summary>Persisted: the host asked for a new version of the latest DM turn, now being written (<see cref="DmTurnRegeneratingEvent"/>).</summary>
+    public const string DmTurnRegenerating = "dm_turn_regenerating";
+
+    /// <summary>Persisted: a round's DM turn became final, its edit window closed (<see cref="DmTurnFinalEvent"/>).</summary>
+    public const string DmTurnFinal = "dm_turn_final";
+}
+
+/// <summary>How an attempt at a DM turn came about (<c>dm_turns.kind</c>, ADR-0017).</summary>
+public static class AttemptKinds
+{
+    /// <summary>The first generation of the round's DM turn, or the host starting it again after a failed attempt.</summary>
+    public const string Generated = "generated";
+
+    /// <summary>A new version the host asked for during the edit window; it streams like any DM turn.</summary>
+    public const string Regenerated = "regenerated";
+
+    /// <summary>The host's own text, stored verbatim without an LLM call.</summary>
+    public const string Edited = "edited";
 }
 
 /// <summary>Where starting an adventure failed: generating the campaign bible, or the opening narration (round 0).</summary>
@@ -79,10 +104,23 @@ public sealed record StartFailure(string Stage, string Error);
 public sealed record AdventureStateEvent(string State, DateTimeOffset At, StartFailure? Failure = null);
 
 /// <summary>
-/// Payload of a <see cref="TurnEventTypes.DmTurn"/> event: the finished text of one attempt at a round's DM turn. The browser shows
-/// it in place of whatever it streamed for that round.
+/// Payload of a <see cref="TurnEventTypes.DmTurn"/> event: the finished text of one attempt at a round's DM turn, which is now the
+/// round's DM turn. The browser shows it in place of whatever it showed or streamed for that round. <see cref="Kind"/> says how the
+/// attempt came about (<see cref="AttemptKinds"/>): a regenerated or edited one replaces the version shown before.
 /// </summary>
-public sealed record DmTurnEvent(long RoundId, int Round, int Attempt, string Text, DateTimeOffset At);
+public sealed record DmTurnEvent(long RoundId, int Round, int Attempt, string Text, DateTimeOffset At, string Kind = AttemptKinds.Generated);
+
+/// <summary>
+/// Payload of a <see cref="TurnEventTypes.DmTurnRegenerating"/> event: attempt <see cref="Attempt"/> at the round's DM turn is being
+/// written as a new version of it; the version shown stays the round's DM turn unless the new one finishes.
+/// </summary>
+public sealed record DmTurnRegeneratingEvent(long RoundId, int Round, int Attempt, DateTimeOffset At);
+
+/// <summary>
+/// Payload of a <see cref="TurnEventTypes.DmTurnFinal"/> event: the round's DM turn, attempt <see cref="Attempt"/>, is final; its edit
+/// window has closed and it can no longer be regenerated or edited.
+/// </summary>
+public sealed record DmTurnFinalEvent(long RoundId, int Round, int Attempt, DateTimeOffset At);
 
 /// <summary>Payload of the live-only snapshot and delta events of a DM turn being written: the text so far, or the next piece.</summary>
 public sealed record DmTurnLive(long RoundId, int Round, int Attempt, string Text);

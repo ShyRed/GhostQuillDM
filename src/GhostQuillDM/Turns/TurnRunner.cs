@@ -3,12 +3,13 @@ using GhostQuillDM.Feed;
 namespace GhostQuillDM.Turns;
 
 /// <summary>
-/// The DM turn of a round after the opening (#9), run as the DM's work (<see cref="DmWork"/>) exactly like the opening: the prompt is
-/// built from what the command that started the turn read (<see cref="TurnInput"/>), the turn streams to everyone, and a new command
-/// stores it and opens the next round's player phase.
+/// The DM turn of a round after the opening (#9), and every regeneration in the edit window, the opening's included (#10), run as the
+/// DM's work (<see cref="DmWork"/>) exactly like the opening: the prompt is built from what the command that started the attempt read
+/// (<see cref="TurnInput"/>), the turn streams to everyone, and a new command stores it (and opens the next round's player phase).
 /// A provider whose context cannot hold a usable prompt fails the attempt with <c>context_too_small</c> before any call, never by
-/// sending the turn without the players' actions. A failed attempt is recorded with its error code (<see cref="TurnStore.FailTurnAsync"/>); the round's actions stay final and the
-/// host can start the turn again (ADR-0015). Automatic retries are #11's.
+/// sending the turn without the players' actions. A failed attempt is recorded with its error code (<see cref="TurnStore.FailTurnAsync"/>);
+/// the round's actions stay final and the host can start the turn again (ADR-0015); a failed regeneration leaves the version before it
+/// as the round's DM turn (ADR-0017). Automatic retries are #11's.
 /// </summary>
 public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, FeedHub hub, TimeProvider clock)
 {
@@ -21,8 +22,16 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
         work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, async () =>
             {
                 var actions = await condenser.SettleAsync(job, providerId, input.Actions, cancel);
-                return DmPrompts.TryTurn(input with { Actions = actions }, out var messages) ? messages : null;
+                return DmPrompts.TryTurn(input with { Actions = actions }, out var messages, out var reads) ? new TurnPrompt(messages, reads) : null;
             }, error => FailAsync(job, error), cancel, input.MaxTokens));
+
+    /// <summary>
+    /// Starts writing <paramref name="job"/>, a regeneration of the opening (round 0), from the opening's prompt with the campaign bible
+    /// as it is now. Unlike a failed start, a failed regeneration never returns the adventure to Setup: the opening stays as it was.
+    /// </summary>
+    public void BeginOpening(TurnJob job, long providerId, OpeningInput input, string bible) =>
+        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId,
+            () => Task.FromResult<TurnPrompt?>(TurnPrompt.Of(DmPrompts.Opening(input, bible))), error => FailAsync(job, error), cancel));
 
     /// <summary>Command: records the failed attempt; its event ends the live text everywhere.</summary>
     private async Task FailAsync(TurnJob job, string error)

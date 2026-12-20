@@ -1,7 +1,9 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
@@ -9,7 +11,8 @@ namespace GhostQuillDM.Tests.Infrastructure;
 public sealed class TestApp(
     int authRequestsPerMinute = 10_000,
     string? dataDirectory = null,
-    IReadOnlyDictionary<string, string>? settings = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, string>? settings = null,
+    Action<IServiceCollection>? services = null) : WebApplicationFactory<Program>
 {
     private readonly bool _ownsDirectory = dataDirectory is null;
 
@@ -27,6 +30,10 @@ public sealed class TestApp(
         foreach (var (key, value) in settings ?? new Dictionary<string, string>())
         {
             builder.UseSetting(key, value);
+        }
+        if (services is not null)
+        {
+            builder.ConfigureTestServices(services);
         }
     }
 

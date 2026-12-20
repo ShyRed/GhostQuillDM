@@ -1,5 +1,5 @@
 import { api, ApiError } from '../api.js';
-import { el, message } from '../dom.js';
+import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 
@@ -7,9 +7,13 @@ const MAX_OOC_LENGTH = 2000;
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
-const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed'];
-// Events after which the round's phase (who has acted, whether the DM is writing) is fetched again.
-const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed']);
+const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
+  'dm_turn_final'];
+// Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
+const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
+  'dm_turn_final']);
+// The longest text the host may give a DM turn (PlayService.DmTurnMax), in code points.
+const DM_TURN_MAX = 20000;
 const PHASE_REFRESH_MS = 150;
 // While the user's own action is being condensed, the round is fetched again this often (the feed says nothing about it: it is private).
 const CONDENSE_POLL_MS = 1500;
@@ -25,7 +29,8 @@ export async function feedView(app, id) {
   const status = el('span', { class: 'conn', role: 'status' });
   const errors = el('div');
   const story = storyPanel(adventure);
-  const phase = phasePanel(adventure);
+  // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
+  const phase = phasePanel(adventure, (round) => story.setEditWindow(round?.editWindow ?? null));
   const chat = oocPanel(app, adventure);
 
   const head = el('div', { class: 'page-head' },
@@ -190,13 +195,22 @@ function feedConnection(app, id, on) {
 
 /**
  * The story: each round's actions (revealed when its DM turn starts) and DM turn in the sanitized Markdown subset, the one being
- * written growing live, and the adventure's state changes. A round's DM turn shows its newest attempt; the finished text replaces
- * whatever was streamed for it, and a failed attempt's text disappears.
+ * written growing live, and the adventure's state changes. A round's DM turn shows its newest finished attempt; the finished text
+ * replaces whatever was streamed for it, and a failed attempt's text disappears. The latest DM turn says whether it is still in its
+ * edit window or final; while it is open, the host can regenerate it (the new version streams in place of the shown one, which comes
+ * back if regenerating fails) or edit its text (#10).
  */
-function storyPanel(adventure) {
+export function storyPanel(adventure) {
   const isHost = adventure.role === 'host';
   let state = adventure.state;
-  /** roundId → { attempt, final, text, actions, body, note } */
+  /** The latest DM turn while it is in its edit window ({ round, attempt, kind }), as the round's view last said; null once final. */
+  let editWindow = null;
+  /** Whether the round's view has said yet: until then the latest turn shows neither "open" nor "final". */
+  let windowKnown = false;
+  /**
+   * roundId → { round, attempt, settled, text, kind, good, regenerating, editing, actions, body, label, controls, badge, note }. `settled`:
+   * the text shown is a finished attempt's; `good`: the round's DM turn (its newest finished attempt), shown again if a regeneration fails.
+   */
   const turns = new Map();
 
   const placeholder = el('p', { class: 'muted story-placeholder' });
@@ -228,13 +242,158 @@ function storyPanel(adventure) {
     if (!turn) {
       const actions = el('div', { class: 'turn-actions' });
       const body = el('div', { class: 'turn-body' });
+      const label = el('p', { class: 'turn-kind muted' });
+      const controls = el('div', { class: 'turn-controls' });
+      const badge = el('span', { class: 'badge turn-window', hidden: true });
       const note = el('div', { class: 'turn-note' });
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
-      list.append(el('article', { class: 'turn', 'aria-label': title }, el('h3', { class: 'turn-title' }, title), actions, body, note));
-      turn = { attempt: 0, final: false, text: '', actions, body, note, frame: 0 };
+      list.append(el('article', { class: 'turn', 'aria-label': title },
+        el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, body, label, controls, note));
+      turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, editing: false, editor: null,
+        actions, body, label, controls, badge, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
+  }
+
+  /** The latest DM turn shown: the round's with the highest number that has a finished attempt. */
+  function latestTurn() {
+    let latest = null;
+    for (const turn of turns.values()) {
+      if (turn.good && (!latest || turn.round > latest.round)) latest = turn;
+    }
+    return latest;
+  }
+
+  /** The edit window's state on the latest turn (open or final), and the host's controls while it is open. */
+  function renderWindow() {
+    const latest = latestTurn();
+    for (const turn of turns.values()) {
+      const isLatest = turn === latest;
+      const open = isLatest && editWindow?.round === turn.round && state !== 'finished';
+      turn.badge.hidden = !isLatest || (!windowKnown && state !== 'finished');
+      turn.badge.className = open ? 'badge badge-pending turn-window' : 'badge turn-window';
+      turn.badge.textContent = t(open ? 'story.window.open' : 'story.window.final');
+      turn.badge.title = t(open ? 'story.window.openHint' : 'story.window.finalHint');
+      if (!open && turn.editing) {
+        // The window closed while the host was editing: the turn is final, the draft is not saved.
+        turn.editing = false;
+        showSettled(turn);
+        turn.note.replaceChildren(message('error', t('story.editClosed')));
+      }
+      renderControls(turn, open);
+    }
+  }
+
+  function renderControls(turn, open) {
+    const canRegenerate = state === 'active';
+    const canEdit = state === 'active' || state === 'paused';
+    if (!(isHost && open && turn.regenerating === null && !turn.editing && (canRegenerate || canEdit))) {
+      turn.controls.replaceChildren();
+      return;
+    }
+    const regenerate = canRegenerate
+      ? confirmButton(t('story.regenerate'), t('story.regenerateConfirm'), () => regenerateTurn(turn), 'btn btn-small')
+      : null;
+    const edit = canEdit ? el('button', { type: 'button', class: 'btn btn-small' }, t('story.edit')) : null;
+    edit?.addEventListener('click', () => startEditing(turn));
+    turn.controls.replaceChildren(el('small', { class: 'hint' }, t('story.hostHint')), el('div', { class: 'actions' }, regenerate, edit));
+  }
+
+  async function regenerateTurn(turn) {
+    turn.note.replaceChildren();
+    try {
+      // The dm_turn_regenerating event and the new version's live text follow through the stream, as for everyone.
+      await api('POST', `/api/adventures/${adventure.id}/turn/regenerate`, { round: turn.round });
+    } catch (error) {
+      turn.note.replaceChildren(message('error', errorText(error.code)));
+    }
+  }
+
+  /**
+   * The host edits the latest turn's text in place: its Markdown source, counted in code points like the server does. The edit names
+   * the version it started from; if a newer one arrives meanwhile (a regeneration, an edit in another tab), the editor says so and can
+   * load it, and the server refuses to save over it (dm_turn_changed).
+   */
+  function startEditing(turn) {
+    turn.editing = true;
+    turn.note.replaceChildren();
+    let base = turn.good?.attempt ?? turn.attempt;
+    const text = el('textarea', { rows: 10, id: `turn-edit-${turn.round}`, name: 'turn' });
+    text.value = turn.good?.text ?? turn.text;
+    const changed = el('div', { class: 'turn-edit-changed' });
+    const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
+    const count = () => {
+      const length = [...text.value].length;
+      counter.textContent = t('phase.counter', { count: length, max: DM_TURN_MAX });
+      counter.classList.toggle('over', length > DM_TURN_MAX);
+    };
+    const save = el('button', { type: 'submit', class: 'btn btn-primary btn-small' }, t('story.editSave'));
+    const cancel = el('button', { type: 'button', class: 'btn btn-small' }, t('common.cancel'));
+    const errors = el('div');
+    const form = el('form', { class: 'action-form turn-edit', novalidate: true },
+      el('label', { class: 'field-label', for: text.id }, t('story.editLabel')),
+      changed,
+      text,
+      el('div', { class: 'action-form-foot' }, counter, el('div', { class: 'actions' }, cancel, save)),
+      el('small', { class: 'hint' }, t('story.editHint')),
+      errors);
+    cancel.addEventListener('click', () => {
+      turn.editing = false;
+      showSettled(turn);
+      renderWindow();
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      errors.replaceChildren();
+      try {
+        await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt: base, text: text.value });
+        // The edited version arrives through the stream as a dm_turn event, for everyone alike.
+        turn.editing = false;
+        showSettled(turn);
+        renderWindow();
+      } catch (error) {
+        errors.replaceChildren(message('error', errorText(error.code)));
+        if (error.code === 'dm_turn_changed') warnChanged();
+        save.disabled = false;
+      }
+    });
+    /** A newer version of the turn exists: keep the draft, say so, and offer to load the new version (then saving works again). */
+    function warnChanged() {
+      if (!turn.good || turn.good.attempt === base) return;
+      const load = el('button', { type: 'button', class: 'btn btn-small' }, t('story.editLoadNew'));
+      load.addEventListener('click', () => {
+        base = turn.good.attempt;
+        text.value = turn.good.text;
+        changed.replaceChildren();
+        errors.replaceChildren();
+        count();
+      });
+      changed.replaceChildren(message('error', t('story.editChanged')), load);
+    }
+    turn.editor = { warnChanged };
+    text.addEventListener('input', count);
+    count();
+    turn.body.replaceChildren(form);
+    turn.label.textContent = '';
+    turn.controls.replaceChildren();
+    text.focus();
+  }
+
+  /** Shows the round's DM turn (its newest finished attempt) as it is, with how it came about. */
+  function showSettled(turn) {
+    if (!turn.good) return;
+    cancelAnimationFrame(turn.frame);
+    turn.attempt = turn.good.attempt;
+    turn.settled = true;
+    turn.text = turn.good.text;
+    turn.kind = turn.good.kind;
+    turn.body.classList.remove('streaming');
+    if (turn.editing) return;
+    turn.editor = null;
+    turn.body.replaceChildren(renderMarkdown(turn.text));
+    turn.label.textContent = turn.kind === 'edited' || turn.kind === 'regenerated' ? t(`story.kind.${turn.kind}`) : '';
   }
 
   /**
@@ -268,15 +427,28 @@ function storyPanel(adventure) {
     return details;
   }
 
+  /**
+   * The shorter version and what the DM read of the action when it wrote the round's DM turn (`read`, recorded with the attempt). Turns
+   * written before that was recorded have none, and the text says what the DM read as a rule.
+   */
   function condensedView(found) {
+    const read = found?.read ? el('p', { class: 'muted' }, t(`story.condensed.read.${found.read}`)) : null;
     switch (found?.state) {
       case 'done':
       case 'author':
-        return [el('p', { class: 'muted' }, t(found.state === 'author' ? 'story.condensed.author' : 'story.condensed.done')), renderMarkdown(found.text)];
+        if (!read) {
+          return [el('p', { class: 'muted' }, t(found.state === 'author' ? 'story.condensed.author' : 'story.condensed.done')), renderMarkdown(found.text)];
+        }
+        return [el('p', { class: 'muted' }, t(found.state === 'author' ? 'story.condensed.byAuthor' : 'story.condensed.made')), read,
+          renderMarkdown(found.text)];
       case 'pending':
         return [el('p', { class: 'muted' }, t('story.condensed.pending'))];
-      default:
-        return [el('p', { class: 'muted' }, t('story.condensed.failed', { reason: errorText(found?.error ?? 'server_error') }))];
+      default: {
+        const reason = errorText(found?.error ?? 'server_error');
+        return read
+          ? [el('p', { class: 'muted' }, t('story.condensed.failedShort', { reason })), read]
+          : [el('p', { class: 'muted' }, t('story.condensed.failed', { reason }))];
+      }
     }
   }
 
@@ -285,7 +457,7 @@ function storyPanel(adventure) {
     cancelAnimationFrame(turn.frame);
     turn.attempt = data.attempt;
     turn.failed = data.attempt;
-    turn.final = false;
+    turn.settled = false;
     turn.text = '';
     turn.body.classList.remove('streaming');
     turn.body.replaceChildren();
@@ -295,24 +467,59 @@ function storyPanel(adventure) {
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
   }
 
-  function show(turn, data, text, final) {
+  /** A finished attempt becomes the round's DM turn and is shown at once (an open editor is told it changed). */
+  function showFinished(turn, data) {
+    turn.good = { attempt: data.attempt, text: data.text, kind: data.kind ?? 'generated' };
+    turn.regenerating = null;
+    showSettled(turn);
+    if (turn.editing) turn.editor?.warnChanged();
+  }
+
+  /** Streamed text of an attempt being written, drawn at most once per frame however fast pieces arrive. */
+  function showStreaming(turn, data, text) {
     turn.attempt = data.attempt;
-    turn.final = final;
+    turn.settled = false;
     turn.text = text;
-    turn.body.classList.toggle('streaming', !final);
-    // Streamed text is drawn at most once per frame, however fast pieces arrive; the final text at once.
+    turn.label.textContent = '';
+    turn.body.classList.add('streaming');
     cancelAnimationFrame(turn.frame);
-    if (final) {
-      turn.body.replaceChildren(renderMarkdown(text));
-      return;
-    }
     turn.frame = requestAnimationFrame(() => keepScrolled(() => turn.body.replaceChildren(renderMarkdown(turn.text))));
   }
 
-  /** Streamed text of an attempt that will never finish (a failed or dropped turn) disappears; revealed actions stay. */
+  /**
+   * A regeneration failed: the round's DM turn shown before comes back, and the host is told why. One dropped because the adventure
+   * finished just ends quietly: the story's state line says it is finished.
+   */
+  function showRegenerationFailure(turn, data) {
+    turn.failed = Math.max(turn.failed ?? 0, data.attempt);
+    turn.regenerating = null;
+    showSettled(turn);
+    if (data.error === 'adventure_finished') {
+      turn.note.replaceChildren();
+      return;
+    }
+    turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
+      el('span', {}, isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer')),
+      el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
+  }
+
+  /**
+   * Streamed text of an attempt that will never finish (a failed or dropped turn) disappears; revealed actions stay, and a dropped
+   * regeneration gives way to the version it would have replaced.
+   */
   function dropUnfinished() {
     for (const [roundId, turn] of turns) {
-      if (turn.final) continue;
+      if (turn.regenerating !== null) {
+        // A regeneration that never streamed (or was replayed) leaves the turn settled; its note must not stay.
+        turn.regenerating = null;
+        turn.note.replaceChildren();
+      }
+      if (turn.settled) continue;
+      if (turn.good) {
+        showSettled(turn);
+        turn.note.replaceChildren();
+        continue;
+      }
       cancelAnimationFrame(turn.frame);
       if (turn.actions.childElementCount > 0) {
         turn.text = '';
@@ -343,26 +550,35 @@ function storyPanel(adventure) {
         stateLine(data);
       } else if (type === 'dm_turn') {
         const turn = turnFor(data);
-        if (!(turn.final && turn.attempt >= data.attempt)) show(turn, data, data.text, true);
+        if (!(turn.good && turn.good.attempt >= data.attempt)) showFinished(turn, data);
         turn.note.replaceChildren();
       } else if (type === 'dm_turn_started') {
         const turn = turnFor(data);
         showActions(turn, data.round, data.actions);
         turn.note.replaceChildren();
+      } else if (type === 'dm_turn_regenerating') {
+        const turn = turnFor(data);
+        turn.regenerating = data.attempt;
+        turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
       } else if (type === 'dm_turn_failed') {
         const turn = turnFor(data);
-        if (!turn.final && turn.attempt <= data.attempt) showFailure(turn, data);
+        if (data.regeneration) showRegenerationFailure(turn, data);
+        else if (!turn.settled && turn.attempt <= data.attempt) showFailure(turn, data);
+      } else if (type === 'dm_turn_final') {
+        if (editWindow?.round === data.round) editWindow = null;
       } else if (type === 'action_submitted') {
         // Who has acted shows in the round's phase panel; the story only gets the actions once the DM turn starts.
         return;
       } else {
         const turn = turnFor(data);
-        // Live text of an attempt already shown in final form or failed, or older than the one shown, is stale.
-        if (turn.attempt > data.attempt || (turn.final && turn.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return;
-        const text = type === 'dm_turn_delta' && turn.attempt === data.attempt ? turn.text + data.text : data.text;
-        show(turn, data, text, false);
+        // Live text of an attempt already shown in finished form or failed, or older than the one shown, is stale.
+        if (turn.attempt > data.attempt || (turn.good && turn.good.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return;
+        if (turn.editing) return;
+        const text = type === 'dm_turn_delta' && turn.attempt === data.attempt && !turn.settled ? turn.text + data.text : data.text;
+        showStreaming(turn, data, text);
       }
       refresh();
+      renderWindow();
     });
   }
 
@@ -373,8 +589,14 @@ function storyPanel(adventure) {
     refresh();
   }
 
+  function setEditWindow(next) {
+    editWindow = next;
+    windowKnown = true;
+    renderWindow();
+  }
+
   refresh();
-  return { node, handle, reset };
+  return { node, handle, reset, setEditWindow };
 }
 
 /**
@@ -382,7 +604,7 @@ function storyPanel(adventure) {
  * the host's control to start the DM turn now. It reads the round from the server whenever the stream reports a change, so each
  * user gets only what they may see.
  */
-function phasePanel(adventure) {
+function phasePanel(adventure, onRound) {
   const id = adventure.id;
   const isHost = adventure.role === 'host';
   let state = adventure.state;
@@ -490,6 +712,7 @@ function phasePanel(adventure) {
     if (state === 'paused') return t('phase.paused');
     switch (round.phase) {
       case 'players': return t('phase.players');
+      case 'regenerating': return t('phase.regenerating');
       case 'writing': return t('phase.writing');
       case 'failed': return t('phase.failed', { reason: errorText(round.error) });
       default: return '';
@@ -498,11 +721,12 @@ function phasePanel(adventure) {
 
   function badgeFor(character) {
     if (character.acted) return el('span', { class: 'badge badge-active' }, t('phase.acted'));
-    if (round.phase === 'players') return el('span', { class: 'badge badge-pending' }, t('phase.notActed'));
+    if (round.phase === 'players' || round.phase === 'regenerating') return el('span', { class: 'badge badge-pending' }, t('phase.notActed'));
     return el('span', { class: 'badge' }, t('phase.holdingBack'));
   }
 
   function render() {
+    onRound(round);
     // Notes about the previous round or phase (e.g. "saved") no longer apply.
     const shown = round ? `${round.roundId}:${round.phase}` : '';
     if (shown !== lastShown) errors.replaceChildren();
