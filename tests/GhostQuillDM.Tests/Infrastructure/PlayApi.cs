@@ -12,11 +12,15 @@ public sealed record DmTurnRow(long RoundId, int Round, int Attempt, string Text
 public sealed record BibleRow(string Status, string Text, string? Error, DateTimeOffset? EditedAt);
 public sealed record StartedAdventure(long Id, string State, StartFailureRow? StartFailure);
 public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
-public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt);
+public sealed record CondensedRow(string State, string? Text, string? Error);
+public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt, CondensedRow? Condensed = null);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
     OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null);
 public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
-public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text);
+public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text, bool Condensed = false);
+public sealed record CondensedActionRow(long? CharacterId, string CharacterName, string State, string? Text, string? Error);
+public sealed record CondensedRoundRow(int Round, List<CondensedActionRow> Actions);
+public sealed record LimitErrorBody(string Error, int? Limit);
 public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
 public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error);
 
@@ -43,7 +47,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
 
     /// <summary>Sets up the table; the fake LLM answers with <paramref name="script"/>.</summary>
     public static async Task<Table> CreateAsync(TestApp app, Func<HttpContext, Task> script, string language = "en", string providerUrl = "",
-        int maxParallel = 2)
+        int maxParallel = 2, string? utilityModel = null)
     {
         var llm = await FakeLlmServer.StartAsync(script);
         var (admin, _) = await app.Admin();
@@ -52,6 +56,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
             name = "fake",
             baseUrl = providerUrl.Length > 0 ? providerUrl : llm.BaseUrl,
             narrationModel = "fake-7b",
+            utilityModel,
             maxParallel,
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -126,6 +131,47 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
         var response = await Act(who, round, text);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<RoundRow>())!;
+    }
+
+    /// <summary>The author writes the condensed version of their action for round <paramref name="round"/> themselves.</summary>
+    public Task<HttpResponseMessage> Condense(HttpClient who, long? round, string? text) =>
+        who.PutAsJsonAsync($"/api/adventures/{Id}/action/condensed", new { round, text });
+
+    /// <summary>The condensed versions of round <paramref name="round"/>'s actions, once its DM turn has started.</summary>
+    public Task<HttpResponseMessage> CondensedOf(HttpClient who, int round) => who.GetAsync($"/api/adventures/{Id}/rounds/{round}/condensed");
+
+    /// <summary>Whether an LLM request asks to condense an action (its system message is the condensing instruction).</summary>
+    public static bool IsCondensing(System.Text.Json.JsonElement body)
+    {
+        var system = body.GetProperty("messages")[0].GetProperty("content").GetString() ?? "";
+        return system.Contains("condense", StringComparison.OrdinalIgnoreCase) || system.Contains("verdicht", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The LLM requests that condensed an action, in arrival order.</summary>
+    public List<CapturedRequest> CondenseRequests => [.. Llm.Requests.Where(r => IsCondensing(r.Body))];
+
+    /// <summary>The LLM requests of the DM (bible, opening, DM turns), in arrival order.</summary>
+    public List<CapturedRequest> DmRequests => [.. Llm.Requests.Where(r => !IsCondensing(r.Body))];
+
+    /// <summary>The messages of the <paramref name="index"/>th DM request, as (role, content).</summary>
+    public List<(string Role, string Content)> DmMessages(int index) =>
+        [.. DmRequests[index].Body.GetProperty("messages").EnumerateArray()
+            .Select(m => (m.GetProperty("role").GetString()!, m.GetProperty("content").GetString()!))];
+
+    /// <summary>Waits until the user's own action in the newest round has left condensing (or never condensed).</summary>
+    public async Task<RoundRow> WaitForCondensedAsync(HttpClient who, string state = "done")
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            var current = await Round(who);
+            if (current.MyAction?.Condensed?.State == state)
+            {
+                return current;
+            }
+            await Task.Delay(25);
+        }
+        throw new TimeoutException($"The action did not reach the condensed state {state}.");
     }
 
     /// <summary>The host starts the DM turn of round <paramref name="round"/> now.</summary>

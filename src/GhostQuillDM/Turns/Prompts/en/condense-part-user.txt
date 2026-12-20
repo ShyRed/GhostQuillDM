@@ -1,0 +1,7 @@
+The action is too long to condense in one go, so here is part {{part}} of {{parts}}; the other parts are condensed separately and joined after it.
+
+<action character="{{name}}">
+{{text}}
+</action>
+
+Condense this part of the action to at most {{target}} characters.

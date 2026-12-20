@@ -22,6 +22,7 @@ public sealed class PlayService(
     ProviderStore providers,
     SettingsStore settings,
     TurnRunner runner,
+    ActionCondenser condenser,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock,
@@ -42,12 +43,48 @@ public sealed class PlayService(
         {
             return Outcome<RoundResponse>.Ok(view);
         }
-        // Players may read this, so it is worked out without the secret campaign bible.
-        var input = OpeningInput.From(adventure, await characters.ListAsync(id, ct));
+        var limit = await ReadLimitAsync(adventure, round, ct);
+        return Outcome<RoundResponse>.Ok(view with { ActionReadLimit = limit > 0 ? limit : null });
+    }
+
+    /// <summary>
+    /// About how many characters of an action the DM reads at least in round <paramref name="round"/>
+    /// (<see cref="DmPrompts.ActionReadLimit"/>): what <see cref="RoundResponse.ActionReadLimit"/> reports, and the limit beyond
+    /// which an action is condensed. Players may read it, so it is worked out without the secret campaign bible. 0 when the context
+    /// is too small for a usable prompt.
+    /// </summary>
+    private async Task<int> ReadLimitAsync(Adventure adventure, int round, CancellationToken ct = default)
+    {
+        var input = OpeningInput.From(adventure, await characters.ListAsync(adventure.Id, ct));
         var acting = input.Characters.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
         var contextSize = await ContextSizeAsync(adventure.Settings.ProviderId, ct);
-        var limit = DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens));
-        return Outcome<RoundResponse>.Ok(view with { ActionReadLimit = limit > 0 ? limit : null });
+        return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens));
+    }
+
+    /// <summary>
+    /// At startup, before the server takes requests: condense jobs that a server stop cut short are recorded as failed, except those of
+    /// actions still in an open player phase, which start once more (ADR-0016). An action that no longer needs condensing (the read
+    /// limit grew meanwhile) is recorded as failed too, as interrupted. Returns how many failed and how many started again.
+    /// </summary>
+    public async Task<(int Failed, int Resumed)> RecoverCondensingAsync(CancellationToken ct = default)
+    {
+        var (failed, resume) = await rounds.RecoverCondensingAsync(ct);
+        var resumed = 0;
+        foreach (var job in resume)
+        {
+            var adventure = await adventures.GetAsync(job.AdventureId, ct);
+            var limit = adventure is null ? 0 : await ReadLimitAsync(adventure, job.Round, ct);
+            if (adventure is null || limit <= 0 || Length(job.Text) <= limit)
+            {
+                await rounds.RecordCondensedAsync(job.ActionId, job.Version, null, TurnErrors.Interrupted, ct);
+                failed++;
+                continue;
+            }
+            condenser.Begin(new CondenseJob(job.AdventureId, job.ActionId, job.Version, adventure.Settings.ProviderId ?? 0, adventure.Language,
+                job.CharacterName, job.Text, limit));
+            resumed++;
+        }
+        return (failed, resumed);
     }
 
     /// <summary>The length of an action as the safety cap counts it: Unicode code points, so an emoji counts once.</summary>
@@ -82,11 +119,13 @@ public sealed class PlayService(
         }
         return await queue.RunAsync(id, async () =>
         {
-            if (await adventures.RoleAsync(id, userId) is not (AdventureRole.Host or AdventureRole.Player))
+            if (await adventures.RoleAsync(id, userId) is not (AdventureRole.Host or AdventureRole.Player)
+                || await adventures.GetAsync(id) is not { } adventure)
             {
                 return Outcome<RoundResponse>.NotFound();
             }
-            var (result, events, start) = await rounds.SubmitAsync(id, userId, round, text, clock.GetUtcNow());
+            var limit = await ReadLimitAsync(adventure, round);
+            var (result, events, start, condense) = await rounds.SubmitAsync(id, userId, round, text, limit, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done)
             {
                 return Refused(result);
@@ -95,12 +134,83 @@ public sealed class PlayService(
             {
                 hub.Publish(id, appended);
             }
+            // Before the turn begins: a turn that starts now waits for this job.
+            if (condense is { Start: true })
+            {
+                var name = (await characters.ListAsync(id)).Find(c => c.UserId == userId)?.Details.Name ?? "";
+                condenser.Begin(new CondenseJob(id, condense.ActionId, condense.Version, adventure.Settings.ProviderId ?? 0, adventure.Language,
+                    name, text, limit));
+            }
+            else if (condense is not null)
+            {
+                condenser.Cancel(condense.ActionId);
+            }
             if (start is not null)
             {
                 await BeginTurnAsync(id, start);
             }
             return await GetRoundAsync(userId, id);
         }, ct);
+    }
+
+    /// <summary>
+    /// The author writes the condensed version of their action for round <see cref="CondensedRequest.Round"/> themselves, while that
+    /// round's player phase lasts (ADR-0016). It becomes author-written: the DM reads it, and it is not condensed again unless the full
+    /// text is edited. A condense job still running for the action stops. Refused like a submit, and with <c>action_not_condensed</c>
+    /// when the action is short enough to be read whole, and <c>condensed_too_long</c>, carrying the limit, when the text is longer
+    /// than the DM reads of an action.
+    /// </summary>
+    public async Task<Outcome<RoundResponse>> CondenseAsync(long userId, long id, CondensedRequest request, CancellationToken ct = default)
+    {
+        if (request.Round is not (> 0 and <= int.MaxValue and var number))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
+        }
+        var round = (int)number;
+        var text = OocText.Clean(request.Text);
+        if (!OocText.HasVisibleText(text))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidAction);
+        }
+        if (!AdventureRules.IsCleanText(text))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, AdventureErrors.InvalidCharacters);
+        }
+        return await queue.RunAsync(id, async () =>
+        {
+            if (await adventures.RoleAsync(id, userId) is not (AdventureRole.Host or AdventureRole.Player)
+                || await adventures.GetAsync(id) is not { } adventure)
+            {
+                return Outcome<RoundResponse>.NotFound();
+            }
+            var limit = await ReadLimitAsync(adventure, round);
+            var (result, actionId) = await rounds.SetCondensedAsync(id, userId, round, text, limit);
+            switch (result)
+            {
+                case RoundStore.PlayResult.Done when actionId is { } action:
+                    condenser.Cancel(action);
+                    return await GetRoundAsync(userId, id);
+                case RoundStore.PlayResult.CondensedTooLong:
+                    return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.CondensedTooLong, limit);
+                default:
+                    return Refused(result);
+            }
+        }, ct);
+    }
+
+    /// <summary>
+    /// The condensed versions of round <paramref name="round"/>'s actions: what the DM read in place of the long ones. Everyone in the
+    /// adventure may open them once the round's DM turn has started (<c>dm_turn_not_started</c> before; NotFound for everyone else).
+    /// </summary>
+    public async Task<Outcome<CondensedRoundResponse>> GetCondensedAsync(long userId, long id, int round, CancellationToken ct = default)
+    {
+        if (await adventures.RoleAsync(id, userId, ct) is not (AdventureRole.Host or AdventureRole.Player))
+        {
+            return Outcome<CondensedRoundResponse>.NotFound();
+        }
+        return await rounds.CondensedOfRoundAsync(id, round, ct) is { } condensed
+            ? Outcome<CondensedRoundResponse>.Ok(condensed)
+            : Outcome<CondensedRoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnNotStarted);
     }
 
     /// <summary>
@@ -190,6 +300,7 @@ public sealed class PlayService(
         RoundStore.PlayResult.NoCharacter => Outcome<RoundResponse>.Fail(Failure.Forbidden, PlayErrors.NoCharacter),
         RoundStore.PlayResult.DmTurnStarted => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.DmTurnStarted),
         RoundStore.PlayResult.InvalidRound => Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound),
+        RoundStore.PlayResult.NotCondensed => Outcome<RoundResponse>.Fail(Failure.Conflict, PlayErrors.ActionNotCondensed),
         _ => Outcome<RoundResponse>.NotFound(),
     };
 }

@@ -154,7 +154,8 @@ public static class DmPrompts
     /// False, and no prompt, when the context is too small for a usable one: less room than <see cref="MinRoomShare"/> of the
     /// budget or <see cref="MinRoomPerPart"/> per acting character, or an action or the newest DM turn left with less than
     /// <see cref="MinKeptPerPart"/> of its text. The turn then fails with <c>context_too_small</c> instead of running without the
-    /// players' actions. The event log keeps everything whole; condensed actions (#23) replace the cutting.
+    /// players' actions. An action with a condensed version (#23) is read in that version (see <see cref="Fitted"/>); the event log
+    /// keeps everything whole.
     /// </summary>
     public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages)
     {
@@ -174,8 +175,7 @@ public static class DmPrompts
         var (newestAsked, newestNarration) = newest is null ? ("", "") : (Asked(language, newest, room / 4, marker), newest.Narration);
         var newestCost = Length(newestAsked) + Length(newestNarration);
         // 2. This round's actions get what the newest round leaves; the newest DM turn gives way only down to half of the room.
-        var texts = input.Actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
-        var lengths = texts.Select(Length).ToArray();
+        var lengths = input.Actions.Select(a => Length(Chosen(a))).ToArray();
         var over = newestCost + lengths.Sum() - room;
         if (newest is not null && over > 0 && newestCost > room / 2)
         {
@@ -183,9 +183,9 @@ public static class DmPrompts
             newestNarration = CutStart(newestNarration, Math.Max(0, Length(newestNarration) - cut), marker);
             newestCost = Length(newestAsked) + Length(newestNarration);
         }
-        var limits = Shares(lengths, Math.Max(0, room - newestCost));
+        var (texts, limits) = Fitted(input.Actions, Math.Max(0, room - newestCost));
         if (newest is not null && Length(newestNarration) < Math.Min(MinKeptPerPart, Length(newest.Narration))
-            || lengths.Where((length, i) => limits[i] < Math.Min(MinKeptPerPart, length)).Any())
+            || texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any())
         {
             return false;
         }
@@ -286,8 +286,7 @@ public static class DmPrompts
         }
         var empty = PromptTemplates.Render(language, "round-user",
             RoundValues(language, round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
-        var texts = round.Actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
-        var limits = Shares([.. texts.Select(Length)], Math.Max(0, room - Length(empty)));
+        var (texts, limits) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
         return PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
     }
 
@@ -302,6 +301,26 @@ public static class DmPrompts
                     ["name"] = UnfencedName(a.CharacterName),
                     ["text"] = CutEnd(texts[i] ?? "", limits[i], marker),
                 })));
+
+    /// <summary>The text the prompt shows of an action: its condensed version if it has one (ADR-0016), else its full text.</summary>
+    private static string Chosen(RevealedAction action) => action.HoldingBack ? "" : Prepared(action.CondensedText ?? action.Text);
+
+    /// <summary>
+    /// The actions' texts and their limits within <paramref name="room"/>, shared as by <see cref="Shares"/> (ADR-0016). An action is
+    /// read in its condensed version if it has one, unless that was made by the model and the full text fits even if every action were
+    /// read in full (others held back or wrote little): then the DM reads the full text. A text longer than its share is cut with the
+    /// marker; for an action with a condensed version that is the condensed version, which keeps more than the start of the full text.
+    /// </summary>
+    private static (string[] Texts, int[] Limits) Fitted(IReadOnlyList<RevealedAction> actions, int room)
+    {
+        var full = actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
+        // Shares only grow when other texts get shorter, so a full text that fits here still fits once the others are chosen.
+        var fullLimits = Shares([.. full.Select(Length)], room);
+        var texts = actions.Select((a, i) => a.CondensedText is { } condensed && (a.CondensedByAuthor || Length(full[i]) > fullLimits[i])
+            ? Prepared(condensed)
+            : full[i]).ToArray();
+        return (texts, Shares([.. texts.Select(Length)], room));
+    }
 
     /// <summary>
     /// Shares <paramref name="room"/> among texts of the given lengths equally, shortest first, so what a short text does not need goes

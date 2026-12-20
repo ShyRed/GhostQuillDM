@@ -17,9 +17,12 @@ public sealed record LlmUsage(TokenUsage Usage) : LlmStreamEvent;
 public sealed record LlmFinish(string Reason) : LlmStreamEvent;
 
 /// <summary>The provider failed: bad HTTP status, an error inside the stream, or unreadable data.</summary>
-public sealed class LlmException(string code, string message) : Exception(message)
+public sealed class LlmException(string code, string message, int? status = null) : Exception(message)
 {
     public string Code { get; } = code;
+
+    /// <summary>The HTTP status of an <c>http_error</c>, otherwise null.</summary>
+    public int? Status { get; } = status;
 }
 
 /// <summary>
@@ -63,7 +66,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout)
         using var response = await SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
-            throw new LlmException("http_error", await DescribeErrorAsync(response, ct));
+            throw new LlmException("http_error", await DescribeErrorAsync(response, ct), (int)response.StatusCode);
         }
         var mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))

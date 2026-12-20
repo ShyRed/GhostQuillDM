@@ -2,7 +2,7 @@
 # Smoke-tests a published (Native AOT) GhostQuillDM binary: the platform checks, the embedded UI, cookie sign-in,
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
-# player phase (an action, the DM turns of rounds 1 and 2), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
@@ -228,6 +228,39 @@ grep -q '"holdingBack":true' "$ROUNDS" || fail "a character without an action wa
 grep -q '"round":1,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 1's DM turn did not arrive"
 grep -q '"round":2,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 2's DM turn did not arrive"
 grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed"
+echo "== condensed actions: a long action is condensed by the utility model and the DM turn reads it (#23, new JSON paths under AOT)"
+LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$ROUNDS" | tail -n 1 | tr -d '\r')"
+CONDENSED="$WORK/condensed.txt"
+curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$CONDENSED" &
+CONDENSED_PID=$!
+wait_for grep -q 'event: ping' "$CONDENSED" || fail "adventure stream did not open for condensing"
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" >"$WORK/round3.json"
+READ_LIMIT="$(sed -nE 's/.*"actionReadLimit":([0-9]+).*/\1/p' "$WORK/round3.json")"
+[[ -n "$READ_LIMIT" ]] || { cat "$WORK/round3.json" >&2; fail "round 3 reports no read limit"; }
+"$PYTHON" - "$READ_LIMIT" "$WORK/long-action.json" <<'PY'
+import json, sys
+limit = int(sys.argv[1])
+# Longer than the read limit, and too long to fit the prompt whole even though Jörg acts alone (the cap is 20,000).
+text = "Jörg klettert smoke-long-action " + "weiter und weiter " * 1080
+assert limit < len(text) < 20000
+open(sys.argv[2], "w", encoding="utf-8").write(json.dumps({"round": 3, "text": text}))
+PY
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/long-action.json" "$URL/api/adventures/${ADVENTURE_ID}/action" | tee "$WORK/long-acted.json"
+echo
+grep -q '"condensed":{"state":"pending"}' "$WORK/long-acted.json" || fail "the long action is not being condensed"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":4,"phase":"players"' && break; sleep 0.2; done
+sleep 0.5
+kill "$CONDENSED_PID" 2>/dev/null || true
+wait "$CONDENSED_PID" 2>/dev/null || true
+cat "$CONDENSED"
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/rounds/3/condensed" | tee "$WORK/condensed.json"
+echo
+grep -q '"state":"done","text":"condensed-by-fake-llm' "$WORK/condensed.json" || fail "the condensed version is not on record"
+grep -q '"condensed":true' "$CONDENSED" || fail "the revealed action is not marked as condensed"
+grep -q 'smoke-long-action' "$CONDENSED" || fail "the story does not show the full action"
+if grep -q 'condensed-by-fake-llm' "$CONDENSED"; then fail "the condensed version reached the feed"; fi
+grep -q '"round":3,"attempt":1,"text":"Der Boden.*read-condensed' "$CONDENSED" || fail "round 3's DM turn did not read the condensed version"
+
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"

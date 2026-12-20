@@ -441,3 +441,15 @@ a.character-name:hover { color: var(--accent); }
 .attribute-grid + .actions { margin-top: 0.75rem; }
 .phase-read-limit { color: var(--info); margin: 0; }
 .provider-form { margin: 0.5rem 0; align-items: end; }
+
+/* Condensed actions (#23): the shorter version the DM reads, in the action box and behind each long action of the story */
+.condensed { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); display: grid; gap: 0.4rem; }
+.condensed-title { margin: 0; font-size: 1rem; }
+.condensed-status { margin: 0; color: var(--info); }
+.condensed[data-state="failed"] .condensed-status { color: var(--danger); }
+.condensed-form textarea { min-height: 5rem; }
+.action-condensed { margin: 0.35rem 0 0.1rem; }
+.action-condensed summary { cursor: pointer; font-size: 0.85rem; color: var(--muted); }
+.action-condensed summary:hover, .action-condensed summary:focus-visible { color: var(--accent); }
+.action-condensed-body { margin-top: 0.25rem; padding-left: 0.6rem; border-left: 2px dashed var(--border); }
+.action-condensed-body > p.muted { font-size: 0.85rem; margin: 0; }

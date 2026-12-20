@@ -9,6 +9,13 @@ namespace GhostQuillDM.Turns;
 /// <summary>A round's DM turn that has just started: the attempt to write, and the round's actions it resolves.</summary>
 public sealed record TurnStart(TurnJob Job, IReadOnlyList<RevealedAction> Actions);
 
+/// <summary>
+/// What storing an action did to its condensed version, for the condenser to follow after the commit (ADR-0016): start a condense
+/// job for version <see cref="Version"/> of action <see cref="ActionId"/> (<see cref="Start"/>), or stop the one running, because the
+/// action is now short enough to be read whole.
+/// </summary>
+public sealed record CondenseChange(long ActionId, long Version, bool Start);
+
 /// <summary>One round of the event log as the DM's prompt shows it: the actions, then the DM turn that resolved them.</summary>
 public sealed record PastRound(int Number, IReadOnlyList<RevealedAction> Actions, string Narration);
 
@@ -19,7 +26,10 @@ public sealed record PastRound(int Number, IReadOnlyList<RevealedAction> Actions
 /// </summary>
 public sealed class RoundStore(Db db)
 {
-    public enum PlayResult { Done, NotFound, Finished, NotActive, NoCharacter, DmTurnStarted, InvalidRound }
+    public enum PlayResult { Done, NotFound, Finished, NotActive, NoCharacter, DmTurnStarted, InvalidRound, NotCondensed, CondensedTooLong }
+
+    /// <summary>The columns <see cref="Revealed"/> reads, in its order.</summary>
+    private const string RevealedColumns = "character_id, character_name, kind, text, condensed_state, condensed_text";
 
     /// <summary>The adventure's newest round and the state of its DM turn.</summary>
     private sealed record Current(long RoundId, int Round, string Phase, string? Error);
@@ -31,8 +41,8 @@ public sealed class RoundStore(Db db)
     /// Refused unless the adventure is Active, the user has a character with a player in it, and <paramref name="round"/> is the
     /// round whose player phase is open.
     /// </summary>
-    public async Task<(PlayResult Result, List<FeedEvent> Events, TurnStart? Start)> SubmitAsync(long adventureId, long userId, int round,
-        string text, DateTimeOffset now, CancellationToken ct = default)
+    public async Task<(PlayResult Result, List<FeedEvent> Events, TurnStart? Start, CondenseChange? Condense)> SubmitAsync(long adventureId,
+        long userId, int round, string text, int readLimit, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -40,7 +50,7 @@ public sealed class RoundStore(Db db)
         var refusal = await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct);
         if (refusal != PlayResult.Done)
         {
-            return (refusal, events, null);
+            return (refusal, events, null, null);
         }
         long characterId;
         string name;
@@ -50,7 +60,7 @@ public sealed class RoundStore(Db db)
         {
             if (!await reader.ReadAsync(ct))
             {
-                return (PlayResult.NoCharacter, events, null);
+                return (PlayResult.NoCharacter, events, null, null);
             }
             characterId = reader.GetInt64(0);
             name = reader.GetString(1);
@@ -58,30 +68,15 @@ public sealed class RoundStore(Db db)
         var current = await CurrentAsync(connection, transaction, adventureId, ct);
         if (current is null || round < current.Round || (round == current.Round && current.Phase != Phases.Players))
         {
-            return (PlayResult.DmTurnStarted, events, null);
+            return (PlayResult.DmTurnStarted, events, null, null);
         }
         if (round > current.Round)
         {
-            return (PlayResult.InvalidRound, events, null);
+            return (PlayResult.InvalidRound, events, null, null);
         }
-        bool first;
-        await using (var exists = connection.Command("SELECT COUNT(*) FROM actions WHERE round_id = $round AND character_id = $character", transaction)
-            .With("$round", current.RoundId).With("$character", characterId))
-        {
-            first = (long)(await exists.ExecuteScalarAsync(ct))! == 0;
-        }
-        await using (var upsert = connection.Command(
-            """
-            INSERT INTO actions (round_id, character_id, character_name, kind, text, created_at, updated_at)
-            VALUES ($round, $character, $name, 'action', $text, $now, $now)
-            ON CONFLICT (round_id, character_id) DO UPDATE SET character_name = excluded.character_name, text = excluded.text,
-                updated_at = excluded.updated_at
-            """, transaction)
-            .With("$round", current.RoundId).With("$character", characterId).With("$name", name).With("$text", text)
-            .With("$now", AdventureStore.Timestamp(now)))
-        {
-            await upsert.ExecuteNonQueryAsync(ct);
-        }
+        var existing = await OwnActionAsync(connection, transaction, current.RoundId, characterId, ct);
+        var first = existing is null;
+        var condense = await StoreActionAsync(connection, transaction, current.RoundId, characterId, name, text, readLimit, existing, now, ct);
         if (first)
         {
             var data = JsonSerializer.Serialize(new ActionSubmittedEvent(current.RoundId, current.Round, characterId, name, now),
@@ -103,7 +98,269 @@ public sealed class RoundStore(Db db)
             }
         }
         await transaction.CommitAsync(ct);
-        return (PlayResult.Done, events, start);
+        return (PlayResult.Done, events, start, condense);
+    }
+
+    /// <summary>A character's action in a round as stored: its id, text, version and condensed state.</summary>
+    private sealed record StoredAction(long Id, string Text, long Version, string CondensedState);
+
+    private static async Task<StoredAction?> OwnActionAsync(SqliteConnection connection, SqliteTransaction transaction, long roundId, long characterId,
+        CancellationToken ct)
+    {
+        await using var find = connection.Command(
+            "SELECT id, text, version, condensed_state FROM actions WHERE round_id = $round AND character_id = $character AND kind = 'action'",
+            transaction).With("$round", roundId).With("$character", characterId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? new StoredAction(reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2), reader.GetString(3)) : null;
+    }
+
+    /// <summary>
+    /// Inserts or replaces the action and decides its condensed version (ADR-0016). An action no longer than
+    /// <paramref name="readLimit"/> has none. A longer one keeps a condensed version that is pending, done or author-written as long
+    /// as its text is unchanged; otherwise (a new or changed text, or condensing failed or never ran) it waits for a new condense job,
+    /// under a new version, so a result made from an earlier text is never recorded.
+    /// </summary>
+    private static async Task<CondenseChange?> StoreActionAsync(SqliteConnection connection, SqliteTransaction transaction, long roundId,
+        long characterId, string name, string text, int readLimit, StoredAction? existing, DateTimeOffset now, CancellationToken ct)
+    {
+        var unchanged = existing is not null && existing.Text == text;
+        var needed = readLimit > 0 && DmPrompts.Length(text) > readLimit;
+        // The same text keeps a version that is pending or done while it is still needed, and an author-written one always (the
+        // read limit may grow and shrink again as characters come and go; the author's work is not thrown away meanwhile).
+        var keep = unchanged && (existing!.CondensedState == CondensedStates.Author
+            || (needed && existing.CondensedState is CondensedStates.Pending or CondensedStates.Done));
+        var state = needed ? CondensedStates.Pending : CondensedStates.None;
+        var version = existing is null ? 1 : existing.Version + (keep || (unchanged && !needed) ? 0 : 1);
+        if (existing is null)
+        {
+            await using var insert = connection.Command(
+                """
+                INSERT INTO actions (round_id, character_id, character_name, kind, text, created_at, updated_at, version, condensed_state)
+                VALUES ($round, $character, $name, 'action', $text, $now, $now, 1, $state)
+                RETURNING id
+                """, transaction)
+                .With("$round", roundId).With("$character", characterId).With("$name", name).With("$text", text)
+                .With("$now", AdventureStore.Timestamp(now)).With("$state", state);
+            var id = (long)(await insert.ExecuteScalarAsync(ct))!;
+            return needed ? new CondenseChange(id, 1, Start: true) : null;
+        }
+        await using (var update = connection.Command(
+            """
+            UPDATE actions SET character_name = $name, text = $text, updated_at = $now, version = $version,
+                condensed_state = CASE WHEN $keep THEN condensed_state ELSE $state END,
+                condensed_text = CASE WHEN $keep THEN condensed_text END,
+                condensed_error = CASE WHEN $keep THEN condensed_error END,
+                condense_resumed = CASE WHEN $keep THEN condense_resumed ELSE 0 END
+            WHERE id = $id
+            """, transaction)
+            .With("$id", existing.Id).With("$name", name).With("$text", text).With("$now", AdventureStore.Timestamp(now))
+            .With("$version", version).With("$keep", keep).With("$state", state))
+        {
+            await update.ExecuteNonQueryAsync(ct);
+        }
+        if (keep)
+        {
+            return null;
+        }
+        return needed ? new CondenseChange(existing.Id, version, Start: true)
+            : existing.CondensedState == CondensedStates.Pending ? new CondenseChange(existing.Id, version, Start: false) : null;
+    }
+
+    /// <summary>
+    /// The author writes the condensed version of their action for round <paramref name="round"/> themselves while the round's player
+    /// phase lasts: it becomes author-written and is never condensed again (until the full text is edited). Refused like a submit, and
+    /// when the action has no condensed version (<see cref="PlayResult.NotCondensed"/>: it is read whole) or the text is longer than
+    /// <paramref name="readLimit"/> (<see cref="PlayResult.CondensedTooLong"/>). Returns the action, whose condense job (if one is
+    /// running) is to be stopped.
+    /// </summary>
+    public async Task<(PlayResult Result, long? ActionId)> SetCondensedAsync(long adventureId, long userId, int round, string text, int readLimit,
+        CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var refusal = await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct);
+        if (refusal != PlayResult.Done)
+        {
+            return (refusal, null);
+        }
+        long characterId;
+        await using (var find = connection.Command("SELECT id FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
+            .With("$id", adventureId).With("$user", userId))
+        {
+            if (await find.ExecuteScalarAsync(ct) is not long found)
+            {
+                return (PlayResult.NoCharacter, null);
+            }
+            characterId = found;
+        }
+        var current = await CurrentAsync(connection, transaction, adventureId, ct);
+        if (current is null || round < current.Round || (round == current.Round && current.Phase != Phases.Players))
+        {
+            return (PlayResult.DmTurnStarted, null);
+        }
+        if (round > current.Round)
+        {
+            return (PlayResult.InvalidRound, null);
+        }
+        if (await OwnActionAsync(connection, transaction, current.RoundId, characterId, ct) is not { CondensedState: not CondensedStates.None } action)
+        {
+            return (PlayResult.NotCondensed, null);
+        }
+        if (readLimit <= 0 || DmPrompts.Length(text) > readLimit)
+        {
+            return (PlayResult.CondensedTooLong, null);
+        }
+        await using (var update = connection.Command(
+            "UPDATE actions SET condensed_state = 'author', condensed_text = $text, condensed_error = NULL WHERE id = $id", transaction)
+            .With("$id", action.Id).With("$text", text))
+        {
+            await update.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return (PlayResult.Done, action.Id);
+    }
+
+    /// <summary>
+    /// Records what a condense job made of version <paramref name="version"/> of an action: its condensed <paramref name="text"/>, or
+    /// the <paramref name="error"/> it failed with. Nothing is recorded unless the action still has that version and still waits for
+    /// condensing, so a result made from an earlier text, or one the author has already replaced with their own, is dropped. Allowed
+    /// once after the round's DM turn has started, which waits for it. False when nothing was recorded.
+    /// </summary>
+    public async Task<bool> RecordCondensedAsync(long actionId, long version, string? text, string? error, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var update = connection.Command(
+            """
+            UPDATE actions SET condensed_state = CASE WHEN $text IS NULL THEN 'failed' ELSE 'done' END, condensed_text = $text,
+                condensed_error = CASE WHEN $text IS NULL THEN $error END
+            WHERE id = $id AND version = $version AND condensed_state = 'pending'
+            """).With("$id", actionId).With("$version", version).With("$text", text).With("$error", error ?? TurnErrors.ServerError);
+        return await update.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>
+    /// Ends the waiting of a round whose DM turn has started: every action of it still waiting for condensing is recorded as failed
+    /// with <paramref name="error"/>, so the DM reads its full text cut. Returns those actions, whose condense jobs are to be stopped.
+    /// </summary>
+    public async Task<List<long>> GiveUpCondensingAsync(long roundId, string error, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var update = connection.Command(
+            "UPDATE actions SET condensed_state = 'failed', condensed_error = $error WHERE round_id = $round AND condensed_state = 'pending' RETURNING id")
+            .With("$round", roundId).With("$error", error);
+        var ids = new List<long>();
+        await using var reader = await update.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+        return ids;
+    }
+
+    /// <summary>The round's actions as the DM's prompt reads them, with their condensed versions as they are now.</summary>
+    public async Task<List<RevealedAction>> ActionsOfRoundAsync(long roundId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        return await ActionsOfRoundAsync(connection, transaction, roundId, ct);
+    }
+
+    private static async Task<List<RevealedAction>> ActionsOfRoundAsync(SqliteConnection connection, SqliteTransaction transaction, long roundId,
+        CancellationToken ct)
+    {
+        var actions = new List<RevealedAction>();
+        await using var find = connection.Command(
+            $"SELECT {RevealedColumns} FROM actions WHERE round_id = $round ORDER BY character_id IS NULL, character_id, id", transaction)
+            .With("$round", roundId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            actions.Add(Revealed(reader, 0));
+        }
+        return actions;
+    }
+
+    /// <summary>
+    /// The condensed versions of round <paramref name="round"/>'s actions, for everyone in the adventure once its DM turn has started
+    /// (null before, or for a round that does not exist: until then an action and its condensed version stay with their author).
+    /// </summary>
+    public async Task<CondensedRoundResponse?> CondensedOfRoundAsync(long adventureId, int round, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        long roundId;
+        await using (var find = connection.Command(
+            """
+            SELECT r.id FROM rounds r
+            WHERE r.adventure_id = $id AND r.number = $number AND EXISTS (SELECT 1 FROM dm_turns d WHERE d.round_id = r.id)
+            """, transaction).With("$id", adventureId).With("$number", round))
+        {
+            if (await find.ExecuteScalarAsync(ct) is not long found)
+            {
+                return null;
+            }
+            roundId = found;
+        }
+        var actions = new List<CondensedActionView>();
+        await using (var find = connection.Command(
+            """
+            SELECT character_id, character_name, condensed_state, condensed_text, condensed_error FROM actions
+            WHERE round_id = $round AND condensed_state <> 'none'
+            ORDER BY character_id IS NULL, character_id, id
+            """, transaction).With("$round", roundId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                actions.Add(new CondensedActionView(reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
+                    reader.GetNullableString(3), reader.GetNullableString(4)));
+            }
+        }
+        return new CondensedRoundResponse(round, actions);
+    }
+
+    /// <summary>A condense job cut short by a server stop that can run once more: the action is still in an open player phase.</summary>
+    public sealed record ResumableCondensing(long AdventureId, int Round, long ActionId, long Version, string CharacterName, string Text);
+
+    /// <summary>
+    /// At startup: condense jobs that were running when the server stopped are gone with the process. Those of actions still in an
+    /// open player phase of an Active or Paused adventure, not resumed before, are returned to be started once more (and marked as
+    /// resumed, so a job that a stop cuts short again is not resumed again); every other one is recorded as failed
+    /// (<see cref="TurnErrors.Interrupted"/>), so nothing waits for it, and saving the action again condenses it anew. Returns how many
+    /// failed, and the ones to resume. Runs before the server takes requests.
+    /// </summary>
+    public async Task<(int Failed, List<ResumableCondensing> Resume)> RecoverCondensingAsync(CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        int failed;
+        await using (var update = connection.Command(
+            """
+            UPDATE actions SET condensed_state = 'failed', condensed_error = $error
+            WHERE condensed_state = 'pending' AND (condense_resumed = 1
+                OR EXISTS (SELECT 1 FROM dm_turns d WHERE d.round_id = actions.round_id)
+                OR (SELECT a.state FROM rounds r JOIN adventures a ON a.id = r.adventure_id WHERE r.id = actions.round_id) NOT IN ('active', 'paused'))
+            """, transaction).With("$error", TurnErrors.Interrupted))
+        {
+            failed = await update.ExecuteNonQueryAsync(ct);
+        }
+        var resume = new List<ResumableCondensing>();
+        await using (var update = connection.Command(
+            """
+            UPDATE actions SET condense_resumed = 1 WHERE condensed_state = 'pending'
+            RETURNING (SELECT adventure_id FROM rounds WHERE id = round_id), (SELECT number FROM rounds WHERE id = round_id), id, version,
+                character_name, text
+            """, transaction))
+        await using (var reader = await update.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                resume.Add(new ResumableCondensing(reader.GetInt64(0), reader.GetInt32(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetString(4),
+                    reader.GetString(5)));
+            }
+        }
+        await transaction.CommitAsync(ct);
+        return (failed, resume);
     }
 
     /// <summary>
@@ -179,12 +436,18 @@ public sealed class RoundStore(Db db)
         if (myCharacterId is { } character)
         {
             await using var find = connection.Command(
-                "SELECT text, updated_at FROM actions WHERE round_id = $round AND character_id = $character AND kind = 'action'", transaction)
+                """
+                SELECT text, updated_at, condensed_state, condensed_text, condensed_error FROM actions
+                WHERE round_id = $round AND character_id = $character AND kind = 'action'
+                """, transaction)
                 .With("$round", current.RoundId).With("$character", character);
             await using var reader = await find.ExecuteReaderAsync(ct);
             if (await reader.ReadAsync(ct))
             {
-                own = new OwnAction(reader.GetString(0), AdventureStore.ParseTime(reader.GetString(1)));
+                var condensed = reader.GetString(2) is var state && state != CondensedStates.None
+                    ? new CondensedAction(state, reader.GetNullableString(3), reader.GetNullableString(4))
+                    : null;
+                own = new OwnAction(reader.GetString(0), AdventureStore.ParseTime(reader.GetString(1)), condensed);
             }
         }
         return new RoundResponse(current.RoundId, current.Round, finished ? Phases.Finished : current.Phase, current.Error, characters,
@@ -226,7 +489,7 @@ public sealed class RoundStore(Db db)
         var actions = new Dictionary<int, List<RevealedAction>>();
         await using (var find = connection.Command(
             """
-            SELECT r.number, a.character_id, a.character_name, a.kind, a.text
+            SELECT r.number, a.character_id, a.character_name, a.kind, a.text, a.condensed_state, a.condensed_text
             FROM actions a JOIN rounds r ON r.id = a.round_id
             WHERE r.adventure_id = $id AND r.number >= $oldest AND r.number < $before
             ORDER BY r.number, a.character_id IS NULL, a.character_id, a.id
@@ -305,27 +568,23 @@ public sealed class RoundStore(Db db)
             await holding.ExecuteNonQueryAsync(ct);
         }
         var job = await TurnStore.NewAttemptAsync(connection, transaction, adventureId, current.Round, now, ct);
-        var actions = new List<RevealedAction>();
-        await using (var find = connection.Command(
-            """
-            SELECT character_id, character_name, kind, text FROM actions WHERE round_id = $round
-            ORDER BY character_id IS NULL, character_id, id
-            """, transaction).With("$round", current.RoundId))
-        await using (var reader = await find.ExecuteReaderAsync(ct))
-        {
-            while (await reader.ReadAsync(ct))
-            {
-                actions.Add(Revealed(reader, 0));
-            }
-        }
+        var actions = await ActionsOfRoundAsync(connection, transaction, current.RoundId, ct);
         var data = JsonSerializer.Serialize(new DmTurnStartedEvent(job.RoundId, job.Round, job.Attempt, forced, actions, now),
             AppJsonContext.Default.DmTurnStartedEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.DmTurnStarted, data, now, null, ct);
         return (new TurnStart(job, actions), appended);
     }
 
-    /// <summary>An action read from the columns character_id, character_name, kind, text starting at <paramref name="first"/>.</summary>
-    private static RevealedAction Revealed(SqliteDataReader reader, int first) => new(
-        reader.IsDBNull(first) ? null : reader.GetInt64(first), reader.GetString(first + 1), reader.GetString(first + 2) == "holding_back",
-        reader.GetString(first + 3));
+    /// <summary>An action read from the columns of <see cref="RevealedColumns"/>, starting at <paramref name="first"/>.</summary>
+    private static RevealedAction Revealed(SqliteDataReader reader, int first)
+    {
+        var state = reader.GetString(first + 4);
+        return new RevealedAction(reader.IsDBNull(first) ? null : reader.GetInt64(first), reader.GetString(first + 1),
+            reader.GetString(first + 2) == "holding_back", reader.GetString(first + 3), state != CondensedStates.None)
+        {
+            CondensedText = reader.GetNullableString(first + 5),
+            CondensedByAuthor = state == CondensedStates.Author,
+            CondensePending = state == CondensedStates.Pending,
+        };
+    }
 }

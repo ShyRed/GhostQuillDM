@@ -281,6 +281,13 @@ public sealed class TurnStore(Db db)
                 WHERE status = 'pending' AND round_id IN (SELECT id FROM rounds WHERE adventure_id = $id)
                 """, transaction).With("$id", adventureId).With("$error", AdventureErrors.AdventureFinished).With("$now", AdventureStore.Timestamp(now));
             await drop.ExecuteNonQueryAsync(ct);
+            // Condensing still under way is cancelled after the commit too, and records nothing (ADR-0016).
+            await using var uncondensed = connection.Command(
+                """
+                UPDATE actions SET condensed_state = 'failed', condensed_error = $error
+                WHERE condensed_state = 'pending' AND round_id IN (SELECT id FROM rounds WHERE adventure_id = $id)
+                """, transaction).With("$id", adventureId).With("$error", AdventureErrors.AdventureFinished);
+            await uncondensed.ExecuteNonQueryAsync(ct);
         }
         var appended = await AppendStateAsync(connection, transaction, adventureId, new AdventureStateEvent(to.ToDb(), now), liveKey, ct);
         await transaction.CommitAsync(ct);

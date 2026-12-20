@@ -65,10 +65,23 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     }
 
     /// <summary>The narration model endpoint with its decrypted API key, for making calls.</summary>
-    public async Task<LlmTarget?> GetNarrationTargetAsync(long id, CancellationToken ct = default)
+    public Task<LlmTarget?> GetNarrationTargetAsync(long id, CancellationToken ct = default) => TargetAsync(id, "narration_model", ct);
+
+    /// <summary>
+    /// The utility model endpoint with its decrypted API key, for background work (condensing, later the Archivist); the narration
+    /// model when the provider names no utility model (spec §7).
+    /// </summary>
+    public Task<LlmTarget?> GetUtilityTargetAsync(long id, CancellationToken ct = default) =>
+        TargetAsync(id, "COALESCE(utility_model, narration_model)", ct);
+
+    /// <summary>
+    /// The endpoint of the model <paramref name="model"/> names. <paramref name="model"/> is one of the two constant column
+    /// expressions above, never input, so building the SQL with it is safe.
+    /// </summary>
+    private async Task<LlmTarget?> TargetAsync(long id, string model, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command("SELECT base_url, api_key_protected, narration_model FROM providers WHERE id = $id")
+        await using var command = connection.Command($"SELECT base_url, api_key_protected, {model} FROM providers WHERE id = $id")
             .With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))

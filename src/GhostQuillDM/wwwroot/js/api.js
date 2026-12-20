@@ -1,8 +1,10 @@
 export class ApiError extends Error {
-  constructor(status, code) {
+  /** `limit` is the limit a text broke, for error codes that name one (e.g. condensed_too_long). */
+  constructor(status, code, limit = null) {
     super(code);
     this.status = status;
     this.code = code;
+    this.limit = limit;
   }
 }
 
@@ -23,6 +25,6 @@ export async function api(method, url, body) {
   if (response.status === 204) return null;
   const isJson = (response.headers.get('content-type') || '').includes('json');
   const data = isJson ? await response.json() : null;
-  if (!response.ok) throw new ApiError(response.status, data?.error ?? FALLBACK[response.status] ?? 'server_error');
+  if (!response.ok) throw new ApiError(response.status, data?.error ?? FALLBACK[response.status] ?? 'server_error', data?.limit ?? null);
   return data;
 }
