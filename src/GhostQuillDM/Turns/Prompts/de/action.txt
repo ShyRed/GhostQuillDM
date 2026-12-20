@@ -1,2 +1,3 @@
-### {{name}}
+<action character="{{name}}">
 {{text}}
+</action>

@@ -7,6 +7,7 @@ Starting an adventure gets a campaign bible and an opening narration in the adve
 round's DM turn gets a narration that names the round's characters.
 """
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,8 +24,8 @@ REPLIES = {
 
 
 def names_in(prompt):
-    """The characters named in the round's actions (lines starting with '### ')."""
-    return ", ".join(line[4:].strip() for line in prompt.splitlines() if line.startswith("### ")) or "?"
+    """The characters named in the round's actions (<action character="...">)."""
+    return ", ".join(re.findall(r'<action character="([^"]*)">', prompt)) or "?"
 
 
 def reply_for(prompt):

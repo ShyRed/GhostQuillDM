@@ -1,11 +1,22 @@
+using System.Globalization;
+using System.Threading.RateLimiting;
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Adventures;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace GhostQuillDM.Turns;
 
 public static class TurnEndpoints
 {
+    /// <summary>Rate limit for submitting and editing actions, per signed-in user (all adventures together).</summary>
+    public const string ActionRateLimit = "actions";
+
+    public static void AddActionRateLimit(this RateLimiterOptions options, int actionsPerMinute) =>
+        options.AddPolicy(ActionRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
+            AccountService.UserId(context.User)?.ToString(CultureInfo.InvariantCulture) ?? "anonymous",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = actionsPerMinute, Window = TimeSpan.FromMinutes(1) }));
+
     public static void MapTurnEndpoints(this IEndpointRouteBuilder app)
     {
         var adventures = app.MapGroup("/api/adventures").RequireAuthorization(Policies.Active);
@@ -22,9 +33,9 @@ public static class TurnEndpoints
         adventures.MapGet("/{id:long}/round", (long id, HttpContext http, PlayService service, CancellationToken ct) =>
             Round(service.GetRoundAsync(AdventureEndpoints.UserId(http), id, ct)));
         adventures.MapPut("/{id:long}/action", (long id, ActionRequest request, HttpContext http, PlayService service, CancellationToken ct) =>
-            Round(service.SubmitAsync(AdventureEndpoints.UserId(http), id, request, ct)));
-        adventures.MapPost("/{id:long}/turn", (long id, HttpContext http, PlayService service, CancellationToken ct) =>
-            Round(service.ForceTurnAsync(AdventureEndpoints.UserId(http), id, ct)));
+            Round(service.SubmitAsync(AdventureEndpoints.UserId(http), id, request, ct))).RequireRateLimiting(ActionRateLimit);
+        adventures.MapPost("/{id:long}/turn", (long id, ForceTurnRequest? request, HttpContext http, PlayService service, CancellationToken ct) =>
+            Round(service.ForceTurnAsync(AdventureEndpoints.UserId(http), id, request?.Round, ct)));
     }
 
     private static async Task<Results<Ok<RoundResponse>, JsonHttpResult<ApiError>>> Round(Task<Outcome<RoundResponse>> outcome)

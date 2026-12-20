@@ -112,6 +112,31 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         };
     }
 
+    /// <summary>
+    /// The host sets the adventure's provider. Unlike the other settings this works after the start too (Active or Paused), so an
+    /// adventure whose provider was deleted can go on; a running call keeps its provider, the next one uses the new.
+    /// </summary>
+    public Task<Outcome<AdventureDetails>> SetProviderAsync(long userId, long id, long? providerId, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<AdventureDetails>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            if (providerId is not { } provider)
+            {
+                return Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider);
+            }
+            return await store.SetProviderAsync(id, provider) switch
+            {
+                AdventureStore.ProviderResult.Done => await GetAsync(userId, id),
+                AdventureStore.ProviderResult.Finished => Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+                AdventureStore.ProviderResult.UnknownProvider => Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider),
+                _ => Outcome<AdventureDetails>.NotFound(),
+            };
+        }, ct);
+
     public Task<Outcome<string>> RegenerateInviteCodeAsync(long userId, long id, CancellationToken ct = default) =>
         queue.RunAsync(id, async () =>
         {

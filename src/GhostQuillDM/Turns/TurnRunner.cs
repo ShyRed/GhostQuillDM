@@ -13,7 +13,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, FeedHub hub, TimePr
 {
     /// <summary>Starts writing attempt <paramref name="job"/>. Call it from the command that started the turn, after its commit.</summary>
     public void Begin(TurnJob job, long providerId, TurnInput input) =>
-        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, DmPrompts.Turn(input), error => FailAsync(job, error), cancel));
+        work.Begin(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, () => DmPrompts.Turn(input), error => FailAsync(job, error), cancel));
 
     /// <summary>Command: records the failed attempt; its event ends the live text everywhere.</summary>
     private async Task FailAsync(TurnJob job, string error)

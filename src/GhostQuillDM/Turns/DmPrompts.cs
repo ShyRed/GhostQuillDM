@@ -110,34 +110,174 @@ public static class DmPrompts
     /// them, so user and assistant messages alternate;</item>
     /// <item>this round's actions, naming the characters holding back, and the instruction.</item>
     /// </list>
-    /// Recent rounds are kept newest first for as long as the whole prompt fits the provider's context size, leaving room for
-    /// <see cref="TurnInput.MaxTokens"/>, by the estimate of <see cref="CharsPerToken"/>. The system message and this round always
-    /// go in, even if they alone do not fit.
+    /// The whole prompt fits the provider's context size less <see cref="TurnInput.MaxTokens"/>, by the estimate of
+    /// <see cref="CharsPerToken"/> (spec §6). The system message is never shortened. What is left (<c>R</c>) is shared out in this
+    /// order:
+    /// <list type="number">
+    /// <item>The newest past round always goes in. Its actions together get at most a quarter of <c>R</c>.</item>
+    /// <item>This round's actions share what the newest round leaves equally; a share one action does not need goes to the others.
+    /// An action longer than its share is cut, and ends in the cut marker. Only if this round's actions would get less than half of
+    /// <c>R</c> is the newest DM turn shortened from its start, down to half of <c>R</c> for the newest round.</item>
+    /// <item>Older rounds go in, newest first, for as long as they fit what is left.</item>
+    /// </list>
+    /// The event log keeps every action in full; only the prompt is cut. Condensed actions (#23) replace the cutting.
     /// </summary>
     public static IReadOnlyList<ChatMessage> Turn(TurnInput input)
     {
         var language = input.Adventure.Language;
-        var system = new ChatMessage("system", DmSystem(input.Adventure, input.Bible));
-        var current = new ChatMessage("user", PromptTemplates.Render(language, "turn-user", RoundValues(language, input.Round, input.Actions)));
-        var perToken = CharsPerToken(language);
-        var budget = (input.ContextSize - input.MaxTokens) * perToken;
-        var overhead = MessageOverheadTokens * perToken;
-        var used = system.Content.Length + current.Content.Length + (2 * overhead);
-        var kept = new List<ChatMessage>();
-        foreach (var round in input.History.Reverse())
+        var marker = PromptTemplates.Text(language, "cut-marker");
+        var system = DmSystem(input.Adventure, input.Bible);
+        var newest = input.History.Count > 0 ? input.History[^1] : null;
+        var room = Room(input.Adventure, system, input.Round, input.Actions, newest is null ? 2 : 4, input.ContextSize, input.MaxTokens);
+
+        // 1. The newest past round, its actions within a quarter of the room.
+        var (newestAsked, newestNarration) = newest is null ? ("", "") : (Asked(language, newest, room / 4, marker), newest.Narration);
+        var newestCost = newestAsked.Length + newestNarration.Length;
+        // 2. This round's actions get what the newest round leaves; the newest DM turn gives way only down to half of the room.
+        var wanted = input.Actions.Where(a => !a.HoldingBack).Sum(a => Prepared(a.Text).Length);
+        var over = newestCost + wanted - room;
+        if (newest is not null && over > 0 && newestCost > room / 2)
         {
-            var asked = round.Number == 0
-                ? PromptTemplates.Text(language, "opening-user")
-                : PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, round.Actions));
+            var cut = Math.Min(over, newestCost - (room / 2));
+            newestNarration = CutStart(newestNarration, Math.Max(0, newestNarration.Length - cut), marker);
+            newestCost = newestAsked.Length + newestNarration.Length;
+        }
+        var current = RenderActions(language, input.Actions, Math.Max(0, room - newestCost), marker);
+        // The room already counts the actions' wrapping (Room), so only their texts are used here.
+        var used = newestCost + current.Length - RenderActions(language, input.Actions, 0, "").Length;
+        // 3. Older rounds, newest first, in what is left.
+        var overhead = Overhead(language);
+        var kept = new List<ChatMessage>();
+        foreach (var round in input.History.Take(Math.Max(0, input.History.Count - 1)).Reverse())
+        {
+            var asked = Asked(language, round, room / 4, marker);
             var cost = asked.Length + round.Narration.Length + (2 * overhead);
-            if (used + cost > budget)
+            if (used + cost > room)
             {
                 break;
             }
             used += cost;
             kept.InsertRange(0, [new ChatMessage("user", asked), new ChatMessage("assistant", round.Narration)]);
         }
-        return [system, .. kept, current];
+        if (newest is not null)
+        {
+            kept.AddRange([new ChatMessage("user", newestAsked), new ChatMessage("assistant", newestNarration)]);
+        }
+        var instruction = PromptTemplates.Render(language, "turn-user", RoundValues(language, input.Round, current));
+        return [new ChatMessage("system", system), .. kept, new ChatMessage("user", instruction)];
+    }
+
+    /// <summary>
+    /// About how many characters of one action the DM reads in this round's prompt, if every character with a player acts at length:
+    /// an equal share of half the room the system message and the instruction leave (see <see cref="Turn"/>). Shorter actions leave
+    /// more to the others, so this is the least an action gets. Shown to the author while they write (until #23 condenses instead).
+    /// </summary>
+    public static int ActionReadLimit(OpeningInput adventure, string bible, int round, IReadOnlyList<RevealedAction> actions, int contextSize,
+        int maxTokens)
+    {
+        var acting = Math.Max(1, actions.Count(a => !a.HoldingBack));
+        return Math.Max(0, Room(adventure, DmSystem(adventure, bible), round, actions, 4, contextSize, maxTokens) / 2 / acting);
+    }
+
+    /// <summary>
+    /// The characters left for the rounds and this round's action texts: the budget less the system message, the instruction with
+    /// empty actions and the overhead of <paramref name="messages"/> messages.
+    /// </summary>
+    private static int Room(OpeningInput adventure, string system, int round, IReadOnlyList<RevealedAction> actions, int messages, int contextSize,
+        int maxTokens)
+    {
+        var language = adventure.Language;
+        var budget = (int)Math.Floor((contextSize - maxTokens) * CharsPerToken(language));
+        var empty = PromptTemplates.Render(language, "turn-user", RoundValues(language, round, RenderActions(language, actions, 0, "")));
+        return budget - system.Length - empty.Length - (messages * Overhead(language));
+    }
+
+    private static int Overhead(string language) => (int)Math.Ceiling(MessageOverheadTokens * CharsPerToken(language));
+
+    /// <summary>The user message of a past round: the opening's request for round 0, else its actions within <paramref name="room"/>.</summary>
+    private static string Asked(string language, PastRound round, int room, string marker)
+    {
+        if (round.Number == 0)
+        {
+            return PromptTemplates.Text(language, "opening-user");
+        }
+        var empty = PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, RenderActions(language, round.Actions, 0, "")));
+        return PromptTemplates.Render(language, "round-user",
+            RoundValues(language, round.Number, RenderActions(language, round.Actions, Math.Max(0, room - empty.Length), marker)));
+    }
+
+    /// <summary>
+    /// The actions, each in its own element, with their texts sharing <paramref name="room"/> characters equally: an action that needs
+    /// less than its share leaves the rest to the others, and one longer than its share is cut and ends in <paramref name="marker"/>.
+    /// With <paramref name="marker"/> empty, every text is left out (to measure the wrapping).
+    /// </summary>
+    private static string RenderActions(string language, IReadOnlyList<RevealedAction> actions, int room, string marker)
+    {
+        if (actions.Count == 0)
+        {
+            return PromptTemplates.Text(language, "none");
+        }
+        var texts = actions.Select(a => a.HoldingBack || marker.Length == 0 ? "" : Prepared(a.Text)).ToArray();
+        var limits = Shares([.. texts.Select(t => t.Length)], room);
+        return string.Join("\n\n", actions.Select((a, i) => a.HoldingBack
+            ? PromptTemplates.Render(language, "holding-back", new Dictionary<string, string> { ["name"] = UnfencedName(a.CharacterName) })
+            : PromptTemplates.Render(language, "action", new Dictionary<string, string>
+            {
+                ["name"] = UnfencedName(a.CharacterName),
+                ["text"] = CutEnd(texts[i], limits[i], marker),
+            })));
+    }
+
+    /// <summary>
+    /// Shares <paramref name="room"/> among texts of the given lengths equally, shortest first, so what a short text does not need goes
+    /// to the longer ones. Each limit is at most the text's length.
+    /// </summary>
+    internal static int[] Shares(IReadOnlyList<int> lengths, int room)
+    {
+        var limits = new int[lengths.Count];
+        var left = Math.Max(0, room);
+        var order = Enumerable.Range(0, lengths.Count).OrderBy(i => lengths[i]).ToList();
+        for (var n = 0; n < order.Count; n++)
+        {
+            var i = order[n];
+            limits[i] = Math.Min(lengths[i], left / (order.Count - n));
+            left -= limits[i];
+        }
+        return limits;
+    }
+
+    /// <summary>An action's text as the prompt shows it: trimmed, and unable to open or close an element or attribute.</summary>
+    private static string Prepared(string text) => UnfencedName(text.Trim());
+
+    /// <summary>The text cut to <paramref name="limit"/> characters, keeping its start and ending in <paramref name="marker"/>.</summary>
+    internal static string CutEnd(string text, int limit, string marker)
+    {
+        if (text.Length <= limit)
+        {
+            return text;
+        }
+        var keep = Math.Max(0, limit - marker.Length - 1);
+        if (keep > 0 && char.IsHighSurrogate(text[keep - 1]))
+        {
+            keep--;
+        }
+        return keep == 0 ? marker : $"{text[..keep].TrimEnd()} {marker}";
+    }
+
+    /// <summary>The text cut to <paramref name="limit"/> characters, keeping its end and starting with <paramref name="marker"/>.</summary>
+    internal static string CutStart(string text, int limit, string marker)
+    {
+        if (text.Length <= limit)
+        {
+            return text;
+        }
+        var keep = Math.Max(0, limit - marker.Length - 1);
+        var from = text.Length - keep;
+        if (keep > 0 && char.IsLowSurrogate(text[from]))
+        {
+            from++;
+        }
+        return from >= text.Length ? marker : $"{marker} {text[from..].TrimStart()}";
     }
 
     private static string DmSystem(OpeningInput input, string bible)
@@ -148,20 +288,11 @@ public static class DmPrompts
         return PromptTemplates.Render(input.Language, "dm-system", values);
     }
 
-    private static Dictionary<string, string> RoundValues(string language, int round, IReadOnlyList<RevealedAction> actions) =>
-        new(StringComparer.Ordinal)
-        {
-            ["round"] = round.ToString(CultureInfo.InvariantCulture),
-            ["actions"] = actions.Count == 0
-                ? PromptTemplates.Text(language, "none")
-                : string.Join("\n\n", actions.Select(a => a.HoldingBack
-                    ? PromptTemplates.Render(language, "holding-back", new Dictionary<string, string> { ["name"] = Unfenced(a.CharacterName) })
-                    : PromptTemplates.Render(language, "action", new Dictionary<string, string>
-                    {
-                        ["name"] = Unfenced(a.CharacterName),
-                        ["text"] = Unfenced(a.Text.Trim()),
-                    }))),
-        };
+    private static Dictionary<string, string> RoundValues(string language, int round, string actions) => new(StringComparer.Ordinal)
+    {
+        ["round"] = round.ToString(CultureInfo.InvariantCulture),
+        ["actions"] = actions,
+    };
 
     private static Dictionary<string, string> AdventureValues(OpeningInput input) => new(StringComparer.Ordinal)
     {
@@ -194,6 +325,12 @@ public static class DmPrompts
     /// cased, can open or close the <see cref="SheetsTag"/> or <see cref="ActionsTag"/> fence.
     /// </summary>
     internal static string Unfenced(string text) => text.Replace('<', '‹').Replace('>', '›');
+
+    /// <summary>
+    /// <see cref="Unfenced"/>, and with its double quotes turned into look-alikes (”), so player text can neither leave an
+    /// <c>&lt;action&gt;</c> element nor end its <c>character</c> attribute and so pass as another character's action.
+    /// </summary>
+    internal static string UnfencedName(string text) => Unfenced(text).Replace('"', '”');
 
     private static string Signed(int value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
 

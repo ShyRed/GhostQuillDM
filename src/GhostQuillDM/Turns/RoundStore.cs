@@ -107,11 +107,11 @@ public sealed class RoundStore(Db db)
     }
 
     /// <summary>
-    /// The host starts the round's DM turn now: from the player phase (characters without an action are holding back), or again
-    /// after its newest attempt failed, as a new attempt. Refused unless the adventure is Active, and while the turn is being
-    /// written.
+    /// The host starts the DM turn of round <paramref name="round"/> now: from the player phase (characters without an action are
+    /// holding back), or again after its newest attempt failed, as a new attempt. Refused unless the adventure is Active, while the
+    /// turn is being written, and for any round but the newest (a stale page must not start a round nobody could act in yet).
     /// </summary>
-    public async Task<(PlayResult Result, FeedEvent? Event, TurnStart? Start)> ForceTurnAsync(long adventureId, DateTimeOffset now,
+    public async Task<(PlayResult Result, FeedEvent? Event, TurnStart? Start)> ForceTurnAsync(long adventureId, int round, DateTimeOffset now,
         CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
@@ -121,7 +121,12 @@ public sealed class RoundStore(Db db)
         {
             return (refusal, null, null);
         }
-        if (await CurrentAsync(connection, transaction, adventureId, ct) is not { Phase: Phases.Players or Phases.Failed } current)
+        var current = await CurrentAsync(connection, transaction, adventureId, ct);
+        if (current is not null && round > current.Round)
+        {
+            return (PlayResult.InvalidRound, null, null);
+        }
+        if (current is not { Phase: Phases.Players or Phases.Failed } || round != current.Round)
         {
             return (PlayResult.DmTurnStarted, null, null);
         }
@@ -135,6 +140,7 @@ public sealed class RoundStore(Db db)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: true);
+        var finished = await RefuseUnlessActiveAsync(connection, transaction, adventureId, ct) == PlayResult.Finished;
         long? myCharacterId;
         await using (var mine = connection.Command("SELECT id FROM characters WHERE adventure_id = $id AND user_id = $user", transaction)
             .With("$id", adventureId).With("$user", userId))
@@ -181,7 +187,8 @@ public sealed class RoundStore(Db db)
                 own = new OwnAction(reader.GetString(0), AdventureStore.ParseTime(reader.GetString(1)));
             }
         }
-        return new RoundResponse(current.RoundId, current.Round, current.Phase, current.Error, characters, myCharacterId, own, actionMaxLength);
+        return new RoundResponse(current.RoundId, current.Round, finished ? Phases.Finished : current.Phase, current.Error, characters,
+            myCharacterId, own, actionMaxLength);
     }
 
     /// <summary>

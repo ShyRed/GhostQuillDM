@@ -355,14 +355,13 @@
   "phase.failed": "Der DM konnte diese Runde nicht schreiben: {reason}",
   "phase.paused": "Das Abenteuer ist pausiert. Handlungen warten, bis der Host es fortsetzt.",
   "phase.acted": "Gehandelt",
-  "phase.waiting": "Schreibt …",
   "phase.holdingBack": "Hält sich zurück",
   "phase.nobody": "Kein Charakter mit Spieler.",
   "phase.yourTurn": "Du bist dran!",
   "phase.goWrite": "Schreibe deine Handlung für Runde {number}",
   "phase.actionLabel": "Deine Handlung",
   "phase.placeholder": "Was tut dein Charakter? Beschreibe es so ausführlich, wie du magst.",
-  "phase.privacyHint": "Die anderen sehen nur, dass du gehandelt hast, nicht was, bis der DM-Zug beginnt. Strg+Enter schickt ab.",
+  "phase.privacyHint": "Die anderen sehen nur, dass du gehandelt hast, nicht was, bis der DM-Zug beginnt. Bis dahin kannst du deine Handlung bearbeiten, aber nicht zurückziehen. Strg+Enter schickt ab.",
   "phase.counter": "{count} / {max} Zeichen",
   "phase.submit": "Handlung abschicken",
   "phase.saveEdit": "Änderungen speichern",
@@ -378,5 +377,9 @@
   "error.action_too_long": "Diese Handlung ist länger, als dieser Server erlaubt.",
   "error.dm_turn_started": "Der DM-Zug dieser Runde hat schon begonnen.",
   "error.invalid_round": "Diese Runde ist nicht offen.",
-  "error.invalid_action_max_length": "Die längste Handlung muss zwischen 1.000 und 100.000 Zeichen liegen."
+  "error.invalid_action_max_length": "Die längste Handlung muss zwischen 1.000 und 100.000 Zeichen liegen.",
+  "phase.notActed": "Noch nicht gehandelt",
+  "phase.readLimit": "Der DM liest bei einer so langen Handlung nur etwa die ersten {limit} Zeichen. Der ganze Text bleibt im Verlauf der Geschichte.",
+  "lifecycle.providerHint": "Die einzige Einstellung, die du noch ändern kannst: Wähle einen anderen Anbieter, wenn der jetzige fehlt oder versagt. Ein DM-Zug, der schon geschrieben wird, behält seinen Anbieter.",
+  "lifecycle.providerSaved": "Anbieter gespeichert."
 }

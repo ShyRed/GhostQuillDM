@@ -361,11 +361,13 @@ function phasePanel(adventure) {
   const yourTurn = el('p', { class: 'your-turn', hidden: true }, t('phase.yourTurn'));
   const text = el('textarea', { name: 'action', rows: 5, 'aria-label': t('phase.actionLabel'), placeholder: t('phase.placeholder') });
   const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
+  const readLimit = el('small', { class: 'hint phase-read-limit', hidden: true });
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' });
   const form = el('form', { class: 'action-form', novalidate: true, hidden: true },
     el('label', { class: 'field-label', for: 'action-text' }, t('phase.actionLabel')),
     text,
     el('div', { class: 'action-form-foot' }, counter, submit),
+    readLimit,
     el('small', { class: 'hint' }, t('phase.privacyHint')));
   text.id = 'action-text';
   const force = el('button', { type: 'button', class: 'btn' });
@@ -376,10 +378,18 @@ function phasePanel(adventure) {
   const dirty = () => text.value !== saved;
   const playing = () => state === 'active' && round?.phase === 'players';
 
+  /** Characters as the server counts them: Unicode code points, so an emoji counts once (the string iterator walks code points). */
+  const length = (value) => [...value].length;
+
+  /** The counter against the safety cap, and a note once the DM would read only the start of the action. */
   function updateCounter() {
     const max = round?.actionMaxLength ?? 0;
-    counter.textContent = t('phase.counter', { count: text.value.length, max });
-    counter.classList.toggle('over', text.value.length > max);
+    const count = length(text.value);
+    counter.textContent = t('phase.counter', { count, max });
+    counter.classList.toggle('over', count > max);
+    const limit = round?.actionReadLimit;
+    readLimit.hidden = !(limit != null && count > limit);
+    if (!readLimit.hidden) readLimit.textContent = t('phase.readLimit', { limit });
   }
 
   function statusText() {
@@ -394,7 +404,7 @@ function phasePanel(adventure) {
 
   function badgeFor(character) {
     if (character.acted) return el('span', { class: 'badge badge-active' }, t('phase.acted'));
-    if (round.phase === 'players') return el('span', { class: 'badge badge-pending' }, t('phase.waiting'));
+    if (round.phase === 'players') return el('span', { class: 'badge badge-pending' }, t('phase.notActed'));
     return el('span', { class: 'badge' }, t('phase.holdingBack'));
   }
 
@@ -408,12 +418,13 @@ function phasePanel(adventure) {
     if (!visible) return;
     title.textContent = t('story.round', { number: round.round });
     statusLine.textContent = statusText();
-    people.replaceChildren(...round.characters.map((c) => el('li', { class: c.id !== null && c.id === round.myCharacterId ? 'own' : null },
+    people.replaceChildren(...round.characters.map((c) => el('li', { class: c.id != null && c.id === round.myCharacterId ? 'own' : null },
       el('span', {}, el('strong', {}, c.name), c.player ? el('small', { class: 'muted' }, ` · ${c.player}`) : null),
       badgeFor(c))));
     if (round.characters.length === 0) people.replaceChildren(el('li', { class: 'muted' }, t('phase.nobody')));
 
-    const canAct = playing() && round.myCharacterId !== null;
+    // Fields without a value are left out of the JSON: a missing character is undefined, not null.
+    const canAct = playing() && round.myCharacterId != null;
     form.hidden = !canAct;
     if (canAct) {
       const own = round.myAction?.text ?? '';
@@ -421,7 +432,7 @@ function phasePanel(adventure) {
       if (!dirty()) text.value = own;
       saved = own;
       submit.textContent = round.myAction ? t('phase.saveEdit') : t('phase.submit');
-      text.maxLength = round.actionMaxLength;
+      // No maxLength: it would cut a long paste silently; the counter and the server's action_too_long say so instead.
       updateCounter();
     }
     yourTurn.hidden = !(canAct && !round.myAction);
@@ -483,7 +494,8 @@ function phasePanel(adventure) {
     force.disabled = true;
     errors.replaceChildren();
     try {
-      round = await api('POST', `/api/adventures/${id}/turn`);
+      // Names the round shown, so a stale page cannot start the next round before anyone could act in it.
+      round = await api('POST', `/api/adventures/${id}/turn`, { round: round.round });
       render();
     } catch (error) {
       errors.replaceChildren(message('error', errorText(error.code)));

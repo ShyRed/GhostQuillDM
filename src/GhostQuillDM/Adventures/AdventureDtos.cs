@@ -118,6 +118,9 @@ public sealed record AdventureListItem(
 
 public sealed record JoinByCodeRequest(string? Code);
 
+/// <summary>The host's choice of provider (<c>PUT /api/adventures/{id}/provider</c>), allowed after the start too.</summary>
+public sealed record ProviderChangeRequest(long? ProviderId);
+
 public sealed record JoinResponse(long AdventureId, string Title, string Status);
 
 public sealed record InviteCodeResponse(string InviteCode);

@@ -90,6 +90,7 @@ builder.Services.AddRateLimiter(o =>
         }));
     o.AddJoinRateLimit(options.JoinRequestsPerMinute);
     o.AddOocRateLimit(options.OocMessagesPerMinute);
+    o.AddActionRateLimit(options.ActionsPerMinute);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));

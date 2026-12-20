@@ -57,7 +57,7 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
     }
 
     private Task OpeningAsync(TurnJob job, long providerId, OpeningInput input, string bible, CancellationToken cancel) =>
-        work.StreamTurnAsync(job, providerId, DmPrompts.Opening(input, bible), error => FailAsync(job.AdventureId, error, job, null), cancel);
+        work.StreamTurnAsync(job, providerId, () => DmPrompts.Opening(input, bible), error => FailAsync(job.AdventureId, error, job, null), cancel);
 
     /// <summary>Command: records the failure and returns the adventure to Setup.</summary>
     private async Task FailAsync(long adventureId, string error, TurnJob? opening, long? bibleGeneration)

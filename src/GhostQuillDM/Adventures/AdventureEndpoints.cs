@@ -26,6 +26,8 @@ public static class AdventureEndpoints
         adventures.MapPost("/join", Join).RequireRateLimiting(JoinRateLimit);
         adventures.MapGet("/{id:long}", Get);
         adventures.MapPut("/{id:long}", Update);
+        adventures.MapPut("/{id:long}/provider", (long id, ProviderChangeRequest request, HttpContext http, AdventureService service,
+            CancellationToken ct) => SetProvider(service.SetProviderAsync(UserId(http), id, request.ProviderId, ct)));
         adventures.MapDelete("/{id:long}", Delete);
         adventures.MapPost("/{id:long}/invite-code", RegenerateInviteCode);
         adventures.MapPost("/{id:long}/join-requests/{userId:long}/approve", Approve);
@@ -51,6 +53,9 @@ public static class AdventureEndpoints
     /// <summary>The providers a host can pick in the setup form (names only; configuring them is the admin's job).</summary>
     private static async Task<Ok<List<ProviderChoice>>> Providers(ProviderStore providers, CancellationToken ct) =>
         TypedResults.Ok((await providers.ListAsync(ct)).Select(p => new ProviderChoice(p.Id, p.Name)).ToList());
+
+    private static async Task<Results<Ok<AdventureResponse>, JsonHttpResult<ApiError>>> SetProvider(Task<Outcome<AdventureDetails>> outcome) =>
+        ToDetails(await outcome);
 
     private static async Task<Results<Ok<AdventureResponse>, JsonHttpResult<ApiError>>> Get(
         long id, HttpContext http, AdventureService service, CancellationToken ct) =>

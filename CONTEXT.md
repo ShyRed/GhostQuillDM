@@ -132,7 +132,7 @@ _Avoid_: DM response, reply
 One try at writing a round's DM turn: the first generation, a retry or a regeneration. The round's DM turn is its newest finished attempt; a failed attempt keeps only its error. After a failed attempt the host can start the round's DM turn again.
 
 **Action**:
-What one player's character does in a round, written in free text of any length. Its text stays with its author until the round's DM turn starts; then everyone sees every action of the round, and they are final.
+What one player's character does in a round, written in free text of any length. Its player can edit it until the round's DM turn starts, but not withdraw it. Its text stays with its author until then; then everyone sees every action of the round, and they are final. Until condensed actions exist, the DM's prompt cuts an action longer than its share; the event log keeps it whole.
 _Avoid_: Move, post, turn
 
 **Player phase**:

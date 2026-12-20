@@ -27,15 +27,33 @@ public sealed class PlayService(
     TimeProvider clock,
     IOptions<GhostQuillOptions> options)
 {
-    /// <summary>The adventure's newest round as the user sees it; the host and the players only (NotFound for everyone else).</summary>
+    /// <summary>
+    /// The adventure's newest round as the user sees it; the host and the players only (NotFound for everyone else). During the player
+    /// phase it says about how much of an action the DM reads (<see cref="RoundResponse.ActionReadLimit"/>).
+    /// </summary>
     public async Task<Outcome<RoundResponse>> GetRoundAsync(long userId, long id, CancellationToken ct = default)
     {
         if (await adventures.RoleAsync(id, userId, ct) is not (AdventureRole.Host or AdventureRole.Player))
         {
             return Outcome<RoundResponse>.NotFound();
         }
-        return Outcome<RoundResponse>.Ok(await rounds.ViewAsync(id, userId, await settings.GetActionMaxLengthAsync(ct), ct));
+        var view = await rounds.ViewAsync(id, userId, await settings.GetActionMaxLengthAsync(ct), ct);
+        if (view.Phase != Phases.Players || view.Round is not { } round || await adventures.GetAsync(id, ct) is not { } adventure)
+        {
+            return Outcome<RoundResponse>.Ok(view);
+        }
+        var input = OpeningInput.From(adventure, await characters.ListAsync(id, ct));
+        var acting = input.Characters.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
+        var contextSize = await ContextSizeAsync(adventure.Settings.ProviderId, ct);
+        var bible = (await turns.GetBibleAsync(id, ct))?.Text ?? string.Empty;
+        return Outcome<RoundResponse>.Ok(view with
+        {
+            ActionReadLimit = DmPrompts.ActionReadLimit(input, bible, round, acting, contextSize, options.Value.DmMaxTokens),
+        });
     }
+
+    /// <summary>The length of an action as the safety cap counts it: Unicode code points, so an emoji counts once.</summary>
+    public static int Length(string text) => text.EnumerateRunes().Count();
 
     /// <summary>
     /// Submits the user's action for round <see cref="ActionRequest.Round"/>, or replaces it, while that round's player phase lasts.
@@ -46,16 +64,17 @@ public sealed class PlayService(
     /// </summary>
     public async Task<Outcome<RoundResponse>> SubmitAsync(long userId, long id, ActionRequest request, CancellationToken ct = default)
     {
-        if (request.Round is not (> 0 and var round))
+        if (request.Round is not (> 0 and <= int.MaxValue and var number))
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
         }
+        var round = (int)number;
         var text = OocText.Clean(request.Text);
         if (!OocText.HasVisibleText(text))
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidAction);
         }
-        if (text.Length > await settings.GetActionMaxLengthAsync(ct))
+        if (Length(text) > await settings.GetActionMaxLengthAsync(ct))
         {
             return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.ActionTooLong);
         }
@@ -87,12 +106,18 @@ public sealed class PlayService(
     }
 
     /// <summary>
-    /// The host starts the round's DM turn now, before every character has acted (those without an action are holding back), or
-    /// again after its last attempt failed. Refused for players (<c>not_host</c>), unless the adventure is Active, and while the turn
-    /// is being written (<c>dm_turn_started</c>).
+    /// The host starts the DM turn of round <paramref name="round"/> now, before every character has acted (those without an action
+    /// are holding back), or again after its last attempt failed. Refused for players (<c>not_host</c>), unless the adventure is
+    /// Active, while the turn is being written and for an earlier round (<c>dm_turn_started</c>), and for a round that has not begun
+    /// (<c>invalid_round</c>), so a stale page cannot start a round nobody could act in yet.
     /// </summary>
-    public Task<Outcome<RoundResponse>> ForceTurnAsync(long userId, long id, CancellationToken ct = default) =>
-        queue.RunAsync(id, async () =>
+    public async Task<Outcome<RoundResponse>> ForceTurnAsync(long userId, long id, long? round, CancellationToken ct = default)
+    {
+        if (round is not (> 0 and <= int.MaxValue and var number))
+        {
+            return Outcome<RoundResponse>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
+        }
+        return await queue.RunAsync(id, async () =>
         {
             switch (await adventures.RoleAsync(id, userId))
             {
@@ -103,7 +128,7 @@ public sealed class PlayService(
                 default:
                     return Outcome<RoundResponse>.NotFound();
             }
-            var (result, appended, start) = await rounds.ForceTurnAsync(id, clock.GetUtcNow());
+            var (result, appended, start) = await rounds.ForceTurnAsync(id, (int)number, clock.GetUtcNow());
             if (result != RoundStore.PlayResult.Done || appended is null || start is null)
             {
                 return Refused(result);
@@ -112,16 +137,36 @@ public sealed class PlayService(
             await BeginTurnAsync(id, start);
             return await GetRoundAsync(userId, id);
         }, ct);
+    }
 
     /// <summary>
-    /// Part of the command that started the turn: reads what the turn is written from (the settings, the campaign bible as it is now,
-    /// the player characters and the recent rounds), then hands the attempt to the runner.
+    /// Part of the command that started the turn, after its commit: reads what the turn is written from (the settings, the campaign
+    /// bible as it is now, the player characters and the recent rounds), then hands the attempt to the runner. If anything fails
+    /// here, the attempt is recorded as failed (<c>server_error</c>) like a failed LLM call before the error goes on to the caller,
+    /// so the round never waits for work that was never started, and the host can start it again.
     /// </summary>
     private async Task BeginTurnAsync(long id, TurnStart start)
     {
-        var adventure = (await adventures.GetAsync(id))!;
+        var handedOver = false;
+        try
+        {
+            await HandOverAsync(id, start);
+            handedOver = true;
+        }
+        finally
+        {
+            if (!handedOver && await turns.FailTurnAsync(start.Job, TurnErrors.ServerError, clock.GetUtcNow()) is { } failed)
+            {
+                hub.Publish(id, failed);
+            }
+        }
+    }
+
+    private async Task HandOverAsync(long id, TurnStart start)
+    {
+        var adventure = await adventures.GetAsync(id) ?? throw new InvalidOperationException("The adventure is gone.");
         var providerId = adventure.Settings.ProviderId ?? 0;
-        var contextSize = (await providers.GetAsync(providerId))?.ContextSize ?? 8192;
+        var contextSize = await ContextSizeAsync(providerId);
         var maxTokens = options.Value.DmMaxTokens;
         // More than can fit by any estimate: the prompt trims further.
         var historyChars = Math.Max(0, contextSize - maxTokens) * 4;
@@ -135,6 +180,10 @@ public sealed class PlayService(
             maxTokens);
         runner.Begin(start.Job, providerId, input);
     }
+
+    /// <summary>The context size of the adventure's provider; the default of a new provider if it has none (the call then fails).</summary>
+    private async Task<int> ContextSizeAsync(long? providerId, CancellationToken ct = default) =>
+        providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : 8192;
 
     private static Outcome<RoundResponse> Refused(RoundStore.PlayResult result) => result switch
     {

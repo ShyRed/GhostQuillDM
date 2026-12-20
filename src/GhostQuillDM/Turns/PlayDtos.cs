@@ -9,13 +9,15 @@ public static class PlayErrors
     /// <summary>The action is empty, or only white space and invisible characters.</summary>
     public const string InvalidAction = "invalid_action";
 
-    /// <summary>The action is longer than the safety cap (<c>actionMaxLength</c> of the server settings).</summary>
+    /// <summary>
+    /// The action is longer than the safety cap (<c>actionMaxLength</c> of the server settings), counted in Unicode code points.
+    /// </summary>
     public const string ActionTooLong = "action_too_long";
 
     /// <summary>The round's player phase is over: its DM turn has started (it is being written, or it failed).</summary>
     public const string DmTurnStarted = "dm_turn_started";
 
-    /// <summary>The request named no round, or one that has not begun.</summary>
+    /// <summary>The request named no round, or one that has not begun (or a number no round can have).</summary>
     public const string InvalidRound = "invalid_round";
 
     /// <summary>An admin's action cap lies outside the allowed range.</summary>
@@ -37,12 +39,18 @@ public static class Phases
     /// <summary>The newest attempt at the round's DM turn failed; the host can start it again.</summary>
     public const string Failed = "failed";
 
-    /// <summary>The round's DM turn is stored (only seen once nothing follows, e.g. in a finished adventure).</summary>
+    /// <summary>The round's DM turn is stored, and no round follows it.</summary>
     public const string Done = "done";
+
+    /// <summary>The adventure is finished: nothing more happens. A round left in its player phase is never revealed.</summary>
+    public const string Finished = "finished";
 }
 
 /// <summary>A player's action for a round (<c>PUT /api/adventures/{id}/action</c>): the round they write for, and the text.</summary>
-public sealed record ActionRequest(int? Round, string? Text);
+public sealed record ActionRequest(long? Round, string? Text);
+
+/// <summary>The host starts the DM turn of round <see cref="Round"/> now (<c>POST /api/adventures/{id}/turn</c>).</summary>
+public sealed record ForceTurnRequest(long? Round);
 
 /// <summary>A character of the round as everyone may see it: who has acted, never what (until the DM turn starts).</summary>
 public sealed record PhaseCharacter(long? Id, string Name, string? Player, bool Acted);
@@ -54,7 +62,9 @@ public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt);
 /// The adventure's newest round as one user sees it. <see cref="Characters"/> lists who acts in it: during the player phase the
 /// characters with a player and whether they have acted; once the DM turn started, the round's actions as recorded (those
 /// that did not act are holding back). Only the viewer's own action carries its text (<see cref="MyAction"/>); everyone sees the
-/// others' once the DM turn starts, in the feed.
+/// others' once the DM turn starts, in the feed. <see cref="ActionMaxLength"/> is the safety cap in Unicode code points;
+/// <see cref="ActionReadLimit"/>, during the player phase, about how many characters of an action the DM reads at least (a longer
+/// one is cut in the prompt, never in the event log).
 /// </summary>
 public sealed record RoundResponse(
     long? RoundId,
@@ -64,7 +74,8 @@ public sealed record RoundResponse(
     List<PhaseCharacter> Characters,
     long? MyCharacterId,
     OwnAction? MyAction,
-    int ActionMaxLength);
+    int ActionMaxLength,
+    int? ActionReadLimit = null);
 
 /// <summary>
 /// Payload of an <see cref="TurnEventTypes.ActionSubmitted"/> event: a character submitted its action for the round. No text:

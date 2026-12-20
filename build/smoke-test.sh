@@ -214,7 +214,7 @@ echo
 grep -q 'smoke-action' "$WORK/acted.json" || fail "the author does not see their action"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":2,"phase":"players"' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":2,"phase":"players"' || fail "round 2 did not open"
-curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/turn" | grep -q '"phase":"writing"' || fail "the host could not force round 2's DM turn"
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":2}' "$URL/api/adventures/${ADVENTURE_ID}/turn" | grep -q '"phase":"writing"' || fail "the host could not force round 2's DM turn"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":3,"phase":"players"' && break; sleep 0.2; done
 sleep 0.5
 kill "$ROUNDS_PID" 2>/dev/null || true

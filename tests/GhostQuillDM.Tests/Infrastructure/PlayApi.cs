@@ -14,7 +14,7 @@ public sealed record StartedAdventure(long Id, string State, StartFailureRow? St
 public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
 public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
-    OwnActionRow? MyAction, int ActionMaxLength);
+    OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null);
 public sealed record ActionSubmittedRow(long RoundId, int Round, long CharacterId, string CharacterName);
 public sealed record RevealedActionRow(long? CharacterId, string CharacterName, bool HoldingBack, string Text);
 public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
@@ -118,7 +118,7 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
     public Task<CharacterSheet> HostPlaysAsync() => Alice.CreateCharacterOk(Id, CharacterApi.Mira("Corin"));
 
     /// <summary>Submits or edits <paramref name="who"/>'s action for round <paramref name="round"/>.</summary>
-    public Task<HttpResponseMessage> Act(HttpClient who, int? round, string? text) =>
+    public Task<HttpResponseMessage> Act(HttpClient who, long? round, string? text) =>
         who.PutAsJsonAsync($"/api/adventures/{Id}/action", new { round, text });
 
     public async Task<RoundRow> ActOk(HttpClient who, int round, string text)
@@ -128,8 +128,9 @@ public sealed class Table(TestApp app, FakeLlmServer llm, long id, HttpClient ad
         return (await response.Content.ReadFromJsonAsync<RoundRow>())!;
     }
 
-    /// <summary>The host starts the round's DM turn now.</summary>
-    public Task<HttpResponseMessage> ForceTurn(HttpClient? who = null) => (who ?? Alice).PostAsync($"/api/adventures/{Id}/turn", null);
+    /// <summary>The host starts the DM turn of round <paramref name="round"/> now.</summary>
+    public Task<HttpResponseMessage> ForceTurn(HttpClient? who = null, long? round = 1) =>
+        (who ?? Alice).PostAsJsonAsync($"/api/adventures/{Id}/turn", new { round });
 
     public async Task<RoundRow> Round(HttpClient? who = null) =>
         (await (who ?? Alice).GetFromJsonAsync<RoundRow>($"/api/adventures/{Id}/round"))!;

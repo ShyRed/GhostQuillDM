@@ -355,14 +355,13 @@
   "phase.failed": "The DM could not write this round: {reason}",
   "phase.paused": "The adventure is paused. Actions wait until the host resumes it.",
   "phase.acted": "Acted",
-  "phase.waiting": "Writing…",
   "phase.holdingBack": "Holding back",
   "phase.nobody": "No character with a player.",
   "phase.yourTurn": "Your turn!",
   "phase.goWrite": "Write your action for round {number}",
   "phase.actionLabel": "Your action",
   "phase.placeholder": "What does your character do? Describe it in as much detail as you like.",
-  "phase.privacyHint": "The others see only that you have acted, not what, until the DM turn starts. Ctrl+Enter submits.",
+  "phase.privacyHint": "The others see only that you have acted, not what, until the DM turn starts. You can edit your action until then, but not withdraw it. Ctrl+Enter submits.",
   "phase.counter": "{count} / {max} characters",
   "phase.submit": "Submit action",
   "phase.saveEdit": "Save changes",
@@ -378,5 +377,9 @@
   "error.action_too_long": "That action is longer than this server allows.",
   "error.dm_turn_started": "The DM turn of this round has already started.",
   "error.invalid_round": "That round is not open.",
-  "error.invalid_action_max_length": "The longest action must be between 1,000 and 100,000 characters."
+  "error.invalid_action_max_length": "The longest action must be between 1,000 and 100,000 characters.",
+  "phase.notActed": "Not acted yet",
+  "phase.readLimit": "The DM reads only about the first {limit} characters of an action this long. The whole text stays in the story log.",
+  "lifecycle.providerHint": "The one setting you can still change: pick another provider if the current one is gone or failing. A DM turn already being written keeps its provider.",
+  "lifecycle.providerSaved": "Provider saved."
 }

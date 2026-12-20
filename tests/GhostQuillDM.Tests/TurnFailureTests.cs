@@ -139,7 +139,7 @@ public sealed class TurnFailureTests : IAsyncDisposable
             {
                 name = "fake", baseUrl = again.BaseUrl, narrationModel = "fake-7b", maxParallel = 2,
             })).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await alice.PostAsync($"/api/adventures/{id}/turn", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await alice.PostAsJsonAsync($"/api/adventures/{id}/turn", new { round = 1 })).StatusCode);
             var (turn, _) = await feed.UntilAsync("dm_turn");
             Assert.Equal((1, 2, "After the restart."), (turn.Data<DmTurnRow>().Round, turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
         }

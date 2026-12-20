@@ -106,16 +106,17 @@ public sealed class DmWork(
     /// <summary>
     /// Streams attempt <paramref name="job"/> at a DM turn to the feed and stores it with a new command. A failure is recorded by
     /// <paramref name="fail"/>, run as a command with the error code; whatever goes wrong, the attempt does not stay pending. Nothing is
-    /// recorded once <paramref name="cancel"/> is cancelled.
+    /// recorded once <paramref name="cancel"/> is cancelled. The prompt is built by <paramref name="prompt"/> inside the guarded part,
+    /// so a failure building it is recorded too.
     /// </summary>
-    public async Task StreamTurnAsync(TurnJob job, long providerId, IReadOnlyList<ChatMessage> messages, Func<string, Task> fail,
+    public async Task StreamTurnAsync(TurnJob job, long providerId, Func<IReadOnlyList<ChatMessage>> prompt, Func<string, Task> fail,
         CancellationToken cancel)
     {
         var settled = false;
         try
         {
             using var live = new LiveTurn(hub, job, clock);
-            if (await GenerateAsync(providerId, job.AdventureId, messages, live.Append, cancel) is not { } reply)
+            if (await GenerateAsync(providerId, job.AdventureId, prompt(), live.Append, cancel) is not { } reply)
             {
                 return;
             }

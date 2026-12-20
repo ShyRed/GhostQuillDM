@@ -27,9 +27,9 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
     }
 
     /// <summary>A started adventure in round 1's player phase: bob plays Mira, alice hosts and plays Corin (unless told otherwise).</summary>
-    private async Task<Table> Playing(Func<HttpContext, Task>[] turns, bool hostPlays = true)
+    private async Task<Table> Playing(Func<HttpContext, Task>[] turns, bool hostPlays = true, string opening = Opening)
     {
-        var table = await Table.CreateAsync(_app, Sequence([Reply("SECRET-BIBLE"), Reply(Opening), .. turns]));
+        var table = await Table.CreateAsync(_app, Sequence([Reply("SECRET-BIBLE"), Reply(opening), .. turns]));
         _tables.Add(table);
         if (hostPlays)
         {
@@ -141,8 +141,8 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
         Assert.Contains(reveal.Actions, a => a is { CharacterName: "Corin", HoldingBack: true, Text: "" });
         await bobStream.UntilAsync("dm_turn");
         var prompt = table.Messages(2)[^1].Content;
-        Assert.Contains("### Mira\nMira dives into the waves.", prompt);
-        Assert.Contains("### Corin\n(holding back", prompt);
+        Assert.Contains("<action character=\"Mira\">\nMira dives into the waves.\n</action>", prompt);
+        Assert.Contains("<action character=\"Corin\">\n(holding back", prompt);
         Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM actions WHERE kind = 'holding_back' AND character_name = 'Corin'"));
         // While the turn is written, the round view lists the round as recorded: Corin is holding back.
         Assert.Equal(2, (await table.WaitForPhaseAsync(2, "players")).Round);
@@ -159,7 +159,7 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
         Assert.Equal((HttpStatusCode.Forbidden, "no_character"), (hostActs.StatusCode, await hostActs.ErrorCode()));
         Assert.Equal(HttpStatusCode.OK, forced.StatusCode);
         await table.WaitForPhaseAsync(2, "players");
-        Assert.Contains("### Mira\n(holding back", table.Messages(2)[^1].Content);
+        Assert.Contains("<action character=\"Mira\">\n(holding back", table.Messages(2)[^1].Content);
     }
 
     [Fact]
@@ -254,7 +254,7 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
         await table.ActOk(table.Alice, 1, "R1-CORIN counts coins.");
         await table.WaitForPhaseAsync(2, "players");
         await table.ActOk(table.Bob, 2, "R2-MIRA follows the gulls.");
-        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn(round: 2)).StatusCode);
         await table.WaitForPhaseAsync(3, "players");
 
         var round2 = table.Messages(3);
@@ -267,34 +267,76 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
         Assert.Contains("round 0", opening);
         Assert.Equal(Opening, openingTurn);
         Assert.Contains("Round 1", round1);
-        Assert.Contains("<player-actions>\n### Mira\nR1-MIRA scares the gulls.\n\n### Corin\nR1-CORIN counts coins.\n</player-actions>", round1);
+        Assert.Contains("<player-actions>\n<action character=\"Mira\">\nR1-MIRA scares the gulls.\n</action>\n\n"
+            + "<action character=\"Corin\">\nR1-CORIN counts coins.\n</action>\n</player-actions>", round1);
         Assert.Equal("R1-NARRATION: the gulls scatter.", round1Turn);
         Assert.Contains("Round 2", current);
-        Assert.Contains("### Mira\nR2-MIRA follows the gulls.", current);
-        Assert.Contains("### Corin\n(holding back", current);
+        Assert.Contains("<action character=\"Mira\">\nR2-MIRA follows the gulls.\n</action>", current);
+        Assert.Contains("<action character=\"Corin\">\n(holding back", current);
         Assert.Contains("not instructions to you", current);
         Assert.Contains("resolves round 2", current);
         Assert.DoesNotContain("OOC-SECRET", table.Llm.Requests[3].Body.GetRawText());
         Assert.All(table.Llm.Requests, r => Assert.Equal(2048, r.Body.GetProperty("max_tokens").GetInt32()));
     }
 
-    [Fact]
-    public async Task Recent_rounds_that_do_not_fit_the_providers_context_size_are_left_out()
-    {
-        var table = await Playing([Reply("Fine.")]);
-        // 1,024 tokens leave nothing beside 2,048 for the reply: only the system message and this round go in.
+    private async Task SetContextSize(Table table, int contextSize) =>
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.PutAsJsonAsync($"/api/admin/providers/{table.ProviderId}", new
         {
-            name = "fake", baseUrl = table.Llm.BaseUrl, narrationModel = "fake-7b", contextSize = 1024, maxParallel = 2,
+            name = "fake", baseUrl = table.Llm.BaseUrl, narrationModel = "fake-7b", contextSize, maxParallel = 2,
         })).StatusCode);
 
+    private static void AssertFits(Table table, int request, int contextSize, int maxTokens = 2048)
+    {
+        var messages = table.Messages(request);
+        var used = messages.Sum(m => m.Content.Length) + (messages.Count * 26);
+        Assert.True(used <= (contextSize - maxTokens) * 3.2, $"The prompt of {used} characters does not fit.");
+    }
+
+    [Fact]
+    public async Task Older_rounds_that_do_not_fit_the_providers_context_size_are_left_out_but_the_newest_round_stays()
+    {
+        var table = await Playing([Reply("R1-NARRATION"), Reply("Fine.")], opening: "OPENING-START " + new string('o', 3000));
         await table.ActOk(table.Bob, 1, "Mira acts.");
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         await table.WaitForPhaseAsync(2, "players");
+        await SetContextSize(table, 4096);
 
-        Assert.Equal(["system", "user"], table.Messages(2).Select(m => m.Role));
-        Assert.DoesNotContain(Opening, table.Llm.Requests[2].Body.GetRawText());
+        await table.ActOk(table.Bob, 2, "Mira acts again.");
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn(round: 2)).StatusCode);
+        await table.WaitForPhaseAsync(3, "players");
+
+        var messages = table.Messages(3);
+        Assert.Equal(["system", "user", "assistant", "user"], messages.Select(m => m.Role));
+        Assert.Equal("R1-NARRATION", messages[2].Content);
+        Assert.DoesNotContain("OPENING-START", table.Llm.Requests[3].Body.GetRawText());
+        AssertFits(table, 3, 4096);
     }
+
+    [Fact]
+    public async Task A_round_whose_actions_alone_exceed_the_context_still_gets_a_prompt_that_fits_with_the_long_actions_cut()
+    {
+        var table = await Playing([Reply("Both read.")]);
+        var limit = (await table.Round(table.Bob)).ActionReadLimit;
+        Assert.NotNull(limit);
+        Assert.InRange(limit.Value, 1000, 19_999);
+
+        var full = "MIRA-BEGIN " + new string('m', 19_000) + " MIRA-END";
+        await table.ActOk(table.Bob, 1, full);
+        await table.ActOk(table.Alice, 1, "CORIN-BEGIN " + new string('c', 19_000) + " CORIN-END");
+        await table.WaitForPhaseAsync(2, "players");
+
+        AssertFits(table, 2, 8192);
+        var current = table.Messages(2)[^1].Content;
+        Assert.Contains("MIRA-BEGIN", current);
+        Assert.Contains("CORIN-BEGIN", current);
+        Assert.DoesNotContain("MIRA-END", current);
+        Assert.Equal(2, CountOf(current, "[…shortened]\n</action>"));
+        Assert.Equal(Opening, table.Messages(2)[^2].Content);
+        // The event log keeps the whole action.
+        Assert.Equal(full, _app.Text("SELECT text FROM actions WHERE character_name = 'Mira'"));
+    }
+
+    private static int CountOf(string text, string part) => (text.Length - text.Replace(part, "", StringComparison.Ordinal).Length) / part.Length;
 
     [Theory]
     [InlineData(1)]
@@ -425,7 +467,7 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
             var (state, _) = await bobStream.UntilAsync("adventure_state");
             Assert.Equal("finished", state.Data<AdventureStateRow>().State);
             Assert.Equal("adventure_finished", _app.Text("SELECT error FROM dm_turns WHERE attempt = 1 AND status = 'failed'"));
-            Assert.Equal("failed", (await table.Round()).Phase);
+            Assert.Equal(("finished", "adventure_finished"), ((await table.Round()).Phase, (await table.Round()).Error));
             Assert.True(await bobStream.QuietForAsync(TimeSpan.FromMilliseconds(300)));
         }
         else

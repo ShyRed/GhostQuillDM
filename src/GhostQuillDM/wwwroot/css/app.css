@@ -434,3 +434,5 @@ a.character-name:hover { color: var(--accent); }
 .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .badge-warning { color: var(--danger); }
 .attribute-grid + .actions { margin-top: 0.75rem; }
+.phase-read-limit { color: var(--info); margin: 0; }
+.provider-form { margin: 0.5rem 0; align-items: end; }
