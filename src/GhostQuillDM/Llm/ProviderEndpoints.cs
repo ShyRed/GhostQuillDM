@@ -2,12 +2,27 @@ using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace GhostQuillDM.Llm;
 
-/// <summary>One event of the test stream sent to the browser over SSE (ADR-0008).</summary>
-public sealed record StreamEvent(string? Text = null, TokenUsage? Usage = null, string? Error = null, string? Message = null);
+/// <summary>
+/// One event of the test stream sent to the browser over SSE (ADR-0008). A <c>model</c> event names the model that answered
+/// (<see cref="Model"/>) when it is not the one requested (<see cref="RequestedModel"/>): the server substituted it.
+/// </summary>
+public sealed record StreamEvent(string? Text = null, TokenUsage? Usage = null, string? Error = null, string? Message = null,
+    string? Model = null, string? RequestedModel = null);
+
+/// <summary>What the structured-output test asks the utility model for.</summary>
+public sealed record JsonTestReply(string Greeting, string Mood, int Roll);
+
+/// <summary>
+/// The result of the structured-output test: the JSON mode that worked (<see cref="JsonModes"/>), whether it took the retry, the model that
+/// answered and the reply; or the error code and the provider's message.
+/// </summary>
+public sealed record JsonTestResponse(string RequestedModel, string? Mode = null, bool Retried = false, string? AnsweringModel = null,
+    bool ModelSubstituted = false, JsonTestReply? Reply = null, string? Error = null, string? Message = null);
 
 public static class ProviderEndpoints
 {
@@ -24,7 +39,21 @@ public static class ProviderEndpoints
         providers.MapPut("/{id:long}", Update);
         providers.MapDelete("/{id:long}", Delete);
         providers.MapGet("/{id:long}/test-stream", TestStream);
+        providers.MapPost("/{id:long}/test-json", TestJson);
     }
+
+    /// <summary>The schema of the structured-output test: a string, an enum and a bounded integer, all enforced by grammar where supported.</summary>
+    internal static readonly JsonSchema JsonTestSchema = JsonSchema.Object(
+        ("greeting", JsonSchema.String("One short sentence greeting the adventurers.")),
+        ("mood", JsonSchema.Enum("The mood of the greeting.", "calm", "eager", "grim")),
+        ("roll", JsonSchema.Integer("A roll of a twenty-sided die.", 1, 20)));
+
+    /// <summary>The structured-output test's prompt in <paramref name="language"/>.</summary>
+    private static ChatMessage[] JsonTestMessages(string language) =>
+    [
+        new("system", PromptTemplates.Text(language, "json-test-system")),
+        new("user", PromptTemplates.Text(language, "json-test-user")),
+    ];
 
     private static async Task<Ok<List<Provider>>> List(ProviderStore store, CancellationToken ct) =>
         TypedResults.Ok(await store.ListAsync(ct));
@@ -92,7 +121,49 @@ public static class ProviderEndpoints
         }
         ChatMessage[] messages = [new("user", string.IsNullOrWhiteSpace(prompt) ? DefaultTestPrompt : prompt)];
         // An admin is waiting for the answer, so the test runs with the priority of a DM turn.
-        return TypedResults.ServerSentEvents(Relay(llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId: null, messages), ct));
+        return TypedResults.ServerSentEvents(Relay(
+            llm.StreamChatAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), messages), target.Endpoint.Model, ct));
+    }
+
+    /// <summary>
+    /// Asks the provider's utility model for a small JSON object through the JSON chat's fallback chain (spec §7: the utility model must
+    /// answer in JSON), and says which mode worked. Errors come back as codes in the body, like the stream test's. The prompt is in the
+    /// admin's UI language, as there is no adventure.
+    /// </summary>
+    private static async Task<Results<Ok<JsonTestResponse>, NotFound<ApiError>>> TestJson(long id, HttpContext http, ProviderStore store,
+        UserStore users, LlmGateway llm, CancellationToken ct)
+    {
+        var admin = AccountService.UserId(http.User) is { } userId ? await users.FindByIdAsync(userId, ct) : null;
+        var language = Languages.IsSupported(admin?.UiLanguage) ? admin!.UiLanguage : "en";
+        LlmTarget? target;
+        try
+        {
+            target = await store.GetUtilityTargetAsync(id, ct);
+        }
+        catch (CryptographicException)
+        {
+            return TypedResults.Ok(new JsonTestResponse(string.Empty, Error: "api_key_unreadable"));
+        }
+        if (target is null)
+        {
+            return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
+        }
+        var requested = target.Endpoint.Model;
+        try
+        {
+            var result = await llm.ChatJsonAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), language,
+                JsonTestMessages(language), JsonTestSchema, AppJsonContext.Default.JsonTestReply, ct: ct);
+            return TypedResults.Ok(new JsonTestResponse(requested, result.Mode, result.Retried, result.Model,
+                result.Model is { } answered && !LlmModels.Same(requested, answered), result.Value));
+        }
+        catch (LlmException ex)
+        {
+            return TypedResults.Ok(new JsonTestResponse(requested, Error: ex.Code, Message: ex.Message));
+        }
+        catch (HttpRequestException ex)
+        {
+            return TypedResults.Ok(new JsonTestResponse(requested, Error: LlmErrors.ConnectionFailed, Message: ex.Message));
+        }
     }
 
     private static async IAsyncEnumerable<SseItem<StreamEvent>> Single(StreamEvent error)
@@ -101,8 +172,12 @@ public static class ProviderEndpoints
         yield return new SseItem<StreamEvent>(error, "error");
     }
 
+    /// <summary>
+    /// Relays a streamed completion to the browser: its text, its usage, and a warning event when the model that answered is not
+    /// <paramref name="requestedModel"/>. A reasoning model's thinking is not relayed.
+    /// </summary>
     internal static async IAsyncEnumerable<SseItem<StreamEvent>> Relay(
-        IAsyncEnumerable<LlmStreamEvent> stream, [EnumeratorCancellation] CancellationToken ct)
+        IAsyncEnumerable<LlmStreamEvent> stream, string requestedModel, [EnumeratorCancellation] CancellationToken ct)
     {
         await using var events = stream.GetAsyncEnumerator(ct);
         while (true)
@@ -114,7 +189,8 @@ public static class ProviderEndpoints
                 {
                     break;
                 }
-                if (events.Current is LlmFinish)
+                if (events.Current is LlmFinish or LlmReasoningDelta
+                    || (events.Current is LlmModel same && LlmModels.Same(requestedModel, same.Model)))
                 {
                     continue;
                 }
@@ -122,6 +198,7 @@ public static class ProviderEndpoints
                 {
                     LlmTextDelta d => new SseItem<StreamEvent>(new StreamEvent(Text: d.Text), "delta"),
                     LlmUsage u => new SseItem<StreamEvent>(new StreamEvent(Usage: u.Usage), "usage"),
+                    LlmModel m => new SseItem<StreamEvent>(new StreamEvent(Model: m.Model, RequestedModel: requestedModel), "model"),
                     _ => throw new InvalidOperationException("Unknown stream event."),
                 };
             }

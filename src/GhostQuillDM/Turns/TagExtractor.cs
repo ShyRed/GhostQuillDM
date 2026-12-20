@@ -40,9 +40,10 @@ public sealed class TagExtractor(ProviderStore providers, LlmGateway llm, IOptio
     /// all (the turn held something tag-like, so the host is told). Null when cancelled (the adventure was finished or deleted, or the server
     /// stops): nothing is recorded then.
     /// </summary>
-    public async Task<ExtractedTags?> ExtractAsync(long providerId, long adventureId, string language, string narration, IReadOnlyList<string> broken,
+    public async Task<ExtractedTags?> ExtractAsync(long providerId, TurnJob attempt, string language, string narration, IReadOnlyList<string> broken,
         CancellationToken cancel)
     {
+        var adventureId = attempt.AdventureId;
         var text = new StringBuilder();
         try
         {
@@ -59,7 +60,8 @@ public sealed class TagExtractor(ProviderStore providers, LlmGateway llm, IOptio
                     ["broken"] = Fenced(string.Join("\n", broken)),
                 })),
             ];
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, MaxTokens,
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive,
+                new LlmCallInfo(LlmPurposes.TagExtraction, attempt.AdventureId, attempt.Round, attempt.Attempt), messages, MaxTokens,
                 options.Value.LlmCallTimeout, cancel))
             {
                 if (item is LlmTextDelta delta)

@@ -1,0 +1,2 @@
+Antworte nur mit einem einzigen JSON-Objekt, ohne weiteren Text. Es muss zu diesem JSON-Schema passen:
+{{schema}}

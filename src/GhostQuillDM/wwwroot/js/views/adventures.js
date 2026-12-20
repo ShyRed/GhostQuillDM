@@ -483,10 +483,12 @@ export async function adminAdventuresView() {
         el('td', {}, badge('state', t(`adventures.state.${a.state}`))),
         el('td', {}, String(a.playerCount)),
         el('td', {}, formatDate(a.createdAt)),
-        el('td', { class: 'row-actions' }, confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
-          try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); }
-          catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
-        })))))));
+        el('td', { class: 'row-actions' },
+          el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
+          confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
+            try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); }
+            catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
+          })))))));
   }
 
   await load();

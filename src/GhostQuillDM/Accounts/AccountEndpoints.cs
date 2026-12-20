@@ -1,5 +1,6 @@
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
+using GhostQuillDM.Llm;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -171,7 +172,7 @@ public static class AccountEndpoints
 
     /// <summary>A partial update: fields left out keep their value. The settings change in one transaction.</summary>
     private static async Task<Results<Ok<ServerSettings>, BadRequest<ApiError>>> PutSettings(
-        ServerSettingsInput input, SettingsStore settings, CancellationToken ct)
+        ServerSettingsInput input, SettingsStore settings, CallLogPruner pruner, CancellationToken ct)
     {
         if (input.MaxPlayersCeiling is { } ceiling && !AdventureRules.IsValidCeiling(ceiling))
         {
@@ -181,8 +182,17 @@ public static class AccountEndpoints
         {
             return TypedResults.BadRequest(new ApiError(Turns.PlayErrors.InvalidActionMaxLength));
         }
-        return TypedResults.Ok(ServerSettings.From(
-            await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, input.ActionMaxLength, ct)));
+        if (input.CallLogRetentionDays is { } days && !SettingsStore.IsValidCallLogRetention(days))
+        {
+            return TypedResults.BadRequest(new ApiError(CallLogErrors.InvalidCallLogRetention));
+        }
+        var saved = await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, input.ActionMaxLength, input.CallLogRetentionDays, ct);
+        if (input.CallLogRetentionDays is not null)
+        {
+            // A shorter retention applies soon rather than at the next scheduled pruning, without holding up the request.
+            pruner.PruneSoon();
+        }
+        return TypedResults.Ok(ServerSettings.From(saved));
     }
 
     private static Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>> ToResult(UserStore.ChangeResult result) => result switch

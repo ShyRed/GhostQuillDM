@@ -153,7 +153,7 @@ public sealed class DmWork(
                 var attempt = current;
                 // Disposed after the attempt's own event ended its live text, so a stream subscribing meanwhile still gets the text so far.
                 using var live = new LiveTurn(hub, attempt, clock);
-                if (await GenerateAsync(providerId, attempt.AdventureId, built.Messages, live.Append, cancel, maxTokens) is not { } reply)
+                if (await GenerateAsync(providerId, CallOf(attempt), built.Messages, live.Append, cancel, maxTokens) is not { } reply)
                 {
                     return;
                 }
@@ -191,7 +191,7 @@ public sealed class DmWork(
                 }
                 // Tags that did not parse are extracted by the utility model before the attempt is recorded (ADR-0019), so it carries its
                 // mechanics from the start; null: cancelled meanwhile, and nothing is recorded.
-                if (await MechanicsOfAsync(turn, providerId, attempt.AdventureId, language, cancel) is not { } mechanics)
+                if (await MechanicsOfAsync(turn, providerId, attempt, language, cancel) is not { } mechanics)
                 {
                     return;
                 }
@@ -219,13 +219,13 @@ public sealed class DmWork(
     /// that fails, the tags that parsed stay and the attempt records <see cref="MechanicsErrors.Unreadable"/>, so the host learns that the rest
     /// was dropped. Null when cancelled.
     /// </summary>
-    private async Task<ExtractedTags?> MechanicsOfAsync(ParsedTurn turn, long providerId, long adventureId, string language, CancellationToken cancel)
+    private async Task<ExtractedTags?> MechanicsOfAsync(ParsedTurn turn, long providerId, TurnJob attempt, string language, CancellationToken cancel)
     {
         if (!turn.Malformed)
         {
             return new ExtractedTags(turn.Tags, null);
         }
-        if (await extractor.ExtractAsync(providerId, adventureId, language, turn.Narration, turn.Broken, cancel) is not { } extracted)
+        if (await extractor.ExtractAsync(providerId, attempt, language, turn.Narration, turn.Broken, cancel) is not { } extracted)
         {
             return null;
         }
@@ -252,14 +252,21 @@ public sealed class DmWork(
         }
     }
 
+    /// <summary>What the call log records about an attempt's call: a regeneration, the opening, or a round's DM turn, and its retry.</summary>
+    private static LlmCallInfo CallOf(TurnJob attempt) => new(
+        attempt.Regeneration ? LlmPurposes.Regeneration : attempt.Round == 0 ? LlmPurposes.Opening : LlmPurposes.DmTurn,
+        attempt.AdventureId, attempt.Round, attempt.Attempt, attempt.AutoRetry);
+
     /// <summary>
     /// Runs one chat completion as an interactive job of the provider and collects its reply, passing each piece of text to
-    /// <paramref name="onText"/>. Failures become error codes; null means the work was cancelled (the adventure was finished or
-    /// deleted, or the server is stopping) and nothing is to be recorded.
+    /// <paramref name="onText"/>. <paramref name="call"/> names the adventure and what the call is for (the call log records it).
+    /// Failures become error codes; null means the work was cancelled (the adventure was finished or deleted, or the server is
+    /// stopping) and nothing is to be recorded.
     /// </summary>
-    public async Task<DmReply?> GenerateAsync(long providerId, long adventureId, IReadOnlyList<ChatMessage> messages, Action<string>? onText,
+    public async Task<DmReply?> GenerateAsync(long providerId, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, Action<string>? onText,
         CancellationToken cancel, int? maxTokens = null)
     {
+        var adventureId = call.AdventureId;
         var text = new StringBuilder();
         TokenUsage? usage = null;
         string? finishReason = null;
@@ -270,7 +277,7 @@ public sealed class DmWork(
                 return DmReply.Failed(TurnErrors.NoProvider);
             }
             // The time cap starts when the job leaves the provider's queue (LlmGateway): waiting behind others is no fault of this call.
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, adventureId, messages, maxTokens ?? options.Value.DmMaxTokens,
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, call, messages, maxTokens ?? options.Value.DmMaxTokens,
                 options.Value.LlmCallTimeout, cancel))
             {
                 switch (item)

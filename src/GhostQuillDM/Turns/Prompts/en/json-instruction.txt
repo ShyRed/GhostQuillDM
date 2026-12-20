@@ -1,0 +1,2 @@
+Reply with one JSON object only, without any other text. It must match this JSON schema:
+{{schema}}

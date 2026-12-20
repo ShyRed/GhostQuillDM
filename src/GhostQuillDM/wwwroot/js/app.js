@@ -9,6 +9,7 @@ import { characterBuilderView, characterSheetView } from './views/characters.js'
 import { usersView } from './views/users.js';
 import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
+import { callDetailView, callLogView } from './views/calls.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -24,11 +25,16 @@ const ROUTES = {
   '/admin/providers': providersView,
   '/admin/adventures': adminAdventuresView,
   '/admin/system': systemView,
+  '/admin/calls': (app) => callLogView(app, null),
 };
-const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system']);
+const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
 
 /** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, or #/adventures/12/characters/3. */
 function paramRoute(path) {
+  const calls = /^\/admin\/adventures\/(\d+)\/calls$/.exec(path);
+  if (calls) return (app) => callLogView(app, Number(calls[1]));
+  const call = /^\/admin\/calls\/(\d+)$/.exec(path);
+  if (call) return (app) => callDetailView(app, Number(call[1]));
   const adventure = /^\/adventures\/(\d+)$/.exec(path);
   if (adventure) return (app) => adventureView(app, Number(adventure[1]));
   const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
@@ -108,7 +114,7 @@ async function render() {
     if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
     else if (app.me.status !== 'active') view = pendingView(app);
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
-    else if (ADMIN_ROUTES.has(path) && !app.me.isAdmin) view = await adventureListView(app);
+    else if ((ADMIN_ROUTES.has(path) || path.startsWith('/admin/')) && !app.me.isAdmin) view = await adventureListView(app);
     else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
   } catch (error) {
     if (seq !== renderSeq) return;

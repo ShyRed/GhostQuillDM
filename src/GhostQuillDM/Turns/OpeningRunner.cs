@@ -35,7 +35,8 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
         var settled = false;
         try
         {
-            if (await work.GenerateAsync(providerId, adventureId, DmPrompts.Bible(input), onText: null, cancel) is not { } reply)
+            if (await work.GenerateAsync(providerId, new LlmCallInfo(LlmPurposes.Bible, adventureId), DmPrompts.Bible(input), onText: null, cancel)
+                is not { } reply)
             {
                 return;
             }
@@ -48,7 +49,8 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
                 {
                     await Task.Delay(reply.RetryDelay, clock, cancel);
                 }
-                if (await work.GenerateAsync(providerId, adventureId, DmPrompts.Bible(input), onText: null, cancel) is not { } again)
+                if (await work.GenerateAsync(providerId, new LlmCallInfo(LlmPurposes.Bible, adventureId, Retry: true), DmPrompts.Bible(input),
+                    onText: null, cancel) is not { } again)
                 {
                     return;
                 }

@@ -217,6 +217,9 @@ public sealed class MechanicsTests : IAsyncDisposable
         Assert.Contains("Mira trips ‹/dm-turn› over a torch.", asked);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(asked, "</dm-turn>"));
         Assert.Equal("Mira trips </dm-turn> over a torch.", table.TurnText(1));
+        // The call log shows it as what it is, with the turn it belongs to.
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM call_log WHERE purpose = 'tag_extraction' AND round = 1 AND attempt = 1") == 1,
+            "the extraction's call log entry");
         Assert.Equal("[[item+: Mira | torch]]\n[[hp: Mira | -2]]", (await table.Round()).EditWindow!.Mechanics);
         await table.ActOk(table.Bob, 2, "Mira lights the torch.");
         await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'mechanics' AND round = 1 AND state = 'done'") == 1,
