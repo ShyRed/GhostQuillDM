@@ -17,7 +17,7 @@ public sealed record CallSummary(
     DateTimeOffset At,
     string Purpose,
     long ProviderId,
-    string? ProviderName,
+    string ProviderName,
     string RequestedModel,
     string? AnsweringModel,
     bool ModelSubstituted,
@@ -57,7 +57,7 @@ public sealed class CallLogStore(Db db)
 {
     private const string SummaryColumns =
         """
-        c.id, c.at, c.purpose, c.provider_id, p.name, c.requested_model, c.answering_model, c.round, c.attempt, c.retry, c.json_mode,
+        c.id, c.at, c.purpose, c.provider_id, c.provider_name, c.requested_model, c.answering_model, c.round, c.attempt, c.retry, c.json_mode,
         c.prompt_tokens, c.completion_tokens, c.reasoning_tokens, c.usage_estimated, c.latency_ms, c.first_token_ms, c.outcome
         """;
 
@@ -71,10 +71,10 @@ public sealed class CallLogStore(Db db)
         await using var transaction = connection.BeginTransaction(deferred: false);
         await using (var insert = connection.Command(
             """
-            INSERT INTO call_log (at, provider_id, adventure_id, purpose, round, attempt, retry, json_mode, requested_model, answering_model,
+            INSERT INTO call_log (at, provider_id, provider_name, adventure_id, purpose, round, attempt, retry, json_mode, requested_model, answering_model,
                 messages, max_tokens, response, reasoning, finish_reason, prompt_tokens, completion_tokens, reasoning_tokens, usage_estimated,
                 latency_ms, first_token_ms, queued_ms, outcome, http_status, error)
-            SELECT $at, $provider, $adventure, $purpose, $round, $attempt, $retry, $mode, $requested, $answering,
+            SELECT $at, $provider, $providerName, $adventure, $purpose, $round, $attempt, $retry, $mode, $requested, $answering,
                 $messages, $maxTokens, $response, $reasoning, $finish, $prompt, $completion, $reasoningTokens, $estimated,
                 $latency, $firstToken, $queued, $outcome, $status, $error
             WHERE $adventure IS NULL OR EXISTS (SELECT 1 FROM adventures WHERE id = $adventure)
@@ -82,6 +82,7 @@ public sealed class CallLogStore(Db db)
         {
             insert.With("$at", Timestamp(r.At))
                 .With("$provider", r.ProviderId)
+                .With("$providerName", r.ProviderName)
                 .With("$adventure", r.Call.AdventureId)
                 .With("$purpose", r.Call.Purpose)
                 .With("$round", r.Call.Round)
@@ -162,7 +163,7 @@ public sealed class CallLogStore(Db db)
         await using var command = connection.Command(
             $"""
             SELECT {SummaryColumns}
-            FROM call_log c LEFT JOIN providers p ON p.id = c.provider_id
+            FROM call_log c
             WHERE c.adventure_id IS $adventure AND ($before IS NULL OR c.id < $before)
             ORDER BY c.id DESC
             LIMIT $limit
@@ -193,7 +194,7 @@ public sealed class CallLogStore(Db db)
             $"""
             SELECT {SummaryColumns},
                 c.adventure_id, c.queued_ms, c.max_tokens, c.finish_reason, c.http_status, c.error, c.messages, c.response, c.reasoning
-            FROM call_log c LEFT JOIN providers p ON p.id = c.provider_id
+            FROM call_log c
             WHERE c.id = $id
             """).With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -243,7 +244,7 @@ public sealed class CallLogStore(Db db)
             At: DateTimeOffset.Parse(r.GetString(1), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
             Purpose: r.GetString(2),
             ProviderId: r.GetInt64(3),
-            ProviderName: r.GetNullableString(4),
+            ProviderName: r.GetString(4),
             RequestedModel: requested,
             AnsweringModel: answering,
             ModelSubstituted: answering is not null && !LlmModels.Same(requested, answering),

@@ -2,8 +2,8 @@ using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http.HttpResults;
-using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Llm;
 
@@ -48,10 +48,11 @@ public static class ProviderEndpoints
         ("mood", JsonSchema.Enum("The mood of the greeting.", "calm", "eager", "grim")),
         ("roll", JsonSchema.Integer("A roll of a twenty-sided die.", 1, 20)));
 
-    private static readonly ChatMessage[] JsonTestMessages =
+    /// <summary>The structured-output test's prompt in <paramref name="language"/>.</summary>
+    private static ChatMessage[] JsonTestMessages(string language) =>
     [
-        new("system", "You are the Dungeon Master of a text role-playing game. Answer in the JSON format asked for."),
-        new("user", "Greet the adventurers in one short sentence (greeting), say whether it sounds calm, eager or grim (mood), and roll a twenty-sided die (roll, a whole number from 1 to 20)."),
+        new("system", PromptTemplates.Text(language, "json-test-system")),
+        new("user", PromptTemplates.Text(language, "json-test-user")),
     ];
 
     private static async Task<Ok<List<Provider>>> List(ProviderStore store, CancellationToken ct) =>
@@ -126,11 +127,14 @@ public static class ProviderEndpoints
 
     /// <summary>
     /// Asks the provider's utility model for a small JSON object through the JSON chat's fallback chain (spec §7: the utility model must
-    /// answer in JSON), and says which mode worked. Errors come back as codes in the body, like the stream test's.
+    /// answer in JSON), and says which mode worked. Errors come back as codes in the body, like the stream test's. The prompt is in the
+    /// admin's UI language, as there is no adventure.
     /// </summary>
-    private static async Task<Results<Ok<JsonTestResponse>, NotFound<ApiError>>> TestJson(long id, ProviderStore store, LlmGateway llm,
-        IOptions<GhostQuillOptions> options, CancellationToken ct)
+    private static async Task<Results<Ok<JsonTestResponse>, NotFound<ApiError>>> TestJson(long id, HttpContext http, ProviderStore store,
+        UserStore users, LlmGateway llm, CancellationToken ct)
     {
+        var admin = AccountService.UserId(http.User) is { } userId ? await users.FindByIdAsync(userId, ct) : null;
+        var language = Languages.IsSupported(admin?.UiLanguage) ? admin!.UiLanguage : "en";
         LlmTarget? target;
         try
         {
@@ -147,8 +151,8 @@ public static class ProviderEndpoints
         var requested = target.Endpoint.Model;
         try
         {
-            var result = await llm.ChatJsonAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), JsonTestMessages,
-                JsonTestSchema, AppJsonContext.Default.JsonTestReply, callTimeout: options.Value.LlmCallTimeout, ct: ct);
+            var result = await llm.ChatJsonAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), language,
+                JsonTestMessages(language), JsonTestSchema, AppJsonContext.Default.JsonTestReply, ct: ct);
             return TypedResults.Ok(new JsonTestResponse(requested, result.Mode, result.Retried, result.Model,
                 result.Model is { } answered && !LlmModels.Same(requested, answered), result.Value));
         }

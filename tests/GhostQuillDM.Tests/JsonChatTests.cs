@@ -61,9 +61,9 @@ public sealed class JsonChatTests : IAsyncDisposable
         return _llm;
     }
 
-    private Task<JsonChatResult<Verdict>> Chat(string model = "fake-utility") =>
-        _app.Services.GetRequiredService<LlmGateway>().ChatJsonAsync(new LlmTarget(_providerId, new LlmEndpoint(_llm!.BaseUrl, null, model)),
-            LlmJobPriority.Background, new LlmCallInfo("archivist"), Messages, Schema, VerdictInfo);
+    private Task<JsonChatResult<Verdict>> Chat(string model = "fake-utility", string language = "en", CancellationToken ct = default) =>
+        _app.Services.GetRequiredService<LlmGateway>().ChatJsonAsync(new LlmTarget(_providerId, new LlmEndpoint(_llm!.BaseUrl, null, model), "fake"),
+            LlmJobPriority.Background, new LlmCallInfo("archivist"), language, Messages, Schema, VerdictInfo, ct: ct);
 
     private static Func<HttpContext, Task> ByMode(Func<HttpContext, Task>? jsonSchema, Func<HttpContext, Task>? jsonObject, Func<HttpContext, Task> prompt) =>
         context => ResponseFormatOf(BodyOf(context)) switch
@@ -243,5 +243,148 @@ public sealed class JsonChatTests : IAsyncDisposable
 
         Assert.Equal(("empty_reply_cut_off", null), (result.Error, result.Mode));
         Assert.Equal(HttpStatusCode.Forbidden, (await (await _app.ActiveUser(_admin, "mira")).Client.PostAsync($"/api/admin/providers/{_providerId}/test-json", null)).StatusCode);
+    }
+
+    private const string OpenAiSchemaError =
+        """{"error":{"message":"Invalid schema for response_format 'reply': In context=('properties', 'roll'), 'minimum' is not permitted.","type":"invalid_request_error","param":"response_format","code":null}}""";
+
+    [Fact]
+    public async Task A_schema_the_server_refuses_fails_as_invalid_schema_and_is_not_remembered_as_an_unsupported_mode()
+    {
+        var llm = await Server(HttpError(400, OpenAiSchemaError));
+
+        var first = await Assert.ThrowsAsync<LlmException>(() => Chat());
+        await Assert.ThrowsAsync<LlmException>(() => Chat());
+
+        Assert.Equal((LlmErrors.InvalidSchema, 400), (first.Code, first.Status));
+        Assert.Equal(["json_schema", "json_schema"], llm.Requests.Select(r => ResponseFormatOf(r.Body)));
+        Assert.All(await _admin!.WaitForCallsAsync(null, 2), c => Assert.Equal("invalid_schema", c.Outcome));
+    }
+
+    [Theory]
+    [InlineData(400, """{"error":{"message":"bad request"}}""")]
+    [InlineData(422, """{"detail":[{"loc":["body","messages"],"msg":"field required"}]}""")]
+    public async Task A_400_or_422_that_does_not_reject_the_format_type_neither_steps_down_nor_is_remembered(int status, string body)
+    {
+        var llm = await Server(HttpError(status, body));
+
+        var failure = await Assert.ThrowsAsync<LlmException>(() => Chat());
+        await Assert.ThrowsAsync<LlmException>(() => Chat());
+
+        Assert.Equal((LlmErrors.HttpError, status), (failure.Code, failure.Status));
+        Assert.Equal(["json_schema", "json_schema"], llm.Requests.Select(r => ResponseFormatOf(r.Body)));
+    }
+
+    [Theory]
+    [InlineData(422, """{"detail":"response_format type 'json_schema' is not supported"}""")]
+    [InlineData(400, """{"error":{"message":"Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.","type":"invalid_request_error"}}""")]
+    [InlineData(400, """{"error":{"message":"response_format type must be one of \"text\" or \"json_object\", but got: json_schema"}}""")]
+    public async Task A_server_that_rejects_the_format_type_in_its_own_words_gets_the_next_mode(int status, string rejection)
+    {
+        var llm = await Server(ByMode(jsonSchema: HttpError(status, rejection), jsonObject: Completion(Valid), prompt: Completion("never")));
+
+        var result = await Chat();
+
+        Assert.Equal("json_object", result.Mode);
+        Assert.Equal(["json_schema", "json_object"], llm.Requests.Select(r => ResponseFormatOf(r.Body)));
+    }
+
+    [Fact]
+    public async Task Changing_the_providers_utility_model_or_base_url_starts_the_chain_at_the_top_again()
+    {
+        var reply = """{"greeting":"Hi","mood":"calm","roll":3}""";
+        var llm = await Server(ByMode(jsonSchema: null, jsonObject: Completion(reply), prompt: Completion("never")));
+        async Task<string?> Test() =>
+            (await (await _admin!.PostAsync($"/api/admin/providers/{_providerId}/test-json", null)).Content.ReadFromJsonAsync<JsonTestRow>())!.Mode;
+        Task Save(string baseUrl, string model) => _admin!.PutAsJsonAsync($"/api/admin/providers/{_providerId}",
+            new { name = "fake", baseUrl, narrationModel = "fake-7b", utilityModel = model });
+
+        Assert.Equal("json_object", await Test());
+        Assert.Equal("json_object", await Test());
+        await Save(llm.BaseUrl, "fake-utility-2");
+        Assert.Equal("json_object", await Test());
+        await Save(llm.BaseUrl.Replace("127.0.0.1", "localhost", StringComparison.Ordinal), "fake-utility-2");
+        Assert.Equal("json_object", await Test());
+
+        Assert.Equal(["json_schema", "json_object", "json_object", "json_schema", "json_object", "json_schema", "json_object"],
+            llm.Requests.Select(r => ResponseFormatOf(r.Body)));
+    }
+
+    [Fact]
+    public async Task A_cancelled_json_chat_is_logged_as_cancelled()
+    {
+        var arrived = new TaskCompletionSource();
+        await Server(async context =>
+        {
+            arrived.TrySetResult();
+            await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
+        });
+        using var cancel = new CancellationTokenSource();
+
+        var chat = Chat(ct: cancel.Token);
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => chat);
+        Assert.Equal("cancelled", Assert.Single(await _admin!.WaitForCallsAsync(null, 1)).Outcome);
+    }
+
+    [Fact]
+    public async Task A_german_chat_gets_the_json_instruction_and_the_retry_in_german()
+    {
+        var llm = await Server(Sequence(Completion("""{"mood":"heiter","roll":4,"tags":[]}"""), Completion(Valid)));
+
+        await Chat(language: "de");
+
+        var retry = llm.Requests[1].Body.GetProperty("messages").EnumerateArray().ToList();
+        Assert.Contains("Antworte nur mit einem einzigen JSON-Objekt", retry[0].GetProperty("content").GetString());
+        Assert.Contains(Schema.ToJson(), retry[0].GetProperty("content").GetString());
+        Assert.StartsWith("Deine Antwort passte nicht zum JSON-Schema: $.mood:", retry[^1].GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task A_whole_number_written_with_a_fraction_counts_as_an_integer()
+    {
+        var llm = await Server(Completion("""{"mood":"calm","roll":4.0,"tags":[]}"""));
+
+        var result = await Chat();
+
+        Assert.Equal((4, false), (result.Value.Roll, result.Retried));
+        Assert.Single(llm.Requests);
+    }
+
+    [Fact]
+    public async Task A_json_chat_without_its_own_time_cap_ends_at_the_servers_call_timeout()
+    {
+        using var app = new TestApp(settings: new Dictionary<string, string> { ["GhostQuill:LlmCallTimeout"] = "00:00:02" });
+        await using var llm = await FakeLlmServer.StartAsync(async context =>
+            await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { }));
+        var gateway = app.Services.GetRequiredService<LlmGateway>();
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var failure = await Assert.ThrowsAsync<LlmException>(() => gateway.ChatJsonAsync(new LlmTarget(1, new LlmEndpoint(llm.BaseUrl, null, "m"), "fake"),
+            LlmJobPriority.Background, new LlmCallInfo("archivist"), "en", Messages, Schema, VerdictInfo));
+
+        Assert.Equal(LlmErrors.Timeout, failure.Code);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"The chat took {watch.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task A_reply_that_stalls_after_its_headers_times_out_at_the_idle_timeout()
+    {
+        using var app = new TestApp(settings: new Dictionary<string, string> { ["GhostQuill:LlmIdleTimeout"] = "00:00:01" });
+        await using var llm = await FakeLlmServer.StartAsync(async context =>
+        {
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync("""{"choices":[{"index":0,"message":{"role":"assistant","content":"{\"mood""");
+            await context.Response.Body.FlushAsync();
+            await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
+        });
+        var gateway = app.Services.GetRequiredService<LlmGateway>();
+
+        var failure = await Assert.ThrowsAsync<LlmException>(() => gateway.ChatJsonAsync(new LlmTarget(1, new LlmEndpoint(llm.BaseUrl, null, "m"), "fake"),
+            LlmJobPriority.Background, new LlmCallInfo("archivist"), "en", Messages, Schema, VerdictInfo));
+
+        Assert.Equal((LlmErrors.Timeout, true), (failure.Code, failure.Stalled));
     }
 }

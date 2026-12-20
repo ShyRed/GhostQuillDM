@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace GhostQuillDM.Llm;
 
 /// <summary>
@@ -30,31 +32,36 @@ public static class LlmPurposes
 }
 
 /// <summary>How a model name in a response is compared with the one requested.</summary>
-public static class LlmModels
+public static partial class LlmModels
 {
     /// <summary>
-    /// Whether <paramref name="answered"/> names the model that was <paramref name="requested"/>: the same name in any case, the same name
-    /// with a publisher prefix (<c>ibm/granite</c> for <c>granite</c>), a tag (<c>qwen3:latest</c>), or a dated snapshot
-    /// (<c>gpt-4o-2024-08-06</c> for <c>gpt-4o</c>). Anything else is a substitution: LM Studio answers an unknown model id with the only
-    /// model it has loaded, and the response's <c>model</c> is the only sign of it.
+    /// Whether <paramref name="answered"/> names the model that was <paramref name="requested"/>. Both names are compared without a
+    /// publisher prefix (<c>ibm/granite</c> and <c>granite</c> are the same) and in any case. Beyond that, the answer may only add what
+    /// names the same model: Ollama's <c>:latest</c> tag, or a date that marks a snapshot (<c>gpt-4o-2024-08-06</c>,
+    /// <c>claude-x-20250101</c>, <c>gpt-4-0613</c>). Anything else is a substitution, also a bigger sibling (<c>llama3-70b</c> for
+    /// <c>llama3</c>): LM Studio answers an unknown model id with the only model it has loaded, and the response's <c>model</c> is the only
+    /// sign of it.
     /// </summary>
     public static bool Same(string requested, string answered)
     {
-        if (string.Equals(requested, answered, StringComparison.OrdinalIgnoreCase))
+        var wanted = Bare(requested);
+        var got = Bare(answered);
+        if (string.Equals(wanted, got, StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
-        var slash = answered.LastIndexOf('/');
-        var name = slash >= 0 && requested.IndexOf('/', StringComparison.Ordinal) < 0 ? answered[(slash + 1)..] : answered;
-        if (string.Equals(requested, name, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-        if (name.Length <= requested.Length + 1 || !name.StartsWith(requested, StringComparison.OrdinalIgnoreCase))
+        if (!got.StartsWith(wanted, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
-        var rest = name.AsSpan(requested.Length);
-        return rest[0] == ':' || (rest[0] == '-' && char.IsAsciiDigit(rest[1]));
+        var rest = got[wanted.Length..];
+        return string.Equals(rest, ":latest", StringComparison.OrdinalIgnoreCase) || SnapshotSuffix().IsMatch(rest);
     }
+
+    /// <summary>The name without a publisher or path prefix (everything up to the last <c>/</c>).</summary>
+    private static string Bare(string model) => model[(model.LastIndexOf('/') + 1)..];
+
+    /// <summary>A snapshot date after the name: <c>-YYYY-MM-DD</c>, <c>-YYYYMMDD</c> or <c>-MMDD</c>.</summary>
+    [GeneratedRegex(@"^-(\d{4}-\d{2}-\d{2}|\d{8}|\d{4})$")]
+    private static partial Regex SnapshotSuffix();
 }

@@ -26,11 +26,7 @@ public static class Migrator
         }
 
         var scripts = Scripts().ToList();
-        var duplicate = scripts.GroupBy(s => s.Number).FirstOrDefault(g => g.Count() > 1);
-        if (duplicate is not null)
-        {
-            throw new InvalidOperationException($"Two migration scripts share the number {duplicate.Key}.");
-        }
+        CheckNumbering(scripts.Select(s => s.Number));
         var newest = scripts.Count == 0 ? 0 : scripts[^1].Number;
         if (current > newest)
         {
@@ -56,6 +52,27 @@ public static class Migrator
             applied++;
         }
         return applied;
+    }
+
+    /// <summary>
+    /// Refuses scripts that are not numbered 1, 2, …, N without gaps or duplicates. A gap would be fatal later: a database migrated past
+    /// it (its <c>user_version</c> above the missing number) would never run the script that fills the gap once it is added.
+    /// </summary>
+    internal static void CheckNumbering(IEnumerable<int> numbers)
+    {
+        var expected = 1;
+        foreach (var number in numbers.Order())
+        {
+            if (number < expected)
+            {
+                throw new InvalidOperationException($"Two migration scripts share the number {number}.");
+            }
+            if (number > expected)
+            {
+                throw new InvalidOperationException($"Migration script {expected} is missing: the scripts must be numbered 1 to N without gaps.");
+            }
+            expected++;
+        }
     }
 
     internal static IEnumerable<(int Number, string Resource)> Scripts() =>

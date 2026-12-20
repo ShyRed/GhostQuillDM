@@ -28,6 +28,7 @@ public static class CallOutcomes
 public sealed record CallRecord(
     DateTimeOffset At,
     long ProviderId,
+    string ProviderName,
     LlmCallInfo Call,
     string? JsonMode,
     string RequestedModel,
@@ -155,7 +156,7 @@ internal sealed class CallRecorder
             completion = Estimate(text.Length + (reasoning?.Length ?? 0));
             reasoningTokens = reasoning is null ? null : Estimate(reasoning.Length);
         }
-        return new CallRecord(_at, _target.ProviderId, _call, _jsonMode, _target.Endpoint.Model, _model, _messages, _maxTokens, text,
+        return new CallRecord(_at, _target.ProviderId, _target.ProviderName, _call, _jsonMode, _target.Endpoint.Model, _model, _messages, _maxTokens, text,
             reasoning, _finishReason, prompt, completion, reasoningTokens, estimated, latency,
             _firstToken is { } first ? (long)_clock.GetElapsedTime(_started, first).TotalMilliseconds : null,
             (long)_queued.TotalMilliseconds, _outcome, _status, _error);
@@ -166,64 +167,117 @@ internal sealed class CallRecorder
 
 /// <summary>
 /// The call log's inbox: every LLM call adds its entry here when it ends, and <see cref="CallLogWriter"/> writes it in the background, so
-/// a slow write never holds up a call (a DM turn keeps streaming) and a failed one never fails it. Bounded: if the database falls far
-/// behind, further entries are dropped and that is logged.
+/// a slow write never holds up a call (a DM turn keeps streaming) and a failed one never fails it. Bounded by the text it holds
+/// (<c>GhostQuill:CallLogQueueBytes</c>, default 64 MB, a DM prompt can be a whole context): while the database is that far behind,
+/// further entries are dropped, counted, and reported in one warning a minute at most.
 /// </summary>
-public sealed class CallLog(ILogger<CallLog> logger)
+public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions> options, TimeProvider clock)
 {
-    private const int Capacity = 10_000;
+    /// <summary>What an entry costs besides its text (the record, its strings' headers, the numbers).</summary>
+    private const long EntryOverhead = 512;
 
-    private readonly Channel<CallRecord> _channel = Channel.CreateBounded<CallRecord>(
-        new BoundedChannelOptions(Capacity) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true },
-        _ => logger.LogWarning("The call log is too far behind; an entry was dropped."));
+    private static readonly TimeSpan WarningInterval = TimeSpan.FromMinutes(1);
 
-    public void Add(CallRecord record) => _ = _channel.Writer.TryWrite(record);
+    private readonly Channel<(CallRecord Record, long Bytes)> _channel =
+        Channel.CreateUnbounded<(CallRecord, long)>(new UnboundedChannelOptions { SingleReader = true });
 
-    internal ChannelReader<CallRecord> Reader => _channel.Reader;
+    private readonly Lock _warningLock = new();
+    private long _queuedBytes;
+    private long _dropped;
+    private long? _lastWarning;
+
+    public void Add(CallRecord record)
+    {
+        var bytes = SizeOf(record);
+        if (Interlocked.Add(ref _queuedBytes, bytes) > options.Value.CallLogQueueBytes || !_channel.Writer.TryWrite((record, bytes)))
+        {
+            Interlocked.Add(ref _queuedBytes, -bytes);
+            Drop();
+        }
+    }
+
+    internal ChannelReader<(CallRecord Record, long Bytes)> Reader => _channel.Reader;
+
+    /// <summary>An entry has left the inbox (written or not): its bytes no longer count.</summary>
+    internal void Done(long bytes) => Interlocked.Add(ref _queuedBytes, -bytes);
+
+    /// <summary>The bytes an entry holds while it waits, about two per character of its text.</summary>
+    private static long SizeOf(CallRecord r) =>
+        EntryOverhead + 2L * (r.Messages.Sum(m => (long)m.Content.Length) + r.Response.Length + (r.Reasoning?.Length ?? 0) + (r.Error?.Length ?? 0));
+
+    private void Drop()
+    {
+        Interlocked.Increment(ref _dropped);
+        lock (_warningLock)
+        {
+            var now = clock.GetTimestamp();
+            if (_lastWarning is { } last && clock.GetElapsedTime(last, now) < WarningInterval)
+            {
+                return;
+            }
+            _lastWarning = now;
+            logger.LogWarning("The call log is too far behind: {Count} entries were dropped.", Interlocked.Exchange(ref _dropped, 0));
+        }
+    }
 }
 
-/// <summary>Writes the call log's entries to the database as they come, one at a time; a failed write is logged and the entry dropped.</summary>
+/// <summary>
+/// Writes the call log's entries to the database as they come, one at a time. A failed write is logged (its exception type only, never
+/// the entry's text) and the entry dropped; the writer keeps going whatever fails.
+/// </summary>
 public sealed class CallLogWriter(CallLog log, CallLogStore store, ILogger<CallLogWriter> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await foreach (var record in log.Reader.ReadAllAsync(stoppingToken))
+            await foreach (var (record, bytes) in log.Reader.ReadAllAsync(stoppingToken))
             {
-                await WriteAsync(record);
+                await WriteAsync(record, bytes);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             // Stopping: write what has arrived so far, below.
         }
-        while (log.Reader.TryRead(out var record))
+        while (log.Reader.TryRead(out var rest))
         {
-            await WriteAsync(record);
+            await WriteAsync(rest.Record, rest.Bytes);
         }
     }
 
-    private async Task WriteAsync(CallRecord record)
+    private async Task WriteAsync(CallRecord record, long bytes)
     {
         try
         {
             await store.InsertAsync(record);
         }
-        catch (SqliteException ex)
+        // Any failure, not only SQLite's: an exception leaving a BackgroundService stops the whole server, and losing one log entry
+        // must never do that. Only the type is logged: the entry holds provider and player text, which stays out of the application log.
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Only the code: the entry holds provider and player text, which stays out of the application log.
-            logger.LogWarning("An entry of the call log could not be written (SQLite error {Code}).", ex.SqliteErrorCode);
+            logger.LogWarning("An entry of the call log could not be written ({Error}).", ex is SqliteException sqlite
+                ? $"SQLite error {sqlite.SqliteErrorCode}"
+                : ex.GetType().Name);
+        }
+        finally
+        {
+            log.Done(bytes);
         }
     }
 }
 
-/// <summary>Deletes call log entries older than the admin's retention (default 30 days): at startup, then every <c>GhostQuill:CallLogPruneInterval</c>.</summary>
+/// <summary>
+/// Deletes call log entries older than the admin's retention (default 30 days): right after startup (in the background, so a large
+/// delete does not hold up the start), then every <c>GhostQuill:CallLogPruneInterval</c>, and soon after an admin changes the retention.
+/// </summary>
 public sealed class CallLogPruner(CallLogStore store, SettingsStore settings, TimeProvider clock, IOptions<GhostQuillOptions> options,
     ILogger<CallLogPruner> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Leave the host's start before the first delete: SQLite's async calls complete synchronously.
+        await Task.Yield();
         try
         {
             using var timer = new PeriodicTimer(options.Value.CallLogPruneInterval, clock);
@@ -239,7 +293,10 @@ public sealed class CallLogPruner(CallLogStore store, SettingsStore settings, Ti
         }
     }
 
-    /// <summary>Deletes the entries older than the retention now (also when an admin changes it); returns how many.</summary>
+    /// <summary>Prunes in the background now (an admin changed the retention), without holding up the request.</summary>
+    public void PruneSoon() => _ = Task.Run(() => PruneAsync(CancellationToken.None));
+
+    /// <summary>Deletes the entries older than the retention now; returns how many. Never throws but for cancellation.</summary>
     public async Task<int> PruneAsync(CancellationToken ct = default)
     {
         try
@@ -252,9 +309,10 @@ public sealed class CallLogPruner(CallLogStore store, SettingsStore settings, Ti
             }
             return deleted;
         }
-        catch (SqliteException ex)
+        // Any failure: the pruner must outlive it (an exception leaving a BackgroundService stops the server), and tries again next time.
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning("Pruning the call log failed (SQLite error {Code}).", ex.SqliteErrorCode);
+            logger.LogWarning("Pruning the call log failed ({Error}).", ex is SqliteException sqlite ? $"SQLite error {sqlite.SqliteErrorCode}" : ex.GetType().Name);
             return 0;
         }
     }

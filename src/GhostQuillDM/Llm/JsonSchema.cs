@@ -226,9 +226,76 @@ public sealed class JsonSchema
         return null;
     }
 
+    /// <summary>A whole number, also written with a zero fraction (<c>5.0</c>), as JSON Schema counts integers.</summary>
+    private static bool TryGetInteger(JsonElement value, out long number)
+    {
+        number = 0;
+        if (value.ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+        if (value.TryGetInt64(out number))
+        {
+            return true;
+        }
+        if (value.TryGetDecimal(out var exact) && exact == decimal.Truncate(exact) && exact >= long.MinValue && exact <= long.MaxValue)
+        {
+            number = (long)exact;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// <paramref name="value"/> (which matches this schema) as JSON text with every integer written without a fraction, so <c>5.0</c>
+    /// deserializes into an <c>int</c> as it validated.
+    /// </summary>
+    public string Normalize(JsonElement value)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            Normalize(value, writer);
+        }
+        return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private void Normalize(JsonElement value, Utf8JsonWriter writer)
+    {
+        switch (_kind)
+        {
+            case Kind.Integer when TryGetInteger(value, out var number):
+                writer.WriteNumberValue(number);
+                break;
+            case Kind.Object when value.ValueKind == JsonValueKind.Object:
+                writer.WriteStartObject();
+                foreach (var (name, schema) in _properties)
+                {
+                    if (value.TryGetProperty(name, out var child))
+                    {
+                        writer.WritePropertyName(name);
+                        schema.Normalize(child, writer);
+                    }
+                }
+                writer.WriteEndObject();
+                break;
+            case Kind.Array when value.ValueKind == JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in value.EnumerateArray())
+                {
+                    _items!.Normalize(item, writer);
+                }
+                writer.WriteEndArray();
+                break;
+            default:
+                value.WriteTo(writer);
+                break;
+        }
+    }
+
     private string? ValidateInteger(JsonElement value, string path)
     {
-        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out var number))
+        if (!TryGetInteger(value, out var number))
         {
             return $"{path}: expected an integer.";
         }

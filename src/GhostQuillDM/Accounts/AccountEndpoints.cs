@@ -189,8 +189,8 @@ public static class AccountEndpoints
         var saved = await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, input.ActionMaxLength, input.CallLogRetentionDays, ct);
         if (input.CallLogRetentionDays is not null)
         {
-            // A shorter retention applies at once rather than at the next scheduled pruning.
-            await pruner.PruneAsync(ct);
+            // A shorter retention applies soon rather than at the next scheduled pruning, without holding up the request.
+            pruner.PruneSoon();
         }
         return TypedResults.Ok(ServerSettings.From(saved));
     }

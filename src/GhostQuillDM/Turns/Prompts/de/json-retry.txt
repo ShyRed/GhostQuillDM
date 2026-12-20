@@ -1,0 +1,1 @@
+Deine Antwort passte nicht zum JSON-Schema: {{error}} Antworte noch einmal, nur mit dem korrigierten JSON-Objekt, sonst nichts.

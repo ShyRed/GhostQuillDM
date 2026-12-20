@@ -121,7 +121,7 @@ export async function callDetailView(app, id) {
     [t('calls.purposeLabel'), label('calls.purpose', call.purpose)],
     [t('calls.outcomeLabel'), outcomeBadge(call.outcome)],
     [t('calls.time'), formatDate(call.at)],
-    [t('calls.provider'), call.providerName ?? t('calls.providerGone', { id: call.providerId })],
+    [t('calls.provider'), call.providerName],
     [t('calls.requestedModel'), el('span', { class: 'mono' }, call.requestedModel)],
     [t('calls.answeringModel'), call.answeringModel ? model(call) : '—'],
     [t('calls.tokensLabel'), tokens(call)],
@@ -163,8 +163,14 @@ export async function callLogSection() {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     status.replaceChildren();
+    const value = Number(days.value);
+    // A fraction or an empty field would not even reach the server's range check; say what is allowed instead.
+    if (days.value === '' || !Number.isInteger(value) || value < 1 || value > 365) {
+      status.replaceChildren(message('error', errorText('invalid_call_log_retention')));
+      return;
+    }
     try {
-      const saved = await api('PUT', '/api/admin/settings', { callLogRetentionDays: days.value === '' ? 0 : Number(days.value) });
+      const saved = await api('PUT', '/api/admin/settings', { callLogRetentionDays: value });
       notice.replaceChildren(storedNotice(saved.callLogRetentionDays));
       status.replaceChildren(message('success', t('users.settingsSaved')));
     } catch (error) {

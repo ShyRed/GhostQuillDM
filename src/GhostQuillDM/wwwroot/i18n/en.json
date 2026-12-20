@@ -503,7 +503,6 @@
   "calls.outcomeLabel": "Outcome",
   "calls.time": "Time",
   "calls.provider": "Provider",
-  "calls.providerGone": "deleted (#{id})",
   "calls.requestedModel": "Requested model",
   "calls.answeringModel": "Answering model",
   "calls.tokensLabel": "Tokens",
@@ -528,5 +527,6 @@
   "error.context_overflow": "The prompt does not fit the context the provider has loaded. Set the provider's context size to what the server really loads, or load the model with more context.",
   "error.invalid_json_reply": "The model's JSON did not match the expected format, also on the retry.",
   "error.reply_cut_off": "The model's reply was cut off by its token limit.",
-  "error.invalid_call_log_retention": "Keep call log entries for 1 to 365 days."
+  "error.invalid_call_log_retention": "Keep call log entries for 1 to 365 days.",
+  "error.invalid_schema": "The provider refused the JSON schema itself (a keyword its structured output does not take)."
 }

@@ -469,4 +469,69 @@ public sealed class ProviderTests : IDisposable
         Assert.Equal(["delta", "usage", "done"], events.Select(e => e.Type));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"The call took {watch.Elapsed}.");
     }
+
+    /// <summary>A fake LLM on ::1 only, or null where this machine has no IPv6 loopback (then the IPv6 cases have nothing to test).</summary>
+    private static async Task<FakeLlmServer?> OnIpv6Loopback(Func<HttpContext, Task> script)
+    {
+        try
+        {
+            return await FakeLlmServer.StartAsync(script, "http://[::1]:0");
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    private async Task AssertQuickLocalhostCall(HttpClient admin, int port)
+    {
+        var provider = await Create(admin, $"http://localhost:{port}/v1");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+
+        Assert.Equal(["delta", "usage", "done"], events.Select(e => e.Type));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1.5), $"The call took {watch.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task A_localhost_provider_listening_on_ipv6_only_connects_at_once_too()
+    {
+        await using var llm = await OnIpv6Loopback(FakeLlmServer.Reply("Hi"));
+        if (llm is null)
+        {
+            return;
+        }
+        var (admin, _) = await _app.Admin();
+        await (await admin.GetAsync($"/api/admin/providers/{(await Create(admin, llm.BaseUrl)).Id}/test-stream")).ReadEvents(); // Warm-up.
+
+        await AssertQuickLocalhostCall(admin, new Uri(llm.BaseUrl).Port);
+    }
+
+    [Fact]
+    public async Task A_localhost_provider_listening_on_both_loopback_addresses_connects_at_once()
+    {
+        await using var ipv6 = await OnIpv6Loopback(FakeLlmServer.Reply("Hi"));
+        if (ipv6 is null)
+        {
+            return;
+        }
+        var port = new Uri(ipv6.BaseUrl).Port;
+        await using var ipv4 = await FakeLlmServer.StartAsync(FakeLlmServer.Reply("Hi"), $"http://127.0.0.1:{port}");
+        var (admin, _) = await _app.Admin();
+        await (await admin.GetAsync($"/api/admin/providers/{(await Create(admin, ipv4.BaseUrl)).Id}/test-stream")).ReadEvents(); // Warm-up.
+
+        await AssertQuickLocalhostCall(admin, port);
+        Assert.Single(ipv4.Requests.Skip(1).Concat(ipv6.Requests));
+    }
+
+    [Theory]
+    [InlineData("localhost", true)]
+    [InlineData("LOCALHOST", true)]
+    [InlineData("localhost.", true)]
+    [InlineData("lmstudio.localhost", true)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("mylocalhost", false)]
+    [InlineData("localhost.example.com", false)]
+    public void Loopback_names_are_localhost_and_its_subdomains(string host, bool loopback) =>
+        Assert.Equal(loopback, LoopbackFirst.IsLoopbackName(host));
 }

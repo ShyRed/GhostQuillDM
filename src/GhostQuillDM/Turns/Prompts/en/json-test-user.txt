@@ -1,0 +1,1 @@
+Greet the adventurers in one short sentence (greeting), say whether it sounds calm, eager or grim (mood), and roll a twenty-sided die (roll, a whole number from 1 to 20).

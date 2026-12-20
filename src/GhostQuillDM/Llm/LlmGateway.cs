@@ -2,6 +2,9 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using System.Text.RegularExpressions;
+using GhostQuillDM.Turns;
+using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Llm;
 
@@ -28,7 +31,7 @@ public static class JsonModes
 /// How the rest of the app calls a model: every call waits its turn in the provider's job queue, runs through the client, and leaves an
 /// entry in the call log (<see cref="CallLog"/>, written in the background).
 /// </summary>
-public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log, TimeProvider clock)
+public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log, TimeProvider clock, IOptions<GhostQuillOptions> options)
 {
     /// <summary>
     /// The JSON mode that works per provider, base URL and model, once a server rejected a stronger one; kept in memory only, so after a
@@ -133,8 +136,10 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
     /// <item><c>json_schema</c> (strict); if the server rejects that <c>response_format</c> with HTTP 400, <c>json_object</c>; if that is
     /// rejected too (LM Studio), no <c>response_format</c>. The working mode is remembered per provider and model, so later chats skip
     /// what the server rejects; a rejection is not a failed call.</item>
-    /// <item>Every mode puts the schema into the system message (llama.cpp does not add it to the prompt) and reads the reply
-    /// tolerantly: a <c>```json</c> fence is stripped and the outermost <c>{…}</c> taken.</item>
+    /// <item>Every mode puts the schema into the system message (llama.cpp does not add it to the prompt), with an instruction in
+    /// <paramref name="language"/> (the adventure language; prompt templates <c>json-instruction</c> and <c>json-retry</c>), and reads the
+    /// reply tolerantly: a <c>```json</c> fence is stripped and the outermost <c>{…}</c> taken.</item>
+    /// <item>A 400 or 422 about the schema itself (not the format's type) fails as <c>invalid_schema</c> and is not remembered.</item>
     /// <item>A reply that does not match the schema (checked by <see cref="JsonSchema.Validate"/>) gets one retry that tells the model what
     /// was wrong; if that fails too, <c>invalid_json_reply</c>.</item>
     /// </list>
@@ -142,23 +147,26 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
     /// budget thinking) as <c>empty_reply_cut_off</c>, with unfinished JSON as <c>reply_cut_off</c>. Failures are
     /// <see cref="LlmException"/>s (or <see cref="HttpRequestException"/> for a provider that cannot be reached); whether to try again
     /// is the caller's choice (<see cref="LlmFailures"/>). The messages should describe each field in words; the schema alone says little.
-    /// Every HTTP call is its own call log entry, marked with its mode and, for the retry, <see cref="LlmCallInfo.Retry"/>.
+    /// Every HTTP call is its own call log entry, marked with its mode and, for the retry, <see cref="LlmCallInfo.Retry"/>. Each call
+    /// ends as <c>timeout</c> after <paramref name="callTimeout"/> (default <c>GhostQuill:LlmCallTimeout</c>), and a reply that stalls
+    /// after its headers after the idle timeout, so a JSON chat can never hold its provider's slot for ever.
     /// </summary>
-    public async Task<JsonChatResult<T>> ChatJsonAsync<T>(LlmTarget target, LlmJobPriority priority, LlmCallInfo call,
+    public async Task<JsonChatResult<T>> ChatJsonAsync<T>(LlmTarget target, LlmJobPriority priority, LlmCallInfo call, string language,
         IReadOnlyList<ChatMessage> messages, JsonSchema schema, JsonTypeInfo<T> typeInfo, int? maxTokens = null, TimeSpan? callTimeout = null,
         CancellationToken ct = default)
     {
         var enqueued = clock.GetTimestamp();
+        var limit = callTimeout ?? options.Value.LlmCallTimeout;
         return await queue.RunAsync(new LlmJob(target.ProviderId, priority, call.AdventureId),
-            token => JsonChainAsync(target, call, messages, schema, typeInfo, maxTokens, callTimeout, clock.GetElapsedTime(enqueued), token), ct);
+            token => JsonChainAsync(target, call, language, messages, schema, typeInfo, maxTokens, limit, clock.GetElapsedTime(enqueued), token), ct);
     }
 
-    private async Task<JsonChatResult<T>> JsonChainAsync<T>(LlmTarget target, LlmCallInfo call, IReadOnlyList<ChatMessage> messages,
-        JsonSchema schema, JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan? callTimeout, TimeSpan queued, CancellationToken ct)
+    private async Task<JsonChatResult<T>> JsonChainAsync<T>(LlmTarget target, LlmCallInfo call, string language, IReadOnlyList<ChatMessage> messages,
+        JsonSchema schema, JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, TimeSpan queued, CancellationToken ct)
     {
         var key = (target.ProviderId, target.Endpoint.BaseUrl, target.Endpoint.Model);
         var mode = _jsonModes.GetValueOrDefault(key, JsonModes.JsonSchema);
-        var prompt = WithSchema(messages, schema);
+        var prompt = WithSchema(messages, schema, language);
         JsonAttempt<T> first;
         while (true)
         {
@@ -184,7 +192,7 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
         [
             .. prompt,
             new("assistant", first.Completion.Content),
-            new("user", $"Your reply did not match the JSON schema: {first.Error} Reply again with only the corrected JSON object, nothing else."),
+            new("user", PromptTemplates.Render(language, "json-retry", new Dictionary<string, string> { ["error"] = first.Error })),
         ];
         var second = await JsonCallAsync(target, call with { Retry = true }, retry, schema, typeInfo, maxTokens, callTimeout, mode, TimeSpan.Zero, ct);
         if (second.Error is null)
@@ -197,7 +205,7 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
 
     /// <summary>One HTTP call of the JSON chat, its reply read and checked, recorded in the call log with the outcome of that check.</summary>
     private async Task<JsonAttempt<T>> JsonCallAsync<T>(LlmTarget target, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, JsonSchema schema,
-        JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan? callTimeout, string mode, TimeSpan queued, CancellationToken ct)
+        JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, string mode, TimeSpan queued, CancellationToken ct)
     {
         var record = new CallRecorder(clock, target, call, messages, maxTokens, mode, queued);
         try
@@ -207,9 +215,20 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
             {
                 completion = await TimedChatAsync(target.Endpoint, messages, maxTokens, FormatFor(mode, schema), callTimeout, ct);
             }
+            catch (LlmException ex) when (RejectsMode(ex, mode))
+            {
+                record.Fail(ex, CallOutcomes.JsonModeUnsupported);
+                throw;
+            }
+            catch (LlmException ex) when (RejectsSchema(ex, mode))
+            {
+                var failure = new LlmException(LlmErrors.InvalidSchema, ex.Message, ex.Status);
+                record.Fail(failure);
+                throw failure;
+            }
             catch (LlmException ex)
             {
-                record.Fail(ex, RejectsMode(ex, mode) ? CallOutcomes.JsonModeUnsupported : null);
+                record.Fail(ex);
                 throw;
             }
             catch (HttpRequestException ex)
@@ -249,12 +268,8 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
     }
 
     private async Task<LlmCompletion> TimedChatAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, int? maxTokens, ResponseFormat? format,
-        TimeSpan? limit, CancellationToken ct)
+        TimeSpan cap, CancellationToken ct)
     {
-        if (limit is not { } cap)
-        {
-            return await client.ChatAsync(endpoint, messages, maxTokens, format, ct);
-        }
         using var timer = new CancellationTokenSource(cap, clock);
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
         try
@@ -277,20 +292,32 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
     };
 
     /// <summary>
-    /// Whether the server rejected the mode's <c>response_format</c> (an HTTP 400 or 422 that names it, e.g. LM Studio's
-    /// <c>'response_format.type' must be 'json_schema' or 'text'</c>), so the chain steps down; never for the last mode, which sends none.
+    /// Whether the server rejected the <c>response_format</c> type itself (an HTTP 400 or 422 saying so: LM Studio's
+    /// <c>'response_format.type' must be 'json_schema' or 'text'</c>, llama.cpp's <c>response_format type must be one of …</c>, OpenAI's
+    /// <c>'response_format' of type 'json_schema' is not supported</c>), so the chain steps down; never for the last mode, which sends
+    /// none. A 400 that merely mentions the format, e.g. about the schema, is no reason to give up a stronger mode for good.
     /// </summary>
     private static bool RejectsMode(LlmException failure, string mode) =>
         mode != JsonModes.Prompt
         && failure is { Code: LlmErrors.HttpError, Status: 400 or 422 }
-        && (failure.Message.Contains("response_format", StringComparison.OrdinalIgnoreCase)
-            || failure.Message.Contains(JsonModes.JsonSchema, StringComparison.OrdinalIgnoreCase)
-            || failure.Message.Contains(JsonModes.JsonObject, StringComparison.OrdinalIgnoreCase));
+        && TypeRejection().IsMatch(failure.Message);
 
-    /// <summary>The messages with the JSON instruction and the schema added to the system message (a new one first if there is none).</summary>
-    internal static IReadOnlyList<ChatMessage> WithSchema(IReadOnlyList<ChatMessage> messages, JsonSchema schema)
+    /// <summary>Whether a <c>json_schema</c> call failed because the server refused the schema (an HTTP 400 or 422 about the schema).</summary>
+    private static bool RejectsSchema(LlmException failure, string mode) =>
+        mode == JsonModes.JsonSchema
+        && failure is { Code: LlmErrors.HttpError, Status: 400 or 422 }
+        && failure.Message.Contains("schema", StringComparison.OrdinalIgnoreCase);
+
+    [GeneratedRegex(@"response_format[._ ]type|unsupported response[_ ]format|(json_schema|json_object)'? (is )?not supported", RegexOptions.IgnoreCase)]
+    private static partial Regex TypeRejection();
+
+    /// <summary>
+    /// The messages with the JSON instruction in <paramref name="language"/> and the schema added to the system message (a new one
+    /// first if there is none).
+    /// </summary>
+    internal static IReadOnlyList<ChatMessage> WithSchema(IReadOnlyList<ChatMessage> messages, JsonSchema schema, string language)
     {
-        var instruction = $"Reply with one JSON object only, without any other text. It must match this JSON schema:\n{schema.ToJson()}";
+        var instruction = PromptTemplates.Render(language, "json-instruction", new Dictionary<string, string> { ["schema"] = schema.ToJson() });
         return messages.Count > 0 && messages[0].Role == "system"
             ? [new ChatMessage("system", $"{messages[0].Content}\n\n{instruction}"), .. messages.Skip(1)]
             : [new ChatMessage("system", instruction), .. messages];
@@ -311,7 +338,7 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log,
             {
                 return (default, error);
             }
-            return document.RootElement.Deserialize(typeInfo) is { } value ? (value, null) : (default, "The reply was null.");
+            return JsonSerializer.Deserialize(schema.Normalize(document.RootElement), typeInfo) is { } value ? (value, null) : (default, "The reply was null.");
         }
         catch (JsonException ex)
         {

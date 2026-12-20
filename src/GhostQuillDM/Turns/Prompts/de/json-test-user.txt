@@ -1,0 +1,1 @@
+Begrüße die Abenteurer in einem kurzen Satz (greeting), sag, ob er ruhig (calm), eifrig (eager) oder finster (grim) klingt (mood), und würfle mit einem zwanzigseitigen Würfel (roll, eine ganze Zahl von 1 bis 20).

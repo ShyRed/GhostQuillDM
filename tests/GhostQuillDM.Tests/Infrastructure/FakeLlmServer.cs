@@ -50,10 +50,11 @@ public sealed class FakeLlmServer : IAsyncDisposable
     /// <summary>How the server answers the next requests; a test may switch it between steps.</summary>
     public Func<HttpContext, Task> Script { get; set; } = _ => Task.CompletedTask;
 
-    public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script)
+    /// <summary>Starts the server on <paramref name="url"/> (default: a free port on 127.0.0.1; <c>http://[::1]:0</c> for IPv6 only).</summary>
+    public static async Task<FakeLlmServer> StartAsync(Func<HttpContext, Task> script, string url = "http://127.0.0.1:0")
     {
         var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.WebHost.UseUrls(url);
         builder.Logging.ClearProviders();
         var app = builder.Build();
         FakeLlmServer? server = null;

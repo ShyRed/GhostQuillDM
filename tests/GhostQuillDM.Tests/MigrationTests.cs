@@ -269,4 +269,19 @@ public sealed class MigrationTests : IDisposable
         }
         return [.. ids];
     }
+
+    [Fact]
+    public void The_embedded_scripts_are_numbered_from_1_without_gaps()
+    {
+        var numbers = Migrator.Scripts().Select(s => s.Number).ToList();
+
+        Assert.Equal(Enumerable.Range(1, numbers.Count), numbers);
+    }
+
+    [Theory]
+    [InlineData(new[] { 1, 2, 4 }, "Migration script 3 is missing: the scripts must be numbered 1 to N without gaps.")]
+    [InlineData(new[] { 2, 3 }, "Migration script 1 is missing: the scripts must be numbered 1 to N without gaps.")]
+    [InlineData(new[] { 1, 2, 2, 3 }, "Two migration scripts share the number 2.")]
+    public void Scripts_with_a_gap_or_a_duplicate_stop_the_server_from_starting(int[] numbers, string message) =>
+        Assert.Equal(message, Assert.Throws<InvalidOperationException>(() => Migrator.CheckNumbering(numbers)).Message);
 }

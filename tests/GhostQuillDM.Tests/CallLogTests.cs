@@ -145,6 +145,7 @@ public sealed class CallLogTests : IAsyncDisposable
 
         Age(table.App, days: 40);
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.PutAsJsonAsync("/api/admin/settings", new { callLogRetentionDays = 30 })).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => _app.Count("call_log") == 0, "the old entries pruned after the retention was saved");
         var page = await table.Admin.CallsOk(table.Id);
 
         Assert.Empty(page.Calls);
@@ -314,9 +315,82 @@ public sealed class CallLogTests : IAsyncDisposable
         Assert.Single(await admin.WaitForCallsAsync(null, 1));
     }
 
-    private static async Task<long> CreateProvider(HttpClient admin, string baseUrl)
+    [Fact]
+    public async Task An_entry_keeps_the_name_its_provider_had_even_when_a_new_provider_gets_its_id()
     {
-        var created = await admin.PostAsJsonAsync("/api/admin/providers", new { name = "fake", baseUrl, narrationModel = "fake-7b" });
+        await using var llm = await FakeLlmServer.StartAsync(Reply("Hi"));
+        var (admin, _) = await _app.Admin();
+        var old = await CreateProvider(admin, llm.BaseUrl, "Old box");
+        await (await admin.GetAsync($"/api/admin/providers/{old}/test-stream")).ReadEvents();
+        await admin.WaitForCallsAsync(null, 1);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/admin/providers/{old}")).StatusCode);
+        var reused = await CreateProvider(admin, llm.BaseUrl, "New box");
+
+        Assert.Equal(old, reused); // SQLite hands out the id again; that is the case this test guards.
+        var call = Assert.Single((await admin.CallsOk()).Calls);
+        Assert.Equal(("Old box", old), (call.ProviderName, call.ProviderId));
+    }
+
+    [Fact]
+    public async Task Entries_beyond_the_inboxs_byte_cap_are_dropped_while_the_call_goes_on()
+    {
+        using var app = new TestApp(dataDirectory: Path.Join(_directory, "cap"),
+            settings: new Dictionary<string, string> { ["GhostQuill:CallLogQueueBytes"] = "1200" });
+        await using var llm = await FakeLlmServer.StartAsync(Reply("Hi"));
+        var (admin, _) = await app.Admin();
+        var provider = await CreateProvider(admin, llm.BaseUrl);
+
+        // The database is locked, so the first entry waits in the writer; each entry is about 600 bytes, so the next ones do not fit.
+        await using (var blocker = new SqliteConnection($"Data Source={app.DatabasePath}"))
+        {
+            await blocker.OpenAsync();
+            await using var transaction = blocker.BeginTransaction(deferred: false);
+            for (var i = 0; i < 3; i++)
+            {
+                var events = await (await admin.GetAsync($"/api/admin/providers/{provider}/test-stream")).ReadEvents();
+                Assert.Equal("done", events[^1].Type);
+            }
+            await transaction.CommitAsync();
+        }
+
+        await admin.WaitForCallsAsync(null, 1);
+        await Task.Delay(300);
+        Assert.Equal(1, app.Count("call_log"));
+    }
+
+    [Fact]
+    public async Task Entries_still_waiting_when_the_server_stops_are_written_before_it_ends()
+    {
+        var directory = Path.Join(_directory, "stop");
+        var app = new TestApp(dataDirectory: directory);
+        await using var llm = await FakeLlmServer.StartAsync(Reply("Hi"));
+        var (admin, _) = await app.Admin();
+        var provider = await CreateProvider(admin, llm.BaseUrl);
+        var database = app.DatabasePath;
+
+        await using (var blocker = new SqliteConnection($"Data Source={database}"))
+        {
+            await blocker.OpenAsync();
+            await using var transaction = blocker.BeginTransaction(deferred: false);
+            await (await admin.GetAsync($"/api/admin/providers/{provider}/test-stream")).ReadEvents();
+            await (await admin.GetAsync($"/api/admin/providers/{provider}/test-stream")).ReadEvents();
+            var stopping = Task.Run(app.Dispose);
+            await Task.Delay(500);
+            await transaction.CommitAsync();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        await using var check = new SqliteConnection($"Data Source={database}");
+        await check.OpenAsync();
+        await using var count = check.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM call_log";
+        Assert.Equal(2L, await count.ExecuteScalarAsync());
+    }
+
+    private static async Task<long> CreateProvider(HttpClient admin, string baseUrl, string name = "fake")
+    {
+        var created = await admin.PostAsJsonAsync("/api/admin/providers", new { name, baseUrl, narrationModel = "fake-7b" });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         return (await created.Content.ReadFromJsonAsync<ProviderRow>())!.Id;
     }

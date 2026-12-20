@@ -1,10 +1,12 @@
 -- The call log (#16, ADR-0020): every LLM call, with its full request messages and reply, kept for the admin's retention (settings key
 -- call_log_retention_days, default 30) and then pruned. Deleting an adventure deletes its entries. provider_id has no foreign key: an
--- entry outlives a deleted provider (its name is then unknown). Times are ISO 8601 in UTC, so text order is time order.
+-- entry outlives a deleted provider, and keeps the provider's name as it was (SQLite hands a deleted provider's id to the next one).
+-- Times are ISO 8601 in UTC, so text order is time order.
 CREATE TABLE call_log (
     id                INTEGER PRIMARY KEY,
     at                TEXT    NOT NULL,                 -- when the call left the provider's queue
     provider_id       INTEGER NOT NULL,
+    provider_name     TEXT    NOT NULL,
     adventure_id      INTEGER REFERENCES adventures (id) ON DELETE CASCADE,  -- NULL: an admin's provider test
     purpose           TEXT    NOT NULL,                 -- dm_turn, regeneration, opening, bible, condense, provider_test, or a JSON chat's own
     round             INTEGER,

@@ -68,6 +68,12 @@ public sealed class GhostQuillOptions
     /// </summary>
     public TimeSpan CallLogPruneInterval { get; set; } = TimeSpan.FromHours(1);
 
+    /// <summary>
+    /// How much text (in bytes, about two per character) call log entries may hold while they wait to be written; while the database is
+    /// that far behind, further entries are dropped.
+    /// </summary>
+    public long CallLogQueueBytes { get; set; } = 64L * 1024 * 1024;
+
     /// <summary>The most tokens a DM call (a DM turn or the campaign bible) asks the model for (<c>max_tokens</c>).</summary>
     public int DmMaxTokens { get; set; } = 2048;
 

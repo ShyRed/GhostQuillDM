@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 
 namespace GhostQuillDM.Llm;
@@ -54,6 +55,12 @@ public static class LlmErrors
 
     /// <summary>A JSON reply did not match its schema, also after the one retry that told the model what was wrong.</summary>
     public const string InvalidJsonReply = "invalid_json_reply";
+
+    /// <summary>
+    /// The server refused the JSON chat's schema itself (HTTP 400 or 422 about the schema, e.g. a keyword its strict mode does not take),
+    /// not the <c>response_format</c> type: a failed call, which stepping down a mode would only hide.
+    /// </summary>
+    public const string InvalidSchema = "invalid_schema";
 
     /// <summary>The stream broke or ended before the reply was complete.</summary>
     public const string ConnectionLost = "connection_lost";
@@ -158,7 +165,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
             var chunk = ParseChunk(data);
             if (chunk.Error is { } error)
             {
-                throw ProviderError(error, data);
+                throw ProviderError(error);
             }
             if (!modelSeen && !string.IsNullOrEmpty(chunk.Model))
             {
@@ -208,15 +215,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         {
             throw await HttpErrorAsync(response, ct);
         }
-        string text;
-        try
-        {
-            text = await response.Content.ReadAsStringAsync(ct);
-        }
-        catch (IOException ex)
-        {
-            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}");
-        }
+        var text = await ReadBodyAsync(response, ct);
         ChatCompletionResponse? completion;
         try
         {
@@ -232,7 +231,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
         if (completion.Error is { } error)
         {
-            throw ProviderError(error, text);
+            throw ProviderError(error);
         }
         var choice = completion.Choices?.FirstOrDefault();
         return new LlmCompletion(choice?.Message?.Content ?? string.Empty, choice?.Message?.ReasoningContent, choice?.FinishReason,
@@ -298,10 +297,49 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
     }
 
-    /// <summary>An error the provider reported in a successful response (<paramref name="raw"/>: the event or body it came in).</summary>
-    private static LlmException ProviderError(WireError error, string raw) => new(
-        raw.Contains(ContextOverflowMarker, StringComparison.Ordinal) ? LlmErrors.ContextOverflow : LlmErrors.ProviderError,
+    /// <summary>
+    /// The whole body of a non-streamed reply, read with the idle timeout: a server that sends its headers and then goes silent fails
+    /// as a stalled <c>timeout</c> rather than holding the provider's slot.
+    /// </summary>
+    private async Task<string> ReadBodyAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        idle.CancelAfter(idleTimeout);
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(idle.Token);
+            using var body = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            int read;
+            while ((read = await stream.ReadAsync(buffer, idle.Token)) > 0)
+            {
+                body.Write(buffer, 0, read);
+                idle.CancelAfter(idleTimeout);
+            }
+            return Encoding.UTF8.GetString(body.GetBuffer(), 0, (int)body.Length);
+        }
+        catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new LlmException(LlmErrors.Timeout, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.") { Stalled = true };
+        }
+        catch (IOException ex)
+        {
+            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}");
+        }
+    }
+
+    /// <summary>An error the provider reported in a successful response (an HTTP 200 body or event).</summary>
+    private static LlmException ProviderError(WireError error) => new(
+        IsContextOverflow(error.Message, error.Type) ? LlmErrors.ContextOverflow : LlmErrors.ProviderError,
         error.Message ?? "The provider reported an error.");
+
+    /// <summary>
+    /// Whether an error's message or type names a context overflow. Only those fields are looked at, never the rest of the body, so a
+    /// server that echoes the request cannot turn a player's text into this error.
+    /// </summary>
+    private static bool IsContextOverflow(string? message, string? type) =>
+        (message?.Contains(ContextOverflowMarker, StringComparison.Ordinal) ?? false)
+        || string.Equals(type, ContextOverflowMarker, StringComparison.Ordinal);
 
     private static async Task<string> SnippetAsync(HttpResponseMessage response, CancellationToken ct)
     {
@@ -325,8 +363,9 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         {
             // Not JSON (or not an error object); fall back to the raw text.
         }
-        var message = $"HTTP {(int)response.StatusCode}: {error?.Message ?? (text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text)}";
-        if (text.Contains(ContextOverflowMarker, StringComparison.Ordinal))
+        var detail = error?.Message ?? (text.Length > MaxErrorBodyChars ? text[..MaxErrorBodyChars] : text);
+        var message = $"HTTP {(int)response.StatusCode}: {detail}";
+        if (IsContextOverflow(detail, error?.Type))
         {
             return new LlmException(LlmErrors.ContextOverflow, message, (int)response.StatusCode);
         }

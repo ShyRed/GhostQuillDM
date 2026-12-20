@@ -126,9 +126,9 @@ def instance_of(schema):
 
 
 def schema_in_prompt(messages):
-    """The schema the JSON chat appends to the system message (its last line)."""
+    """The schema the JSON chat appends to the system message (its last line, in any language)."""
     system = messages[0].get("content", "") if messages and messages[0].get("role") == "system" else ""
-    match = re.search(r"JSON schema:\n(\{.*\})\s*$", system, re.S)
+    match = re.search(r"\n(\{[^\n]*\})\s*$", system)
     return json.loads(match.group(1)) if match else {"type": "object", "properties": {}}
 
 
