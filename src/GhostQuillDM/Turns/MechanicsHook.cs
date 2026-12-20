@@ -25,8 +25,11 @@ internal sealed record MechanicsCharacter(long Id, string Name, int Hp, int MaxH
         characters.FirstOrDefault(c => string.Equals(c.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The sheet's attribute a check names (its spelling and value), ignoring case; null when the sheet has none of that name.</summary>
-    public (string Name, int Value)? Attribute(string name) =>
-        Attributes.Where(a => string.Equals(a.Name, name.Trim(), StringComparison.OrdinalIgnoreCase)).Select(a => ((string, int)?)a).FirstOrDefault();
+    public (string Name, int Value)? Attribute(string name)
+    {
+        var index = Attributes.ToList().FindIndex(a => string.Equals(a.Name, name.Trim(), StringComparison.OrdinalIgnoreCase));
+        return index < 0 ? null : Attributes[index];
+    }
 
     /// <summary>The adventure's characters with a player, with their attributes, read in the caller's transaction.</summary>
     public static async Task<List<MechanicsCharacter>> ListAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
