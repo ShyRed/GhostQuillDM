@@ -65,7 +65,11 @@ builder.Services.AddSingleton(_ => new LlmClient(LlmClient.CreateHttpClient(), o
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<LlmGateway>();
 builder.Services.AddSingleton<TurnStore>();
+builder.Services.AddSingleton<DmWork>();
 builder.Services.AddSingleton<OpeningRunner>();
+builder.Services.AddSingleton<RoundStore>();
+builder.Services.AddSingleton<TurnRunner>();
+builder.Services.AddSingleton<PlayService>();
 builder.Services.AddSingleton<LifecycleService>();
 builder.Services.AddSingleton<BackupService>();
 
@@ -78,6 +82,9 @@ builder.Services.AddGhostQuillAuth(options.AlwaysSecureCookies);
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // An error code like every other refusal, so the browser can say why.
+    o.OnRejected = (context, ct) => new ValueTask(context.HttpContext.Response.WriteAsJsonAsync(
+        new ApiError(ErrorCodes.TooManyRequests), AppJsonContext.Default.ApiError, cancellationToken: ct));
     o.AddPolicy(AccountEndpoints.AuthRateLimit, context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions
@@ -87,6 +94,7 @@ builder.Services.AddRateLimiter(o =>
         }));
     o.AddJoinRateLimit(options.JoinRequestsPerMinute);
     o.AddOocRateLimit(options.OocMessagesPerMinute);
+    o.AddActionRateLimit(options.ActionsPerMinute);
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o, options.TrustedProxies));

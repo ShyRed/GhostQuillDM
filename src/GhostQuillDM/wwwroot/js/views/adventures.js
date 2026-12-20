@@ -106,10 +106,11 @@ export function joinView() {
 
 /** One adventure in Setup: the host configures and manages players; players see the settings. */
 export async function adventureView(app, id) {
-  const [adventure, providers, characters] = await Promise.all([
+  const [adventure, providers, characters, round] = await Promise.all([
     api('GET', `/api/adventures/${id}`),
     api('GET', '/api/adventures/providers'),
     api('GET', `/api/adventures/${id}/characters`),
+    api('GET', `/api/adventures/${id}/round`),
   ]);
   const isHost = adventure.role === 'host';
   const root = el('div', { class: 'stack' });
@@ -145,9 +146,16 @@ export async function adventureView(app, id) {
 
   status.dataset.status = '';
   root.append(head, status);
+  // Your turn: the player phase is open and this user's character has not acted yet.
+  // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
+  if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
+    root.append(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
+      el('strong', {}, t('phase.yourTurn')), ' ',
+      el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
+  }
   const finished = adventure.state === 'finished';
   if (isHost) {
-    root.append(hostControls(adventure, characters, run, status));
+    root.append(hostControls(adventure, characters, run, status, providers));
     // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
     if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
@@ -174,7 +182,7 @@ export async function adventureView(app, id) {
  * The host's controls for the adventure's life: start it from Setup (the DM writes the campaign bible, then the opening), pause and
  * resume it, and finish it for good.
  */
-function hostControls(adventure, characters, run, status) {
+function hostControls(adventure, characters, run, status, providers) {
   const id = adventure.id;
   const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
   const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
@@ -207,8 +215,21 @@ function hostControls(adventure, characters, run, status) {
     return section;
   }
   const paused = adventure.state === 'paused';
+  // The provider is the one setting the host may change after the start, e.g. when an admin deleted the one in use.
+  const provider = el('select', { name: 'providerId', 'aria-label': t('adventures.field.provider') },
+    adventure.providerId == null ? el('option', { value: '', selected: true }, t('adventures.noProvider')) : null,
+    providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
+  const providerForm = el('form', { class: 'inline-form provider-form', novalidate: true },
+    field(t('adventures.field.provider'), provider, t('lifecycle.providerHint')),
+    el('button', { type: 'submit', class: 'btn' }, t('common.save')));
+  providerForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    run(() => api('PUT', `/api/adventures/${id}/provider`, { providerId: provider.value ? Number(provider.value) : null }),
+      t('lifecycle.providerSaved'));
+  });
   section.append(
     el('p', { class: 'muted' }, t(paused ? 'lifecycle.pausedHint' : 'lifecycle.activeHint')),
+    providerForm,
     el('div', { class: 'actions' },
       paused
         ? el('button', { type: 'button', class: 'btn btn-primary', onclick: () => run(action('resume'), t('lifecycle.resumed')) }, t('lifecycle.resume'))

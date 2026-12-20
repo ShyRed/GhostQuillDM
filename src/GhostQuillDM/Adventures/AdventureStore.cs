@@ -280,6 +280,39 @@ public sealed class AdventureStore(Db db)
         return UpdateResult.Done;
     }
 
+    public enum ProviderResult { Done, NotFound, Finished, UnknownProvider }
+
+    /// <summary>
+    /// Sets the adventure's provider, in any state but Finished: the one setting the host may change after the start, so an
+    /// adventure whose provider an admin deleted can go on (docs/spec.md §3).
+    /// </summary>
+    public async Task<ProviderResult> SetProviderAsync(long id, long providerId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        await using (var provider = connection.Command("SELECT 1 FROM providers WHERE id = $id", transaction).With("$id", providerId))
+        {
+            if (await provider.ExecuteScalarAsync(ct) is null)
+            {
+                return ProviderResult.UnknownProvider;
+            }
+        }
+        await using (var update = connection.Command(
+            "UPDATE adventures SET provider_id = CASE WHEN state = 'finished' THEN provider_id ELSE $provider END WHERE id = $id RETURNING state",
+            transaction).With("$id", id).With("$provider", providerId))
+        {
+            switch (await update.ExecuteScalarAsync(ct))
+            {
+                case null:
+                    return ProviderResult.NotFound;
+                case "finished":
+                    return ProviderResult.Finished;
+            }
+        }
+        await transaction.CommitAsync(ct);
+        return ProviderResult.Done;
+    }
+
     /// <summary>Replaces the invite code; the old one stops working at once. Not once the adventure is finished (empty string).</summary>
     public async Task<string?> RegenerateInviteCodeAsync(long id, CancellationToken ct = default)
     {

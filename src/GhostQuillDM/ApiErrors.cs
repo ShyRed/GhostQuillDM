@@ -18,4 +18,7 @@ public static class ErrorCodes
     public const string InvalidProvider = "invalid_provider";
     public const string LastAdmin = "last_admin";
     public const string UserHostsAdventures = "user_hosts_adventures";
+
+    /// <summary>A rate limit was hit (sign-in, join requests, OOC messages, actions).</summary>
+    public const string TooManyRequests = "too_many_requests";
 }

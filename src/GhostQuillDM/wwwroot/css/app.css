@@ -315,6 +315,35 @@ a.adventure-title:hover { color: var(--accent); }
   .turn-body.streaming .md > :last-child::after, .story-preparing::after { animation: none; }
 }
 
+/* The round's actions (#9), revealed when its DM turn starts, above the turn that resolves them */
+.turn-actions { display: grid; gap: 0.5rem; margin-bottom: 0.6rem; }
+.turn-actions:empty { display: none; }
+.action { border-left: 3px solid var(--accent); padding: 0.3rem 0 0.3rem 0.7rem; background: var(--accent-soft); border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
+.action.holding-back { border-color: var(--border); background: transparent; }
+.action-name { margin: 0; font-size: 0.85rem; font-weight: 600; }
+.action .md, .action p { font: 0.98rem/1.55 var(--font-story); margin: 0.15rem 0 0; }
+.turn-note:empty { display: none; }
+.turn-note { margin-top: 0.4rem; }
+
+/* The player phase (#9): who has acted, the action box and the host's control */
+.feed-main { display: grid; gap: 1rem; min-width: 0; }
+.phase h2 { margin-bottom: 0.25rem; }
+.phase-status { margin: 0 0 0.6rem; color: var(--muted); }
+.phase-people { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.phase-people li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; padding: 0.35rem 0; border-bottom: 1px solid var(--border); }
+.phase-people li:last-child { border-bottom: 0; }
+.phase-people li.own strong { color: var(--accent); }
+.your-turn { margin: 0 0 0.5rem; font-weight: 600; color: var(--accent); }
+.your-turn-hint a { font-weight: 600; }
+.action-form { display: grid; gap: 0.4rem; }
+.action-form textarea { min-height: 7rem; font: 1rem/1.55 var(--font-story); }
+.action-form-foot { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; }
+.action-form .hint { margin: 0; }
+.phase-counter.over { color: var(--danger); font-weight: 600; }
+.phase-host { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); display: grid; gap: 0.4rem; justify-items: start; }
+.phase-host .hint { margin: 0; }
+[hidden] { display: none !important; }
+
 .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 0.8rem; }
 .md ul, .md ol { margin: 0 0 0.8rem; padding-left: 1.4rem; }
@@ -410,3 +439,5 @@ a.character-name:hover { color: var(--accent); }
 .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .badge-warning { color: var(--danger); }
 .attribute-grid + .actions { margin-top: 0.75rem; }
+.phase-read-limit { color: var(--info); margin: 0; }
+.provider-form { margin: 0.5rem 0; align-items: end; }

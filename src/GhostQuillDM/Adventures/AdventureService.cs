@@ -38,7 +38,7 @@ public sealed record AdventureDetails(
 /// acting user's id and decides by their role in the adventure. Every change to an existing adventure runs as a command through
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
-public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, OpeningRunner opening,
+public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm,
     AdventureCommandQueue queue, FeedHub feed, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
@@ -111,6 +111,31 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             _ => Outcome<AdventureDetails>.NotFound(),
         };
     }
+
+    /// <summary>
+    /// The host sets the adventure's provider. Unlike the other settings this works after the start too (Active or Paused), so an
+    /// adventure whose provider was deleted can go on; a running call keeps its provider, the next one uses the new.
+    /// </summary>
+    public Task<Outcome<AdventureDetails>> SetProviderAsync(long userId, long id, long? providerId, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<AdventureDetails>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            if (providerId is not { } provider)
+            {
+                return Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider);
+            }
+            return await store.SetProviderAsync(id, provider) switch
+            {
+                AdventureStore.ProviderResult.Done => await GetAsync(userId, id),
+                AdventureStore.ProviderResult.Finished => Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+                AdventureStore.ProviderResult.UnknownProvider => Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider),
+                _ => Outcome<AdventureDetails>.NotFound(),
+            };
+        }, ct);
 
     public Task<Outcome<string>> RegenerateInviteCodeAsync(long userId, long id, CancellationToken ct = default) =>
         queue.RunAsync(id, async () =>
@@ -190,14 +215,14 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
     public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => queue.RunAsync(id, () => DeleteCommandAsync(id), ct);
 
     /// <summary>
-    /// Deletes the adventure, ends its open streams and cancels the LLM work of a start in progress. Commands queued behind the
+    /// Deletes the adventure, ends its open streams and cancels the DM's LLM work in progress (a start or a DM turn). Commands queued behind the
     /// delete find the adventure gone; streams reconnecting get 404.
     /// </summary>
     private async Task<bool> DeleteCommandAsync(long id)
     {
         var deleted = await store.DeleteAsync(id);
         feed.CloseAdventure(id);
-        opening.Cancel(id);
+        dm.Cancel(id);
         return deleted;
     }
 

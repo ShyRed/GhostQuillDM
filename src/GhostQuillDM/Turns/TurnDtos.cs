@@ -21,6 +21,9 @@ public static class TurnErrors
     /// <summary>The call took too long: LlmClient's code for a provider that stalls, and ours for a call past its time cap.</summary>
     public const string Timeout = "timeout";
 
+    /// <summary>The provider's context cannot hold a usable DM turn prompt (checked before the call).</summary>
+    public const string ContextTooSmall = "context_too_small";
+
     /// <summary>The model's reply had no text.</summary>
     public const string EmptyReply = "empty_reply";
 
@@ -48,6 +51,15 @@ public static class TurnEventTypes
 
     /// <summary>Live-only: the next piece of a DM turn being written (<see cref="DmTurnLive"/>).</summary>
     public const string DmTurnDelta = "dm_turn_delta";
+
+    /// <summary>Persisted: a character submitted its action for the round, without its text (<see cref="ActionSubmittedEvent"/>).</summary>
+    public const string ActionSubmitted = "action_submitted";
+
+    /// <summary>Persisted: a round's DM turn started, with the round's actions (<see cref="DmTurnStartedEvent"/>).</summary>
+    public const string DmTurnStarted = "dm_turn_started";
+
+    /// <summary>Persisted: an attempt at a round's DM turn failed (<see cref="DmTurnFailedEvent"/>); it names its live text in live_key.</summary>
+    public const string DmTurnFailed = "dm_turn_failed";
 }
 
 /// <summary>Where starting an adventure failed: generating the campaign bible, or the opening narration (round 0).</summary>

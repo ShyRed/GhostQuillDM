@@ -20,10 +20,10 @@ public sealed record UserSummary(long Id, string Username, bool IsAdmin, string 
 
 public sealed record SetAdminRequest(bool IsAdmin);
 public sealed record TemporaryPasswordResponse(string TemporaryPassword);
-public sealed record ServerSettings(bool RegistrationOpen, int MaxPlayersCeiling)
+public sealed record ServerSettings(bool RegistrationOpen, int MaxPlayersCeiling, int ActionMaxLength)
 {
-    public static ServerSettings From(StoredSettings s) => new(s.RegistrationOpen, s.MaxPlayersCeiling);
+    public static ServerSettings From(StoredSettings s) => new(s.RegistrationOpen, s.MaxPlayersCeiling, s.ActionMaxLength);
 }
 
 /// <summary>A partial update of the server settings: fields left out (null) keep their value.</summary>
-public sealed record ServerSettingsInput(bool? RegistrationOpen, int? MaxPlayersCeiling);
+public sealed record ServerSettingsInput(bool? RegistrationOpen, int? MaxPlayersCeiling, int? ActionMaxLength = null);

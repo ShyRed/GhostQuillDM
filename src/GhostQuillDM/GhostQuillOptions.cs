@@ -49,6 +49,9 @@ public sealed class GhostQuillOptions
     /// <summary>OOC chat messages per minute and user (all adventures together).</summary>
     public int OocMessagesPerMinute { get; set; } = 30;
 
+    /// <summary>Actions submitted or edited per minute and user (all adventures together).</summary>
+    public int ActionsPerMinute { get; set; } = 30;
+
     /// <summary>Optional folder to serve the web UI from instead of the embedded copy (for live UI editing during development).</summary>
     public string? WwwrootDirectory { get; set; }
 

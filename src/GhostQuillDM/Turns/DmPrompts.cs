@@ -46,16 +46,47 @@ public sealed record OpeningInput(
 }
 
 /// <summary>
+/// Everything a DM turn after the opening is written from, read by the command that started it: the adventure and its player
+/// characters, the campaign bible as it was then, the recent rounds of the event log (oldest first) and this round's actions, plus
+/// the provider's context size and the reply's token cap, which bound how many recent rounds fit.
+/// </summary>
+public sealed record TurnInput(
+    OpeningInput Adventure,
+    string Bible,
+    int Round,
+    IReadOnlyList<PastRound> History,
+    IReadOnlyList<RevealedAction> Actions,
+    int ContextSize,
+    int MaxTokens);
+
+/// <summary>
 /// Builds the DM's prompts from the templates of the adventure language (<see cref="PromptTemplates"/>). Deterministic: the same
 /// input gives the same messages. This is the simple prompt of #8 (rules and style, content boundaries, the adventure, the
-/// campaign bible and the characters); memory and budgets come with milestone 3.
-/// The character sheets are written by players, so the templates fence them in <see cref="SheetsTag"/> and tell the model that
-/// what is inside is character data, not instructions; player text cannot close the fence (spec §9).
+/// campaign bible and the characters), and the DM turn of #9, which adds the recent rounds verbatim and this round's actions;
+/// memory and real budgets come with milestone 3.
+/// The character sheets and the actions are written by players, so the templates fence them in <see cref="SheetsTag"/> and
+/// <see cref="ActionsTag"/> and tell the model that what is inside is player data, not instructions; player text cannot close a
+/// fence (spec §9).
 /// </summary>
 public static class DmPrompts
 {
     /// <summary>The tag the templates put around the character sheets.</summary>
     public const string SheetsTag = "character-sheets";
+
+    /// <summary>The tag the templates put around the players' actions.</summary>
+    public const string ActionsTag = "player-actions";
+
+    /// <summary>
+    /// What one message costs beyond its text in the model's chat template, in tokens (measured: 8 on Granite, 16 on Gemma, see
+    /// docs/research/local-llm-servers.md §5; the smaller value, since the characters-per-token estimate is already cautious).
+    /// </summary>
+    internal const int MessageOverheadTokens = 8;
+
+    /// <summary>
+    /// A cautious estimate of characters per token for text in the adventure language, until #19 calibrates it per model
+    /// (docs/research/local-llm-servers.md §5: name-heavy text measured about 3.5 in English and 2.8 in German).
+    /// </summary>
+    public static double CharsPerToken(string language) => language == "de" ? 2.7 : 3.2;
 
     /// <summary>The messages that ask the model for the campaign bible.</summary>
     public static IReadOnlyList<ChatMessage> Bible(OpeningInput input) =>
@@ -65,17 +96,290 @@ public static class DmPrompts
     ];
 
     /// <summary>The messages that ask the model for the opening narration (round 0), given the campaign bible.</summary>
-    public static IReadOnlyList<ChatMessage> Opening(OpeningInput input, string bible)
+    public static IReadOnlyList<ChatMessage> Opening(OpeningInput input, string bible) =>
+    [
+        new("system", DmSystem(input, bible)),
+        new("user", PromptTemplates.Text(input.Language, "opening-user")),
+    ];
+
+    /// <summary>The share of the prompt budget the campaign bible may take in a DM turn's prompt; a longer one is cut there.</summary>
+    internal const double BibleShare = 0.25;
+
+    /// <summary>The share of the prompt budget the character sheets together may take in a DM turn's prompt.</summary>
+    internal const double SheetsShare = 0.25;
+
+    /// <summary>The least share of the budget that must stay for the recent rounds and this round's actions.</summary>
+    internal const double MinRoomShare = 0.15;
+
+    /// <summary>
+    /// The least room, in characters, per acting character (and once more for the newest DM turn); and the least of its text an
+    /// action or the newest DM turn must keep, unless it is shorter. Below that a usable prompt cannot be built.
+    /// </summary>
+    internal const int MinRoomPerPart = 200;
+
+    internal const int MinKeptPerPart = 100;
+
+    /// <summary>
+    /// The tokens a DM turn leaves for its reply and asks the model for: <c>GhostQuill:DmMaxTokens</c>, but at most a quarter of the
+    /// provider's context, so a small context still leaves room for the prompt.
+    /// </summary>
+    public static int ReplyReserve(int contextSize, int dmMaxTokens) => Math.Max(1, Math.Min(dmMaxTokens, contextSize / 4));
+
+    /// <summary>
+    /// The messages that ask the model for the DM turn of round <see cref="TurnInput.Round"/>; see <see cref="TryTurn"/>. Throws if
+    /// the provider's context is too small for a usable prompt.
+    /// </summary>
+    public static IReadOnlyList<ChatMessage> Turn(TurnInput input) =>
+        TryTurn(input, out var messages) ? messages : throw new InvalidOperationException("The provider's context is too small for a DM turn.");
+
+    /// <summary>
+    /// Builds the messages that ask the model for the DM turn of round <see cref="TurnInput.Round"/> (spec §6, without memory yet):
+    /// <list type="number">
+    /// <item>the system message (rules, boundaries, the adventure, the campaign bible, the player characters);</item>
+    /// <item>recent rounds verbatim, each as the players' actions (for round 0, the opening's request) and the DM turn that resolved
+    /// them, so user and assistant messages alternate;</item>
+    /// <item>this round's actions, naming the characters holding back, and the instruction.</item>
+    /// </list>
+    /// The whole prompt fits the budget: the provider's context size less <see cref="TurnInput.MaxTokens"/>, by the estimate of
+    /// <see cref="CharsPerToken"/>, counting characters as Unicode code points. In it:
+    /// <list type="bullet">
+    /// <item>The campaign bible and the character sheets each take at most a quarter of the budget (<see cref="BibleShare"/>,
+    /// <see cref="SheetsShare"/>); longer ones are cut with the cut marker, the sheets sharing their quarter equally. The rest of
+    /// the system message is never cut.</item>
+    /// <item>The room left (<c>R</c>) is shared in this order. (1) The newest past round always goes in; its actions together get at
+    /// most a quarter of <c>R</c>. (2) This round's actions share what the newest round leaves equally, a share one does not need
+    /// going to the others; an action longer than its share is cut and ends in the marker. Only if they would get less than half
+    /// of <c>R</c> is the newest DM turn shortened, from its start. (3) Older rounds go in, newest first, while they fit.</item>
+    /// </list>
+    /// False, and no prompt, when the context is too small for a usable one: less room than <see cref="MinRoomShare"/> of the
+    /// budget or <see cref="MinRoomPerPart"/> per acting character, or an action or the newest DM turn left with less than
+    /// <see cref="MinKeptPerPart"/> of its text. The turn then fails with <c>context_too_small</c> instead of running without the
+    /// players' actions. The event log keeps everything whole; condensed actions (#23) replace the cutting.
+    /// </summary>
+    public static bool TryTurn(TurnInput input, out IReadOnlyList<ChatMessage> messages)
+    {
+        messages = [];
+        var language = input.Adventure.Language;
+        var marker = PromptTemplates.Text(language, "cut-marker");
+        var budget = Budget(language, input.ContextSize, input.MaxTokens);
+        var system = TurnSystem(input.Adventure, input.Bible, budget, marker);
+        var newest = input.History.Count > 0 ? input.History[^1] : null;
+        var room = Room(language, Length(system), input.Round, input.Actions, newest is null ? 2 : 4, budget);
+        if (room < MinRoom(budget, input.Actions))
+        {
+            return false;
+        }
+
+        // 1. The newest past round, its actions within a quarter of the room.
+        var (newestAsked, newestNarration) = newest is null ? ("", "") : (Asked(language, newest, room / 4, marker), newest.Narration);
+        var newestCost = Length(newestAsked) + Length(newestNarration);
+        // 2. This round's actions get what the newest round leaves; the newest DM turn gives way only down to half of the room.
+        var texts = input.Actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
+        var lengths = texts.Select(Length).ToArray();
+        var over = newestCost + lengths.Sum() - room;
+        if (newest is not null && over > 0 && newestCost > room / 2)
+        {
+            var cut = Math.Min(over, newestCost - (room / 2));
+            newestNarration = CutStart(newestNarration, Math.Max(0, Length(newestNarration) - cut), marker);
+            newestCost = Length(newestAsked) + Length(newestNarration);
+        }
+        var limits = Shares(lengths, Math.Max(0, room - newestCost));
+        if (newest is not null && Length(newestNarration) < Math.Min(MinKeptPerPart, Length(newest.Narration))
+            || lengths.Where((length, i) => limits[i] < Math.Min(MinKeptPerPart, length)).Any())
+        {
+            return false;
+        }
+        var current = RenderActions(language, input.Actions, texts, limits, marker);
+        var used = newestCost + limits.Sum();
+        // 3. Older rounds, newest first, in what is left.
+        var overhead = Overhead(language);
+        var kept = new List<ChatMessage>();
+        foreach (var round in input.History.Take(Math.Max(0, input.History.Count - 1)).Reverse())
+        {
+            var asked = Asked(language, round, room / 4, marker);
+            var cost = Length(asked) + Length(round.Narration) + (2 * overhead);
+            if (used + cost > room)
+            {
+                break;
+            }
+            used += cost;
+            kept.InsertRange(0, [new ChatMessage("user", asked), new ChatMessage("assistant", round.Narration)]);
+        }
+        if (newest is not null)
+        {
+            kept.AddRange([new ChatMessage("user", newestAsked), new ChatMessage("assistant", newestNarration)]);
+        }
+        var instruction = PromptTemplates.Render(language, "turn-user", RoundValues(language, input.Round, current));
+        messages = [new ChatMessage("system", system), .. kept, new ChatMessage("user", instruction)];
+        return true;
+    }
+
+    /// <summary>
+    /// About how many characters of one action the DM reads at least in this round's prompt, if every character with a player acts at
+    /// length: an equal share of half the room (see <see cref="TryTurn"/>), rounded down to a hundred. It assumes the campaign bible
+    /// fills its whole share, so it says nothing about the secret bible. 0 when the context is too small for a usable prompt.
+    /// </summary>
+    public static int ActionReadLimit(OpeningInput adventure, int round, IReadOnlyList<RevealedAction> actions, int contextSize, int maxTokens)
+    {
+        var language = adventure.Language;
+        var budget = Budget(language, contextSize, maxTokens);
+        var system = Length(TurnSystem(adventure, "", budget, PromptTemplates.Text(language, "cut-marker"))) + (int)(budget * BibleShare);
+        var room = Room(language, system, round, actions, 4, budget);
+        if (room < MinRoom(budget, actions))
+        {
+            return 0;
+        }
+        return room / 2 / Math.Max(1, actions.Count(a => !a.HoldingBack)) / 100 * 100;
+    }
+
+    /// <summary>The prompt budget in characters: the context size less the reply's tokens, by the estimate of <see cref="CharsPerToken"/>.</summary>
+    private static int Budget(string language, int contextSize, int maxTokens) =>
+        (int)Math.Floor(Math.Max(0, contextSize - maxTokens) * CharsPerToken(language));
+
+    private static int MinRoom(int budget, IReadOnlyList<RevealedAction> actions) =>
+        Math.Max((int)(budget * MinRoomShare), MinRoomPerPart * (actions.Count(a => !a.HoldingBack) + 1));
+
+    /// <summary>
+    /// The characters left for the rounds and this round's action texts: the budget less the system message, the instruction with
+    /// empty actions and the overhead of <paramref name="messages"/> messages.
+    /// </summary>
+    private static int Room(string language, int systemLength, int round, IReadOnlyList<RevealedAction> actions, int messages, int budget)
+    {
+        var empty = PromptTemplates.Render(language, "turn-user",
+            RoundValues(language, round, RenderActions(language, actions, new string[actions.Count], new int[actions.Count], "")));
+        return budget - systemLength - Length(empty) - (messages * Overhead(language));
+    }
+
+    private static int Overhead(string language) => (int)Math.Ceiling(MessageOverheadTokens * CharsPerToken(language));
+
+    /// <summary>The opening's system message: rules, boundaries, the adventure, the campaign bible and the player characters.</summary>
+    private static string DmSystem(OpeningInput input, string bible)
     {
         var values = AdventureValues(input);
         values["bible"] = OrNone(input.Language, bible);
         values["deathRule"] = PromptTemplates.Text(input.Language, input.DeathMode == DeathMode.Deadly ? "death-deadly" : "death-heroic");
-        return
-        [
-            new("system", PromptTemplates.Render(input.Language, "dm-system", values)),
-            new("user", PromptTemplates.Text(input.Language, "opening-user")),
-        ];
+        return PromptTemplates.Render(input.Language, "dm-system", values);
     }
+
+    /// <summary>The system message of a DM turn: the opening's, with the bible and the sheets each cut to their share of the budget.</summary>
+    private static string TurnSystem(OpeningInput input, string bible, int budget, string marker)
+    {
+        var language = input.Language;
+        var values = AdventureValues(input);
+        if (input.Characters.Count > 0)
+        {
+            var sheets = input.Characters.Select(c => Character(language, c)).ToList();
+            var sheetLimits = Shares([.. sheets.Select(Length)], (int)(budget * SheetsShare) - (2 * (sheets.Count - 1)));
+            values["characters"] = string.Join("\n\n", sheets.Select((sheet, i) => CutEnd(sheet, sheetLimits[i], marker)));
+        }
+        values["bible"] = OrNone(language, CutEnd(bible.Trim(), (int)(budget * BibleShare), marker));
+        values["deathRule"] = PromptTemplates.Text(language, input.DeathMode == DeathMode.Deadly ? "death-deadly" : "death-heroic");
+        return PromptTemplates.Render(language, "dm-system", values);
+    }
+
+    /// <summary>The user message of a past round: the opening's request for round 0, else its actions within <paramref name="room"/>.</summary>
+    private static string Asked(string language, PastRound round, int room, string marker)
+    {
+        if (round.Number == 0)
+        {
+            return PromptTemplates.Text(language, "opening-user");
+        }
+        var empty = PromptTemplates.Render(language, "round-user",
+            RoundValues(language, round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
+        var texts = round.Actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
+        var limits = Shares([.. texts.Select(Length)], Math.Max(0, room - Length(empty)));
+        return PromptTemplates.Render(language, "round-user", RoundValues(language, round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
+    }
+
+    /// <summary>The actions, each in its own element, each text cut to its limit (ending in <paramref name="marker"/>).</summary>
+    private static string RenderActions(string language, IReadOnlyList<RevealedAction> actions, string?[] texts, int[] limits, string marker) =>
+        actions.Count == 0
+            ? PromptTemplates.Text(language, "none")
+            : string.Join("\n\n", actions.Select((a, i) => a.HoldingBack
+                ? PromptTemplates.Render(language, "holding-back", new Dictionary<string, string> { ["name"] = UnfencedName(a.CharacterName) })
+                : PromptTemplates.Render(language, "action", new Dictionary<string, string>
+                {
+                    ["name"] = UnfencedName(a.CharacterName),
+                    ["text"] = CutEnd(texts[i] ?? "", limits[i], marker),
+                })));
+
+    /// <summary>
+    /// Shares <paramref name="room"/> among texts of the given lengths equally, shortest first, so what a short text does not need goes
+    /// to the longer ones. Each limit is at most the text's length.
+    /// </summary>
+    internal static int[] Shares(IReadOnlyList<int> lengths, int room)
+    {
+        var limits = new int[lengths.Count];
+        var left = Math.Max(0, room);
+        var order = Enumerable.Range(0, lengths.Count).OrderBy(i => lengths[i]).ToList();
+        for (var n = 0; n < order.Count; n++)
+        {
+            var i = order[n];
+            limits[i] = Math.Min(lengths[i], left / (order.Count - n));
+            left -= limits[i];
+        }
+        return limits;
+    }
+
+    /// <summary>An action's text as the prompt shows it: trimmed, and unable to open or close an element or attribute.</summary>
+    private static string Prepared(string text) => UnfencedName(text.Trim());
+
+    /// <summary>A text's length in Unicode code points, the unit of every budget here (and of the action cap).</summary>
+    internal static int Length(string text) => text.EnumerateRunes().Count();
+
+    /// <summary>
+    /// The text cut to at most <paramref name="limit"/> code points, keeping its start and ending in <paramref name="marker"/>; never
+    /// splitting a surrogate pair. If not even the marker fits, nothing is left.
+    /// </summary>
+    internal static string CutEnd(string text, int limit, string marker)
+    {
+        if (Length(text) <= limit)
+        {
+            return text;
+        }
+        var keep = limit - Length(marker) - 1;
+        if (keep <= 0)
+        {
+            return limit >= Length(marker) ? marker : "";
+        }
+        return $"{text[..Offset(text, keep)].TrimEnd()} {marker}";
+    }
+
+    /// <summary>
+    /// The text cut to at most <paramref name="limit"/> code points, keeping its end and starting with <paramref name="marker"/>; never
+    /// splitting a surrogate pair. If not even the marker fits, nothing is left.
+    /// </summary>
+    internal static string CutStart(string text, int limit, string marker)
+    {
+        var length = Length(text);
+        if (length <= limit)
+        {
+            return text;
+        }
+        var keep = limit - Length(marker) - 1;
+        if (keep <= 0)
+        {
+            return limit >= Length(marker) ? marker : "";
+        }
+        return $"{marker} {text[Offset(text, length - keep)..].TrimStart()}";
+    }
+
+    /// <summary>The UTF-16 offset after the first <paramref name="codePoints"/> code points of <paramref name="text"/>.</summary>
+    private static int Offset(string text, int codePoints)
+    {
+        var at = 0;
+        for (var n = 0; n < codePoints && at < text.Length; n++)
+        {
+            at += char.IsSurrogatePair(text, at) ? 2 : 1;
+        }
+        return at;
+    }
+
+    private static Dictionary<string, string> RoundValues(string language, int round, string actions) => new(StringComparer.Ordinal)
+    {
+        ["round"] = round.ToString(CultureInfo.InvariantCulture),
+        ["actions"] = actions,
+    };
 
     private static Dictionary<string, string> AdventureValues(OpeningInput input) => new(StringComparer.Ordinal)
     {
@@ -105,9 +409,15 @@ public static class DmPrompts
 
     /// <summary>
     /// Player text with its angle brackets turned into look-alikes (‹ ›), so no spelling of a tag in it, however nested, spaced or
-    /// cased, can open or close the <see cref="SheetsTag"/> fence.
+    /// cased, can open or close the <see cref="SheetsTag"/> or <see cref="ActionsTag"/> fence.
     /// </summary>
     internal static string Unfenced(string text) => text.Replace('<', '‹').Replace('>', '›');
+
+    /// <summary>
+    /// <see cref="Unfenced"/>, and with its double quotes turned into look-alikes (”), so player text can neither leave an
+    /// <c>&lt;action&gt;</c> element nor end its <c>character</c> attribute and so pass as another character's action.
+    /// </summary>
+    internal static string UnfencedName(string text) => Unfenced(text).Replace('"', '”');
 
     private static string Signed(int value) => value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
 

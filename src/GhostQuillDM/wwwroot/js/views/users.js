@@ -22,6 +22,18 @@ export async function usersView(app) {
       () => status.replaceChildren(message('success', t('users.settingsSaved'))));
   });
 
+  const actionCap = el('input', { type: 'number', min: 1000, max: 100000, step: 1000, value: settings.actionMaxLength, class: 'input-short' });
+  const actionCapForm = el('form', { novalidate: true },
+    el('div', { class: 'inline-form' },
+      field(t('users.actionMaxLength'), actionCap),
+      el('button', { type: 'submit', class: 'btn' }, t('common.save'))),
+    el('small', { class: 'hint' }, t('users.actionMaxLengthHint')));
+  actionCapForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    run(() => api('PUT', '/api/admin/settings', { actionMaxLength: actionCap.value === '' ? 0 : Number(actionCap.value) }),
+      () => status.replaceChildren(message('success', t('users.settingsSaved'))));
+  });
+
   async function run(action, after) {
     status.replaceChildren();
     try {
@@ -78,6 +90,7 @@ export async function usersView(app) {
     el('h1', {}, t('users.title')),
     el('label', { class: 'switch-row' }, toggle, el('span', {}, t('users.registrationOpen'))),
     ceilingForm,
+    actionCapForm,
     status,
     tableHost);
 }

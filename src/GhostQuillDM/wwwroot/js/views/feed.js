@@ -7,16 +7,23 @@ const MAX_OOC_LENGTH = 2000;
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
-const PERSISTED = ['ooc', 'adventure_state', 'dm_turn'];
+const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed'];
+// Events after which the round's phase (who has acted, whether the DM is writing) is fetched again.
+const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed']);
+const PHASE_REFRESH_MS = 150;
 const LIVE = ['dm_turn_snapshot', 'dm_turn_delta'];
 
-/** The adventure feed (docs/spec.md §8): the story and the OOC chat panel, live over the adventure's one stream. */
+/**
+ * The adventure feed (docs/spec.md §8): the story, the round's player phase with the action box, and the OOC chat panel, live over
+ * the adventure's one stream.
+ */
 export async function feedView(app, id) {
   const adventure = await api('GET', `/api/adventures/${id}`);
   const stateBadge = el('span', { class: 'badge badge-state' }, t(`adventures.state.${adventure.state}`));
   const status = el('span', { class: 'conn', role: 'status' });
   const errors = el('div');
   const story = storyPanel(adventure);
+  const phase = phasePanel(adventure);
   const chat = oocPanel(app, adventure);
 
   const head = el('div', { class: 'page-head' },
@@ -43,7 +50,9 @@ export async function feedView(app, id) {
       if (type === 'adventure_state') {
         stateBadge.textContent = t(`adventures.state.${data.state}`);
         chat.setState(data.state);
+        phase.setState(data.state);
       }
+      if (PHASE_CHANGES.has(type)) phase.refreshSoon();
     },
     failed(text) {
       errors.replaceChildren(message('error', text));
@@ -54,8 +63,12 @@ export async function feedView(app, id) {
     },
   });
 
-  const view = el('div', { class: 'stack' }, head, errors, el('div', { class: 'feed-layout' }, story.node, chat.node));
-  view.cleanup = connection.stop;
+  const view = el('div', { class: 'stack' }, head, errors,
+    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, story.node, phase.node), chat.node));
+  view.cleanup = () => {
+    connection.stop();
+    phase.stop();
+  };
   return view;
 }
 
@@ -174,13 +187,14 @@ function feedConnection(app, id, on) {
 }
 
 /**
- * The story: DM turns in the sanitized Markdown subset, the one being written growing live, and the adventure's state changes.
- * A round's DM turn shows its newest attempt; the finished text replaces whatever was streamed for it.
+ * The story: each round's actions (revealed when its DM turn starts) and DM turn in the sanitized Markdown subset, the one being
+ * written growing live, and the adventure's state changes. A round's DM turn shows its newest attempt; the finished text replaces
+ * whatever was streamed for it, and a failed attempt's text disappears.
  */
 function storyPanel(adventure) {
   const isHost = adventure.role === 'host';
   let state = adventure.state;
-  /** roundId → { attempt, final, body } */
+  /** roundId → { attempt, final, text, actions, body, note } */
   const turns = new Map();
 
   const placeholder = el('p', { class: 'muted story-placeholder' });
@@ -210,13 +224,37 @@ function storyPanel(adventure) {
   function turnFor(data) {
     let turn = turns.get(data.roundId);
     if (!turn) {
+      const actions = el('div', { class: 'turn-actions' });
       const body = el('div', { class: 'turn-body' });
+      const note = el('div', { class: 'turn-note' });
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
-      list.append(el('article', { class: 'turn', 'aria-label': title }, el('h3', { class: 'turn-title' }, title), body));
-      turn = { attempt: 0, final: false, text: '', body, frame: 0 };
+      list.append(el('article', { class: 'turn', 'aria-label': title }, el('h3', { class: 'turn-title' }, title), actions, body, note));
+      turn = { attempt: 0, final: false, text: '', actions, body, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
+  }
+
+  /** The round's actions, as revealed when its DM turn started; characters without one are holding back. */
+  function showActions(turn, actions) {
+    turn.actions.replaceChildren(...actions.map((action) => el('section', { class: action.holdingBack ? 'action holding-back' : 'action' },
+      el('h4', { class: 'action-name' }, action.characterName),
+      action.holdingBack ? el('p', { class: 'muted' }, t('phase.holdingBack')) : renderMarkdown(action.text))));
+  }
+
+  /** A failed attempt: its streamed text disappears, and the round says why. */
+  function showFailure(turn, data) {
+    cancelAnimationFrame(turn.frame);
+    turn.attempt = data.attempt;
+    turn.failed = data.attempt;
+    turn.final = false;
+    turn.text = '';
+    turn.body.classList.remove('streaming');
+    turn.body.replaceChildren();
+    turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
+      el('span', {}, t('story.turnFailed', { reason: errorText(data.error) })),
+      el('span', { class: 'muted' }, ` ${t(isHost ? 'story.turnFailedHost' : 'story.turnFailedPlayer')}`),
+      el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
   }
 
   function show(turn, data, text, final) {
@@ -233,11 +271,17 @@ function storyPanel(adventure) {
     turn.frame = requestAnimationFrame(() => keepScrolled(() => turn.body.replaceChildren(renderMarkdown(turn.text))));
   }
 
-  /** Streamed text of an attempt that will never finish (a failed or dropped turn) disappears. */
+  /** Streamed text of an attempt that will never finish (a failed or dropped turn) disappears; revealed actions stay. */
   function dropUnfinished() {
     for (const [roundId, turn] of turns) {
       if (turn.final) continue;
       cancelAnimationFrame(turn.frame);
+      if (turn.actions.childElementCount > 0) {
+        turn.text = '';
+        turn.body.classList.remove('streaming');
+        turn.body.replaceChildren();
+        continue;
+      }
       turn.body.closest('.turn').remove();
       turns.delete(roundId);
     }
@@ -262,10 +306,21 @@ function storyPanel(adventure) {
       } else if (type === 'dm_turn') {
         const turn = turnFor(data);
         if (!(turn.final && turn.attempt >= data.attempt)) show(turn, data, data.text, true);
+        turn.note.replaceChildren();
+      } else if (type === 'dm_turn_started') {
+        const turn = turnFor(data);
+        showActions(turn, data.actions);
+        turn.note.replaceChildren();
+      } else if (type === 'dm_turn_failed') {
+        const turn = turnFor(data);
+        if (!turn.final && turn.attempt <= data.attempt) showFailure(turn, data);
+      } else if (type === 'action_submitted') {
+        // Who has acted shows in the round's phase panel; the story only gets the actions once the DM turn starts.
+        return;
       } else {
         const turn = turnFor(data);
-        // Live text of an attempt already shown in final form, or older than the one shown, is stale.
-        if (turn.attempt > data.attempt || (turn.final && turn.attempt >= data.attempt)) return;
+        // Live text of an attempt already shown in final form or failed, or older than the one shown, is stale.
+        if (turn.attempt > data.attempt || (turn.final && turn.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return;
         const text = type === 'dm_turn_delta' && turn.attempt === data.attempt ? turn.text + data.text : data.text;
         show(turn, data, text, false);
       }
@@ -282,6 +337,186 @@ function storyPanel(adventure) {
 
   refresh();
   return { node, handle, reset };
+}
+
+/**
+ * The round's player phase (docs/spec.md §5): who has acted (never what, until the DM turn starts), the user's own action box, and
+ * the host's control to start the DM turn now. It reads the round from the server whenever the stream reports a change, so each
+ * user gets only what they may see.
+ */
+function phasePanel(adventure) {
+  const id = adventure.id;
+  const isHost = adventure.role === 'host';
+  let state = adventure.state;
+  let round = null;
+  let timer = null;
+  let stopped = false;
+  let saved = '';
+  let lastShown = '';
+
+  const title = el('h2', { id: 'phase-title' });
+  const statusLine = el('p', { class: 'phase-status', role: 'status' });
+  const people = el('ul', { class: 'phase-people', 'aria-label': t('phase.whoTitle') });
+  const errors = el('div');
+  const yourTurn = el('p', { class: 'your-turn', hidden: true }, t('phase.yourTurn'));
+  const text = el('textarea', { name: 'action', rows: 5, 'aria-label': t('phase.actionLabel'), placeholder: t('phase.placeholder') });
+  const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
+  const readLimit = el('small', { class: 'hint phase-read-limit', hidden: true });
+  const submit = el('button', { type: 'submit', class: 'btn btn-primary' });
+  const form = el('form', { class: 'action-form', novalidate: true, hidden: true },
+    el('label', { class: 'field-label', for: 'action-text' }, t('phase.actionLabel')),
+    text,
+    el('div', { class: 'action-form-foot' }, counter, submit),
+    readLimit,
+    el('small', { class: 'hint' }, t('phase.privacyHint')));
+  text.id = 'action-text';
+  const force = el('button', { type: 'button', class: 'btn' });
+  const hostBox = el('div', { class: 'phase-host', hidden: true }, el('small', { class: 'hint' }, t('phase.forceHint')), force);
+  const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
+    title, statusLine, people, yourTurn, errors, form, hostBox);
+
+  const dirty = () => text.value !== saved;
+  const playing = () => state === 'active' && round?.phase === 'players';
+
+  /** Characters as the server counts them: Unicode code points, so an emoji counts once (the string iterator walks code points). */
+  const length = (value) => [...value].length;
+
+  /** The counter against the safety cap, and a note once the DM would read only the start of the action. */
+  function updateCounter() {
+    const max = round?.actionMaxLength ?? 0;
+    const count = length(text.value);
+    counter.textContent = t('phase.counter', { count, max });
+    counter.classList.toggle('over', count > max);
+    const limit = round?.actionReadLimit;
+    readLimit.hidden = !(limit != null && count > limit);
+    if (!readLimit.hidden) readLimit.textContent = t('phase.readLimit', { limit });
+  }
+
+  function statusText() {
+    if (state === 'paused') return t('phase.paused');
+    switch (round.phase) {
+      case 'players': return t('phase.players');
+      case 'writing': return t('phase.writing');
+      case 'failed': return t('phase.failed', { reason: errorText(round.error) });
+      default: return '';
+    }
+  }
+
+  function badgeFor(character) {
+    if (character.acted) return el('span', { class: 'badge badge-active' }, t('phase.acted'));
+    if (round.phase === 'players') return el('span', { class: 'badge badge-pending' }, t('phase.notActed'));
+    return el('span', { class: 'badge' }, t('phase.holdingBack'));
+  }
+
+  function render() {
+    // Notes about the previous round or phase (e.g. "saved") no longer apply.
+    const shown = round ? `${round.roundId}:${round.phase}` : '';
+    if (shown !== lastShown) errors.replaceChildren();
+    lastShown = shown;
+    const visible = round && round.phase !== 'none' && state !== 'finished' && state !== 'setup';
+    node.hidden = !visible;
+    if (!visible) return;
+    title.textContent = t('story.round', { number: round.round });
+    statusLine.textContent = statusText();
+    people.replaceChildren(...round.characters.map((c) => el('li', { class: c.id != null && c.id === round.myCharacterId ? 'own' : null },
+      el('span', {}, el('strong', {}, c.name), c.player ? el('small', { class: 'muted' }, ` · ${c.player}`) : null),
+      badgeFor(c))));
+    if (round.characters.length === 0) people.replaceChildren(el('li', { class: 'muted' }, t('phase.nobody')));
+
+    // Fields without a value are left out of the JSON: a missing character is undefined, not null.
+    const canAct = playing() && round.myCharacterId != null;
+    form.hidden = !canAct;
+    if (canAct) {
+      const own = round.myAction?.text ?? '';
+      // Keep what the user is typing: a refresh must never throw away an edit in progress.
+      if (!dirty()) text.value = own;
+      saved = own;
+      submit.textContent = round.myAction ? t('phase.saveEdit') : t('phase.submit');
+      // No maxLength: it would cut a long paste silently; the counter and the server's action_too_long say so instead.
+      updateCounter();
+    }
+    yourTurn.hidden = !(canAct && !round.myAction);
+
+    const canForce = isHost && state === 'active' && (round.phase === 'players' || round.phase === 'failed');
+    hostBox.hidden = !canForce;
+    force.textContent = round.phase === 'failed' ? t('phase.forceAgain') : t('phase.force');
+    force.disabled = false;
+  }
+
+  async function refresh() {
+    timer = null;
+    try {
+      round = await api('GET', `/api/adventures/${id}/round`);
+      if (!stopped) render();
+    } catch (error) {
+      if (!stopped) errors.replaceChildren(message('error', errorText(error.code)));
+    }
+  }
+
+  function refreshSoon() {
+    if (stopped || timer !== null) return;
+    timer = setTimeout(refresh, PHASE_REFRESH_MS);
+  }
+
+  async function send() {
+    if (submit.disabled || !round) return;
+    submit.disabled = true;
+    errors.replaceChildren();
+    try {
+      const value = text.value;
+      round = await api('PUT', `/api/adventures/${id}/action`, { round: round.round, text: value });
+      // What the server keeps is now the saved text (it trims it), so later refreshes may show it again.
+      text.value = round.myAction?.text ?? value;
+      saved = text.value;
+      render();
+      if (round.phase === 'players') errors.replaceChildren(message('success', t('phase.saved')));
+    } catch (error) {
+      errors.replaceChildren(message('error', errorText(error.code)));
+      refreshSoon();
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    send();
+  });
+  // Enter makes a new line (actions are often long); Ctrl/Cmd+Enter submits.
+  text.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      send();
+    }
+  });
+  text.addEventListener('input', updateCounter);
+  force.addEventListener('click', async () => {
+    force.disabled = true;
+    errors.replaceChildren();
+    try {
+      // Names the round shown, so a stale page cannot start the next round before anyone could act in it.
+      round = await api('POST', `/api/adventures/${id}/turn`, { round: round.round });
+      render();
+    } catch (error) {
+      errors.replaceChildren(message('error', errorText(error.code)));
+      force.disabled = false;
+      refreshSoon();
+    }
+  });
+
+  refresh();
+  return {
+    node,
+    refreshSoon,
+    setState(next) {
+      state = next;
+      render();
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
 }
 
 /** The OOC chat; the DM never sees it. Its messages come in through the adventure's stream. */
