@@ -226,6 +226,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 
+/* Backups (docs/spec.md §11): one row per file, name above size and time, on phones as on wide screens */
+.backup-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.backup-item { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.7rem 1rem; }
+.backup-item .mono { display: block; }
+
 /* Adventures (docs/spec.md §8: adventure list, adventure setup) */
 a.btn { display: inline-block; text-decoration: none; text-align: center; }
 textarea { resize: vertical; }

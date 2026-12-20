@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Feed;
@@ -51,4 +52,6 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(DmTurnLive))]
 [JsonSerializable(typeof(BibleResponse))]
 [JsonSerializable(typeof(BibleUpdateRequest))]
+[JsonSerializable(typeof(BackupInfo))]
+[JsonSerializable(typeof(List<BackupInfo>))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;
