@@ -95,8 +95,8 @@ public sealed class DmRetryTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         var (failed, before) = await bob.UntilAsync("dm_turn_failed");
 
-        Assert.Equal((1, 2, code, false), (failed.Data<DmTurnFailedRow>().Round, failed.Data<DmTurnFailedRow>().Attempt, failed.Data<DmTurnFailedRow>().Error,
-            failed.Data<DmTurnFailedRow>().Regeneration));
+        Assert.Equal((1, 2, code, false, true), (failed.Data<DmTurnFailedRow>().Round, failed.Data<DmTurnFailedRow>().Attempt, failed.Data<DmTurnFailedRow>().Error,
+            failed.Data<DmTurnFailedRow>().Regeneration, failed.Data<DmTurnFailedRow>().AutoRetry));
         Assert.Equal(2, before.Single(e => e.Type == "dm_turn_retrying").Data<DmTurnRetryingRow>().Attempt);
         Assert.DoesNotContain(before, e => e.Type == "dm_turn" && e.Data<DmTurnRow>().Round == 1);
         Assert.Equal([(1, "failed", code, false), (2, "failed", code, true)], Attempts(1));
@@ -132,7 +132,7 @@ public sealed class DmRetryTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         var (failed, before) = await bob.UntilAsync("dm_turn_failed");
 
-        Assert.Equal((1, code), (failed.Data<DmTurnFailedRow>().Attempt, failed.Data<DmTurnFailedRow>().Error));
+        Assert.Equal((1, code, false), (failed.Data<DmTurnFailedRow>().Attempt, failed.Data<DmTurnFailedRow>().Error, failed.Data<DmTurnFailedRow>().AutoRetry));
         Assert.DoesNotContain(before, e => e.Type == "dm_turn_retrying");
         Assert.Equal([(1, "failed", code, false)], Attempts(1));
         Assert.Equal(3, table.Llm.Requests.Count);
@@ -171,6 +171,9 @@ public sealed class DmRetryTests : IAsyncDisposable
         var (state, before) = await bob.UntilAsync("adventure_state");
         Assert.Equal("finished", state.Data<AdventureStateRow>().State);
         Assert.DoesNotContain(before, e => e.Type is "dm_turn" or "dm_turn_retrying");
+        // The finish settles the dropped retry explicitly, so every browser, live or replaying, drops its "starting over" note.
+        var dropped = before.Single(e => e.Type == "dm_turn_failed").Data<DmTurnFailedRow>();
+        Assert.Equal((2, "adventure_finished", true), (dropped.Attempt, dropped.Error, dropped.AutoRetry));
         // The finish recorded the dropped retry; the turn before it (the opening) became final, the failed round did not.
         Assert.Equal([(1, "failed", "http_error", false), (2, "failed", "adventure_finished", true)], Attempts(1));
         Assert.True(await bob.QuietForAsync(TimeSpan.FromMilliseconds(500)));

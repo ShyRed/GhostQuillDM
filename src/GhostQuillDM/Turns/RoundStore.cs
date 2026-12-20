@@ -625,7 +625,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
                 """, transaction).With("$id", adventureId).With("$round", current.RoundId).With("$now", AdventureStore.Timestamp(now));
             await holding.ExecuteNonQueryAsync(ct);
         }
-        var job = await TurnStore.NewAttemptAsync(connection, transaction, adventureId, current.Round, now, AttemptKinds.Generated, ct);
+        var job = await TurnStore.NewAttemptAsync(connection, transaction, adventureId, current.Round, now, AttemptKinds.Generated, autoRetry: false, ct);
         var actions = await ActionsOfRoundAsync(connection, transaction, current.RoundId, ct);
         var data = JsonSerializer.Serialize(new DmTurnStartedEvent(job.RoundId, job.Round, job.Attempt, forced, actions, now),
             AppJsonContext.Default.DmTurnStartedEvent);

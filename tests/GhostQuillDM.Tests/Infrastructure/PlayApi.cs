@@ -25,7 +25,7 @@ public sealed record CondensedActionRow(long? CharacterId, string CharacterName,
 public sealed record CondensedRoundRow(int Round, List<CondensedActionRow> Actions);
 public sealed record LimitErrorBody(string Error, int? Limit);
 public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
-public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error, bool Regeneration = false);
+public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error, bool Regeneration = false, bool AutoRetry = false);
 public sealed record DmTurnRegeneratingRow(long RoundId, int Round, int Attempt);
 public sealed record DmTurnFinalRow(long RoundId, int Round, int Attempt);
 

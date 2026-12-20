@@ -230,13 +230,31 @@ public sealed class StoryPanelTests : IDisposable
         var text = Story(role, $$"""
             [{{Started}}
              ['dm_turn_delta', { roundId: 8, round: 2, attempt: 2, text: 'SECOND-PARTIAL' }],
-             ['dm_turn_failed', { roundId: 8, round: 2, attempt: 2, error: 'timeout', regeneration: false, at: '2026-12-20T10:02:00Z' }]]
+             ['dm_turn_failed', { roundId: 8, round: 2, attempt: 2, error: 'timeout', regeneration: false, autoRetry: true, at: '2026-12-20T10:02:00Z' }]]
             """);
 
         Assert.Contains("story.lostInThought", text);
         Assert.Contains(hint, text);
         Assert.DoesNotContain("PARTIAL", text);
         Assert.DoesNotContain("story.retrying", text);
+    }
+
+    [Theory]
+    [InlineData("player", null)]
+    [InlineData("host", "story.lostInThoughtHost")]
+    public void A_failure_that_was_not_retried_tells_players_only_that_the_dm_is_lost_in_thought(string role, string? hint)
+    {
+        var text = Story(role, """
+            [['dm_turn_started', { roundId: 8, round: 2, attempt: 1, forced: false, actions: [], at: '2026-12-20T10:00:00Z' }],
+             ['dm_turn_failed', { roundId: 8, round: 2, attempt: 1, error: 'context_too_small', regeneration: false, autoRetry: false, at: '2026-12-20T10:02:00Z' }]]
+            """);
+
+        Assert.Contains("story.lostInThought", text);
+        Assert.DoesNotContain("story.lostInThoughtPlayer", text);
+        if (hint is not null)
+        {
+            Assert.Contains(hint, text);
+        }
     }
 
     [Theory]
@@ -260,6 +278,40 @@ public sealed class StoryPanelTests : IDisposable
         Assert.Contains("GOOD-VERSION", failed);
         Assert.Contains(retry ? "story.regenerateFailedHost" : "story.regenerateFailedPlayer", failed);
         Assert.Equal(retry, _engine.Evaluate("button(story, 'story.retry') !== null").AsBoolean());
+    }
+
+    private const string RevealedThenRetrying =
+        """
+        ['dm_turn_started', { roundId: 9, round: 3, attempt: 1, forced: false, at: '2026-12-20T10:00:00Z',
+          actions: [{ characterId: 1, characterName: 'Mira', holdingBack: false, text: 'MIRA-ACTS', condensed: false }] }],
+        """;
+
+    private const string RetryingEvent =
+        "['dm_turn_retrying', { roundId: 9, round: 3, attempt: 2, failedAttempt: 1, error: 'timeout', regeneration: false, at: '2026-12-20T10:01:00Z' }],";
+
+    private const string DroppedRetry =
+        "['dm_turn_failed', { roundId: 9, round: 3, attempt: 2, error: 'adventure_finished', regeneration: false, autoRetry: true, at: '2026-12-20T10:02:00Z' }],";
+
+    [Theory]
+    [InlineData("player", true, true)]
+    [InlineData("host", true, true)]
+    [InlineData("player", false, true)]
+    [InlineData("player", true, false)]
+    [InlineData("host", false, false)]
+    public void A_finish_during_an_automatic_retry_leaves_the_revealed_actions_without_a_starting_over_note(string role, bool live, bool dropped)
+    {
+        // Live: the failed attempt streamed text first. Replay: no live text, only the persisted events. Dropped: the finish's explicit event.
+        var delta = live ? "['dm_turn_delta', { roundId: 9, round: 3, attempt: 1, text: 'PARTIAL-TEXT' }]," : "";
+        var text = Story(role, $$"""
+            [{{RevealedThenRetrying}}{{delta}}{{RetryingEvent}}{{(dropped ? DroppedRetry : "")}}
+             ['adventure_state', { state: 'finished', at: '2026-12-20T10:02:00Z' }]]
+            """);
+
+        Assert.Contains("MIRA-ACTS", text);
+        Assert.DoesNotContain("story.retrying", text);
+        Assert.DoesNotContain("PARTIAL-TEXT", text);
+        Assert.DoesNotContain("story.lostInThought", text);
+        Assert.Contains("story.state.finished", text);
     }
 
     /// <summary>The source folder of the embedded web UI.</summary>

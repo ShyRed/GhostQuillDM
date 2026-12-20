@@ -250,6 +250,8 @@ public sealed record DmTurnStartedEvent(long RoundId, int Round, int Attempt, bo
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnFailed"/> event: an attempt at a round's DM turn failed with <see cref="Error"/>;
 /// its streamed text is discarded (the event names its live key). <see cref="Regeneration"/> when it was a regeneration: the version
-/// shown before stays the round's DM turn, and the round goes on.
+/// shown before stays the round's DM turn, and the round goes on. <see cref="AutoRetry"/> when the failed attempt was the DM's automatic
+/// retry (#11): the failure is a passing one that happened twice, so players may hear that the host can ask again.
 /// </summary>
-public sealed record DmTurnFailedEvent(long RoundId, int Round, int Attempt, string Error, DateTimeOffset At, bool Regeneration = false);
+public sealed record DmTurnFailedEvent(long RoundId, int Round, int Attempt, string Error, DateTimeOffset At, bool Regeneration = false,
+    bool AutoRetry = false);

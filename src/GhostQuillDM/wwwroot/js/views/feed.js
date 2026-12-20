@@ -474,14 +474,21 @@ export function storyPanel(adventure) {
 
   /**
    * A failed attempt (after the DM's own retry, or one not worth retrying): its streamed text disappears and the DM is "lost in thought".
-   * The host learns why and retries in the round's panel below; players learn that the host can.
+   * The host learns why and retries in the round's panel below. Players learn that the host can ask again only after the automatic retry
+   * failed too (a passing fault); a failure that would repeat until the host changes something just says the DM is lost in thought. An
+   * automatic retry dropped because the adventure finished ends quietly: the story's state line says it is finished.
    */
   function showFailure(turn, data) {
     discard(turn, data.attempt);
     turn.retrying = false;
+    if (data.error === 'adventure_finished') {
+      turn.note.replaceChildren();
+      return;
+    }
+    const hint = isHost ? t('story.lostInThoughtHost', { reason: errorText(data.error) }) : data.autoRetry === true ? t('story.lostInThoughtPlayer') : '';
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
       el('span', {}, t('story.lostInThought')),
-      el('span', { class: 'muted' }, ` ${isHost ? t('story.lostInThoughtHost', { reason: errorText(data.error) }) : t('story.lostInThoughtPlayer')}`),
+      hint ? el('span', { class: 'muted' }, ` ${hint}`) : null,
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
   }
 
@@ -558,7 +565,11 @@ export function storyPanel(adventure) {
    */
   function dropUnfinished() {
     for (const [roundId, turn] of turns) {
-      turn.retrying = false;
+      if (turn.retrying) {
+        // An automatic retry that will never write: its "starting over" note goes with it.
+        turn.retrying = false;
+        turn.note.replaceChildren();
+      }
       if (turn.regenerating !== null) {
         // A regeneration that never streamed (or was replayed) leaves the turn settled; its note must not stay.
         turn.regenerating = null;
