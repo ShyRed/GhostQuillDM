@@ -31,7 +31,7 @@ Both LLM calls are **interactive jobs** of the adventure's provider. The host an
 **A transient failure is retried once first** (#11, ADR-0018). A bible call that fails with a transient error is made once more; an opening that does is retried as a new attempt at round 0, under its own live key, after a `dm_turn_retrying` event that ends the failed attempt's live text. Only when the retry fails too, or the failure is not worth retrying, does the start fail.
 
 **A failed start returns to Setup.** If the bible or the opening still fails, a command does three things:
-- records the error code: LlmClient's `provider_error`, `http_error`, `connection_failed`, `connection_lost`, `malformed_stream` or `timeout`, or our own `empty_reply`, `no_provider`, `api_key_unreadable` or `server_error`;
+- records the error code: LlmClient's `provider_error`, `http_error`, `connection_failed`, `connection_lost`, `malformed_stream` or `timeout`, or our own `empty_reply`, `empty_reply_cut_off` (since #11), `no_provider`, `api_key_unreadable` or `server_error`;
 - moves the adventure back to Setup;
 - appends an `adventure_state` event that carries the failure.
 
