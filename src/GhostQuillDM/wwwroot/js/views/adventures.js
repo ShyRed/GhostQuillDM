@@ -106,10 +106,11 @@ export function joinView() {
 
 /** One adventure in Setup: the host configures and manages players; players see the settings. */
 export async function adventureView(app, id) {
-  const [adventure, providers, characters] = await Promise.all([
+  const [adventure, providers, characters, round] = await Promise.all([
     api('GET', `/api/adventures/${id}`),
     api('GET', '/api/adventures/providers'),
     api('GET', `/api/adventures/${id}/characters`),
+    api('GET', `/api/adventures/${id}/round`),
   ]);
   const isHost = adventure.role === 'host';
   const root = el('div', { class: 'stack' });
@@ -145,6 +146,12 @@ export async function adventureView(app, id) {
 
   status.dataset.status = '';
   root.append(head, status);
+  // Your turn: the player phase is open and this user's character has not acted yet.
+  if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId !== null && !round.myAction) {
+    root.append(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
+      el('strong', {}, t('phase.yourTurn')), ' ',
+      el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
+  }
   const finished = adventure.state === 'finished';
   if (isHost) {
     root.append(hostControls(adventure, characters, run, status));
