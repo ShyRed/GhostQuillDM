@@ -20,9 +20,13 @@ public sealed record MechanicsAppliedEvent(long RoundId, int Round, List<Mechani
 /// <summary>A character with a player as the mechanics see it: the sheet's game state and attributes.</summary>
 internal sealed record MechanicsCharacter(long Id, string Name, int Hp, int MaxHp, bool Dead, IReadOnlyList<(string Name, int Value)> Attributes)
 {
-    /// <summary>The character a tag names: its name as on the sheet, ignoring case and surrounding spaces. Null: nobody playing is called that.</summary>
+    /// <summary>
+    /// The character a tag names: its name as on the sheet, ignoring case (any script) and surrounding spaces. Null when nobody playing is
+    /// called that, or, defensively, when more than one is (names are unique in an adventure since #13): such a tag applies to nobody, and the
+    /// host sees it.
+    /// </summary>
     public static MechanicsCharacter? Named(IEnumerable<MechanicsCharacter> characters, string name) =>
-        characters.FirstOrDefault(c => string.Equals(c.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+        characters.Where(c => Characters.CharacterRules.SameName(c.Name, name)).Take(2).ToList() is [var only] ? only : null;
 
     /// <summary>The sheet's attribute a check names (its spelling and value), ignoring case; null when the sheet has none of that name.</summary>
     public (string Name, int Value)? Attribute(string name)

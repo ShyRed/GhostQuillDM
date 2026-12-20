@@ -569,5 +569,8 @@
   "error.character_down": "Deine Figur ist kampfunfähig und kann erst wieder handeln, wenn sie geheilt ist.",
   "story.checks.dead": "{name} konnte nicht auf {attribute} würfeln (Schwierigkeit {difficulty}): tot.",
   "story.checks.down": "{name} konnte nicht auf {attribute} würfeln (Schwierigkeit {difficulty}): kampfunfähig.",
-  "phase.down": "{name} ist kampfunfähig: außer Gefecht, bis die Figur geheilt wird, und hält sich so lange zurück. Im OOC-Chat kannst du weiter mitreden."
+  "phase.down": "{name} ist kampfunfähig: außer Gefecht, bis die Figur geheilt wird, und hält sich so lange zurück. Im OOC-Chat kannst du weiter mitreden.",
+  "story.hostMechanics.unresolved": "Diese Tags nennen keine Figur mit Spielerin oder Spieler und ändern daher nichts. Bearbeite den Zug, um die Namen zu korrigieren.",
+  "error.dm_turn_running": "Der DM schreibt gerade einen Zug. Benenne deine Figur um, wenn er fertig ist.",
+  "error.attribute_name_reserved": "Ein Attributname darf weder [ ] noch | enthalten."
 }

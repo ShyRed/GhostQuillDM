@@ -183,7 +183,7 @@ public sealed class CharacterStore(Db db)
         return (await LoadAsync(connection, transaction, OneInAdventure, adventureId, characterId, ct)).FirstOrDefault();
     }
 
-    public enum UpdateResult { Done, NotFound, NotYours, Finished, NameTaken }
+    public enum UpdateResult { Done, NotFound, NotYours, Finished, NameTaken, DmTurnRunning }
 
     /// <summary>Replaces the player's fields; only the character's player may, and not once the adventure is finished.</summary>
     public async Task<UpdateResult> UpdateDetailsAsync(long adventureId, long characterId, long userId, CharacterDetails details,
@@ -191,9 +191,24 @@ public sealed class CharacterStore(Db db)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        if (await NameTakenAsync(connection, transaction, adventureId, details.Name, characterId, ct))
+        string? current;
+        await using (var find = connection.Command("SELECT name FROM characters WHERE id = $id AND adventure_id = $adventure", transaction)
+            .With("$id", characterId).With("$adventure", adventureId))
         {
-            return UpdateResult.NameTaken;
+            current = await find.ExecuteScalarAsync(ct) as string;
+        }
+        // Only a rename is checked (#13): keeping the name, in any case, never clashes and never dodges a tag.
+        if (current is not null && !CharacterRules.SameName(current, details.Name))
+        {
+            if (await NameTakenAsync(connection, transaction, adventureId, details.Name, characterId, ct))
+            {
+                return UpdateResult.NameTaken;
+            }
+            // The DM is writing a turn from the names its prompt showed; its tags are tied to characters by name when it is stored.
+            if (await DmTurnRunningAsync(connection, transaction, adventureId, ct))
+            {
+                return UpdateResult.DmTurnRunning;
+            }
         }
         await using (var update = connection.Command(
             """
@@ -247,6 +262,63 @@ public sealed class CharacterStore(Db db)
             }
         }
         return false;
+    }
+
+    /// <summary>Whether a DM turn or regeneration of the adventure is being written (an attempt is pending, its tag extraction included).</summary>
+    private static async Task<bool> DmTurnRunningAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    {
+        await using var find = connection.Command(
+            "SELECT EXISTS (SELECT 1 FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $adventure AND d.status = 'pending')",
+            transaction).With("$adventure", adventureId);
+        return (long)(await find.ExecuteScalarAsync(ct))! != 0;
+    }
+
+    /// <summary>
+    /// At startup, after the migrations: gives every character whose name the same adventure already has (ignoring case in any script, by
+    /// <see cref="CharacterRules.SameName"/>) a free name, by appending " (2)", " (3)", … to the later ones in the order they were created.
+    /// Names are how mechanical tags find characters (#13); migration 0011 could not compare them as the server does (SQLite's lower() folds
+    /// ASCII only). Changes nothing once names are unique. Returns how many characters were renamed.
+    /// </summary>
+    public async Task<int> RepairDuplicateNamesAsync(CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        var characters = new List<(long Id, long Adventure, string Name)>();
+        await using (var find = connection.Command("SELECT id, adventure_id, name FROM characters ORDER BY adventure_id, id", transaction))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                characters.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)));
+            }
+        }
+        var renamed = 0;
+        foreach (var adventure in characters.GroupBy(c => c.Adventure))
+        {
+            var all = adventure.Select(c => c.Name).ToList();
+            var kept = new List<string>();
+            foreach (var (id, _, name) in adventure)
+            {
+                var free = name;
+                for (var n = 2; kept.Exists(k => CharacterRules.SameName(k, free)); n++)
+                {
+                    var candidate = FormattableString.Invariant($"{name} ({n})");
+                    // Never take a name another character of the adventure already has, earlier or later.
+                    free = all.Exists(a => CharacterRules.SameName(a, candidate)) ? free : candidate;
+                }
+                kept.Add(free);
+                if (free == name)
+                {
+                    continue;
+                }
+                await using var update = connection.Command("UPDATE characters SET name = $name WHERE id = $id", transaction)
+                    .With("$id", id).With("$name", free);
+                await update.ExecuteNonQueryAsync(ct);
+                renamed++;
+            }
+        }
+        await transaction.CommitAsync(ct);
+        return renamed;
     }
 
     /// <summary>Loads the characters matching <paramref name="filter"/> (one of the constants above) with their lists.</summary>

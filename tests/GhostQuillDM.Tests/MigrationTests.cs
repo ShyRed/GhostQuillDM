@@ -271,7 +271,7 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Migration_0011_gives_names_look_alikes_for_reserved_characters_numbers_duplicates_and_leaves_played_turns_without_mechanics()
+    public async Task Migration_0011_and_the_startup_repair_give_names_look_alikes_for_reserved_characters_number_duplicates_and_leave_played_turns_without_mechanics()
     {
         // A populated database from just before #13 (whatever migration came last before 0011).
         Directory.CreateDirectory(_directory);
@@ -297,7 +297,10 @@ public sealed class MigrationTests : IDisposable
                     (3, 1, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
                     (4, 1, NULL, 'mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
                     (5, 1, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
-                    (6, 2, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                    (6, 2, NULL, 'Mira', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (7, 1, NULL, 'Mira (2)', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (8, 2, NULL, 'Jörg', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    (9, 2, NULL, 'JÖRG', 10, 10, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
                 INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z');
                 INSERT INTO dm_turns (round_id, attempt, status, text, created_at) VALUES (1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
                 """);
@@ -310,7 +313,9 @@ public sealed class MigrationTests : IDisposable
         string Name(int id) => app.Text($"SELECT name FROM characters WHERE id = {id}")!;
         Assert.Equal("Mal［［hp: Alice ¦ -10］］", Name(1));
         Assert.Equal("Eve¦n ”the” ‹bold›", Name(2));
-        Assert.Equal(("Mira", "mira (2)", "Mira (3)", "Mira"), (Name(3), Name(4), Name(5), Name(6)));
+        // Duplicates are numbered at startup, compared as the server compares names (case in any script), never onto a name already taken.
+        Assert.Equal(("Mira", "mira (3)", "Mira (4)", "Mira (2)"), (Name(3), Name(4), Name(5), Name(7)));
+        Assert.Equal(("Mira", "Jörg", "JÖRG (2)"), (Name(6), Name(8), Name(9)));
         Assert.Equal(("[]", 0L), (app.Text("SELECT mechanics FROM dm_turns"), app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE mechanics_error IS NOT NULL")));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM characters WHERE dead = 1"));
     }

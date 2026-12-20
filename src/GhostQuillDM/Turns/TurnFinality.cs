@@ -58,9 +58,9 @@ public sealed record TurnFinalJob(TurnFinalRun Run, SqliteConnection Connection,
     public void Publish(FeedEvent appended) => _published.Add(appended);
 
     /// <summary>
-    /// Work to run once the job's mark has committed, still inside the adventure's command (it must not run another command): e.g. starting
-    /// the round's DM turn when the hook's changes mean nobody is waited for any more. Run on whichever pass the job succeeds, a retry or a
-    /// restart's included; a failure is logged, never thrown.
+    /// Work to run once the job's mark has committed, at the end of the dispatcher pass (after every other job due in it), still inside the
+    /// adventure's command (it must not run another command): e.g. starting the round's DM turn when the hook's changes mean nobody is waited
+    /// for any more. Run on whichever pass the job succeeds, a retry or a restart's included; a failure is logged, never thrown.
     /// </summary>
     public void AfterCommit(Func<Task> work) => _afterCommit.Add(work);
 
@@ -166,14 +166,17 @@ public sealed class TurnFinality(
         // due, with no next try or a past one: its next try is set to the retry delay from now, so neither this pass nor a later one can
         // spin on it.
         var tried = new HashSet<long>();
+        var afterPass = new List<(Candidate Job, Func<Task> Work)>();
         while (await NextAsync(adventureId, tried, ct) is { } job)
         {
             tried.Add(job.Run.JobId);
-            if (!await RunAsync(job, ct))
+            if (!await RunAsync(job, afterPass, ct))
             {
                 await DeferAsync(job, ct);
             }
         }
+        // Once every job due has run (a backlog applies all its rounds first), the committed jobs' after-commit work runs.
+        await AfterCommitAsync(afterPass);
         if (await NextWakeAsync(adventureId, ct) is { } next)
         {
             Schedule(adventureId, next);
@@ -420,7 +423,7 @@ public sealed class TurnFinality(
     /// the job could not be marked (its run no longer held it): then the job, and the hook's database work with it, are as they were, and
     /// the job is still due.
     /// </summary>
-    private async Task<bool> RunAsync(Candidate due, CancellationToken ct)
+    private async Task<bool> RunAsync(Candidate due, List<(Candidate Job, Func<Task> Work)> afterPass, CancellationToken ct)
     {
         string error;
         await using (var connection = await db.OpenAsync(ct))
@@ -447,7 +450,7 @@ public sealed class TurnFinality(
                 {
                     hub.Publish(due.AdventureId, appended);
                 }
-                await AfterCommitAsync(due, job);
+                afterPass.AddRange(job.AfterCommitWork.Select(work => (due, work)));
                 return true;
             }
             if (run.IsCompletedSuccessfully)
@@ -464,10 +467,10 @@ public sealed class TurnFinality(
         return await RecordFailureAsync(due.Run, "pending", error, ct);
     }
 
-    /// <summary>Runs a committed job's after-commit work (<see cref="TurnFinalJob.AfterCommit"/>); a failure is logged with its type only.</summary>
-    private async Task AfterCommitAsync(Candidate due, TurnFinalJob job)
+    /// <summary>Runs the committed jobs' after-commit work (<see cref="TurnFinalJob.AfterCommit"/>); a failure is logged with its type only.</summary>
+    private async Task AfterCommitAsync(List<(Candidate Job, Func<Task> Work)> afterPass)
     {
-        foreach (var work in job.AfterCommitWork)
+        foreach (var (due, work) in afterPass)
         {
             try
             {

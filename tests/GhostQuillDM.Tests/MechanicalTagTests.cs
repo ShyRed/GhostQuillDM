@@ -85,6 +85,7 @@ public sealed class MechanicalTagTests
     [InlineData("Ice [I mean it] cracks.")]
     [InlineData("The sign on the door says [[Closed]].")]
     [InlineData("[Check: the lock holds] and [hp: 3] are the DM's own notes.")]
+    [InlineData("The note says\n  [Check: the lock holds] and it does.")]
     [InlineData("A broken [[hp Mira -3]] is no tag: only [[keyword: starts one.")]
     [InlineData("[[teleport: Mira | home]]")]
     public void Brackets_in_ordinary_narration_are_left_alone(string text)
@@ -129,6 +130,43 @@ public sealed class MechanicalTagTests
         // The text ends in what can only be the start of a tag: it stays hidden, and counts as a tag cut off.
         Assert.Equal("", filter.Finish());
         Assert.False(filter.Spans[^1].Closed);
+    }
+
+    [Theory]
+    [InlineData("Narration.\n[hp: Mira | -3]")]
+    [InlineData("Narration.\n[hp: Mira | -3]  \nMore narration.")]
+    [InlineData("Narration.\n  [ Item+ : Mira | rope]")]
+    [InlineData("Narration.\n[check: Mira | Agility | 13")]
+    [InlineData("Narration.\n[hp: Mi")]
+    public void A_line_of_nothing_but_a_single_bracket_tag_is_a_broken_tag_hidden_and_rewritten(string text)
+    {
+        var parsed = MechanicalTags.Parse(text);
+
+        var broken = Assert.Single(parsed.Broken);
+        Assert.StartsWith("[", broken.TrimStart());
+        Assert.Empty(parsed.Tags);
+        Assert.DoesNotContain("Mira", parsed.Narration);
+        Assert.DoesNotContain("[", parsed.Narration);
+        Assert.StartsWith("Narration.", parsed.Narration);
+    }
+
+    [Fact]
+    public void A_line_starting_with_a_single_bracket_tag_is_held_back_while_it_streams_until_its_line_shows_whether_it_is_one()
+    {
+        var hidden = new TagFilter();
+        Assert.Equal("Done.\n", hidden.Push("Done.\n[h"));
+        Assert.Equal("", hidden.Push("p: Mira | -3]"));
+        Assert.Equal("\nNext.", hidden.Push("  \nNext."));
+        Assert.False(Assert.Single(hidden.Spans).Closed);
+
+        var prose = new TagFilter();
+        Assert.Equal("Done.\n", prose.Push("Done.\n[Check: the lock"));
+        Assert.Equal("", prose.Push(" holds] "));
+        Assert.Equal("[Check: the lock holds] and it does.", prose.Push("and it does."));
+        Assert.Empty(prose.Spans);
+
+        // Within a line a single bracket never starts a tag, so nothing is held back there.
+        Assert.Equal("Mira says [hp", new TagFilter().Push("Mira says [hp"));
     }
 
     [Fact]

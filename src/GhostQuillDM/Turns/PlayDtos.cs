@@ -174,9 +174,11 @@ public sealed record TurnEditRequest(long? Round, long? Attempt, string? Text);
 /// The latest DM turn while it is in its edit window: its round, the attempt that is the round's DM turn now and how that came about
 /// (<see cref="AttemptKinds"/>). Null in <see cref="RoundResponse.EditWindow"/> once the turn is final. For the host only:
 /// <see cref="Mechanics"/>, the turn's mechanical tags as tag lines (what applies once it is final, ADR-0019), and
-/// <see cref="MechanicsError"/> when the turn held tags no one could read.
+/// <see cref="MechanicsError"/> when the turn held tags no one could read, and <see cref="Unresolved"/>, the tag lines that name no character
+/// with a player (they apply to nobody).
 /// </summary>
-public sealed record EditWindowView(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null);
+public sealed record EditWindowView(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null,
+    string? Unresolved = null);
 
 /// <summary>
 /// A character of the round as everyone may see it: who has acted, never what (until the DM turn starts); <see cref="Dead"/> once it died in

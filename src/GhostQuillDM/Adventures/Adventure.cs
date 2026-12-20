@@ -184,6 +184,11 @@ public static class AdventureRules
         {
             return (AdventureErrors.InvalidAttributes, null);
         }
+        // Attribute names go into check tags ([[check: Mira | Agility | 13]], #13): brackets or the separator would break them.
+        if (attributes.Exists(a => a.IndexOfAny(['[', ']', '|']) >= 0))
+        {
+            return (AdventureErrors.AttributeNameReserved, null);
+        }
         if (input.AttributeMin is not { } min || input.AttributeMax is not { } max
             || min < -AttributeLimit || max > AttributeLimit || min >= max)
         {

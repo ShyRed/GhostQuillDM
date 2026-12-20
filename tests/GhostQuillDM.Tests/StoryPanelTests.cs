@@ -386,8 +386,9 @@ public sealed class StoryPanelTests : IDisposable
             "story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[item+: Mira | rope]]' }); visible(story.node)").AsString();
         Assert.Equal(sees, withoutError.Contains("[[item+: Mira | rope]]", StringComparison.Ordinal));
         Assert.DoesNotContain("story.hostMechanics.unreadable", withoutError);
-        _engine.Execute("story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable' });");
+        _engine.Execute("story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable', unresolved: '[[hp: Zed | -1]]' });");
         var text = _engine.Evaluate("visible(story.node)").AsString();
+        Assert.Equal(sees, text.Contains("story.hostMechanics.unresolved [[hp: Zed | -1]]", StringComparison.Ordinal));
         Assert.Equal(sees, text.Contains("[[hp: Mira | -3]]", StringComparison.Ordinal));
         Assert.Equal(sees, text.Contains("story.hostMechanics.unreadable", StringComparison.Ordinal));
         if (sees)

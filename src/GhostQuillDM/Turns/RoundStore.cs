@@ -491,6 +491,22 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         return (PlayResult.Done, events, start, final);
     }
 
+    /// <summary>
+    /// The latest DM turn's edit window as the viewer sees it; the host also gets its tag lines (what applies once it is final), the tags that
+    /// name no character with a player (they will apply to nobody), and whether its tags could not all be read (ADR-0019).
+    /// </summary>
+    private static EditWindowView WindowView(TurnStore.LatestTurn latest, bool isHost)
+    {
+        if (!isHost)
+        {
+            return new EditWindowView(latest.Round, latest.Attempt, latest.Kind);
+        }
+        var tags = TurnStore.ReadMechanics(latest.Mechanics);
+        var unresolved = tags.Where(t => t.CharacterId is null).ToList();
+        return new EditWindowView(latest.Round, latest.Attempt, latest.Kind, tags.Count > 0 ? MechanicalTags.Format(tags) : null, latest.MechanicsError,
+            unresolved.Count > 0 ? MechanicalTags.Format(unresolved) : null);
+    }
+
     /// <summary>The adventure's newest round as <paramref name="userId"/> sees it (see <see cref="RoundResponse"/>).</summary>
     public async Task<RoundResponse> ViewAsync(long adventureId, long userId, int actionMaxLength, bool isHost, CancellationToken ct = default)
     {
@@ -519,9 +535,7 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         }
         // Only the host sees the tags the turn will apply once final (ADR-0019), and whether they could not be read.
         var editWindow = !finished && await TurnStore.LatestTurnAsync(connection, transaction, adventureId, ct) is { Final: false } latest
-            ? new EditWindowView(latest.Round, latest.Attempt, latest.Kind,
-                isHost && TurnStore.ReadMechanics(latest.Mechanics) is { Count: > 0 } tags ? MechanicalTags.Format(tags) : null,
-                isHost ? latest.MechanicsError : null)
+            ? WindowView(latest, isHost)
             : null;
         // During the player phase: who acts in it now. Afterwards: the round's actions as recorded when its DM turn started.
         await using var list = connection.Command(current.Phase is Phases.Players or Phases.Regenerating

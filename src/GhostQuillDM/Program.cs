@@ -115,6 +115,12 @@ builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o,
 var app = builder.Build();
 
 Migrator.Migrate(app.Services.GetRequiredService<Db>());
+// Character names are unique per adventure since #13, compared as the server compares them (any script's case); SQL could not do that.
+var renamedCharacters = await app.Services.GetRequiredService<CharacterStore>().RepairDuplicateNamesAsync();
+if (renamedCharacters > 0)
+{
+    app.Logger.LogWarning("{Count} character(s) shared a name within their adventure and were renamed with a number.", renamedCharacters);
+}
 if (await app.Services.GetRequiredService<UserStore>().CountAsync() == 0)
 {
     app.Logger.LogWarning("No users yet: the first person to register becomes the admin. Register before exposing this server.");

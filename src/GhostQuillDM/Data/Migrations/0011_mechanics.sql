@@ -73,11 +73,8 @@ BEGIN
 END;
 
 -- Character names are how tags find a character (ADR-0019): from now on a name holds none of [ ] | < > " (they could forge or break a tag
--- or a prompt fence) and is unique in its adventure, ignoring case. Names written before get look-alikes for those characters, and a later
--- duplicate (in the order the characters were created) gets " (2)", " (3)", … appended.
+-- or a prompt fence) and is unique in its adventure, ignoring case. Names written before get look-alikes for those characters here; the
+-- server makes them unique at every start, after the migrations (CharacterStore.RepairDuplicateNamesAsync), because it compares case in any
+-- script and SQLite's lower() folds ASCII only.
 UPDATE characters SET name = replace(replace(replace(replace(replace(replace(name, '[', '［'), ']', '］'), '|', '¦'), '<', '‹'), '>', '›'), '"', '”')
 WHERE name GLOB '*[][|<>"]*';
-
-UPDATE characters SET name = characters.name || ' (' || d.n || ')'
-FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY adventure_id, lower(name) ORDER BY id) AS n FROM characters) AS d
-WHERE d.id = characters.id AND d.n > 1;

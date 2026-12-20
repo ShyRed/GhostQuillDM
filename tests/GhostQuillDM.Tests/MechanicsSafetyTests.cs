@@ -253,4 +253,97 @@ public sealed class MechanicsSafetyTests : IAsyncDisposable
         Assert.Equal((HttpStatusCode.Conflict, deathMode == "deadly" ? "character_dead" : "character_down"), await Status(table.Act(table.Bob, 3, "Mira rises.")));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM actions a JOIN rounds r ON r.id = a.round_id WHERE r.number = 2 AND a.kind = 'holding_back' AND a.character_name = 'Mira'"));
     }
+
+    [Fact]
+    public async Task A_player_can_still_save_a_sheet_whose_name_another_shares_and_a_tag_naming_both_applies_to_nobody_and_shows_to_the_host()
+    {
+        var app = App();
+        var table = await Playing(app, [Reply("Round one."), Reply("Round two.")], hostPlays: true);
+        // Two characters with the same name, as an old database could hold until the next start repairs it.
+        app.Scalar($"UPDATE characters SET name = 'MIRA' WHERE name = 'Corin' AND adventure_id = $id; SELECT 1", table.Id);
+        var mira = await Sheet(table, "Mira");
+
+        Assert.Equal((HttpStatusCode.OK, ""),
+            await Status(table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/characters/{mira.Id}", new { name = "Mira", concept = "Still a cartographer" })));
+
+        await table.ActOk(table.Bob, 1, "Mira looks.");
+        await table.ActOk(table.Alice, 1, "Corin looks.");
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.Equal(HttpStatusCode.OK, (await table.EditTurn(1, "Edited.\n[[hp: mira | -4]]")).StatusCode);
+        Assert.Equal("[[hp: mira | -4]]", (await table.Round()).EditWindow!.Unresolved);
+        Assert.Null((await table.Round(table.Bob)).EditWindow!.Unresolved);
+        await table.ActOk(table.Bob, 2, "Mira waits.");
+        await PlayEvents.WaitUntilAsync(() => app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'mechanics' AND round = 1 AND state = 'done'") == 1,
+            "round 1's mechanics");
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM characters WHERE hp < 10"));
+    }
+
+    [Fact]
+    public async Task A_rename_is_refused_while_the_dm_writes_and_a_tag_naming_nobody_playing_shows_to_the_host()
+    {
+        var gate = new TaskCompletionSource();
+        var app = App();
+        var table = await Playing(app, [Stream(Delta("Mira is struck."), gate.Task, Delta("\n[[hp: Mira | -3]]\n[[hp: Zed | -1]]"), Finish(), "[DONE]")]);
+        await using var stream = await table.Stream(table.Bob);
+        await table.ActOk(table.Bob, 1, "Mira climbs.");
+        await stream.UntilAsync("dm_turn_delta");
+        var mira = await Sheet(table, "Mira");
+
+        Assert.Equal((HttpStatusCode.Conflict, "dm_turn_running"),
+            await Status(table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/characters/{mira.Id}", new { name = "Mira the Swift" })));
+        // Saving the sheet without a new name is no rename.
+        Assert.Equal((HttpStatusCode.OK, ""),
+            await Status(table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/characters/{mira.Id}", new { name = "MIRA", concept = "Climber" })));
+
+        gate.SetResult();
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.Equal("[[hp: Zed | -1]]", (await table.Round()).EditWindow!.Unresolved);
+        Assert.Equal((HttpStatusCode.OK, ""),
+            await Status(table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/characters/{mira.Id}", new { name = "Mira the Swift" })));
+    }
+
+    [Fact]
+    public async Task A_tag_a_bracket_short_on_its_own_line_is_hidden_from_players_and_rewritten_while_one_inside_prose_stays_narration()
+    {
+        var app = App();
+        var llm = Route(Table.IsExtracting, Reply("[[hp: Mira | -3]]"), Sequence(Reply("SECRET-BIBLE"), Reply(Opening),
+            Stream(Delta("Mira reads [hp: 3] on the dial.\n["), Delta("hp: Mira | -3]\n"), Finish(), "[DONE]"), Reply("Round two.")));
+        var table = await Table.CreateAsync(app, llm);
+        _tables.Add(table);
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        await using var stream = await table.Stream(table.Bob);
+
+        await table.ActOk(table.Bob, 1, "Mira checks the dial.");
+
+        var (turn, deltas) = await stream.UntilAsync("dm_turn");
+        while (turn.Data<DmTurnRow>().Round != 1)
+        {
+            (turn, deltas) = await stream.UntilAsync("dm_turn");
+        }
+        Assert.All(deltas.Where(d => d.Type == "dm_turn_delta"), d => Assert.DoesNotContain("Mira | -3", d.Data, StringComparison.Ordinal));
+        Assert.Equal("Mira reads [hp: 3] on the dial.", turn.Data<DmTurnRow>().Text);
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.Equal("[[hp: Mira | -3]]", (await table.Round()).EditWindow!.Mechanics);
+    }
+
+    [Theory]
+    [InlineData("Sleight|Hand")]
+    [InlineData("Wits]")]
+    [InlineData("[Charm")]
+    public async Task An_attribute_name_with_a_character_reserved_for_tags_is_refused(string attribute)
+    {
+        var app = App();
+        var table = await Table.CreateAsync(app, Reply("x"));
+        _tables.Add(table);
+        var adventure = await table.Alice.GetAdventure(table.Id);
+
+        var saved = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}", new
+        {
+            title = adventure.Title, deathMode = "heroic", attributes = new[] { "Strength", attribute }, attributeMin = -2, attributeMax = 3,
+            maxPlayers = 4, maxHp = 10,
+        });
+
+        Assert.Equal((HttpStatusCode.BadRequest, "attribute_name_reserved"), (saved.StatusCode, await saved.ErrorCode()));
+    }
 }

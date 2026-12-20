@@ -200,21 +200,26 @@ public sealed record TagSpan(string Text, bool Closed, int Line);
 /// <summary>
 /// Hides mechanical tags from text as it streams in pieces (ADR-0019): what <see cref="Push"/> returns never contains any part of a tag,
 /// even when a tag is split across pieces, because a possible tag start (<c>[</c>, <c>[[</c>, <c>[[hp</c>, …) is held back until it is known
-/// to be one (<c>[[</c>, a keyword, a colon) or not. <see cref="Finish"/> returns what is still held back once the text has ended. The tags
-/// found are in <see cref="Spans"/>. The same filter splits a finished turn (<see cref="MechanicalTags.Parse"/>), so what streams and what is
-/// stored hide the same text. Line breaks are never hidden.
+/// to be one (<c>[[</c>, a keyword, a colon) or not. A line that holds nothing but a single-bracket tag (<c>[hp: Mira | -3]</c>, a bracket a
+/// small model dropped) is hidden too and recorded as broken: such a start is held back only at the start of a line, until the line shows
+/// whether anything else follows (then it was narration). <see cref="Finish"/> returns what is still held back once the text has ended. The
+/// tags found are in <see cref="Spans"/>. The same filter splits a finished turn (<see cref="MechanicalTags.Parse"/>), so what streams and
+/// what is stored hide the same text. Line breaks are never hidden.
 /// </summary>
 public sealed class TagFilter
 {
     /// <summary>How long a held-back start may grow before it can no longer become a tag (brackets, a keyword with spaces and a colon).</summary>
     private const int CandidateMax = 24;
 
-    private enum State { Text, Candidate, Tag, Closing }
+    private enum State { Text, Candidate, Tag, Closing, SingleTag, SingleEnd }
 
     private readonly StringBuilder _held = new();
+    private readonly StringBuilder _trailing = new();
     private readonly List<TagSpan> _spans = [];
     private State _state = State.Text;
     private int _line;
+    private bool _atLineStart = true;
+    private bool _candidateAtLineStart;
 
     /// <summary>The tags found so far, in order, parsed or not.</summary>
     public IReadOnlyList<TagSpan> Spans => _spans;
@@ -232,17 +237,18 @@ public sealed class TagFilter
 
     /// <summary>
     /// The text has ended. A held-back start that is only brackets is ordinary text and returned; one that has begun a keyword, or an open
-    /// tag, is a tag cut off in the middle: hidden, and recorded as not closed. A tag that has just closed is recorded.
+    /// tag, is a tag cut off in the middle: hidden, and recorded as not closed. A tag that has just closed is recorded; a single-bracket tag
+    /// alone on its line is recorded as broken.
     /// </summary>
     public string Finish()
     {
         var rest = "";
         switch (_state)
         {
-            case State.Candidate when _held.Length <= 2:
+            case State.Candidate when _held.ToString().All(c => c == '['):
                 rest = _held.ToString();
                 break;
-            case State.Candidate or State.Tag:
+            case State.Candidate or State.Tag or State.SingleTag or State.SingleEnd:
                 _spans.Add(new TagSpan(_held.ToString(), Closed: false, _line));
                 break;
             case State.Closing:
@@ -250,6 +256,7 @@ public sealed class TagFilter
                 break;
         }
         _held.Clear();
+        _trailing.Clear();
         _state = State.Text;
         return rest;
     }
@@ -262,6 +269,7 @@ public sealed class TagFilter
                 if (c == '[')
                 {
                     _held.Append(c);
+                    _candidateAtLineStart = _atLineStart;
                     _state = State.Candidate;
                 }
                 else
@@ -272,18 +280,19 @@ public sealed class TagFilter
             case State.Candidate:
                 Candidate(c, visible);
                 break;
-            case State.Tag:
+            case State.Tag or State.SingleTag:
                 if (c is '\n' or '\r')
                 {
                     // A tag never spans lines: one still open at the line's end was cut off. The line break itself is text.
-                    _spans.Add(new TagSpan(_held.ToString(), Closed: false, _line));
-                    _held.Clear();
-                    _state = State.Text;
-                    Show(c, visible);
+                    EndBroken(c, visible);
                     break;
                 }
                 _held.Append(c);
-                if (c == ']' && _held[^2] == ']')
+                if (_state == State.SingleTag && c == ']')
+                {
+                    _state = State.SingleEnd;
+                }
+                else if (c == ']' && _held[^2] == ']')
                 {
                     _state = State.Closing;
                 }
@@ -300,7 +309,41 @@ public sealed class TagFilter
                 _state = State.Text;
                 Step(c, visible);
                 break;
+            case State.SingleEnd:
+                if (c is '\n' or '\r')
+                {
+                    // Nothing but the single-bracket tag on its line: a tag a bracket short, hidden and broken.
+                    EndBroken(c, visible);
+                }
+                else if (c is ' ' or '\t')
+                {
+                    _trailing.Append(c);
+                }
+                else
+                {
+                    // More text on the line: it was narration in brackets after all.
+                    var released = _held.Append(_trailing).ToString();
+                    _held.Clear();
+                    _trailing.Clear();
+                    _state = State.Text;
+                    foreach (var held in released)
+                    {
+                        Show(held, visible);
+                    }
+                    Step(c, visible);
+                }
+                break;
         }
+    }
+
+    /// <summary>Records the tag held back as not closed (cut off, or a single-bracket tag), and shows the line break that ended it.</summary>
+    private void EndBroken(char lineBreak, StringBuilder visible)
+    {
+        _spans.Add(new TagSpan(_held.ToString(), Closed: false, _line));
+        _held.Clear();
+        _trailing.Clear();
+        _state = State.Text;
+        Show(lineBreak, visible);
     }
 
     private void Show(char c, StringBuilder visible)
@@ -309,26 +352,29 @@ public sealed class TagFilter
         if (c == '\n')
         {
             _line++;
+            _atLineStart = true;
+        }
+        else if (c is not (' ' or '\t' or '\r'))
+        {
+            _atLineStart = false;
         }
     }
 
     private void Candidate(char c, StringBuilder visible)
     {
-        if (_held.Length == 1)
+        var doubled = _held.Length >= 2 && _held[1] == '[';
+        if (_held.Length == 1 && c == '[')
         {
-            if (c == '[')
-            {
-                _held.Append(c);
-                return;
-            }
+            _held.Append(c);
+            return;
         }
-        else if (c is not ('\n' or '\r' or '[') && _held.Length < CandidateMax)
+        if ((doubled || _candidateAtLineStart) && c is not ('\n' or '\r' or '[') && _held.Length < CandidateMax)
         {
-            var head = _held.ToString(2, _held.Length - 2);
+            var head = _held.ToString(doubled ? 2 : 1, _held.Length - (doubled ? 2 : 1));
             if (c == ':' && MechanicalTags.Keyword(head) is not null)
             {
                 _held.Append(c);
-                _state = State.Tag;
+                _state = doubled ? State.Tag : State.SingleTag;
                 return;
             }
             if (MechanicalTags.CouldBeKeyword(head + c))

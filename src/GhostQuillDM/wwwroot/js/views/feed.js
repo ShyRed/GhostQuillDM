@@ -308,13 +308,16 @@ export function storyPanel(adventure) {
   function renderMechanics(turn, open) {
     const lines = open && isHost && !turn.editing ? editWindow?.mechanics : null;
     const unreadable = open && isHost && !turn.editing && editWindow?.mechanicsError;
-    if (!lines && !unreadable) {
+    const unresolved = open && isHost && !turn.editing ? editWindow?.unresolved : null;
+    if (!lines && !unreadable && !unresolved) {
       turn.mechanics.replaceChildren();
       return;
     }
     // replaceChildren would show a null as text: only the parts there are.
     turn.mechanics.replaceChildren(...[
       unreadable ? message('error', t('story.hostMechanics.unreadable')) : null,
+      unresolved ? el('div', { class: 'host-unresolved', role: 'alert' },
+        message('error', t('story.hostMechanics.unresolved')), el('pre', { class: 'host-mechanics-lines' }, unresolved)) : null,
       lines ? el('details', { class: 'host-mechanics' },
         el('summary', {}, t('story.hostMechanics.title')),
         el('pre', { class: 'host-mechanics-lines' }, lines),

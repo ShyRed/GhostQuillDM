@@ -17,6 +17,9 @@ public static class AdventureErrors
     public const string InvalidDeathMode = "invalid_death_mode";
     public const string InvalidAttributes = "invalid_attributes";
     public const string InvalidAttributeRange = "invalid_attribute_range";
+
+    /// <summary>An attribute name holds <c>[</c>, <c>]</c> or <c>|</c>, which would break the check tags that name it (#13).</summary>
+    public const string AttributeNameReserved = "attribute_name_reserved";
     public const string InvalidMaxPlayers = "invalid_max_players";
     public const string MaxPlayersBelowPlayers = "max_players_below_players";
     public const string InvalidMaxHp = "invalid_max_hp";

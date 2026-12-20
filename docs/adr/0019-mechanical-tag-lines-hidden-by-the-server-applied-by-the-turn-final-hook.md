@@ -9,7 +9,8 @@ ADR-0004 decided that game mechanics travel as tag lines at the end of a DM turn
 - `[[item+: Mira | rope]]` and `[[item-: Mira | rope]]`.
 
 Both template languages teach these lines in their mechanics rules (`dm-system`). The keywords stay English in a German adventure, so one parser serves every language; the names, attributes, conditions and items are written as the adventure writes them. A test checks that both languages teach the same tags and that the examples parse. The format is meant to be easy for 7–8B models: one line per change, a keyword they already know, a separator they rarely use in prose.
-- **What counts as a tag**: `[[`, a known keyword (spaces and case around it are forgiven) and a colon. Any other bracketed text is narration, stays visible and triggers nothing: `[[Closed]]`, `[Check: the lock holds]`, `[hp: 3]`.
+- **What counts as a tag**: `[[`, a known keyword (spaces and case around it are forgiven) and a colon. Any other bracketed text is narration, stays visible and triggers nothing: `[[Closed]]`, `[Check: the lock holds] and it does`, `[hp: 3]` inside a sentence.
+- **A bracket short**: a line made up only of `[`, a known keyword, a colon and the rest (`[hp: Mira | -3]`) is a tag a small model wrote a bracket short. It is hidden and counts as broken, so it is rewritten (below). While a turn streams, a single `[` is held back only at the start of a line, until the line shows whether anything else follows it; then it was narration after all.
 - **Where a tag ends**: at the last bracket of its closing `]]`, so a bracket inside an item ("map [old]") stays in its text. If the line ends first, the tag was cut off.
 - **Arguments**: an HP change needs its sign (an unsigned number could mean a new value); a real minus sign (−) or an en dash (–) counts as one. A difficulty is a whole number from 1 to 40. A name, attribute, condition or item has at most 60 characters.
 
@@ -19,11 +20,11 @@ Both template languages teach these lines in their mechanics rules (`dm-system`)
 - **In later prompts**: the DM reads past turns as narration only, plus a compact state block from the character sheets (HP, Down or dead, conditions, inventory) in the instruction, and the round's check requests with the server's rolls.
 
 **Players cannot write tags.** Models echo character names and quote actions, and an echoed tag would apply. So:
-- A character name may not hold `[ ] | < > "` (`character_name_reserved`), and is unique in its adventure, ignoring case (`character_name_taken`), at build and at rename. Names are how tags find characters.
+- A character name may not hold `[ ] | < > "` (`character_name_reserved`), and is unique in its adventure, ignoring case in any script (`character_name_taken`), checked whenever a name is set or changed; saving a sheet under the name it has never clashes. Names are how tags find characters. Attribute names may not hold `[ ] |` (`attribute_name_reserved`), which would break check tags.
 - In every player-written text that goes into a prompt (names, actions, condensed versions, sheet fields, and the action in the condense prompt), `[[` and `]]` become look-alikes (⟦ ⟧), as `<` and `>` already do. OOC chat never reaches a prompt.
-- Migration 0011 gives existing names look-alikes for the reserved characters and numbers later duplicates (" (2)", " (3)", …).
+- Migration 0011 gives existing names look-alikes for the reserved characters. Duplicates are numbered (" (2)", " (3)", …, never onto a name already taken) at every server start, after the migrations (`CharacterStore.RepairDuplicateNamesAsync`): it compares names as the server does, which SQLite's `lower()` cannot (it folds ASCII only).
 
-**Tags are tied to characters when the attempt is stored.** When an attempt is recorded (or the host's edit stored), each tag's name is resolved to the character with a player of that name at that moment, and the id is stored with the tag. The hook applies by id, and the next round's check requests are tied to the id. A rename between the turn and its finality changes nothing. A tag that named nobody playing stays without an id and is ignored.
+**Tags are tied to characters when the attempt is stored.** When an attempt is recorded (or the host's edit stored), each tag's name is resolved to the character with a player of that name at that moment, and the id is stored with the tag. The hook applies by id, and the next round's check requests are tied to the id. A rename between the turn and its finality changes nothing, and while a DM turn or regeneration is being written (the DM wrote from the names its prompt showed) a rename is refused (`dm_turn_running`). A tag that names nobody playing, or, defensively, more than one character, stays without an id and applies to nobody; the host sees such tags in the edit window (`editWindow.unresolved`).
 
 **Broken tags are rewritten by the utility model before the attempt is recorded.** When a reply holds a tag whose arguments do not parse, or ends in the middle of a tag, the attempt's background work (`DmWork`, `TagExtractor`) makes one call to the provider's utility model.
 - **The call**: the model gets the broken tag lines, with the narration as context, and returns them in the fixed format, parsed by the same parser. The tags that did parse are kept as they are. The call is an interactive LLM job with the DM's call timeout, because players are waiting for the turn. The narration may echo player text, so it is fenced (`<dm-turn>`, `<broken-tags>`, with angle brackets neutralised) and declared not to be instructions.
@@ -40,7 +41,7 @@ Both template languages teach these lines in their mechanics rules (`dm-system`)
 
 **Death mode.** In a *heroic* adventure a character at 0 HP is **Down**: out of action until healed, never dead without the player's consent. Down is derived from HP and never stored; the server never kills a heroic character, and consent is the table's business in the story. In a *deadly* adventure a character at 0 HP is **dead** (`characters.dead`, set by the hook, never cleared), and its HP no longer changes.
 - **Out of action**: a Down or dead character cannot act or roll (`character_down`, `character_dead`), and its player sees why; OOC chat stays open. It is recorded as holding back, the round does not wait for it, and the DM reads its state.
-- **When the mechanics take effect**: a job that brings a character to 0 HP runs after-commit work (`TurnFinalJob.AfterCommit`): it starts the round's DM turn if every character that can still act has acted. This happens on whichever dispatcher pass the job succeeds, a retry's or a restart's too.
+- **When the mechanics take effect**: a job that brings a character to 0 HP leaves after-commit work (`TurnFinalJob.AfterCommit`), which the dispatcher runs at the end of the pass, after every job due in it (so a backlog applies all its rounds first): it starts the round's DM turn if every character that can still act has acted. This happens on whichever pass the job succeeds, a retry's or a restart's too.
 - **If nobody can act**: if every character is out of action, nobody acts, and the host starts the turn (the DM can heal or rescue).
 - #14 may later write dead characters out instead.
 
@@ -64,3 +65,6 @@ We chose:
 - A player who submits an action without rolling may start the DM turn (being the last to act) with the check unrolled; the action box asks them to roll first.
 - Dead characters still appear in prompts (marked dead) and still get holding-back rows; Down and dead characters no longer count for starting the turn.
 - A character whose own action closed the window that brings it to 0 HP keeps that action in the round.
+- What defusing brackets cannot stop: a player who asks the DM in words to write a tag line. Only the DM's instructions stand against that; it is inherent in letting a model write tags.
+- A tag in the middle of a sentence leaves a double space in the narration.
+- If every character of a heroic party is Down, nobody can act, and the host starts each turn until the DM heals someone.

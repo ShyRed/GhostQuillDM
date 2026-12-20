@@ -16,7 +16,7 @@ public sealed record StartedAdventure(long Id, string State, StartFailureRow? St
 public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
 public sealed record CondensedRow(string State, string? Text, string? Error);
 public sealed record OwnActionRow(string Text, DateTimeOffset UpdatedAt, CondensedRow? Condensed = null);
-public sealed record EditWindowRow(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null);
+public sealed record EditWindowRow(int Round, int Attempt, string Kind, string? Mechanics = null, string? MechanicsError = null, string? Unresolved = null);
 public sealed record RoundRow(long? RoundId, int? Round, string Phase, string? Error, List<PhaseCharacterRow> Characters, long? MyCharacterId,
     OwnActionRow? MyAction, int ActionMaxLength, int? ActionReadLimit = null, EditWindowRow? EditWindow = null, bool MyCharacterDead = false,
     List<CheckRow>? MyChecks = null, bool MyCharacterDown = false);
