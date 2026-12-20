@@ -488,3 +488,5 @@ a.call-item:hover { border-color: var(--accent); }
 /* Token usage (#29): totals as a short list of numbers, right-aligned so the digits line up. */
 .usage-facts { grid-template-columns: minmax(0, max-content) max-content; }
 .usage .hint { margin: 0.5rem 0 0; }
+.usage-details summary { cursor: pointer; }
+.usage-details .usage { text-align: left; white-space: normal; margin-top: 0.4rem; min-width: 14rem; }

@@ -526,7 +526,7 @@
   "error.invalid_call_log_retention": "Einträge des Aufrufprotokolls bleiben 1 bis 365 Tage.",
   "error.invalid_schema": "Der Provider hat das JSON-Schema selbst abgelehnt (ein Schlüsselwort, das seine strukturierte Ausgabe nicht kennt).",
   "usage.title": "Token-Verbrauch",
-  "usage.hostHint": "So viele Tokens haben die LLM-Aufrufe des DM in diesem Abenteuer bisher verbraucht, wie der Anbieter sie gemeldet hat.",
+  "usage.hostHint": "So viele Tokens haben die LLM-Aufrufe des DM in diesem Abenteuer bisher verbraucht: wie der Anbieter sie gemeldet hat, oder geschätzt, wo er nichts meldete.",
   "usage.prompt": "Prompt-Tokens",
   "usage.completion": "Antwort-Tokens",
   "usage.reasoning": "Davon Denken",
@@ -535,9 +535,11 @@
   "usage.totalEstimated": "≈ {total}",
   "usage.estimatedNote": "{count} von {calls} Aufrufen sind mit etwa drei Zeichen pro Token geschätzt, weil der Anbieter für sie keinen Verbrauch gemeldet hat.",
   "usage.tokensColumn": "Tokens",
-  "usage.breakdown": "{prompt} Prompt- + {completion} Antwort-Tokens in {calls} Aufrufen",
   "usage.providersTitle": "Token-Verbrauch pro Anbieter",
-  "usage.providersIntro": "Die Aufrufe der letzten {days} Tage (die Aufbewahrung des Aufrufprotokolls, seit {since}), Anbietertests eingeschlossen. Ältere Aufrufe werden mit dem Protokoll gelöscht; jedes Abenteuer behält seine eigenen Summen.",
+  "usage.providersIntro": "Die Aufrufe der letzten {days} Tage (die Aufbewahrung des Aufrufprotokolls, seit {since}), Anbietertests eingeschlossen. Sie werden aus dem Protokoll summiert: Aufrufe, die nach der Aufbewahrung oder mit ihrem Abenteuer gelöscht wurden, zählen nicht mehr; die Summen jedes Abenteuers behalten sie.",
   "usage.providersNone": "Keine Aufrufe in diesem Zeitraum.",
-  "usage.provider": "Anbieter"
+  "usage.provider": "Anbieter",
+  "usage.loadFailed": "Der Token-Verbrauch konnte nicht geladen werden.",
+  "usage.earlierName": "(früherer Name)",
+  "usage.deletedProvider": "(gelöschter Anbieter)"
 }

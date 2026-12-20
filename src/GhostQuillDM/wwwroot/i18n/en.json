@@ -526,7 +526,7 @@
   "error.invalid_call_log_retention": "Keep call log entries for 1 to 365 days.",
   "error.invalid_schema": "The provider refused the JSON schema itself (a keyword its structured output does not take).",
   "usage.title": "Token usage",
-  "usage.hostHint": "The tokens the DM's LLM calls have used in this adventure so far, as the provider reported them.",
+  "usage.hostHint": "The tokens the DM's LLM calls have used in this adventure so far: as the provider reported them, or estimated where it reported none.",
   "usage.prompt": "Prompt tokens",
   "usage.completion": "Completion tokens",
   "usage.reasoning": "Of these, thinking",
@@ -535,9 +535,11 @@
   "usage.totalEstimated": "≈ {total}",
   "usage.estimatedNote": "{count} of {calls} calls are estimated at about three characters per token, because the provider reported no usage for them.",
   "usage.tokensColumn": "Tokens",
-  "usage.breakdown": "{prompt} prompt + {completion} completion tokens in {calls} calls",
   "usage.providersTitle": "Token usage per provider",
-  "usage.providersIntro": "The calls of the last {days} days (the call log's retention, since {since}), provider tests included. Older calls are deleted with the call log; each adventure keeps its own totals.",
+  "usage.providersIntro": "The calls of the last {days} days (the call log's retention, since {since}), provider tests included. They are summed from the call log, so calls deleted after the retention or with their adventure no longer count; each adventure's own totals keep them.",
   "usage.providersNone": "No calls in this period.",
-  "usage.provider": "Provider"
+  "usage.provider": "Provider",
+  "usage.loadFailed": "The token usage could not be loaded.",
+  "usage.earlierName": "(earlier name)",
+  "usage.deletedProvider": "(deleted provider)"
 }

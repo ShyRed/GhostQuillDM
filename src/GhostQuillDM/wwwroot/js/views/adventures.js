@@ -1,9 +1,9 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
+import { errorText, formatDate, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { charactersPanel, signed } from './characters.js';
-import { usageFacts, usageTotal } from './usage.js';
+import { usageDetails, usageFacts, usageLoader } from './usage.js';
 
 const LANGUAGES = ['de', 'en'];
 
@@ -114,8 +114,6 @@ export async function adventureView(app, id) {
     api('GET', `/api/adventures/${id}/round`),
   ]);
   const isHost = adventure.role === 'host';
-  // Only the host may read the token totals (players get 403), so only the host asks.
-  const usage = isHost ? await api('GET', `/api/adventures/${id}/usage`) : null;
   const root = el('div', { class: 'stack' });
   const status = el('div');
 
@@ -158,7 +156,7 @@ export async function adventureView(app, id) {
   }
   const finished = adventure.state === 'finished';
   if (isHost) {
-    root.append(hostControls(adventure, characters, run, status, providers), usagePanel(usage));
+    root.append(hostControls(adventure, characters, run, status, providers), usagePanel(id));
     // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
     if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
@@ -241,12 +239,18 @@ function hostControls(adventure, characters, run, status, providers) {
   return section;
 }
 
-/** The host's view of the adventure's token totals: numbers only, never the prompts or calls behind them (#29, ADR-0020). */
-function usagePanel(usage) {
+/**
+ * The host's view of the adventure's token totals: numbers only, never the prompts or calls behind them (#29, ADR-0020). Only the host
+ * may read them (players get 403), so only the host asks. The card fills itself, so the rest of the page neither waits for the request
+ * nor breaks when it fails.
+ */
+function usagePanel(id) {
+  const usage = usageLoader(() => api('GET', `/api/adventures/${id}/usage`), usageFacts);
+  usage.refresh();
   return el('section', { class: 'card usage-panel' },
     el('h2', {}, t('usage.title')),
     el('p', { class: 'muted' }, t('usage.hostHint')),
-    usageFacts(usage));
+    usage.node);
 }
 
 /**
@@ -494,9 +498,7 @@ export async function adminAdventuresView() {
         el('td', {}, a.hostName),
         el('td', {}, badge('state', t(`adventures.state.${a.state}`))),
         el('td', {}, String(a.playerCount)),
-        el('td', { class: 'num', title: t('usage.breakdown', {
-          prompt: formatNumber(a.usage.promptTokens), completion: formatNumber(a.usage.completionTokens), calls: formatNumber(a.usage.calls),
-        }) }, usageTotal(a.usage)),
+        el('td', { class: 'num' }, usageDetails(a.usage)),
         el('td', {}, formatDate(a.createdAt)),
         el('td', { class: 'row-actions' },
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),

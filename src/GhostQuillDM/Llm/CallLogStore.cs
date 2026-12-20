@@ -60,15 +60,16 @@ public sealed record CallDetail(
 public sealed record CallLogPage(long? AdventureId, string? AdventureTitle, int RetentionDays, UsageTotals? Usage, List<CallSummary> Calls, long? Next);
 
 /// <summary>
-/// One provider's token totals over the call log's retention, under the name the calls were made with: a renamed provider, or a new
-/// provider that SQLite gave a deleted one's id, has a row per name.
+/// One provider's token totals over the call log's retention, under the name the calls were made with. <see cref="NameStatus"/> says
+/// what that name is now: <c>current</c> (the provider with this id has it), <c>earlier</c> (the provider with this id has since been
+/// renamed, or is a new provider that SQLite gave a deleted one's id), or <c>deleted</c> (no provider has this id).
 /// </summary>
-public sealed record ProviderUsage(long ProviderId, string ProviderName, UsageTotals Usage);
+public sealed record ProviderUsage(long ProviderId, string ProviderName, string NameStatus, UsageTotals Usage);
 
 /// <summary>
 /// The token totals per provider of the calls since <see cref="Since"/>, the start of the call log's retention of
 /// <see cref="RetentionDays"/> days (#29). Unlike an adventure's totals they are worked out from the call log, so they cover only what
-/// it still keeps.
+/// it still keeps: pruned calls and the calls of deleted adventures no longer count.
 /// </summary>
 public sealed record ProviderUsageReport(int RetentionDays, DateTimeOffset Since, List<ProviderUsage> Providers);
 
@@ -177,26 +178,34 @@ public sealed class CallLogStore(Db db)
     }
 
     /// <summary>
-    /// The token totals per provider (and provider name, as logged) of the calls since <paramref name="since"/>, provider tests
-    /// included, ordered by name in any case.
+    /// The per-provider totals' query. It reads only columns of <c>call_log_usage_by_time</c> (migration 12), so it never touches the
+    /// stored prompts and replies; a test checks the plan.
+    /// </summary>
+    internal const string ProviderUsageSql =
+        """
+        SELECT c.provider_id, c.provider_name,
+            CASE WHEN p.id IS NULL THEN 'deleted' WHEN p.name = c.provider_name THEN 'current' ELSE 'earlier' END AS status,
+            COUNT(*), COALESCE(SUM(c.prompt_tokens), 0), COALESCE(SUM(c.completion_tokens), 0), COALESCE(SUM(c.reasoning_tokens), 0),
+            SUM(c.usage_estimated)
+        FROM call_log c LEFT JOIN providers p ON p.id = c.provider_id
+        WHERE c.at >= $since
+        GROUP BY c.provider_id, c.provider_name
+        ORDER BY c.provider_id, status = 'current' DESC, c.provider_name COLLATE NOCASE
+        """;
+
+    /// <summary>
+    /// The token totals per provider and provider name (as logged) of the calls since <paramref name="since"/>, provider tests included:
+    /// by provider id, so a renamed provider's rows sit together, with its current name first.
     /// </summary>
     public async Task<List<ProviderUsage>> ProviderUsageAsync(DateTimeOffset since, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
-            """
-            SELECT provider_id, provider_name, COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0),
-                COALESCE(SUM(reasoning_tokens), 0), SUM(usage_estimated)
-            FROM call_log
-            WHERE at >= $since
-            GROUP BY provider_id, provider_name
-            ORDER BY provider_name COLLATE NOCASE, provider_id
-            """).With("$since", Timestamp(since));
+        await using var command = connection.Command(ProviderUsageSql).With("$since", Timestamp(since));
         await using var reader = await command.ExecuteReaderAsync(ct);
         var providers = new List<ProviderUsage>();
         while (await reader.ReadAsync(ct))
         {
-            providers.Add(new ProviderUsage(reader.GetInt64(0), reader.GetString(1), ReadTotals(reader, 2)));
+            providers.Add(new ProviderUsage(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), ReadTotals(reader, 3)));
         }
         return providers;
     }

@@ -9,6 +9,7 @@ public static class BrowserModules
         class Node {
           constructor() { this.childNodes = []; }
           append(...children) { for (const c of children) this.childNodes.push(typeof c === 'string' ? new Text(c) : c); }
+          replaceChildren(...children) { this.childNodes = []; this.append(...children); }
         }
         class Text extends Node {
           constructor(data) { super(); this.data = data; }
