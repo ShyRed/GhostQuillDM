@@ -256,7 +256,9 @@ public sealed class ArchivistTests : IAsyncDisposable
         // Play goes on through two more rounds while the Archivist fails: rounds 0, 1 and 2 become final.
         await PlayRoundsAsync(table, 3);
 
-        var failing = await table.Admin.MemoryOk(table.Id);
+        // Between its tries (a try may be under way at any moment).
+        var failing = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Jobs.Exists(j => j is { Round: 0, State: "pending", Error: "http_error" }),
+            "round 0's job waiting for its next try");
         Assert.Empty(failing.Rounds);
         var first = failing.Jobs.Single(j => j.Round == 0);
         Assert.Equal(("pending", "http_error"), (first.State, first.Error));
@@ -293,7 +295,8 @@ public sealed class ArchivistTests : IAsyncDisposable
         table.Llm.Archivist = Held(release.Task);
         await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
         await PlayEvents.WaitUntilAsync(() => table.Llm.ArchivistRequests.Count == 1, "the held Archivist request");
-        Assert.Equal("running", _app.Text("SELECT state FROM turn_final_jobs WHERE hook = 'archivist' AND round = 0"));
+        await PlayEvents.WaitUntilAsync(() => _app.Text("SELECT state FROM turn_final_jobs WHERE hook = 'archivist' AND round = 0") == "running",
+            "round 0's job running");
         table.Llm.Archivist = Completion(QuietRound);
 
         _app.Dispose();
