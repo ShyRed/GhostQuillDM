@@ -36,7 +36,7 @@ We chose server-side hiding over hiding in the browser, so tags are never sent t
 
 ## Consequences
 
-- Migration 0010 adds `dm_turns.mechanics` and `mechanics_error`, `characters.dead` and `rolls`. Turns written before #13 have no mechanics.
+- Migration 0011 adds `dm_turns.mechanics` and `mechanics_error`, `characters.dead` and `rolls`. Turns written before #13 have no mechanics.
 - The raw reply with its tags is not kept in the event log; the call log (#16) keeps what the model returned. The tags themselves are kept, structured, with the attempt.
 - A turn with broken tags costs one more (background) LLM call, and its final event waits for it.
 - A player who submits an action without rolling may start the DM turn (being the last to act) with the check unrolled; the action box asks them to roll first.
