@@ -42,6 +42,14 @@ public sealed class BackupTests : IDisposable
         return command.ExecuteScalar();
     }
 
+    /// <summary>The backup passes SQLite's integrity check and holds between the given numbers of users.</summary>
+    private void AssertIntactCopy(string name, long minUsers, long maxUsers)
+    {
+        using var copy = OpenBackup(name);
+        Assert.Equal("ok", Scalar(copy, "PRAGMA integrity_check"));
+        Assert.InRange((long)Scalar(copy, "SELECT COUNT(*) FROM users")!, minUsers, maxUsers);
+    }
+
     private long LiveUserVersion()
     {
         using var connection = new SqliteConnection($"Data Source={_app.DatabasePath};Pooling=False");
@@ -93,12 +101,7 @@ public sealed class BackupTests : IDisposable
         var registered = await writer;
 
         Assert.Equal(5, backups.Select(b => b.Name).Distinct().Count());
-        foreach (var backup in backups)
-        {
-            using var copy = OpenBackup(backup.Name);
-            Assert.Equal("ok", Scalar(copy, "PRAGMA integrity_check"));
-            Assert.InRange((long)Scalar(copy, "SELECT COUNT(*) FROM users")!, 1, registered + 1);
-        }
+        Assert.All(backups, b => AssertIntactCopy(b.Name, minUsers: 1, maxUsers: registered + 1));
         Assert.Equal(registered + 1, _app.Count("users"));
     }
 
@@ -110,12 +113,7 @@ public sealed class BackupTests : IDisposable
         var both = await Task.WhenAll(BackupOk(admin), BackupOk(admin));
 
         Assert.NotEqual(both[0].Name, both[1].Name);
-        foreach (var backup in both)
-        {
-            using var copy = OpenBackup(backup.Name);
-            Assert.Equal("ok", Scalar(copy, "PRAGMA integrity_check"));
-            Assert.Equal(1L, Scalar(copy, "SELECT COUNT(*) FROM users"));
-        }
+        Assert.All(both, b => AssertIntactCopy(b.Name, minUsers: 1, maxUsers: 1));
         Assert.Equal(2, Directory.GetFiles(BackupsDirectory).Length);
     }
 
