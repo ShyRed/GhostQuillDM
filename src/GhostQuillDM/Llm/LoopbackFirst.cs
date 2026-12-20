@@ -36,20 +36,25 @@ internal static class LoopbackFirst
     /// <summary>Connects a fresh socket (a failed one cannot be reused on every platform), with Nagle off as the default handler does.</summary>
     private static async ValueTask<Stream> OpenAsync(EndPoint endPoint, CancellationToken ct)
     {
-        Socket? socket = endPoint is DnsEndPoint
+        var socket = endPoint is DnsEndPoint
             ? new Socket(SocketType.Stream, ProtocolType.Tcp)
             : new Socket(endPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
             socket.NoDelay = true;
             await socket.ConnectAsync(endPoint, ct);
-            var stream = new NetworkStream(socket, ownsSocket: true);
-            socket = null; // The stream owns it now.
-            return stream;
         }
-        finally
+        catch (SocketException)
         {
-            socket?.Dispose();
+            socket.Dispose();
+            throw;
         }
+        catch (OperationCanceledException)
+        {
+            socket.Dispose();
+            throw;
+        }
+        // The stream owns the connected socket from here on.
+        return new NetworkStream(socket, ownsSocket: true);
     }
 }
