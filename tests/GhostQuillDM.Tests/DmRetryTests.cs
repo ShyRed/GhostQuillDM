@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Tests.Infrastructure;
 using GhostQuillDM.Turns;
@@ -235,6 +236,102 @@ public sealed class DmRetryTests : IAsyncDisposable
         Assert.True(await bob.QuietForAsync(TimeSpan.FromMilliseconds(500)));
         Assert.Equal(4, table.Llm.Requests.Count);
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM rounds WHERE number = 1 AND final_dm_turn_id IS NOT NULL"));
+    }
+
+    [Fact]
+    public async Task Deleting_the_adventure_during_the_retry_stops_it_and_leaves_nothing_behind()
+    {
+        var aborted = new TaskCompletionSource();
+        var table = await Round1(Failing("http_500"), NoticeAbort(aborted, StreamThenStall(Delta("Half of the retry "))));
+        await using var bob = await table.Stream(table.Bob);
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await bob.UntilAsync("dm_turn_retrying");
+        await bob.UntilAsync("dm_turn_delta");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).StatusCode);
+
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.GetAsync($"/api/adventures/{table.Id}")).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => _app.Count("dm_turns") == 0, "the adventure's event log to go with it");
+        Assert.Equal(4, table.Llm.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("finish")]
+    [InlineData("delete")]
+    public async Task A_retry_whose_attempt_a_finish_or_delete_settled_first_adds_no_attempt(string how)
+    {
+        // The race between the failed call and the retry's command: the finish or delete runs first, so the retry finds nothing to retry.
+        var table = await Round1(StreamThenStall(Delta("Stalled ")));
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count == 3, "round 1's request");
+        var job = new TurnJob(table.Id, _app.Scalar("SELECT d.id FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.number = 1"),
+            _app.Scalar("SELECT id FROM rounds WHERE number = 1"), 1, 1);
+        var settled = how == "finish" ? await table.Lifecycle("finish") : await table.Alice.DeleteAsync($"/api/adventures/{table.Id}");
+        Assert.True(settled.IsSuccessStatusCode);
+
+        var (next, appended) = await _app.Services.GetRequiredService<TurnStore>().RetryTurnAsync(job, "http_error", DateTimeOffset.UtcNow);
+
+        Assert.Equal((null, null), (next, appended));
+        Assert.Equal(how == "finish" ? 1 : 0, _app.Scalar("SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.number = 1"));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE auto_retry = 1"));
+    }
+
+    [Fact]
+    public async Task A_retry_cut_short_by_a_restart_is_recorded_as_interrupted_and_the_host_can_retry()
+    {
+        var directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+        var retryArrived = new TaskCompletionSource();
+        Func<HttpContext, Task> hang = async context =>
+        {
+            retryArrived.TrySetResult();
+            await StreamThenStall(Delta("Half of the retry "))(context);
+        };
+        long id;
+        await using (var llm = await FakeLlmServer.StartAsync(Sequence(Reply("The bible."), Reply("The opening."), Failing("http_500"), hang)))
+        {
+            using var before = new TestApp(dataDirectory: directory);
+            await using var table = await Table.CreateAsync(before, Reply("unused"), providerUrl: llm.BaseUrl);
+            id = table.Id;
+            await table.StartOk();
+            await table.WaitForPhaseAsync(1, "players");
+            await table.ActOk(table.Bob, 1, "Mira acts.");
+            await retryArrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        await using var again = await FakeLlmServer.StartAsync(Reply("After the restart."));
+        using (var after = new TestApp(dataDirectory: directory))
+        {
+            var alice = after.Browser();
+            (await alice.Login("alice")).EnsureSuccessStatusCode();
+            await using var feed = await FeedStream.OpenAsync(alice, id);
+            var (retrying, _) = await feed.UntilAsync("dm_turn_retrying");
+            var (failed, between) = await feed.UntilAsync("dm_turn_failed");
+
+            Assert.Equal(2, retrying.Data<DmTurnRetryingRow>().Attempt);
+            Assert.Equal((2, "interrupted", true), (failed.Data<DmTurnFailedRow>().Attempt, failed.Data<DmTurnFailedRow>().Error, failed.Data<DmTurnFailedRow>().AutoRetry));
+            Assert.DoesNotContain(between, e => e.Type is "dm_turn_snapshot" or "dm_turn_delta");
+            Assert.Equal(0, after.Scalar("SELECT COUNT(*) FROM dm_turns WHERE status = 'pending'"));
+            Assert.Equal("failed", (await alice.GetFromJsonAsync<RoundRow>($"/api/adventures/{id}/round"))!.Phase);
+
+            var admin = after.Browser();
+            (await admin.Login("admin")).EnsureSuccessStatusCode();
+            Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{after.Scalar("SELECT id FROM providers")}", new
+            {
+                name = "fake", baseUrl = again.BaseUrl, narrationModel = "fake-7b", maxParallel = 2,
+            })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await alice.PostAsJsonAsync($"/api/adventures/{id}/turn", new { round = 1 })).StatusCode);
+            var (turn, _) = await feed.UntilAsync("dm_turn");
+            Assert.Equal((3, "After the restart."), (turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
+        }
+        try
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort; the OS temp folder is cleaned eventually.
+        }
     }
 
     [Fact]

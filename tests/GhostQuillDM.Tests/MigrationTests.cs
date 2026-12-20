@@ -212,6 +212,49 @@ public sealed class MigrationTests : IDisposable
         Assert.Throws<SqliteException>(() => app.Scalar("UPDATE rounds SET final_at = 'x' WHERE id = 60 RETURNING 0"));
     }
 
+    [Fact]
+    public async Task Migration_9_marks_no_existing_attempt_as_an_automatic_retry_and_allows_one_only_after_a_failed_attempt()
+    {
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number <= 8))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            // An adventure under way: the opening final, round 1 failed once, round 2 never reached.
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'Adventure', 'en', 4, 'CODE0001', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (10, 1, 0, '2026-12-01T00:00:00Z'), (11, 1, 1, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (100, 10, 1, 'done', 'Told.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 100, final_at = '2026-12-01T00:00:00Z' WHERE id = 10;
+                INSERT INTO actions (round_id, character_name, kind, text, created_at, updated_at)
+                VALUES (11, 'Mira', 'action', 'Acted.', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, error, created_at) VALUES (110, 11, 1, 'failed', 'provider_error', '2026-12-01T00:00:00Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE auto_retry <> 0"));
+        static string Insert(int attempt, string status, string kind = "generated") =>
+            $"INSERT INTO dm_turns (round_id, attempt, status, kind, auto_retry, created_at) VALUES (11, {attempt}, '{status}', '{kind}', 1, '') RETURNING 0";
+        // Not right after nothing, nor as an edit; right after the failed attempt it is allowed, but never twice in a row.
+        Assert.Contains("automatic retry", Assert.Throws<SqliteException>(() => app.Scalar(Insert(3, "failed"))).Message);
+        Assert.Contains("automatic retry", Assert.Throws<SqliteException>(() => app.Scalar(Insert(2, "done", "edited"))).Message);
+        Assert.Equal(0, app.Scalar(Insert(2, "failed")));
+        Assert.Contains("automatic retry", Assert.Throws<SqliteException>(() => app.Scalar(Insert(3, "pending"))).Message);
+    }
+
     private static long[] Rounds(TestApp app, string where)
     {
         using var connection = new SqliteConnection($"Data Source={app.DatabasePath}");
