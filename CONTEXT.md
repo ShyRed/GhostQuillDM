@@ -29,7 +29,7 @@ One ongoing story played by a group with the DM, from setup to finish.
 _Avoid_: Campaign, game, session, room
 
 **Host**:
-The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate, edit the Codex). The host is one of the adventure's players only once they create their own character.
+The user who created an adventure and holds its powers (invite, approve, kick, trigger the DM, regenerate or edit the latest DM turn, edit the Codex). The host is one of the adventure's players only once they create their own character.
 _Avoid_: Owner, GM, admin
 
 **Player**:
@@ -129,7 +129,7 @@ The DM's narration that closes a round.
 _Avoid_: DM response, reply
 
 **Attempt**:
-One try at writing a round's DM turn: the first generation, a retry or a regeneration. The round's DM turn is its newest finished attempt; a failed attempt keeps only its error. After a failed attempt the host can start the round's DM turn again.
+One try at writing a round's DM turn: the first generation, a retry, a regeneration, or the host's edit (their own text, without the DM). The round's DM turn is its newest finished attempt; older finished attempts are **superseded** and stay in the event log as they were. A failed attempt keeps only its error. After a failed attempt the host can start the round's DM turn again; after a failed regeneration the version before it stays the round's DM turn.
 
 **Action**:
 What one player's character does in a round, written in free text of any length. Its player can edit it until the round's DM turn starts, but not withdraw it. Its text stays with its author until then; then everyone sees every action of the round, and they are final. An action longer than the DM reads gets a condensed action; the event log keeps it whole.
@@ -146,10 +146,11 @@ _Avoid_: Skip, pass
 An optional time limit per player phase, after which the DM turn starts.
 
 **Final**:
-A DM turn is final once its edit window closes; only final turns change game state and memory.
+A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final runs the **turn final hook** once, which mechanics and the Archivist attach to.
 
 **Edit window**:
-The period after a DM turn during which the host may regenerate or edit it; it closes when the first action of the next round arrives.
+The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.
+_Avoid_: Grace period, draft
 
 **Condensed action**:
 A shorter version of a long action that the DM reads in place of the original (unless the round leaves room for the whole action and the version is not author-written). The utility model writes it when the action is submitted or edited; its author sees it and may rewrite it (then it is **author-written** and never condensed again), until the DM turn starts. If condensing fails, the DM reads the start of the full action. It belongs to one version of the action's text: editing the text discards it and condenses again.
