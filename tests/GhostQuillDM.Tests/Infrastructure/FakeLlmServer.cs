@@ -219,7 +219,8 @@ public sealed class FakeLlmServer : IAsyncDisposable
         "error_in_200_stream" => Stream(Delta("Partial "), StreamError("context size exceeded")),
         "refused" => Refuse(),
         "cut_off" => Stream(Delta("Partial ")),
-        "dropped_mid_stream" => StreamThenDrop(Task.Delay(TimeSpan.FromMilliseconds(200)), Delta("Partial ")),
+        // The drop waits per request (a gate made with the script would long be over), so the text reaches the client before it.
+        "dropped_mid_stream" => context => StreamThenDrop(Task.Delay(TimeSpan.FromMilliseconds(200)), Delta("Partial "))(context),
         "not_a_stream" => HttpError(200, """{"choices":[]}"""),
         "unreadable_event" => Stream(Delta("Partial "), "{not json"),
         "stalls" => StreamThenStall(Delta("Partial ")),
