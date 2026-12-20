@@ -250,3 +250,9 @@ _Avoid_: Batch job, async job
 **Call log**:
 The admin-visible record of every LLM call (prompt, response, tokens, timing), kept for a limited time.
 _Avoid_: Audit log
+
+### Operations
+
+**Backup**:
+A consistent copy of the server's database that an admin takes with "Backup now" while the server keeps running, kept in the backups folder of the data directory. It does not include the keys folder that decrypts stored API keys.
+_Avoid_: Snapshot, dump, export (an export is one adventure's story or data)
