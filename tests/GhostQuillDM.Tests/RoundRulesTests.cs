@@ -113,7 +113,7 @@ public sealed class RoundRulesTests : IAsyncDisposable
         await Refused(table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/provider", new { providerId = otherId }), HttpStatusCode.Forbidden, "not_host");
         await Refused(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/provider", new { providerId = 999 }), HttpStatusCode.BadRequest,
             "unknown_provider");
-        await Refused(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/provider", new { providerId = (long?)null }), HttpStatusCode.BadRequest,
+        await Refused(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/provider", new Dictionary<string, object?> { ["providerId"] = null }), HttpStatusCode.BadRequest,
             "unknown_provider");
         // The other settings stay fixed after the start.
         await Refused(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}", new

@@ -316,9 +316,8 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
     public async Task A_round_whose_actions_alone_exceed_the_context_still_gets_a_prompt_that_fits_with_the_long_actions_cut()
     {
         var table = await Playing([Reply("Both read.")]);
-        var limit = (await table.Round(table.Bob)).ActionReadLimit;
-        Assert.NotNull(limit);
-        Assert.InRange(limit.Value, 1000, 19_999);
+        // Missing (null) would read as 0, outside the range.
+        Assert.InRange((await table.Round(table.Bob)).ActionReadLimit ?? 0, 1000, 19_999);
 
         var full = "MIRA-BEGIN " + new string('m', 19_000) + " MIRA-END";
         await table.ActOk(table.Bob, 1, full);
