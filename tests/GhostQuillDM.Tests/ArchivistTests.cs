@@ -596,9 +596,10 @@ public sealed class ArchivistTests : IAsyncDisposable
         await aborted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await PlayEvents.WaitUntilAsync(() => table.Llm.ArchivistRequests.Count == 2, "the rebuild's pass");
         release.SetResult();
-        var memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        // A moment for a late report of the stopped pass, which must record nothing.
         await Task.Delay(300);
-        memory = await table.Admin.MemoryOk(table.Id);
+        var memory = await table.Admin.MemoryOk(table.Id);
         Assert.Equal("Rebuilt.", Assert.Single(memory.Memories).Text);
         Assert.Single(memory.Threads);
         Assert.Equal(("done", 1), (memory.Jobs.Single().State, memory.Jobs.Single().Attempts));
