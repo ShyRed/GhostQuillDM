@@ -34,6 +34,8 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(JsonTestResponse))]
 [JsonSerializable(typeof(CallLogPage))]
 [JsonSerializable(typeof(CallDetail))]
+[JsonSerializable(typeof(UsageTotals))]
+[JsonSerializable(typeof(ProviderUsageReport))]
 [JsonSerializable(typeof(SystemReport))]
 [JsonSerializable(typeof(CreateAdventureRequest))]
 [JsonSerializable(typeof(AdventureSettingsInput))]

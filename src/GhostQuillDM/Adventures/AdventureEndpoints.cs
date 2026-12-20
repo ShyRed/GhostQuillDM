@@ -29,6 +29,7 @@ public static class AdventureEndpoints
         adventures.MapPut("/{id:long}/provider", (long id, ProviderChangeRequest request, HttpContext http, AdventureService service,
             CancellationToken ct) => SetProvider(service.SetProviderAsync(UserId(http), id, request.ProviderId, ct)));
         adventures.MapDelete("/{id:long}", Delete);
+        adventures.MapGet("/{id:long}/usage", Usage);
         adventures.MapPost("/{id:long}/invite-code", RegenerateInviteCode);
         adventures.MapPost("/{id:long}/join-requests/{userId:long}/approve", Approve);
         adventures.MapPost("/{id:long}/join-requests/{userId:long}/reject", Reject);
@@ -65,6 +66,14 @@ public static class AdventureEndpoints
         long id, AdventureSettingsInput input, HttpContext http, AdventureService service, CancellationToken ct) =>
         ToDetails(await service.UpdateSettingsAsync(UserId(http), id, input, ct));
 
+    /// <summary>The host's view of the adventure's token totals (#29).</summary>
+    private static async Task<Results<Ok<UsageTotals>, JsonHttpResult<ApiError>>> Usage(
+        long id, HttpContext http, AdventureService service, CancellationToken ct)
+    {
+        var outcome = await service.GetUsageAsync(UserId(http), id, ct);
+        return outcome.Value is { } usage ? TypedResults.Ok(usage) : Problem(outcome);
+    }
+
     private static async Task<Results<NoContent, JsonHttpResult<ApiError>>> Delete(
         long id, HttpContext http, AdventureService service, CancellationToken ct) =>
         ToNoContent(await service.DeleteAsync(UserId(http), id, ct));
@@ -93,10 +102,15 @@ public static class AdventureEndpoints
         long id, long userId, HttpContext http, AdventureService service, CancellationToken ct) =>
         ToNoContent(await service.DecideJoinRequestAsync(UserId(http), id, userId, approve: false, ct));
 
-    private static async Task<Ok<List<AdminAdventureItem>>> AdminList(AdventureService service, CancellationToken ct) =>
-        TypedResults.Ok((await service.ListAllAsync(ct))
-            .Select(a => new AdminAdventureItem(a.Id, a.Title, a.State.ToDb(), a.HostName, a.PlayerCount, a.CreatedAt))
+    /// <summary>Every adventure, with its token totals (#29).</summary>
+    private static async Task<Ok<List<AdminAdventureItem>>> AdminList(AdventureService service, CallLogStore callLog, CancellationToken ct)
+    {
+        var usage = await callLog.AllAdventureUsageAsync(ct);
+        return TypedResults.Ok((await service.ListAllAsync(ct))
+            .Select(a => new AdminAdventureItem(a.Id, a.Title, a.State.ToDb(), a.HostName, a.PlayerCount, a.CreatedAt,
+                usage.GetValueOrDefault(a.Id, UsageTotals.None)))
             .ToList());
+    }
 
     private static async Task<Results<NoContent, NotFound<ApiError>>> AdminDelete(long id, AdventureService service, CancellationToken ct) =>
         await service.AdminDeleteAsync(id, ct) ? TypedResults.NoContent() : TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));

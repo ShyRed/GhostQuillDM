@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { usageLoader, usageTotal } from './usage.js';
 
 export async function providersView() {
   const status = el('div');
@@ -11,6 +12,11 @@ export async function providersView() {
 
   function stopStream() {
     if (stream) { stream.close(); stream = null; }
+  }
+
+  /** After a test: its calls count toward the usage table once the call log has written them, a moment after the call ends. */
+  function refreshUsageSoon() {
+    setTimeout(() => usage.refresh(), 1000);
   }
 
   function showForm(provider) {
@@ -77,6 +83,7 @@ export async function providersView() {
       start.disabled = false;
       stop.disabled = true;
       if (node) info.append(node);
+      refreshUsageSoon();
     };
 
     start.addEventListener('click', () => {
@@ -141,6 +148,7 @@ export async function providersView() {
         result.replaceChildren(message('error', errorText(error.code)));
       }
       run.disabled = false;
+      refreshUsageSoon();
     });
     return el('section', { class: 'card' },
       el('h2', {}, t('providers.jsonTestTitle')),
@@ -173,7 +181,9 @@ export async function providersView() {
           })))))));
   }
 
-  await load();
+  // The usage table has its own request and error line, so provider management works even when the statistics fail.
+  const usage = usageLoader(() => api('GET', '/api/admin/usage'), providerUsage);
+  await Promise.all([load(), usage.refresh()]);
   const view = el('div', { class: 'stack' },
     el('h1', {}, t('providers.title')),
     el('p', { class: 'muted' }, t('providers.intro')),
@@ -181,7 +191,38 @@ export async function providersView() {
     status,
     listHost,
     formHost,
-    testHost);
+    testHost,
+    el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node));
   view.cleanup = stopStream;
   return view;
+}
+
+/** A provider's name in the usage table, marked when it is no longer the name of a provider with that id. */
+function providerName(row) {
+  if (row.nameStatus === 'current') return row.providerName;
+  const note = row.nameStatus === 'deleted' ? t('usage.deletedProvider') : t('usage.earlierName');
+  return [row.providerName, ' ', el('small', { class: 'muted' }, note)];
+}
+
+/**
+ * The token totals per provider over the call log's retention (#29): worked out from the call log, so pruned calls and the calls of
+ * deleted adventures no longer count. Rows go by provider id, so a renamed provider's rows sit together, its current name first.
+ */
+function providerUsage(report) {
+  const num = (value) => el('td', { class: 'num' }, formatNumber(value));
+  const intro = el('p', { class: 'muted' },
+    t('usage.providersIntro', { days: formatNumber(report.retentionDays), since: formatDate(report.since) }));
+  const table = report.providers.length === 0
+    ? el('p', { class: 'muted' }, t('usage.providersNone'))
+    : el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, t('usage.provider')), el('th', { class: 'num' }, t('usage.calls')), el('th', { class: 'num' }, t('usage.prompt')),
+        el('th', { class: 'num' }, t('usage.completion')), el('th', { class: 'num' }, t('usage.total')))),
+      el('tbody', {}, report.providers.map((p) => el('tr', {},
+        el('td', {}, providerName(p)),
+        num(p.usage.calls),
+        num(p.usage.promptTokens),
+        num(p.usage.completionTokens),
+        el('td', { class: 'num' }, usageTotal(p.usage)))))));
+  return el('div', { class: 'stack' }, intro, table);
 }

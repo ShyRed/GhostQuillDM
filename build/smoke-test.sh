@@ -5,9 +5,9 @@
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
-# (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the Archivist's memories and
-# threads of every final turn, read back by the admin and rebuilt (#17), "Backup now" (SQLite online
-# backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
+# admin (#29), the Archivist's memories and threads of every final turn, read back by the admin and rebuilt (#17), "Backup now" (SQLite
+# online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -251,6 +251,19 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admi
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"callLogRetentionDays":14}' "$URL/api/admin/settings" | grep -q '"callLogRetentionDays":14' \
   || fail "the call log's retention was not saved"
 curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep -q '"purpose":"provider_test"' || fail "the provider tests are not in the call log"
+
+echo "== usage: the host reads the adventure's token totals, admins per adventure and per provider; players cannot (#29, new JSON types under AOT)"
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/usage" | tee "$WORK/usage.json"
+echo
+grep -qE '^\{"calls":[4-9][0-9]*,"promptTokens":[1-9][0-9]*,"completionTokens":[1-9][0-9]*,"reasoningTokens":[0-9]+,"estimatedCalls":[0-9]+,"totalTokens":[1-9][0-9]*\}$' "$WORK/usage.json" \
+  || fail "the host's token totals are missing"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/usage")"
+[[ "$STATUS" == "403" ]] || fail "a player's usage request returned $STATUS instead of 403"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"usage":{"calls":[4-9][0-9]*,"promptTokens":[1-9]' || fail "the admin's adventure list has no token totals"
+curl -fsS -b "$JAR" "$URL/api/admin/usage" | tee "$WORK/provider-usage.json"
+echo
+grep -q '"retentionDays":14,"since":"[^"]*","providers":\[{"providerId":[0-9]*,"providerName":"fake","nameStatus":"current","usage":{"calls":[1-9]' "$WORK/provider-usage.json" \
+  || fail "the token totals per provider are missing"
 
 echo "== JSON chat: the structured-output test walks the fallback chain (json_schema, json_object refused, prompt + tolerant parse; new JSON types under AOT)"
 curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-json" | tee "$WORK/json-schema.json"

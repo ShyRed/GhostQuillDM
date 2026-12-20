@@ -56,3 +56,8 @@ export function formatTime(iso) {
 export function formatDate(iso) {
   return new Intl.DateTimeFormat(current, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
 }
+
+/** A count or token number, grouped the way the UI language writes numbers. */
+export function formatNumber(value) {
+  return new Intl.NumberFormat(current).format(value);
+}
