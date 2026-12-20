@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 
 namespace GhostQuillDM.Tests;
@@ -286,6 +288,9 @@ public sealed class CallLogTests : IAsyncDisposable
         var events = await (await admin.GetAsync($"/api/admin/providers/{provider}/test-stream")).ReadEvents();
 
         Assert.Equal(["delta", "usage", "done"], events.Select(e => e.Type));
+        // Wait until the writer has tried (and failed) to write the entry before the trigger goes.
+        var inbox = _app.Services.GetRequiredService<CallLog>();
+        await PlayEvents.WaitUntilAsync(() => inbox.QueuedBytes == 0, "the failed write");
         Execute(_app, "DROP TRIGGER refuse_call_log;");
         await (await admin.GetAsync($"/api/admin/providers/{provider}/test-stream")).ReadEvents();
         Assert.Single(await admin.WaitForCallsAsync(null, 1));

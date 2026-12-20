@@ -198,6 +198,9 @@ public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions>
 
     internal ChannelReader<(CallRecord Record, long Bytes)> Reader => _channel.Reader;
 
+    /// <summary>The bytes of the entries not yet written (or given up), the one being written included; 0 once the writer is idle.</summary>
+    internal long QueuedBytes => Interlocked.Read(ref _queuedBytes);
+
     /// <summary>An entry has left the inbox (written or not): its bytes no longer count.</summary>
     internal void Done(long bytes) => Interlocked.Add(ref _queuedBytes, -bytes);
 
