@@ -10,9 +10,11 @@ namespace GhostQuillDM.Turns;
 
 /// <summary>
 /// One attempt at a round's DM turn waiting to be written, how it came about (<see cref="AttemptKinds"/>: a first generation or a
-/// regeneration), and the live key its streamed text goes under.
+/// regeneration; <see cref="AutoRetry"/> when it is the DM's automatic retry of the failed attempt before it, #11), and the live key its
+/// streamed text goes under.
 /// </summary>
-public sealed record TurnJob(long AdventureId, long DmTurnId, long RoundId, int Round, int Attempt, string Kind = AttemptKinds.Generated)
+public sealed record TurnJob(long AdventureId, long DmTurnId, long RoundId, int Round, int Attempt, string Kind = AttemptKinds.Generated,
+    bool AutoRetry = false)
 {
     /// <summary>A regeneration in the edit window: if it fails, the version before it stays the round's DM turn.</summary>
     public bool Regeneration => Kind == AttemptKinds.Regenerated;
@@ -102,7 +104,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         }
         else
         {
-            opening = await NewAttemptAsync(connection, transaction, adventureId, 0, now, AttemptKinds.Generated, ct);
+            opening = await NewAttemptAsync(connection, transaction, adventureId, 0, now, AttemptKinds.Generated, autoRetry: false, ct);
         }
         var appended = await AppendStateAsync(connection, transaction, adventureId, new AdventureStateEvent("active", now), null, ct);
         await transaction.CommitAsync(ct);
@@ -132,7 +134,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             }
         }
         var opening = await StateAsync(connection, transaction, adventureId, ct) is AdventureState.Active or AdventureState.Paused
-            ? await NewAttemptAsync(connection, transaction, adventureId, 0, now, AttemptKinds.Generated, ct)
+            ? await NewAttemptAsync(connection, transaction, adventureId, 0, now, AttemptKinds.Generated, autoRetry: false, ct)
             : null;
         await transaction.CommitAsync(ct);
         return opening;
@@ -224,7 +226,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         {
             await next.ExecuteNonQueryAsync(ct);
         }
-        var data = JsonSerializer.Serialize(new DmTurnEvent(job.RoundId, job.Round, job.Attempt, text, now, job.Kind), AppJsonContext.Default.DmTurnEvent);
+        var data = JsonSerializer.Serialize(new DmTurnEvent(job.RoundId, job.Round, job.Attempt, text, now, job.Kind, job.AutoRetry),
+            AppJsonContext.Default.DmTurnEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, job.AdventureId, TurnEventTypes.DmTurn, data, now, job.LiveKey, ct);
         await transaction.CommitAsync(ct);
         return appended;
@@ -252,9 +255,32 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         {
             return null;
         }
-        var data = JsonSerializer.Serialize(new DmTurnFailedEvent(job.RoundId, job.Round, job.Attempt, error, now, job.Regeneration),
+        var data = JsonSerializer.Serialize(new DmTurnFailedEvent(job.RoundId, job.Round, job.Attempt, error, now, job.Regeneration, job.AutoRetry),
             AppJsonContext.Default.DmTurnFailedEvent);
         return await FeedStore.AppendAsync(connection, transaction, job.AdventureId, TurnEventTypes.DmTurnFailed, data, now, job.LiveKey, ct);
+    }
+
+    /// <summary>
+    /// The DM's automatic retry (#11): records that attempt <paramref name="job"/> failed with <paramref name="error"/>, a transient error,
+    /// and adds the next attempt at the round's DM turn, of the same kind and marked as the automatic retry, with a
+    /// <see cref="TurnEventTypes.DmTurnRetrying"/> event that ends the failed attempt's live text everywhere. Null when there is nothing to
+    /// retry: the attempt was settled meanwhile (a finish dropped it) or the adventure is gone.
+    /// </summary>
+    public async Task<(TurnJob? Next, FeedEvent? Event)> RetryTurnAsync(TurnJob job, string error, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        if (await StateAsync(connection, transaction, job.AdventureId, ct) is not (AdventureState.Active or AdventureState.Paused)
+            || !await FailAttemptAsync(connection, transaction, job.DmTurnId, error, now, ct))
+        {
+            return (null, null);
+        }
+        var next = await NewAttemptAsync(connection, transaction, job.AdventureId, job.Round, now, job.Kind, autoRetry: true, ct);
+        var data = JsonSerializer.Serialize(new DmTurnRetryingEvent(job.RoundId, job.Round, next.Attempt, job.Attempt, error, now, job.Regeneration),
+            AppJsonContext.Default.DmTurnRetryingEvent);
+        var appended = await FeedStore.AppendAsync(connection, transaction, job.AdventureId, TurnEventTypes.DmTurnRetrying, data, now, job.LiveKey, ct);
+        await transaction.CommitAsync(ct);
+        return (next, appended);
     }
 
     public enum ChangeResult { Changed, NotFound, WrongState, Finished }
@@ -293,7 +319,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             await FailBibleAsync(connection, transaction, adventureId, null, AdventureErrors.AdventureFinished, now, ct);
             await using var writing = connection.Command(
                 """
-                SELECT r.id, d.attempt, d.id, r.number, d.kind FROM dm_turns d JOIN rounds r ON r.id = d.round_id
+                SELECT r.id, d.attempt, d.id, r.number, d.kind, d.auto_retry FROM dm_turns d JOIN rounds r ON r.id = d.round_id
                 WHERE r.adventure_id = $id AND d.status = 'pending' ORDER BY d.id DESC LIMIT 1
                 """, transaction).With("$id", adventureId);
             TurnJob? dropped = null;
@@ -302,11 +328,14 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
                 if (await reader.ReadAsync(ct))
                 {
                     liveKey = TurnJob.LiveKeyFor(reader.GetInt64(0), reader.GetInt32(1));
-                    dropped = new TurnJob(adventureId, reader.GetInt64(2), reader.GetInt64(0), reader.GetInt32(3), reader.GetInt32(1), reader.GetString(4));
+                    dropped = new TurnJob(adventureId, reader.GetInt64(2), reader.GetInt64(0), reader.GetInt32(3), reader.GetInt32(1), reader.GetString(4),
+                        reader.GetBoolean(5));
                 }
             }
-            // A dropped regeneration says so explicitly, so every browser, replaying or live, settles back on the version before it.
-            if (dropped is { Regeneration: true } && await FailTurnAsync(connection, transaction, dropped, AdventureErrors.AdventureFinished, now, ct) is { } failed)
+            // A dropped regeneration says so explicitly, so every browser, replaying or live, settles back on the version before it; so does a
+            // dropped automatic retry (#11), so no browser keeps the note that the DM is starting over.
+            if (dropped is { Regeneration: true } or { AutoRetry: true }
+                && await FailTurnAsync(connection, transaction, dropped, AdventureErrors.AdventureFinished, now, ct) is { } failed)
             {
                 events.Add(failed);
             }
@@ -417,7 +446,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         var turns = new List<TurnJob>();
         await using (var find = connection.Command(
             """
-            SELECT r.adventure_id, d.id, r.id, r.number, d.attempt, d.kind FROM dm_turns d JOIN rounds r ON r.id = d.round_id
+            SELECT r.adventure_id, d.id, r.id, r.number, d.attempt, d.kind, d.auto_retry FROM dm_turns d JOIN rounds r ON r.id = d.round_id
             WHERE d.status = 'pending' ORDER BY d.id
             """))
         await using (var reader = await find.ExecuteReaderAsync(ct))
@@ -425,7 +454,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             while (await reader.ReadAsync(ct))
             {
                 turns.Add(new TurnJob(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetInt32(4),
-                    reader.GetString(5)));
+                    reader.GetString(5), reader.GetBoolean(6)));
             }
         }
         await connection.CloseAsync();
@@ -463,7 +492,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         {
             return (refusal, null, null);
         }
-        var job = await NewAttemptAsync(connection, transaction, adventureId, round, now, AttemptKinds.Regenerated, ct);
+        var job = await NewAttemptAsync(connection, transaction, adventureId, round, now, AttemptKinds.Regenerated, autoRetry: false, ct);
         var data = JsonSerializer.Serialize(new DmTurnRegeneratingEvent(job.RoundId, job.Round, job.Attempt, now), AppJsonContext.Default.DmTurnRegeneratingEvent);
         var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, TurnEventTypes.DmTurnRegenerating, data, now, null, ct);
         await transaction.CommitAsync(ct);
@@ -598,9 +627,12 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         return (new TurnFinal(adventureId, latest.RoundId, latest.Round, latest.DmTurnId, latest.Attempt, latest.Kind, latest.Text, now), appended);
     }
 
-    /// <summary>Opens round <paramref name="round"/> if needed and adds a pending attempt of <paramref name="kind"/> at its DM turn.</summary>
+    /// <summary>
+    /// Opens round <paramref name="round"/> if needed and adds a pending attempt of <paramref name="kind"/> at its DM turn (the DM's automatic
+    /// retry of the failed attempt before it if <paramref name="autoRetry"/>).
+    /// </summary>
     internal static async Task<TurnJob> NewAttemptAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
-        DateTimeOffset now, string kind, CancellationToken ct)
+        DateTimeOffset now, string kind, bool autoRetry, CancellationToken ct)
     {
         long roundId;
         await using (var insert = connection.Command(
@@ -613,13 +645,13 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
         }
         await using var attempt = connection.Command(
             """
-            INSERT INTO dm_turns (round_id, attempt, status, kind, created_at)
-            SELECT $round, COALESCE(MAX(attempt), 0) + 1, 'pending', $kind, $now FROM dm_turns WHERE round_id = $round
+            INSERT INTO dm_turns (round_id, attempt, status, kind, auto_retry, created_at)
+            SELECT $round, COALESCE(MAX(attempt), 0) + 1, 'pending', $kind, $retry, $now FROM dm_turns WHERE round_id = $round
             RETURNING id, attempt
-            """, transaction).With("$round", roundId).With("$kind", kind).With("$now", AdventureStore.Timestamp(now));
+            """, transaction).With("$round", roundId).With("$kind", kind).With("$retry", autoRetry ? 1 : 0).With("$now", AdventureStore.Timestamp(now));
         await using var reader = await attempt.ExecuteReaderAsync(ct);
         await reader.ReadAsync(ct);
-        return new TurnJob(adventureId, reader.GetInt64(0), roundId, round, reader.GetInt32(1), kind);
+        return new TurnJob(adventureId, reader.GetInt64(0), roundId, round, reader.GetInt32(1), kind, autoRetry);
     }
 
     private static async Task<bool> FailBibleAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, long? generation,

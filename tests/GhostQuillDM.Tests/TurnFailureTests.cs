@@ -7,8 +7,9 @@ using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// A DM turn after the opening that fails (#9, ADR-0015): the failed attempt is recorded with its error code, its streamed text is
-/// discarded, everyone sees the round as failed, and the host can start the turn again. Automatic retries are #11's.
+/// A DM turn after the opening that fails (#9, ADR-0015), also on its automatic retry (#11): the failed attempts are recorded with their
+/// error codes, their streamed text is discarded, everyone sees the round as failed, and the host can retry the turn. DmRetryTests covers
+/// the automatic retry itself.
 /// </summary>
 public sealed class TurnFailureTests : IAsyncDisposable
 {
@@ -37,21 +38,12 @@ public sealed class TurnFailureTests : IAsyncDisposable
         { "empty", "empty_reply" },
     };
 
-    private static Func<HttpContext, Task> Failing(string how) => how switch
-    {
-        "http_500" => HttpError(500, """{"error":{"message":"model not loaded"}}"""),
-        "error_in_200_stream" => Stream(Delta("Partial "), StreamError("context size exceeded")),
-        "cut_off" => Stream(Delta("Partial ")),
-        "stalls" => StreamThenStall(Delta("Partial ")),
-        "empty" => Stream(Finish(), "[DONE]"),
-        _ => throw new ArgumentOutOfRangeException(nameof(how)),
-    };
 
     [Theory]
     [MemberData(nameof(Failures))]
     public async Task A_failed_turn_is_recorded_with_its_error_everyone_sees_the_round_failed_and_the_host_can_start_it_again(string how, string code)
     {
-        var table = _table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), Reply("The opening."), Failing(how), Reply("Second try.")));
+        var table = _table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), Reply("The opening."), Failing(how), Failing(how), Reply("Second try.")));
         await table.HostPlaysAsync();
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
@@ -63,7 +55,7 @@ public sealed class TurnFailureTests : IAsyncDisposable
         var (failed, before) = await bob.UntilAsync("dm_turn_failed");
 
         var failure = failed.Data<DmTurnFailedRow>();
-        Assert.Equal((1, 1, code), (failure.Round, failure.Attempt, failure.Error));
+        Assert.Equal((1, 2, code), (failure.Round, failure.Attempt, failure.Error));
         Assert.NotNull(failed.Id);
         Assert.DoesNotContain(before, e => e.Type == "dm_turn" && e.Data<DmTurnRow>().Round == 1);
         var view = await table.Round(table.Bob);
@@ -80,20 +72,20 @@ public sealed class TurnFailureTests : IAsyncDisposable
             Assert.True(await late.QuietForAsync(TimeSpan.FromMilliseconds(200)));
         }
 
-        // The host starts it again: a second attempt at the same round, with the same actions; the failed one stays in the log.
+        // The host retries it: a third attempt at the same round, with the same actions; the failed ones stay in the log.
         var player = await table.ForceTurn(table.Bob);
         Assert.Equal((HttpStatusCode.Forbidden, "not_host"), (player.StatusCode, await player.ErrorCode()));
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         var (again, _) = await bob.UntilAsync("dm_turn_started");
         var reveal = again.Data<DmTurnStartedRow>();
-        Assert.Equal((2, "Mira acts, edited."), (reveal.Attempt, reveal.Actions.Single(a => a.CharacterName == "Mira").Text));
+        Assert.Equal((3, "Mira acts, edited."), (reveal.Attempt, reveal.Actions.Single(a => a.CharacterName == "Mira").Text));
         Assert.True(reveal.Actions.Single(a => a.CharacterName == "Corin").HoldingBack);
         var (turn, _) = await bob.UntilAsync("dm_turn");
-        Assert.Equal((1, 2, "Second try."), (turn.Data<DmTurnRow>().Round, turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
+        Assert.Equal((1, 3, "Second try."), (turn.Data<DmTurnRow>().Round, turn.Data<DmTurnRow>().Attempt, turn.Data<DmTurnRow>().Text));
         await table.WaitForPhaseAsync(2, "players");
-        // Mira's action and Corin holding back, recorded once; the opening and two attempts at round 1.
+        // Mira's action and Corin holding back, recorded once; the opening and three attempts at round 1.
         Assert.Equal(2, _app.Count("actions"));
-        Assert.Equal(3, _app.Count("dm_turns"));
+        Assert.Equal(4, _app.Count("dm_turns"));
     }
 
     [Fact]

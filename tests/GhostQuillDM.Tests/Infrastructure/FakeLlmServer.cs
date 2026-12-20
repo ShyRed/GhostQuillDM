@@ -9,7 +9,11 @@ using Microsoft.Extensions.Logging;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
-public sealed record CapturedRequest(string? Authorization, long? ContentLength, string? TransferEncoding, JsonElement Body);
+public sealed record CapturedRequest(string? Authorization, long? ContentLength, string? TransferEncoding, JsonElement Body)
+{
+    /// <summary>When the request arrived.</summary>
+    public DateTime At { get; } = DateTime.UtcNow;
+}
 
 /// <summary>
 /// A scripted OpenAI-compatible server on a real port, so the app's HTTP client is exercised for real.
@@ -197,9 +201,81 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     public static object StreamError(string message) => new { error = new { code = 500, message, type = "server_error" } };
 
-    public static Func<HttpContext, Task> HttpError(int status, string body) => async context =>
+    /// <summary>Drops the connection before any response (a provider that crashes as the request arrives): <c>connection_failed</c>.</summary>
+    public static Func<HttpContext, Task> Refuse() => context =>
+    {
+        context.Abort();
+        return Task.CompletedTask;
+    };
+
+    /// <summary>
+    /// The ways a provider fails, each scripted, with the error code LlmClient (or the DM's work) reports for it and whether the DM
+    /// retries it by itself (#11): transient failures are, deterministic ones (HTTP 4xx other than 429) are not.
+    /// </summary>
+    public static Func<HttpContext, Task> Failing(string how) => how switch
+    {
+        "http_500" => HttpError(500, """{"error":{"message":"model not loaded"}}"""),
+        "http_503" => HttpError(503, "Service Unavailable"),
+        "http_429" => HttpError(429, """{"error":{"message":"slow down"}}"""),
+        "http_429_quota" => HttpError(429, """{"error":{"message":"You exceeded your current quota.","type":"insufficient_quota","code":"insufficient_quota"}}"""),
+        "http_408" => HttpError(408, "Request Timeout"),
+        "http_400" => HttpError(400, """{"error":{"message":"bad request"}}"""),
+        "http_401" => HttpError(401, """{"error":{"message":"invalid api key"}}"""),
+        "http_404" => HttpError(404, """{"error":{"message":"no such model"}}"""),
+        "error_in_200_stream" => Stream(Delta("Partial "), StreamError("context size exceeded")),
+        "refused" => Refuse(),
+        "cut_off" => Stream(Delta("Partial ")),
+        // The drop waits per request (a gate made with the script would long be over), so the text reaches the client before it.
+        "dropped_mid_stream" => context => StreamThenDrop(Task.Delay(TimeSpan.FromMilliseconds(200)), Delta("Partial "))(context),
+        "not_a_stream" => HttpError(200, """{"choices":[]}"""),
+        "unreadable_event" => Stream(Delta("Partial "), "{not json"),
+        "stalls" => StreamThenStall(Delta("Partial ")),
+        "empty" => Stream(Finish(), "[DONE]"),
+        // A reasoning model that spent its whole token cap thinking: no text, cut off by max_tokens.
+        "empty_cut_off" => Stream(Finish("length"), "[DONE]"),
+        // Busy all along, past the whole-call cap (needs a cap of a few seconds): never silent long enough to stall.
+        "past_the_call_cap" => Endless(TimeSpan.FromMilliseconds(200)),
+        _ => throw new ArgumentOutOfRangeException(nameof(how)),
+    };
+
+    /// <summary>Every transient failure the DM retries once by itself, with its error code (needs an idle timeout of about a second for <c>stalls</c>).</summary>
+    public static TheoryData<string, string> TransientFailures() => new()
+    {
+        { "http_500", "http_error" },
+        { "http_503", "http_error" },
+        { "http_429", "http_error" },
+        { "http_408", "http_error" },
+        { "error_in_200_stream", "provider_error" },
+        { "refused", "connection_failed" },
+        { "cut_off", "connection_lost" },
+        { "dropped_mid_stream", "connection_lost" },
+        { "not_a_stream", "malformed_stream" },
+        { "unreadable_event", "malformed_stream" },
+        { "stalls", "timeout" },
+        { "empty", "empty_reply" },
+    };
+
+    /// <summary>
+    /// Failures that would fail the same way again, so the DM does not retry them (<c>past_the_call_cap</c> needs a call cap of a few
+    /// seconds): a retry would only double the wait.
+    /// </summary>
+    public static TheoryData<string, string> DeterministicFailures() => new()
+    {
+        { "http_400", "http_error" },
+        { "http_401", "http_error" },
+        { "http_404", "http_error" },
+        { "http_429_quota", "http_error" },
+        { "empty_cut_off", "empty_reply_cut_off" },
+        { "past_the_call_cap", "timeout" },
+    };
+
+    public static Func<HttpContext, Task> HttpError(int status, string body, string? retryAfter = null) => async context =>
     {
         context.Response.StatusCode = status;
+        if (retryAfter is not null)
+        {
+            context.Response.Headers.RetryAfter = retryAfter;
+        }
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(body);
     };

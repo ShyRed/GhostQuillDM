@@ -262,23 +262,27 @@ public sealed class ActionCondenser(
 
     /// <summary>
     /// One call to the utility model for <paramref name="text"/> (the action, or part <paramref name="part"/> of
-    /// <paramref name="parts"/>), asked for at most <paramref name="limit"/> characters. A transient failure (a timeout, a lost or failed
-    /// connection, an unreadable stream or an HTTP 5xx) is tried once more.
+    /// <paramref name="parts"/>), asked for at most <paramref name="limit"/> characters. A transient failure (<see cref="LlmFailures.IsTransient"/>,
+    /// as for the DM's calls, or a failed connection) is tried once more, after the wait a busy provider asked for.
     /// </summary>
     private async Task<Reply> CallAsync(CondenseJob job, LlmTarget target, string text, int limit, int part, int parts, CancellationToken cancel)
     {
         var messages = CondensePrompts.Messages(job.Language, job.CharacterName, text, limit, part, parts);
         var maxTokens = CondensePrompts.MaxTokens(job.Language, limit);
-        var (reply, transient) = await CallOnceAsync(job, target, messages, maxTokens, cancel);
+        var (reply, transient, delay) = await CallOnceAsync(job, target, messages, maxTokens, cancel);
         if (!transient)
         {
             return reply;
         }
         logger.LogInformation("Condensing an action of adventure {Adventure} is tried once more after {Code}.", job.AdventureId, reply.Error);
+        if (delay > TimeSpan.Zero)
+        {
+            await Task.Delay(delay, clock, cancel);
+        }
         return (await CallOnceAsync(job, target, messages, maxTokens, cancel)).Reply;
     }
 
-    private async Task<(Reply Reply, bool Transient)> CallOnceAsync(CondenseJob job, LlmTarget target, IReadOnlyList<ChatMessage> messages,
+    private async Task<(Reply Reply, bool Transient, TimeSpan Delay)> CallOnceAsync(CondenseJob job, LlmTarget target, IReadOnlyList<ChatMessage> messages,
         int maxTokens, CancellationToken cancel)
     {
         var reply = new StringBuilder();
@@ -303,19 +307,18 @@ public sealed class ActionCondenser(
         {
             // Only the code: the provider's message is remote text and stays out of the log.
             logger.LogWarning("Condensing an action of adventure {Adventure} failed: {Code}", job.AdventureId, ex.Code);
-            var transient = ex.Code is TurnErrors.Timeout or "connection_lost" or "malformed_stream" || ex is { Code: "http_error", Status: >= 500 };
-            return (new Reply("", null, ex.Code), transient);
+            return (new Reply("", null, ex.Code), LlmFailures.IsTransient(ex), LlmFailures.RetryDelay(ex, options.Value.LlmRetryDelay));
         }
         catch (HttpRequestException)
         {
             logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached.", job.AdventureId);
-            return (new Reply("", null, TurnErrors.ConnectionFailed), true);
+            return (new Reply("", null, TurnErrors.ConnectionFailed), true, TimeSpan.Zero);
         }
         catch (CryptographicException)
         {
-            return (new Reply("", null, TurnErrors.ApiKeyUnreadable), false);
+            return (new Reply("", null, TurnErrors.ApiKeyUnreadable), false, TimeSpan.Zero);
         }
-        return (new Reply(reply.ToString(), finishReason, null), false);
+        return (new Reply(reply.ToString(), finishReason, null), false, TimeSpan.Zero);
     }
 
     /// <summary>Cancels a running job, if any, tolerating one that has just ended.</summary>

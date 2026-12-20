@@ -36,6 +36,13 @@ public sealed class GhostQuillOptions
     public TimeSpan LlmCallTimeout { get; set; } = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// How long an LLM call that failed with HTTP 429 or 503 and no usable <c>Retry-After</c> (missing or unparseable) waits before its one
+    /// automatic retry (ADR-0018): a
+    /// busy or loading provider rarely recovers within milliseconds.
+    /// </summary>
+    public TimeSpan LlmRetryDelay { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// The longest a DM turn waits, before its prompt is built, for actions of its round that are still being condensed (#23). After
     /// it, the DM reads those actions cut, as if condensing had failed.
     /// </summary>

@@ -129,7 +129,15 @@ The DM's narration that closes a round.
 _Avoid_: DM response, reply
 
 **Attempt**:
-One try at writing a round's DM turn: the first generation, a retry, a regeneration, or the host's edit (their own text, without the DM). The round's DM turn is its newest finished attempt; older finished attempts are **superseded** and stay in the event log as they were. A failed attempt keeps only its error. After a failed attempt the host can start the round's DM turn again; after a failed regeneration the version before it stays the round's DM turn.
+One try at writing a round's DM turn: the first generation, an automatic retry, the host's Retry, a regeneration, or the host's edit (their own text, without the DM). The round's DM turn is its newest finished attempt; older finished attempts are **superseded** and stay in the event log as they were. A failed attempt keeps only its error. After a failed attempt the host can retry the round's DM turn; after a failed regeneration the version before it stays the round's DM turn.
+
+**Automatic retry**:
+The DM trying a call once more by itself after a transient failure (a stall, a broken connection, an unreadable or empty reply, a provider error, HTTP 5xx, 408 or 429), with the same prompt, after a busy provider's wait; for a DM turn it is a new attempt of the same kind, streamed in place of the failed one. Failures that would repeat (other HTTP 4xx, an exhausted quota, a reply cut off before any text, a call past its time cap) and cancelled work are not retried.
+_Avoid_: Auto-regenerate, reroll
+
+**Lost in thought**:
+How players see a DM turn that failed (after its automatic retry, or with an error not worth retrying): the round shows no DM turn and waits for the host's **Retry**, a new attempt at the round from the same actions. After a failed regeneration the DM is lost in thought too, but the version before it stays the round's DM turn, and the host's Retry regenerates again.
+_Avoid_: Crashed, error state
 
 **Action**:
 What one player's character does in a round, written in free text of any length. Its player can edit it until the round's DM turn starts, but not withdraw it. Its text stays with its author until then; then everyone sees every action of the round, and they are final. An action longer than the DM reads gets a condensed action; the event log keeps it whole.

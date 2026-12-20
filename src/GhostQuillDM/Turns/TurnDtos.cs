@@ -1,3 +1,5 @@
+using GhostQuillDM.Llm;
+
 namespace GhostQuillDM.Turns;
 
 /// <summary>Error codes of starting and running an adventure; the browser translates them (ADR-0009).</summary>
@@ -16,16 +18,22 @@ public static class TurnErrors
     // Why generating the bible or a DM turn failed, besides the codes of LlmClient (provider_error, http_error, connection_failed,
     // connection_lost, malformed_stream, timeout).
     /// <summary>The provider cannot be reached (LlmClient's own code for a failed connection).</summary>
-    public const string ConnectionFailed = "connection_failed";
+    public const string ConnectionFailed = LlmErrors.ConnectionFailed;
 
     /// <summary>The call took too long: LlmClient's code for a provider that stalls, and ours for a call past its time cap.</summary>
-    public const string Timeout = "timeout";
+    public const string Timeout = LlmErrors.Timeout;
 
     /// <summary>The provider's context cannot hold a usable DM turn prompt (checked before the call).</summary>
     public const string ContextTooSmall = "context_too_small";
 
     /// <summary>The model's reply had no text.</summary>
     public const string EmptyReply = "empty_reply";
+
+    /// <summary>
+    /// The model's reply had no text because it reached its token cap first (finish reason <c>length</c>): typically a reasoning model
+    /// that spent <c>GhostQuill:DmMaxTokens</c> thinking. Not retried: it would end the same way.
+    /// </summary>
+    public const string EmptyReplyCutOff = "empty_reply_cut_off";
 
     /// <summary>The server stopped while the work was under way (found at the next start).</summary>
     public const string Interrupted = "interrupted";
@@ -72,6 +80,12 @@ public static class TurnEventTypes
 
     /// <summary>Persisted: a round's DM turn became final, its edit window closed (<see cref="DmTurnFinalEvent"/>).</summary>
     public const string DmTurnFinal = "dm_turn_final";
+
+    /// <summary>
+    /// Persisted: an attempt at a DM turn failed with a transient error and the DM tries once more by itself (<see cref="DmTurnRetryingEvent"/>);
+    /// it names the failed attempt's live text in live_key, which ends it, and the retry streams under its own.
+    /// </summary>
+    public const string DmTurnRetrying = "dm_turn_retrying";
 }
 
 /// <summary>How an attempt at a DM turn came about (<c>dm_turns.kind</c>, ADR-0017).</summary>
@@ -107,8 +121,18 @@ public sealed record AdventureStateEvent(string State, DateTimeOffset At, StartF
 /// Payload of a <see cref="TurnEventTypes.DmTurn"/> event: the finished text of one attempt at a round's DM turn, which is now the
 /// round's DM turn. The browser shows it in place of whatever it showed or streamed for that round. <see cref="Kind"/> says how the
 /// attempt came about (<see cref="AttemptKinds"/>): a regenerated or edited one replaces the version shown before.
+/// <see cref="AutoRetry"/> when the attempt was the DM's automatic retry after a transient failure (#11).
 /// </summary>
-public sealed record DmTurnEvent(long RoundId, int Round, int Attempt, string Text, DateTimeOffset At, string Kind = AttemptKinds.Generated);
+public sealed record DmTurnEvent(long RoundId, int Round, int Attempt, string Text, DateTimeOffset At, string Kind = AttemptKinds.Generated,
+    bool AutoRetry = false);
+
+/// <summary>
+/// Payload of a <see cref="TurnEventTypes.DmTurnRetrying"/> event: attempt <see cref="FailedAttempt"/> at the round's DM turn failed with
+/// <see cref="Error"/>, a transient error, and attempt <see cref="Attempt"/> now tries once more by itself (#11), of the same kind: a
+/// regeneration when <see cref="Regeneration"/>, so the version shown stays the round's DM turn meanwhile. The failed attempt's streamed
+/// text is discarded.
+/// </summary>
+public sealed record DmTurnRetryingEvent(long RoundId, int Round, int Attempt, int FailedAttempt, string Error, DateTimeOffset At, bool Regeneration = false);
 
 /// <summary>
 /// Payload of a <see cref="TurnEventTypes.DmTurnRegenerating"/> event: attempt <see cref="Attempt"/> at the round's DM turn is being

@@ -126,8 +126,9 @@ public sealed class EditWindowTests : IAsyncDisposable
 
         Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(1)).StatusCode);
 
+        // It fails again on its automatic retry (#11), attempt 3.
         var (failed, _) = await aliceStream.UntilAsync("dm_turn_failed");
-        Assert.Equal((1, 2, "provider_error", true), (failed.Data<DmTurnFailedRow>().Round, failed.Data<DmTurnFailedRow>().Attempt,
+        Assert.Equal((1, 3, "provider_error", true), (failed.Data<DmTurnFailedRow>().Round, failed.Data<DmTurnFailedRow>().Attempt,
             failed.Data<DmTurnFailedRow>().Error, failed.Data<DmTurnFailedRow>().Regeneration));
         var view = await table.WaitForPhaseAsync(2, "players");
         Assert.Equal(new EditWindowRow(1, 1, "generated"), view.EditWindow);
@@ -149,7 +150,8 @@ public sealed class EditWindowTests : IAsyncDisposable
         Assert.Equal(table.Messages(1), table.Messages(2));
 
         Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(0)).StatusCode);
-        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE status = 'failed'") == 1, "the failed regeneration");
+        // It fails, and so does its automatic retry (#11).
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE status = 'failed'") == 2, "the failed regeneration");
         var view = await table.WaitForPhaseAsync(1, "players");
         Assert.Equal(("active", new EditWindowRow(0, 2, "regenerated")), ((await table.Adventure()).State, view.EditWindow));
         Assert.Equal(2, _app.Scalar("SELECT COUNT(*) FROM rounds"));
@@ -458,8 +460,10 @@ public sealed class EditWindowTests : IAsyncDisposable
     [Fact]
     public async Task Finishing_after_the_window_closed_makes_nothing_final_again()
     {
-        var table = await InRound2([Reply("Words.")]);
+        // Round 2's turn stalls, so the finish drops it rather than racing it to a written (and then final) turn.
+        var table = await InRound2([Reply("Words."), StreamThenStall(Delta("Still writing "))]);
         await table.ActOk(table.Bob, 2, "Mira acts.");
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count == 4, "round 2's request");
 
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
 

@@ -1,13 +1,16 @@
 """Minimal OpenAI-compatible streaming server for smoke tests and manual UI testing.
 
 Usage: python build/fake-llm.py [port]   (default 5099)
-A prompt containing "fail" returns an error inside the 200 stream, like llama.cpp does (so an action with "fail" in it makes
-that round's DM turn fail, for trying the host's "start again").
+A prompt containing "fail" returns an error inside the 200 stream, like llama.cpp does, every time (so an action with "fail" in it makes
+that round's DM turn fail, also on the DM's automatic retry). "fail-once" fails only the first time that exact prompt is asked for (the
+automatic retry succeeds), "fail-twice" the first two times (the turn fails, the host's Retry succeeds), for trying #11's retries.
+POST /fail-next/N makes the next N DM requests fail the same way, whatever they ask (e.g. a regeneration, or the start).
 Starting an adventure gets a campaign bible and an opening narration in the adventure language (both in Markdown); a later
 round's DM turn gets a narration that names the round's characters.
 Condensing a long action (#23) gets a short version that starts with "condensed-by-fake-llm" and keeps the action's first words;
 a DM turn whose prompt holds such a version says "read-condensed" at its end, so a test can see that the DM read it.
-Set FAKE_LLM_CONDENSE_DELAY (seconds) to make condensing slow, for trying a turn forced while an action is condensed.
+Set FAKE_LLM_CONDENSE_DELAY (seconds) to make condensing slow, for trying a turn forced while an action is condensed, and
+FAKE_LLM_FAIL_DELAY (seconds) to hold a failing reply's partial text on screen before its error.
 A DM prompt sent again unchanged (the host regenerating a turn, #10) gets a reply that ends in "(version N)" / "(Fassung N)", so the
 new version can be told from the old one.
 """
@@ -37,16 +40,49 @@ def names_in(prompt):
 
 
 CONDENSE_DELAY = float(os.environ.get("FAKE_LLM_CONDENSE_DELAY", "0"))
+FAIL_DELAY = float(os.environ.get("FAKE_LLM_FAIL_DELAY", "0"))
 SEEN = {}
+WRITTEN = {}
 SEEN_LOCK = threading.Lock()
+FAIL_NEXT = [0]
+
+
+def count(table, messages):
+    """Counts this exact prompt in table and returns how often it is in there now, this one included."""
+    key = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+    with SEEN_LOCK:
+        table[key] = table.get(key, 0) + 1
+        return table[key]
 
 
 def times_seen(messages):
-    """How often this exact prompt has been asked for, this one included."""
-    key = hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
+    """How often this exact prompt has been asked for, failed requests included (for the fail-once and fail-twice markers)."""
+    return count(SEEN, messages)
+
+
+def times_written(messages):
+    """How often a reply to this exact prompt has been written, this one included (failed requests do not count)."""
+    return count(WRITTEN, messages)
+
+
+def take_failure():
+    """Whether this DM request is one of those POST /fail-next/N asked to fail."""
     with SEEN_LOCK:
-        SEEN[key] = SEEN.get(key, 0) + 1
-        return SEEN[key]
+        if FAIL_NEXT[0] > 0:
+            FAIL_NEXT[0] -= 1
+            return True
+        return False
+
+
+def should_fail(prompt, seen):
+    """Whether a DM request fails: by the markers in its prompt (see above; seen: how often it was asked for), or by /fail-next."""
+    if take_failure():
+        return True
+    if "fail-twice" in prompt:
+        return seen <= 2
+    if "fail-once" in prompt:
+        return seen <= 1
+    return "fail" in prompt
 
 
 def is_condensing(messages):
@@ -80,6 +116,17 @@ def reply_for(prompt):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
+        if self.path.startswith("/fail-next/"):
+            times = self.path.rsplit("/", 1)[1]
+            if not times.isdigit():
+                self.send_response(400)
+                self.end_headers()
+                return
+            with SEEN_LOCK:
+                FAIL_NEXT[0] = int(times)
+            self.send_response(204)
+            self.end_headers()
+            return
         body = json.loads(self.rfile.read(length) or b"{}")
         messages = body.get("messages", [{}])
         prompt = messages[-1].get("content", "")
@@ -92,21 +139,25 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(0.05)
 
+        seen = 0 if is_condensing(messages) else times_seen(messages)
         if is_condensing(messages):
             time.sleep(CONDENSE_DELAY)
             text = condensed_for(prompt)
-        elif "fail" in prompt:
-            send({"choices": [{"index": 0, "delta": {"content": "Partial "}}]})
+        elif should_fail(prompt, seen):
+            # Some text first, slowly enough to be seen, so trying it in the browser shows the partial text being discarded.
+            for word in ["Partial ", "text ", "that ", "never ", "finishes "]:
+                send({"choices": [{"index": 0, "delta": {"content": word}}]})
+            time.sleep(FAIL_DELAY)
             send({"error": {"code": 500, "message": "context size exceeded", "type": "server_error"}})
             return
         else:
             text = REPLIES[reply_for(prompt)].replace("{names}", names_in(prompt))
             if "condensed-by-fake-llm" in prompt:
                 text += " read-condensed"
-            seen = times_seen(messages)
-            if seen > 1:
+            written = times_written(messages)
+            if written > 1:
                 german = reply_for(prompt).endswith("-de")
-                text += f" ({'Fassung' if german else 'version'} {seen})"
+                text += f" ({'Fassung' if german else 'version'} {written})"
         for word in text.split(" "):
             send({"choices": [{"index": 0, "delta": {"content": word + " "}}]})
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})

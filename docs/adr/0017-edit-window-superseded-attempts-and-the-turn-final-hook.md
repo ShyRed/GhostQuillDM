@@ -50,4 +50,5 @@ We chose an outbox over "run the hooks, then mark them handled" because that ver
 - A paused adventure's window can stay open indefinitely; the host may still edit then, not regenerate.
 - Only final turns may change game state or memory. #13 and #17 hook in here rather than at the DM turn being stored.
 - A regeneration's cost is an interactive LLM job like any DM turn; the host's regenerate and edit share the action rate limit.
-- Automatic retries are #11's; a failed regeneration is not retried by itself.
+- A regeneration that fails with a transient error is retried once by itself as a new regenerated attempt (#11, ADR-0018); only if that fails too does the version before it stay, as above. The host retries it by regenerating again.
+- A dispatcher pass runs each job at most once (#11's follow-up). A run whose mark changed nothing (the job was moved on meanwhile) would leave the job due, with no next try or a past one; the dispatcher then sets its next try to `TurnFinalRetryDelay` from now. So such a job runs at most once per retry delay, neither spinning inside one command nor across passes scheduled into the past.

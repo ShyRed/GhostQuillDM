@@ -3,7 +3,8 @@
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
-# regenerated, edited, then final with round 4's first action), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
+# failing twice and written on the host's Retry), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
@@ -298,6 +299,42 @@ grep -q 'event: dm_turn_regenerating' "$WINDOW" || fail "no dm_turn_regenerating
 grep -q '"round":3,"attempt":2,"text":"Der Boden.*read-condensed (Fassung 2)' "$WINDOW" || fail "the regenerated turn did not stream to the player"
 grep -q '"round":3,"attempt":3,"text":"Smoke-edit: Der Drache.*"kind":"edited"' "$WINDOW" || fail "the edited turn did not reach the player"
 grep -q '"round":3,"attempt":3,' <(grep -A2 'event: dm_turn_final' "$WINDOW") || fail "round 3's edited turn did not become final"
+
+echo "== DM failures: a turn failing once is retried by itself, one failing twice waits for the host's Retry (#11, new SSE event under AOT)"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":5,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":5,"phase":"players"' || fail "round 5 did not open"
+LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$WINDOW" | tail -n 1 | tr -d '\r')"
+RETRY="$WORK/retry.txt"
+curl -sS -N --max-time 40 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$RETRY" &
+RETRY_PID=$!
+wait_for grep -q 'event: ping' "$RETRY" || fail "adventure stream did not open for the retries"
+# The fake LLM fails a prompt holding "fail-once" the first time only, one holding "fail-twice" the first two times.
+printf '{"round":5,"text":"J\xc3\xb6rg stolpert. fail-once"}' >"$WORK/action5.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action5.json" "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+  || fail "round 5's action was refused"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":6,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":6,"phase":"players"' \
+  || fail "round 5's DM turn was not written on its automatic retry"
+printf '{"round":6,"text":"J\xc3\xb6rg z\xc3\xb6gert. fail-twice"}' >"$WORK/action6.json"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/action6.json" "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+  || fail "round 6's action was refused"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":6,"phase":"failed"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":6,"phase":"failed","error":"provider_error"' \
+  || fail "round 6 did not fail after its automatic retry"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "${JSON[@]}" -d '{"round":6}' "$URL/api/adventures/${ADVENTURE_ID}/turn")"
+[[ "$STATUS" == "403" ]] || fail "a player's Retry returned $STATUS instead of 403"
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":6}' "$URL/api/adventures/${ADVENTURE_ID}/turn" | grep -q '"phase":"writing"' \
+  || fail "the host could not retry round 6's DM turn"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":7,"phase":"players"' && break; sleep 0.2; done
+sleep 0.5
+kill "$RETRY_PID" 2>/dev/null || true
+wait "$RETRY_PID" 2>/dev/null || true
+cat "$RETRY"
+grep -q '"round":5,"attempt":2,"failedAttempt":1,"error":"provider_error"' <(grep -A2 'event: dm_turn_retrying' "$RETRY") \
+  || fail "round 5's automatic retry was not announced"
+grep -q '"round":5,"attempt":2,"text":"Der Boden.*"autoRetry":true' "$RETRY" || fail "round 5's DM turn did not arrive from its retry"
+grep -q '"round":6,"attempt":2,"error":"provider_error"' <(grep -A2 'event: dm_turn_failed' "$RETRY") || fail "round 6's second failure did not arrive"
+grep -q '"round":6,"attempt":3,"text":"Der Boden' "$RETRY" || fail "round 6's DM turn did not arrive after the host's Retry"
 
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"

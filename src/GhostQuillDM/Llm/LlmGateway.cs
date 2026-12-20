@@ -43,7 +43,7 @@ public sealed class LlmGateway(LlmClient client, LlmJobQueue queue, TimeProvider
             }
             catch (OperationCanceledException) when (timer.IsCancellationRequested && !ct.IsCancellationRequested)
             {
-                throw new LlmException("timeout", $"The call took longer than {limit.TotalMinutes:0.#} minutes.");
+                throw new LlmException(LlmErrors.Timeout, $"The call took longer than {limit.TotalMinutes:0.#} minutes.");
             }
             yield return events.Current;
         }

@@ -20,7 +20,7 @@ A submit names the round it is written for, and so does the host's force. An edi
 
 **A failed DM turn waits for the host.** The attempt is recorded as failed with its error code, together with a `dm_turn_failed` event that ends its live text. This includes anything that goes wrong after the attempt was committed and before or while its prompt is built (`server_error`), so no attempt stays pending without work behind it. A turn that failed because its provider was deleted can go on once the host picks another provider, which the host may do while the adventure is Active or Paused. The round stays failed and its actions stay final. The host's control that starts the DM turn now also starts it again, as a new attempt at the same round.
 - We chose this over reopening the player phase: the actions were already revealed, and changing them afterwards would break the event log's promise.
-- Until #11 there is no automatic retry. #11 adds the retry, the "lost in thought" message and the proper Retry button, and can reuse this path.
+- #11 (ADR-0018) retries a transient failure once by itself before the turn fails, shows players "the DM is lost in thought", and makes this control the host's Retry: the same endpoint and path, refused while Paused like starting a turn.
 - A turn cut short by a restart is recorded the same way (`interrupted`), so no round waits for work that died with the process.
 
 **The prompt alternates players and DM, and always fits.** After the opening's system message, each recent round is a user message (its actions, or the opening's request for round 0) followed by the DM turn as an assistant message. The last message is this round's actions, naming who holds back, and the instruction.

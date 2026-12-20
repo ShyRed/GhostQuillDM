@@ -28,8 +28,10 @@ Then it starts background work with `AdventureCommandQueue.StartBackground` (ADR
 
 Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait. Each call asks for at most `GhostQuill:DmMaxTokens` tokens. It ends as `timeout` after `GhostQuill:LlmCallTimeout`, counted from when it leaves the provider's queue. The wait in the queue depends on other adventures, so it does not count; only finishing or deleting the adventure ends it. A reply cut off by `max_tokens` is kept, and its attempt records the finish reason `length`.
 
-**A failed start returns to Setup.** If the bible or the opening fails, a command does three things:
-- records the error code: LlmClient's `provider_error`, `http_error`, `connection_failed`, `connection_lost`, `malformed_stream` or `timeout`, or our own `empty_reply`, `no_provider`, `api_key_unreadable` or `server_error`;
+**A transient failure is retried once first** (#11, ADR-0018). A bible call that fails with a transient error is made once more; an opening that does is retried as a new attempt at round 0, under its own live key, after a `dm_turn_retrying` event that ends the failed attempt's live text. Only when the retry fails too, or the failure is not worth retrying, does the start fail.
+
+**A failed start returns to Setup.** If the bible or the opening still fails, a command does three things:
+- records the error code: LlmClient's `provider_error`, `http_error`, `connection_failed`, `connection_lost`, `malformed_stream` or `timeout`, or our own `empty_reply`, `empty_reply_cut_off` (since #11), `no_provider`, `api_key_unreadable` or `server_error`;
 - moves the adventure back to Setup;
 - appends an `adventure_state` event that carries the failure.
 
@@ -42,7 +44,7 @@ We chose this over keeping the adventure Active with a "retry" action:
 - Setup is the only state in which the cause, usually the provider, can be fixed.
 - It needs no extra button that #11 would replace.
 
-#11 brings the automatic retry and the host's Retry button for failed turns. It may then retry a failed opening in place instead.
+#11 brought the automatic retry and the host's Retry button for failed turns. It kept this rule for the opening: after the automatic retry also fails, the start returns to Setup, because the reasons above still hold and a failure that survives a retry usually needs a change only Setup allows.
 
 **Finishing, deleting and pausing.** Finishing or deleting an adventure cancels the work of its start in progress: a queued call never runs, a running call stops, so the provider is free for other adventures at once. The cancelled work records nothing:
 - finishing marks the pending bible or attempt as failed (`adventure_finished`) in its own transaction;

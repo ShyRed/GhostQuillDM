@@ -11,12 +11,15 @@ namespace GhostQuillDM.Turns;
 /// <item>The bible is DM-only: it is never streamed to the feed.</item>
 /// <item>The opening streams as a live text of the feed, and its finished text is stored in the event log together with the feed
 /// event that ends the live text; that also opens round 1's player phase.</item>
-/// <item>If either step fails, the adventure returns to Setup with the error code (<see cref="TurnStore.FailStartAsync"/>), so the
-/// host can fix the cause and start again. Automatic retries and the host's Retry button are #11's.</item>
+/// <item>A transient failure of either step is tried once more by itself (#11): the bible's call again, the opening as a new attempt
+/// at round 0 under a fresh live key (<see cref="DmWork.StreamTurnAsync"/>).</item>
+/// <item>If a step still fails, the adventure returns to Setup with the error code (<see cref="TurnStore.FailStartAsync"/>), so the
+/// host can fix the cause and start again.</item>
 /// </list>
 /// Finishing or deleting the adventure cancels the work through <see cref="DmWork.Cancel"/>.
 /// </summary>
-public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, AdventureCommandQueue queue, TimeProvider clock)
+public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, AdventureCommandQueue queue, TimeProvider clock,
+    ILogger<OpeningRunner> logger)
 {
     /// <summary>
     /// Starts the work of a start: the bible and then the opening, or the opening alone when <paramref name="plan"/> keeps an
@@ -36,6 +39,21 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
             {
                 return;
             }
+            if (reply is { Error: { } first, Transient: true })
+            {
+                // Tried once more by itself (#11). The bible is DM-only and has no attempts, so only the log records the first failure;
+                // a finish meanwhile cancels the retry like the first call.
+                logger.LogInformation("The campaign bible of adventure {Adventure} is tried once more after {Code}.", adventureId, first);
+                if (reply.RetryDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(reply.RetryDelay, clock, cancel);
+                }
+                if (await work.GenerateAsync(providerId, adventureId, DmPrompts.Bible(input), onText: null, cancel) is not { } again)
+                {
+                    return;
+                }
+                reply = again;
+            }
             if (reply.Error is { } error)
             {
                 await queue.RunAsync(adventureId, () => FailAsync(adventureId, error, null, generation));
@@ -46,6 +64,10 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
                 await OpeningAsync(opening, providerId, input, reply.Text, cancel);
             }
             settled = true;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            // Finished or deleted while waiting to retry: nothing is recorded (the finish records the drop itself).
         }
         finally
         {
@@ -59,7 +81,7 @@ public sealed class OpeningRunner(TurnStore store, DmWork work, FeedHub hub, Adv
 
     private Task OpeningAsync(TurnJob job, long providerId, OpeningInput input, string bible, CancellationToken cancel) =>
         work.StreamTurnAsync(job, providerId, () => Task.FromResult<TurnPrompt?>(TurnPrompt.Of(DmPrompts.Opening(input, bible))),
-            error => FailAsync(job.AdventureId, error, job, null), cancel);
+            (attempt, error) => FailAsync(job.AdventureId, error, attempt, null), cancel);
 
     /// <summary>Command: records the failure and returns the adventure to Setup.</summary>
     private async Task FailAsync(long adventureId, string error, TurnJob? opening, long? bibleGeneration)

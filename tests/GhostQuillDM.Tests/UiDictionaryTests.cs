@@ -46,6 +46,7 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("dm_turn_too_long")]
     [InlineData("dm_turn_changed")]
     [InlineData("invalid_attempt")]
+    [InlineData("empty_reply_cut_off")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;
@@ -53,6 +54,39 @@ public sealed partial class UiDictionaryTests : IDisposable
         Assert.True(english.ContainsKey($"error.{code}"), code);
     }
 
+    [Fact]
+    public async Task Every_key_the_scripts_name_literally_has_a_text()
+    {
+        var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;
+        var scripts = Path.Join(WwwRoot(), "js");
+
+        var missing = Directory.EnumerateFiles(scripts, "*.js", SearchOption.AllDirectories)
+            .SelectMany(file => LiteralKey().Matches(File.ReadAllText(file)).Select(m => $"{Path.GetFileName(file)}: {m.Groups[1].Value}"))
+            .Where(found => !english.ContainsKey(found[(found.IndexOf(": ", StringComparison.Ordinal) + 2)..]))
+            .Distinct()
+            .ToList();
+
+        Assert.Empty(missing);
+    }
+
+    /// <summary>The source folder of the embedded web UI.</summary>
+    private static string WwwRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Join(dir.FullName, "src", "GhostQuillDM", "wwwroot");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+        throw new DirectoryNotFoundException("src/GhostQuillDM/wwwroot not found above the test output.");
+    }
+
     [GeneratedRegex(@"\{[A-Za-z]+\}")]
     private static partial Regex Placeholder();
+
+    /// <summary>A translation looked up with a literal key: <c>t('story.retry')</c>.</summary>
+    [GeneratedRegex(@"\bt\('([A-Za-z0-9_.]+)'")]
+    private static partial Regex LiteralKey();
 }

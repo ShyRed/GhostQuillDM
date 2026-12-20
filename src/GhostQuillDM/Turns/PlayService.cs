@@ -249,7 +249,8 @@ public sealed class PlayService(
 
     /// <summary>
     /// The host starts the DM turn of round <paramref name="round"/> now, before every character has acted (those without an action
-    /// are holding back), or again after its last attempt failed. Refused for players (<c>not_host</c>), unless the adventure is
+    /// are holding back), or retries it after its last attempt failed (the host's Retry, #11: a new attempt from the same actions, which
+    /// the DM retries once more by itself after a transient failure). Refused for players (<c>not_host</c>), unless the adventure is
     /// Active, while the turn is being written and for an earlier round (<c>dm_turn_started</c>), and for a round that has not begun
     /// (<c>invalid_round</c>), so a stale page cannot start a round nobody could act in yet.
     /// </summary>

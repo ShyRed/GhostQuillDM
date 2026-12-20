@@ -439,7 +439,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_condense_job_that_runs_past_the_call_timeout_is_tried_once_more_and_then_fails_as_timeout()
+    public async Task A_condense_job_that_runs_past_the_call_timeout_fails_as_timeout_without_another_try()
     {
         WithSettings(("GhostQuill:LlmCallTimeout", "00:00:01"));
         var table = await Playing(Endless(TimeSpan.FromMilliseconds(50)), [Reply("Waves.")]);
@@ -447,7 +447,8 @@ public sealed class CondensedActionTests : IAsyncDisposable
         await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
 
         Assert.Equal("timeout", (await table.WaitForCondensedAsync(table.Bob, "failed")).MyAction!.Condensed!.Error);
-        Assert.Equal(2, table.CondenseRequests.Count);
+        // Only a stall is a passing fault (ADR-0018): a call too slow for its cap would be as slow again.
+        Assert.Single(table.CondenseRequests);
     }
 
     [Theory]
@@ -455,6 +456,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
     [InlineData(0)]
     public async Task A_transient_failure_is_tried_once_more_by_itself(int status)
     {
+        WithSettings(("GhostQuill:LlmRetryDelay", "00:00:00.100"));
         var first = status > 0
             ? HttpError(status, "{\"error\":\"busy\"}")
             : StreamThenDrop(Task.CompletedTask, Delta("half"));

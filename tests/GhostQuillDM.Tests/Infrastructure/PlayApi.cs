@@ -8,7 +8,9 @@ namespace GhostQuillDM.Tests.Infrastructure;
 
 public sealed record StartFailureRow(string Stage, string Error);
 public sealed record AdventureStateRow(string State, DateTimeOffset At, StartFailureRow? Failure);
-public sealed record DmTurnRow(long RoundId, int Round, int Attempt, string Text, string Kind = "generated");
+public sealed record DmTurnRow(long RoundId, int Round, int Attempt, string Text, string Kind = "generated", bool AutoRetry = false);
+public sealed record DmTurnRetryingRow(long RoundId, int Round, int Attempt, int FailedAttempt, string Error, bool Regeneration = false);
+public sealed record DmTurnLiveRow(long RoundId, int Round, int Attempt, string Text);
 public sealed record BibleRow(string Status, string Text, string? Error, DateTimeOffset? EditedAt);
 public sealed record StartedAdventure(long Id, string State, StartFailureRow? StartFailure);
 public sealed record PhaseCharacterRow(long? Id, string Name, string? Player, bool Acted);
@@ -23,7 +25,7 @@ public sealed record CondensedActionRow(long? CharacterId, string CharacterName,
 public sealed record CondensedRoundRow(int Round, List<CondensedActionRow> Actions);
 public sealed record LimitErrorBody(string Error, int? Limit);
 public sealed record DmTurnStartedRow(long RoundId, int Round, int Attempt, bool Forced, List<RevealedActionRow> Actions);
-public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error, bool Regeneration = false);
+public sealed record DmTurnFailedRow(long RoundId, int Round, int Attempt, string Error, bool Regeneration = false, bool AutoRetry = false);
 public sealed record DmTurnRegeneratingRow(long RoundId, int Round, int Attempt);
 public sealed record DmTurnFinalRow(long RoundId, int Round, int Attempt);
 
