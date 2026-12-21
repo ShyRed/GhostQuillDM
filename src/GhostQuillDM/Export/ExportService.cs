@@ -48,17 +48,8 @@ public sealed class ExportService(ExportStore store, AdventureStore adventures, 
     internal static string FileName(string title, string extension)
     {
         var slug = new StringBuilder();
-        foreach (var c in title.ToLowerInvariant())
+        foreach (var spelled in title.ToLowerInvariant().Select(Spelled))
         {
-            var spelled = c switch
-            {
-                'ä' => "ae",
-                'ö' => "oe",
-                'ü' => "ue",
-                'ß' => "ss",
-                _ when char.IsAsciiLetterOrDigit(c) => c.ToString(),
-                _ => "-",
-            };
             if (spelled == "-" && (slug.Length == 0 || slug[^1] == '-'))
             {
                 continue;
@@ -68,4 +59,15 @@ public sealed class ExportService(ExportStore store, AdventureStore adventures, 
         var name = slug.ToString(0, Math.Min(slug.Length, 60)).Trim('-');
         return $"{(name.Length == 0 ? "adventure" : name)}.{extension}";
     }
+
+    /// <summary>One character of the title in the file name: an ASCII letter or digit as it is, an umlaut or ß spelled out, anything else a hyphen.</summary>
+    private static string Spelled(char c) => c switch
+    {
+        'ä' => "ae",
+        'ö' => "oe",
+        'ü' => "ue",
+        'ß' => "ss",
+        _ when char.IsAsciiLetterOrDigit(c) => c.ToString(),
+        _ => "-",
+    };
 }

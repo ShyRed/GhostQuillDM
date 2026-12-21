@@ -393,6 +393,14 @@ public sealed class ExportTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await Export(table.Alice, table.Id, "pdf")).StatusCode);
     }
 
+    [Theory]
+    [InlineData("The Sunken Crown", "the-sunken-crown.md")]
+    [InlineData("Die Höhle des Drachen – Teil 2!", "die-hoehle-des-drachen-teil-2.md")]
+    [InlineData("Straße der Flüsse", "strasse-der-fluesse.md")]
+    [InlineData("***", "adventure.md")]
+    public void The_download_is_named_after_the_title_in_lower_case_ascii(string title, string name) =>
+        Assert.Equal(name, ExportService.FileName(title, "md"));
+
     [Fact]
     public async Task Every_state_exports_from_setup_to_finished()
     {
