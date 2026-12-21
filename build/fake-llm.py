@@ -31,6 +31,9 @@ the dragon ("Drache", an npc with the aliases "der Drache" and "Drachen" / "drag
 / "dragon's cave"); every later round appends a note to the dragon's card, and round 2 also updates its description. A round whose record
 holds "scene-end" ends the scene; one holding "archivist-fail" gets HTTP 500 (the outbox retries it). Set FAKE_LLM_ARCHIVIST_DELAY (seconds) to make it slow,
 for trying a DM turn that waits for it.
+Closing a chapter (#21): the chapter summary's JSON chat, recognised by "chapter_summary" in its schema, gets a summary in the adventure
+language that says "fake-chapter-summary" and names the chapter's number and rounds; the synopsis's, recognised by "story_synopsis", gets
+one that says "fake-synopsis" and how many chapters it read. A chapter whose record holds "chapter-fail" gets HTTP 500 (the outbox retries it).
 Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
 answers an unknown model with the one it has loaded (for trying the provider test's warning).
 """
@@ -220,6 +223,34 @@ def archivist_reply(messages):
             "card_updates": updates, "card_notes": notes, "retired_cards": [], "scene_ended": "scene-end" in record}
 
 
+def is_chapter(messages):
+    return '"chapter_summary"' in (messages[0].get("content", "") if messages else "")
+
+
+def is_synopsis(messages):
+    return '"story_synopsis"' in (messages[0].get("content", "") if messages else "")
+
+
+def chapter_reply(messages):
+    """A chapter summary for the chapter in the last message, in its language (see above)."""
+    record = messages[-1].get("content", "")
+    found = re.search(r"(?:Chapter|Kapitel) (\d+), (?:rounds|Runden) (\d+) (?:to|bis) (\d+)", record)
+    number, first, last = found.groups() if found else ("?", "?", "?")
+    if "Kapitel " in record:
+        return {"chapter_summary": f"fake-chapter-summary: In Kapitel {number} (Runden {first} bis {last}) näherten sich die Figuren der Drachenhöhle."}
+    return {"chapter_summary": f"fake-chapter-summary: In chapter {number} (rounds {first} to {last}), the characters drew near the dragon's cave."}
+
+
+def synopsis_reply(messages):
+    """A synopsis of the chapters in the last message, in its language (see above)."""
+    record = messages[-1].get("content", "")
+    german = "Die Kapitel der Geschichte" in record
+    chapters = len(re.findall(r"^(?:Chapter|Kapitel) \d+ \(", record, re.M))
+    if german:
+        return {"story_synopsis": f"fake-synopsis: Die Geschichte bisher, aus {chapters} Kapiteln: Die Figuren suchen die Drachenhöhle."}
+    return {"story_synopsis": f"fake-synopsis: The story so far, from {chapters} chapters: the characters seek the dragon's cave."}
+
+
 def reply_for(prompt):
     if "Schreibe den DM-Zug" in prompt:
         return "turn-de"
@@ -327,6 +358,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.answer(500, {"error": {"message": "model not loaded"}})
                 return
             value = archivist_reply(messages)
+        elif is_chapter(messages):
+            value = chapter_reply(messages)
+        elif is_synopsis(messages):
+            value = synopsis_reply(messages)
         elif kind == "json_schema":
             value = instance_of(body["response_format"]["json_schema"]["schema"])
         else:

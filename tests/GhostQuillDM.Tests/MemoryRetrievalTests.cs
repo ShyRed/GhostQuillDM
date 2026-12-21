@@ -201,10 +201,10 @@ public sealed class MemoryRetrievalTests : IDisposable
             ], 8192, 2048);
 
         Assert.Equal(["CONDENSED-TEXT", "KAEL-TEXT", "NEWEST-TURN"], Turns.TurnRunner.Query(turn));
-        // The current scene: the summaries since the newest round that ended a scene, before the round being written.
+        // The current scene: the open chapter's summaries (#21: the rounds after the newest closed chapter), before the round being written.
         RoundSummary[] summaries = [new(1, "S1"), new(2, "S2"), new(3, "S3"), new(4, "S4"), new(5, "S5")];
-        Assert.Equal("S3\nS4", DmMemoryReader.SceneText(summaries, new HashSet<int> { 0, 2, 5 }, 5));
-        Assert.Equal("S1\nS2\nS3\nS4", DmMemoryReader.SceneText(summaries, new HashSet<int>(), 5));
+        Assert.Equal("S3\nS4", DmMemoryReader.SceneText(summaries, [new ChapterText(1, 0, 0, ""), new ChapterText(2, 1, 2, "C2")], 5));
+        Assert.Equal("S1\nS2\nS3\nS4", DmMemoryReader.SceneText(summaries, [], 5));
     }
 
     [Fact]

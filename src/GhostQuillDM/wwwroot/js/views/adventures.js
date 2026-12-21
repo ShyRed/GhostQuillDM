@@ -245,6 +245,7 @@ export async function adventureView(app, id) {
     if (!finished) root.append(contextWarning(id));
     root.append(hostControls(adventure, characters, run, status, providers), usagePanel(id));
     if (!finished) root.append(deadlinePanel(adventure, round, run));
+    if (!finished && adventure.state !== 'setup') root.append(chapterPanel(id));
     // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
     if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
@@ -386,6 +387,42 @@ function deadlinePanel(adventure, round, run) {
     const poll = setInterval(() => (section.isConnected ? refresh() : clearInterval(poll)), 60_000);
   }
   return section;
+}
+
+/**
+ * The host's chapter control (#21, ADR-0027): the open chapter (its number, where it began, its rounds so far) and "end chapter", which closes it
+ * with the next round to become final; the summary and the synopsis are written in the background then. Players see none of it. The card fills
+ * itself, so the rest of the page neither waits for it nor breaks when it fails.
+ */
+function chapterPanel(id) {
+  const body = el('div', { 'aria-live': 'polite' });
+  const status = el('div');
+  const show = (chapter) => body.replaceChildren(...chapterFacts(chapter, async () => {
+    status.replaceChildren();
+    try {
+      show(await api('POST', `/api/adventures/${id}/chapter/end`));
+    } catch (error) {
+      status.replaceChildren(message('error', errorText(error.code)));
+    }
+  }));
+  api('GET', `/api/adventures/${id}/chapter`).then(show).catch((error) => status.replaceChildren(message('error', errorText(error.code))));
+  return el('section', { class: 'card chapter-panel' }, el('h2', {}, t('chapter.title')), body, status);
+}
+
+/**
+ * The open chapter's lines, and "end chapter" (a second click confirms; `end` runs then), or the round the host ended it with, or, while none of its
+ * rounds is final yet, that it has just begun (ending it then would make a chapter of one round).
+ */
+export function chapterFacts(chapter, end) {
+  return [
+    el('p', {}, t('chapter.open', { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
+    el('p', { class: 'muted' }, t('chapter.hint', { fallback: chapter.fallbackRounds })),
+    chapter.endsWith != null
+      ? message('info', t('chapter.ending', { round: chapter.endsWith }))
+      : chapter.canEnd
+        ? el('div', { class: 'actions' }, confirmButton(t('chapter.end'), t('chapter.endConfirm'), end, 'btn'))
+        : el('p', { class: 'muted' }, t('chapter.justStarted')),
+  ];
 }
 
 /**

@@ -84,9 +84,9 @@ public static class TokenEstimates
 /// </summary>
 public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
 {
-    /// <summary>The calls that calibrate: the DM's (on the narration model) and the Archivist's (on the utility model), in an adventure language.</summary>
+    /// <summary>The calls that calibrate: the DM's (on the narration model) and the Archivist's, its chapter summaries and synopses included (on the utility model), in an adventure language.</summary>
     private static readonly HashSet<string> Calibrating =
-        [LlmPurposes.DmTurn, LlmPurposes.Regeneration, LlmPurposes.Opening, LlmPurposes.Bible, LlmPurposes.Archivist];
+        [LlmPurposes.DmTurn, LlmPurposes.Regeneration, LlmPurposes.Opening, LlmPurposes.Bible, LlmPurposes.Archivist, LlmPurposes.ChapterSummary, LlmPurposes.Synopsis];
 
     /// <summary>The characters per token to size a prompt in <paramref name="language"/> for <paramref name="model"/> of the provider by.</summary>
     public async Task<double> CharsPerTokenAsync(long providerId, string model, string language, CancellationToken ct = default)

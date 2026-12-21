@@ -802,6 +802,27 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
     /// The rounds before <paramref name="beforeRound"/> whose DM turn is stored, newest first until their narrations together pass
     /// <paramref name="maxChars"/>, returned oldest first with their actions. The prompt trims them further (DmPrompts.Turn).
     /// </summary>
+    /// <summary>
+    /// The names of who acted or held back in rounds <paramref name="from"/> to before <paramref name="before"/>, as the DM's prompt shows those rounds
+    /// (characters who have left since included); the read limit counts their floors (<see cref="DmPrompts.PastActors"/>).
+    /// </summary>
+    public async Task<List<string>> ActorsAsync(long adventureId, int from, int before, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command(
+            """
+            SELECT DISTINCT a.character_name FROM actions a JOIN rounds r ON r.id = a.round_id
+            WHERE r.adventure_id = $id AND r.number >= $from AND r.number < $before ORDER BY a.character_name
+            """).With("$id", adventureId).With("$from", from).With("$before", before);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        var names = new List<string>();
+        while (await reader.ReadAsync(ct))
+        {
+            names.Add(reader.GetString(0));
+        }
+        return names;
+    }
+
     public async Task<List<PastRound>> HistoryAsync(long adventureId, int beforeRound, int maxChars, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);

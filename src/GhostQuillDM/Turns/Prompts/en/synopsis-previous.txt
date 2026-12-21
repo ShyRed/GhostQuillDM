@@ -1,0 +1,3 @@
+The synopsis written before, which covers the earlier chapters that no longer fit here:
+{{synopsis}}
+

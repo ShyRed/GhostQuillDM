@@ -9,7 +9,8 @@
 # admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the adventure list's "your turn" and
 # "needs you" badges for a player and the host (#28), the Archivist's memories,
 # threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), a later DM turn's prompt
-# reading the round summaries and a triggered card with the model's calibration stored (#19) and retrieved facts (#20), the server settings and a
+# reading the round summaries and a triggered card with the model's calibration stored (#19) and retrieved facts (#20), the host ending a chapter
+# whose summary and the synopsis that later prompt reads too, also after the rebuild (#21), the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
@@ -244,6 +245,12 @@ echo
 grep -q 'smoke-action' "$WORK/acted.json" || fail "the author does not see their action"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":2,"phase":"players"' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":2,"phase":"players"' || fail "round 2 did not open"
+# The host ends chapter 1 with round 1, whose DM turn is in its edit window; a player may not (#21). Forcing round 2's DM turn makes round 1
+# final, and the chapter closes once round 1 is archived (checked with the memory below).
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/chapter/end")"
+[[ "$STATUS" == "403" ]] || fail "a player's end chapter returned $STATUS instead of 403"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/chapter/end" | grep_q '^{"number":1,"fromRound":0,"rounds":2,"endsWith":1,"fallbackRounds":10,"canEnd":true}$' \
+  || fail "the host could not end the chapter with round 1"
 curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":2}' "$URL/api/adventures/${ADVENTURE_ID}/turn" | grep_q '"phase":"writing"' || fail "the host could not force round 2's DM turn"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":3,"phase":"players"' && break; sleep 0.2; done
 sleep 0.5
@@ -534,7 +541,7 @@ grep -q '"status":"npc","formerPlayer":{"id":[0-9]*,"username":"late"},"departur
   || fail "the kicked player's character is not an NPC"
 grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"},"departure":"left"' "$WORK/cast.json" || fail "the leaver's character is not written out"
 # Round 10's DM turn runs on a smaller narration context, so its older rounds no longer fit verbatim and are compacted into their round
-# summaries (#19, checked below); the utility model keeps 8,192 tokens for the Archivist.
+# summaries and chapter 1's (#19, #21, checked below); the utility model keeps 8,192 tokens for the Archivist.
 PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
   "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null || fail "the provider's context could not be made smaller"
@@ -564,6 +571,9 @@ echo "== Archivist: every final turn is archived as memories, threads and entity
 memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
 # Rounds 0 to 10 have DM turns (round 10's came with #14's section); finishing made round 10's final (round 11 never got one): eleven final rounds.
 for _ in $(seq 1 100); do memory | grep_q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
+# Each final round's chapters job runs after its Archivist job (#21).
+chapters_done() { memory | "$PYTHON" -c 'import json, sys; jobs = json.load(sys.stdin)["chapterJobs"]; sys.exit(0 if len(jobs) == 11 and all(j["state"] == "done" for j in jobs) else 1)'; }
+for _ in $(seq 1 100); do chapters_done && break; sleep 0.2; done
 memory | tee "$WORK/memory.json"
 echo
 "$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
@@ -596,6 +606,14 @@ assert [n["round"] for n in dragon["notes"]] == list(range(1, 11)) and all(n["vi
 cave = [f for f in facts if "Drachenhöhle" in f["entities"]][0]
 assert cave["entityCards"][cave["entities"].index("Drachenhöhle")] == cards["Drachenhöhle"]["id"], cave
 assert all(r["dropped"] == 0 for r in memory["rounds"]), memory["rounds"]
+# Chapters (#21): the host ended chapter 1 with round 1; chapter 2 (from round 2) is open, it would close after ten rounds. Closing chapter 1 wrote
+# its summary from its rounds' summaries and the synopsis from it.
+[chapter] = memory["chapters"]
+assert (chapter["number"], chapter["firstRound"], chapter["lastRound"], chapter["closedBy"], chapter["roundsSummarized"]) == (1, 0, 1, "host", 2), chapter
+assert chapter["summary"].startswith("fake-chapter-summary: In Kapitel 1 (Runden 0 bis 1)"), chapter
+[synopsis] = memory["synopses"]
+assert synopsis["text"].startswith("fake-synopsis: Die Geschichte bisher, aus 1 Kapiteln") and synopsis["throughRound"] == 1, synopsis
+assert all(j["state"] == "done" for j in memory["chapterJobs"]) and len(memory["chapterJobs"]) == 11, memory["chapterJobs"]
 print("memory ok")
 PY
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep_q '"purpose":"archivist"' && break; sleep 0.2; done
@@ -606,6 +624,7 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admi
 curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep_q '"rounds":11' \
   || fail "the rebuild did not queue the adventure's eleven final rounds"
 for _ in $(seq 1 100); do memory | grep_q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
+for _ in $(seq 1 100); do chapters_done && break; sleep 0.2; done
 memory >"$WORK/rebuilt.json"
 "$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
 import json, sys
@@ -616,10 +635,13 @@ assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 11
 cards = {c["name"]: c for c in memory["cards"]}
 assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"} and len(cards["Drache"]["notes"]) == 10, memory["cards"]
 assert [h["round"] for h in cards["Drache"]["history"] if h["field"] == "description"] == [0, 2], cards["Drache"]["history"]
+# The chapter closed again where the host ended it, and the synopsis was written again from it (#21).
+assert [(c["firstRound"], c["lastRound"], c["closedBy"]) for c in memory["chapters"]] == [(0, 1, "host")], memory["chapters"]
+assert [s["throughRound"] for s in memory["synopses"]] == [1], memory["synopses"]
 print("rebuild ok")
 PY
 
-echo "== DM prompt with memory: a later DM turn reads its compacted older rounds' summaries, a triggered entity card and retrieved facts, and the model's calibration is stored (#19, #20)"
+echo "== DM prompt with memory: a later DM turn reads the synopsis, its compacted older rounds' chapter and round summaries, a triggered entity card and retrieved facts, and the model's calibration is stored (#19, #20, #21)"
 curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" >"$WORK/calls-memory.json"
 MEMORY_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn" and c["round"] == 10))' "$WORK/calls-memory.json")"
 curl -fsS -b "$JAR" "$URL/api/admin/calls/${MEMORY_CALL_ID}" >"$WORK/memory-call.json"
@@ -650,6 +672,9 @@ assert "<dm-notes>" in last and "### Drachenhöhle (Ort)" in last, last[:2000]
 assert last.index("<dm-notes>") < last.index("Runde 10: was die Spielerfiguren jetzt tun"), last[:2000]
 # The open thread is in the system message.
 assert "<open-threads>" in system and "Die Drachenhöhle:" in system, system[-2000:]
+# The synopsis comes third, after the bible and before the sheets (#21).
+assert "## Die Geschichte bisher\n<synopsis>\nfake-synopsis: Die Geschichte bisher, aus 1 Kapiteln" in system, system[:4000]
+assert system.index("<synopsis>") < system.index("<character-sheets>"), system[:4000]
 # Retrieved memories (#20): facts of earlier rounds about the cave and the character the round is about, the DM-only ones marked secret, in the
 # round's notes after the cards; no round summary the prompt already shows.
 notes = last[:last.rindex("</dm-notes>")]
@@ -660,7 +685,26 @@ assert all(int(re.match(r"^- Runde (\d+): ", line).group(1)) < 10 for line in re
 assert any(re.match(r"^- Runde \d+: .* hat die Drachenhöhle betreten\.$", line) for line in remembered), remembered
 assert any(re.match(r"^- Runde \d+: Der Drache hat .* schon bemerkt\. \(geheim\)$", line) for line in remembered), remembered
 assert not any("handelten" in line and f"Runde {n}:" in line for line in remembered for n in range(start - 1, 10)), remembered
+# A chapter summary or the synopsis is never retrieved as a memory too (#20 indexes the memories only).
+assert not any("fake-chapter-summary" in line or "fake-synopsis" in line for line in remembered), remembered
 print("memory prompt ok")
+PY
+# Chapter 1 (rounds 0 and 1) stands for its rounds by its summary in the compacted rounds of a later DM turn (#21): in those whose section reaches
+# back to it.
+for CHAPTER_CALL_ID in $("$PYTHON" -c 'import json, sys; print(" ".join(str(c["id"]) for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn" and (c["round"] or 0) >= 3))' "$WORK/calls-memory.json"); do
+  curl -fsS -b "$JAR" "$URL/api/admin/calls/${CHAPTER_CALL_ID}" >"$WORK/chapter-call-${CHAPTER_CALL_ID}.json"
+done
+"$PYTHON" - "$WORK" <<'PY' || fail "no later DM prompt shows chapter 1 by its summary"
+import glob, json, sys
+shown = 0
+for path in glob.glob(f"{sys.argv[1]}/chapter-call-*.json"):
+    system = json.load(open(path, encoding="utf-8"))["messages"][0]["content"]
+    if "<earlier-rounds>\nKapitel 1 (Runden 0 bis 1): fake-chapter-summary: In Kapitel 1" in system:
+        assert "Runde 0: In Runde 0" not in system and "Runde 1: In Runde 1" not in system, system[-3000:]
+        assert "fake-synopsis: Die Geschichte bisher" in system, system[:4000]
+        shown += 1
+assert shown > 0, shown
+print("chapter prompt ok", shown)
 PY
 curl -fsS -b "$JAR" "$URL/api/admin/providers" >"$WORK/providers-calibrated.json"
 "$PYTHON" - "$WORK/providers-calibrated.json" <<'PY' || fail "the provider's calibration is not stored"

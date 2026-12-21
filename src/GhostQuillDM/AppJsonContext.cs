@@ -97,4 +97,5 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(AdventureMemoryResponse))]
 [JsonSerializable(typeof(MemoryRebuildRequest))]
 [JsonSerializable(typeof(MemoryRebuildResponse))]
+[JsonSerializable(typeof(ChapterStatus))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

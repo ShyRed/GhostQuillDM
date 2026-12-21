@@ -72,6 +72,16 @@ public sealed class FakeLlmServer : IAsyncDisposable
                 await server.Archivist(context);
                 return;
             }
+            if (IsChapter(body))
+            {
+                await server.Chapter(context);
+                return;
+            }
+            if (IsSynopsis(body))
+            {
+                await server.Synopsis(context);
+                return;
+            }
             await server.Script(context);
         });
         await app.StartAsync();
@@ -84,11 +94,58 @@ public sealed class FakeLlmServer : IAsyncDisposable
     {
         lock (_requestsLock)
         {
-            (IsArchivist(body) ? _archivistRequests : _requests).Add(request);
+            (IsArchivist(body) ? _archivistRequests : IsChapter(body) ? _chapterRequests : IsSynopsis(body) ? _synopsisRequests : _requests).Add(request);
         }
     }
 
     private readonly List<CapturedRequest> _archivistRequests = [];
+    private readonly List<CapturedRequest> _chapterRequests = [];
+    private readonly List<CapturedRequest> _synopsisRequests = [];
+
+    /// <summary>The chapter summaries' requests so far (#21), kept apart from <see cref="Requests"/> like the Archivist's.</summary>
+    public IReadOnlyList<CapturedRequest> ChapterRequests
+    {
+        get
+        {
+            lock (_requestsLock)
+            {
+                return [.. _chapterRequests];
+            }
+        }
+    }
+
+    /// <summary>The synopsis's requests so far (#21), kept apart from <see cref="Requests"/>.</summary>
+    public IReadOnlyList<CapturedRequest> SynopsisRequests
+    {
+        get
+        {
+            lock (_requestsLock)
+            {
+                return [.. _synopsisRequests];
+            }
+        }
+    }
+
+    /// <summary>How the server answers a chapter summary's requests; by default with <see cref="QuietChapter"/>.</summary>
+    public Func<HttpContext, Task> Chapter { get; set; } = Completion(QuietChapter);
+
+    /// <summary>How the server answers the synopsis's requests; by default with <see cref="QuietSynopsis"/>.</summary>
+    public Func<HttpContext, Task> Synopsis { get; set; } = Completion(QuietSynopsis);
+
+    /// <summary>A valid chapter summary.</summary>
+    public const string QuietChapter = """{"chapter_summary":"A quiet chapter passed."}""";
+
+    /// <summary>A valid synopsis.</summary>
+    public const string QuietSynopsis = """{"story_synopsis":"The story so far, in brief."}""";
+
+    /// <summary>Whether a request asks for a chapter summary (#21): its schema, in the system message in every JSON mode, names the field.</summary>
+    public static bool IsChapter(JsonElement body) => SystemOf(body).Contains("\"chapter_summary\"", StringComparison.Ordinal);
+
+    /// <summary>Whether a request asks for the synopsis (#21).</summary>
+    public static bool IsSynopsis(JsonElement body) => SystemOf(body).Contains("\"story_synopsis\"", StringComparison.Ordinal);
+
+    private static string SystemOf(JsonElement body) =>
+        body.TryGetProperty("messages", out var messages) && messages.GetArrayLength() > 0 ? messages[0].GetProperty("content").GetString() ?? "" : "";
 
     /// <summary>
     /// The Archivist's requests so far (#17), kept apart from <see cref="Requests"/>: every final turn starts one in the background, and the
