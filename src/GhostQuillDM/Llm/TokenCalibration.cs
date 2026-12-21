@@ -5,10 +5,11 @@ namespace GhostQuillDM.Llm;
 
 /// <summary>
 /// A provider model's calibration in one adventure language (ADR-0025), as admins see it: the measured characters per token of its prompts
-/// and of its replies (reasoning left out), each with the number of calls it was measured from.
+/// (null before any was measured) and of its replies (reasoning left out), each with the number of calls it was measured from, and how often the
+/// server refused a prompt as too long for its context.
 /// </summary>
-public sealed record CalibrationView(string Model, string Language, double PromptCharsPerToken, int PromptSamples, double? OutputCharsPerToken,
-    int OutputSamples, DateTimeOffset UpdatedAt);
+public sealed record CalibrationView(string Model, string Language, double? PromptCharsPerToken, int PromptSamples, double? OutputCharsPerToken,
+    int OutputSamples, int Overflows, DateTimeOffset UpdatedAt);
 
 /// <summary>
 /// How text is counted in tokens before a call (spec §6, ADR-0025, docs/research/local-llm-servers.md §5): characters (Unicode code points)
@@ -22,21 +23,18 @@ public static class TokenEstimates
     /// </summary>
     public const int MessageOverheadTokens = 8;
 
-    /// <summary>The share a calibrated ratio is lowered by before it sizes a prompt, for the variance between prompts.</summary>
+    /// <summary>The share a calibrated ratio (and, after repeated context overflows, the seed) is lowered by before it sizes a prompt.</summary>
     public const double SafetyMargin = 0.1;
 
-    /// <summary>The bounds of a calibrated ratio: no tokenizer of a supported model packs fewer or more characters into a token.</summary>
-    public const double MinRatio = 1.5;
-
-    public const double MaxRatio = 6.0;
-
     /// <summary>
-    /// The bounds of one plausible sample. A sample outside them (a server that reports made-up or partial usage) is not a measurement and
-    /// is ignored rather than clamped.
+    /// The bounds of a sample, and of the estimate, as multiples of the language's seed. Tokenizers differ by about a third (research §5: Gemma
+    /// packs 10–15% more than Granite, which packs more than the seed); a server that reports a fraction of the tokens (only the ones not cached,
+    /// or after silently cutting the prompt to a smaller loaded context) would otherwise inflate every budget. A sample outside them is not a
+    /// measurement and is ignored.
     /// </summary>
-    public const double MinSample = 1.0;
+    public const double LowestFactor = 0.6;
 
-    public const double MaxSample = 10.0;
+    public const double HighestFactor = 1.6;
 
     /// <summary>
     /// The weight of a new sample once the running mean has settled: the first samples are averaged (weight 1/n), later ones smoothed with this
@@ -47,22 +45,31 @@ public static class TokenEstimates
     /// <summary>The seed before any calibration: the lowest ratio measured per language, less a little (research §5).</summary>
     public static double Seed(string language) => language == "de" ? 2.7 : 3.2;
 
+    /// <summary>The lowest and highest ratio a sample or the estimate may have in <paramref name="language"/>.</summary>
+    public static (double Lowest, double Highest) Bounds(string language) => (Seed(language) * LowestFactor, Seed(language) * HighestFactor);
+
     /// <summary>
-    /// The characters per token a prompt is sized by: the seed, or the calibrated ratio less <see cref="SafetyMargin"/>, rounded down to a
-    /// twentieth, so the small moves of a settled estimate rarely change a budget (and the prompt's prefix with it).
+    /// The characters per token a prompt is sized by: the seed while no prompt was measured, else the calibrated ratio less
+    /// <see cref="SafetyMargin"/>; less the margin once more after the server refused prompts as too long more than once
+    /// (<paramref name="overflows"/>). Rounded down to a twentieth, so the small moves of a settled estimate rarely change a budget.
     /// </summary>
-    public static double Effective(string language, double? calibrated) =>
-        calibrated is { } ratio ? Math.Floor(Math.Clamp(ratio, MinRatio, MaxRatio) * (1 - SafetyMargin) * 20) / 20 : Seed(language);
+    public static double Effective(string language, double? calibrated, int overflows = 0)
+    {
+        var (lowest, highest) = Bounds(language);
+        var ratio = calibrated is { } measured ? Math.Clamp(measured, lowest, highest) * (1 - SafetyMargin) : Seed(language);
+        return Math.Floor(ratio * (overflows > 1 ? 1 - SafetyMargin : 1) * 20) / 20;
+    }
 
     /// <summary>The estimate after <paramref name="sample"/>, given the estimate so far and how many samples it was made from.</summary>
-    internal static double Smoothed(double? current, int samples, double sample)
+    internal static double Smoothed(string language, double? current, int samples, double sample)
     {
+        var (lowest, highest) = Bounds(language);
         if (current is not { } before || samples <= 0)
         {
-            return Math.Clamp(sample, MinRatio, MaxRatio);
+            return Math.Clamp(sample, lowest, highest);
         }
         var weight = Math.Max(Smoothing, 1.0 / (samples + 1));
-        return Math.Clamp(before + (weight * (sample - before)), MinRatio, MaxRatio);
+        return Math.Clamp(before + (weight * (sample - before)), lowest, highest);
     }
 
     /// <summary>A text's length in Unicode code points, the unit of every prompt budget.</summary>
@@ -85,9 +92,12 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var find = connection.Command(
-            "SELECT prompt_ratio FROM token_calibrations WHERE provider_id = $provider AND model = $model AND language = $language")
+            "SELECT prompt_ratio, prompt_samples, overflows FROM token_calibrations WHERE provider_id = $provider AND model = $model AND language = $language")
             .With("$provider", providerId).With("$model", model).With("$language", language);
-        return TokenEstimates.Effective(language, await find.ExecuteScalarAsync(ct) is double ratio ? ratio : null);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct)
+            ? TokenEstimates.Effective(language, reader.GetInt32(1) > 0 ? reader.GetDouble(0) : null, reader.GetInt32(2))
+            : TokenEstimates.Seed(language);
     }
 
     /// <summary>The provider's calibrations, by model and language.</summary>
@@ -96,36 +106,35 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
         await using var connection = await db.OpenAsync(ct);
         await using var find = connection.Command(
             """
-            SELECT model, language, prompt_ratio, prompt_samples, output_ratio, output_samples, updated_at FROM token_calibrations
+            SELECT model, language, prompt_ratio, prompt_samples, output_ratio, output_samples, overflows, updated_at FROM token_calibrations
             WHERE provider_id = $provider ORDER BY model, language
             """).With("$provider", providerId);
         await using var reader = await find.ExecuteReaderAsync(ct);
         var list = new List<CalibrationView>();
         while (await reader.ReadAsync(ct))
         {
-            list.Add(new CalibrationView(reader.GetString(0), reader.GetString(1), reader.GetDouble(2), reader.GetInt32(3),
-                reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.GetInt32(5), AdventureStore.ParseTime(reader.GetString(6))));
+            list.Add(new CalibrationView(reader.GetString(0), reader.GetString(1), reader.GetInt32(3) > 0 ? reader.GetDouble(2) : null, reader.GetInt32(3),
+                reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.GetInt32(5), reader.GetInt32(6), AdventureStore.ParseTime(reader.GetString(7))));
         }
         return list;
     }
 
     /// <summary>
-    /// Calibrates from one finished call: a successful DM or Archivist call of an adventure whose server reported its usage. The prompt's
-    /// code points over its prompt tokens less <see cref="TokenEstimates.MessageOverheadTokens"/> per message, and the reply's code points over
-    /// its completion tokens less the reasoning tokens (a reasoning model's thinking is not reply text). Implausible samples are ignored.
-    /// Returns whether anything was stored.
+    /// Calibrates from one finished call of an adventure. A successful DM or Archivist call whose server reported its usage adds a sample: the
+    /// prompt's code points over its prompt tokens less <see cref="TokenEstimates.MessageOverheadTokens"/> per message, and the reply's code points
+    /// over its completion tokens less the reasoning tokens (a reasoning model's thinking is not reply text); samples outside
+    /// <see cref="TokenEstimates.Bounds"/> are ignored. A call the server refused as too long for its context (<c>context_overflow</c>, or an HTTP
+    /// 400 that says so) resets the key's prompt estimate to the seed and counts the overflow. Returns whether anything was stored.
     /// </summary>
     public async Task<bool> ObserveAsync(CallRecord record, CancellationToken ct = default)
     {
-        if (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || record.Call.AdventureId is not { } adventureId
-            || !Calibrating.Contains(record.Call.Purpose) || record.PromptTokens is not { } promptTokens)
+        if (record.Call.AdventureId is not { } adventureId)
         {
             return false;
         }
-        var promptSample = Sample(record.Messages.Sum(m => TokenEstimates.CodePoints(m.Content)),
-            promptTokens - (TokenEstimates.MessageOverheadTokens * record.Messages.Count));
-        var outputSample = Sample(TokenEstimates.CodePoints(record.Response), (record.CompletionTokens ?? 0) - (record.ReasoningTokens ?? 0));
-        if (promptSample is null && outputSample is null)
+        var overflow = IsOverflow(record);
+        if (!overflow && (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || !Calibrating.Contains(record.Call.Purpose)
+            || record.PromptTokens is null))
         {
             return false;
         }
@@ -140,43 +149,59 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
         {
             return false;
         }
+        var promptSample = overflow ? null : Sample(language, record.Messages.Sum(m => TokenEstimates.CodePoints(m.Content)),
+            record.PromptTokens!.Value - (TokenEstimates.MessageOverheadTokens * record.Messages.Count));
+        var outputSample = overflow ? null : Sample(language, TokenEstimates.CodePoints(record.Response),
+            (record.CompletionTokens ?? 0) - (record.ReasoningTokens ?? 0));
+        if (!overflow && promptSample is null && outputSample is null)
+        {
+            return false;
+        }
         double? prompt = null;
         var promptCount = 0;
         double? output = null;
         var outputCount = 0;
+        var overflows = 0;
         await using (var find = connection.Command(
             """
-            SELECT prompt_ratio, prompt_samples, output_ratio, output_samples FROM token_calibrations
+            SELECT prompt_ratio, prompt_samples, output_ratio, output_samples, overflows FROM token_calibrations
             WHERE provider_id = $provider AND model = $model AND language = $language
             """, transaction).With("$provider", record.ProviderId).With("$model", record.RequestedModel).With("$language", language))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             if (await reader.ReadAsync(ct))
             {
-                (prompt, promptCount) = (reader.GetDouble(0), reader.GetInt32(1));
-                (output, outputCount) = (reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.GetInt32(3));
+                (promptCount, outputCount, overflows) = (reader.GetInt32(1), reader.GetInt32(3), reader.GetInt32(4));
+                prompt = promptCount > 0 ? reader.GetDouble(0) : null;
+                output = reader.IsDBNull(2) ? null : reader.GetDouble(2);
             }
+        }
+        if (overflow)
+        {
+            // The prompts sized by the estimate did not fit: start again from the seed (and, if it happens again, size below it).
+            (prompt, promptCount) = (null, 0);
+            overflows++;
         }
         if (promptSample is { } p)
         {
-            prompt = TokenEstimates.Smoothed(prompt, promptCount, p);
+            prompt = TokenEstimates.Smoothed(language, prompt, promptCount, p);
             promptCount++;
         }
         if (outputSample is { } o)
         {
-            output = TokenEstimates.Smoothed(output, outputCount, o);
+            output = TokenEstimates.Smoothed(language, output, outputCount, o);
             outputCount++;
         }
         await using (var upsert = connection.Command(
             """
-            INSERT INTO token_calibrations (provider_id, model, language, prompt_ratio, prompt_samples, output_ratio, output_samples, updated_at)
-            SELECT $provider, $model, $language, $prompt, $promptCount, $output, $outputCount, $now WHERE EXISTS (SELECT 1 FROM providers WHERE id = $provider)
+            INSERT INTO token_calibrations (provider_id, model, language, prompt_ratio, prompt_samples, output_ratio, output_samples, overflows, updated_at)
+            SELECT $provider, $model, $language, $prompt, $promptCount, $output, $outputCount, $overflows, $now WHERE EXISTS (SELECT 1 FROM providers WHERE id = $provider)
             ON CONFLICT (provider_id, model, language) DO UPDATE SET prompt_ratio = excluded.prompt_ratio, prompt_samples = excluded.prompt_samples,
-                output_ratio = excluded.output_ratio, output_samples = excluded.output_samples, updated_at = excluded.updated_at
+                output_ratio = excluded.output_ratio, output_samples = excluded.output_samples, overflows = excluded.overflows, updated_at = excluded.updated_at
             """, transaction)
             .With("$provider", record.ProviderId).With("$model", record.RequestedModel).With("$language", language)
             .With("$prompt", prompt ?? TokenEstimates.Seed(language)).With("$promptCount", promptCount).With("$output", output)
-            .With("$outputCount", outputCount).With("$now", AdventureStore.Timestamp(clock.GetUtcNow())))
+            .With("$outputCount", outputCount).With("$overflows", overflows).With("$now", AdventureStore.Timestamp(clock.GetUtcNow())))
         {
             await upsert.ExecuteNonQueryAsync(ct);
         }
@@ -184,14 +209,20 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
         return true;
     }
 
-    /// <summary>Characters per token of one text, or null when there is nothing to measure or the ratio is implausible.</summary>
-    private static double? Sample(int chars, int tokens)
+    /// <summary>Whether the server refused the call's prompt as too long for its context: a classified overflow, or an HTTP 400 that names the context.</summary>
+    private static bool IsOverflow(CallRecord record) =>
+        record.Outcome == LlmErrors.ContextOverflow
+        || (record.Outcome == LlmErrors.HttpError && record.HttpStatus == 400 && (record.Error?.Contains("context", StringComparison.OrdinalIgnoreCase) ?? false));
+
+    /// <summary>Characters per token of one text, or null when there is nothing to measure or the ratio is outside the language's bounds.</summary>
+    private static double? Sample(string language, int chars, int tokens)
     {
         if (chars <= 0 || tokens <= 0)
         {
             return null;
         }
         var ratio = (double)chars / tokens;
-        return ratio is >= TokenEstimates.MinSample and <= TokenEstimates.MaxSample ? ratio : null;
+        var (lowest, highest) = TokenEstimates.Bounds(language);
+        return ratio >= lowest && ratio <= highest ? ratio : null;
     }
 }

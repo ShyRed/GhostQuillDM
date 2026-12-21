@@ -37,24 +37,26 @@ public sealed class NoMemoryRetrieval : IMemoryRetrieval
 /// <list type="bullet">
 /// <item><see cref="Synopsis"/>: the synopsis of the story so far (#21; empty until then).</item>
 /// <item><see cref="Threads"/>: the open threads, oldest first.</item>
-/// <item><see cref="Summaries"/>: the summary of every archived round before this one, oldest first; <see cref="Archived"/>: the rounds archived
-/// (a round the Archivist has not reached, or that an admin skipped, has none, and stays verbatim).</item>
+/// <item><see cref="Summaries"/>: the summary of every archived round before this one that has one, oldest first (a round the Archivist has not
+/// reached, that an admin skipped, or whose summary it dropped as invalid has none, and stays verbatim); <see cref="SceneEnds"/>: the rounds the
+/// Archivist marked as ending a scene (the current scene is the summaries since the newest of them).</item>
 /// <item><see cref="Cards"/>: the adventure's entity cards as of now, retired ones included, DM-only fields and notes included, and
 /// <see cref="Matcher"/>, the alias trigger over their trigger terms (<see cref="EntityCards.TriggerTerms"/>).</item>
 /// <item><see cref="Memories"/>: what the retrieval offers (#20).</item>
-/// <item><see cref="VerbatimFrom"/>: the oldest round the turns before showed verbatim; this turn starts its window there and only moves it
-/// on.</item>
+/// <item><see cref="VerbatimFrom"/> and <see cref="SummariesFrom"/>: where the turns before left the verbatim window and the compacted summaries;
+/// this turn starts there and only moves them on.</item>
 /// </list>
 /// </summary>
 public sealed record DmMemory(
     string Synopsis,
     IReadOnlyList<OpenThread> Threads,
     IReadOnlyList<RoundSummary> Summaries,
-    IReadOnlySet<int> Archived,
+    IReadOnlySet<int> SceneEnds,
     IReadOnlyList<EntityCard> Cards,
     AliasMatcher Matcher,
     IReadOnlyList<RetrievedMemory> Memories,
-    int VerbatimFrom)
+    int VerbatimFrom,
+    int SummariesFrom = 0)
 {
     /// <summary>No memory at all (a fresh adventure): every section empty.</summary>
     public static DmMemory Empty { get; } = new("", [], [], new HashSet<int>(), [], new AliasMatcher([]), [], 0);

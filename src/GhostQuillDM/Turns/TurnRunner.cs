@@ -40,7 +40,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
                     turn = turn with { Memory = await memory.ReadAsync(job.AdventureId, job.Round, input.Adventure.Language,
                         [.. input.Adventure.Characters.Select(c => c.Name)], Query(turn), cancel) };
                 }
-                return DmPrompts.TryPlan(turn) is { } plan ? new TurnPrompt(plan.Messages, plan.Reads, plan.VerbatimFrom) : null;
+                return DmPrompts.TryPlan(turn) is { } plan ? new TurnPrompt(plan.Messages, plan.Reads, plan.VerbatimFrom, plan.SummariesFrom) : null;
             }, FailAsync, cancel, input.MaxTokens));
     }
 

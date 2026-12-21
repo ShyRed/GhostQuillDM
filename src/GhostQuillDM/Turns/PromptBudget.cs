@@ -3,9 +3,9 @@ namespace GhostQuillDM.Turns;
 /// <summary>
 /// The section caps of the DM turn's prompt (spec §6 "Prompt assembly and budgets", ADR-0025), as shares of the input budget: the provider's
 /// context size less the reply reserve, in characters by the calibrated estimate (<see cref="Llm.TokenEstimates"/>). A cap is a cap, not a
-/// reservation: what a section does not need flows on, to the campaign bible and the sheets beyond their caps first, then to the recent rounds
-/// verbatim. Defaults chosen after docs/research/dm-memory.md's example budget for 16k, with the bible and sheets at the size #9 gave them room
-/// for in an 8k context.
+/// reservation: what a section does not need flows on to the recent rounds verbatim (and the compacted rounds' summaries), and only what they
+/// leave to the campaign bible and the sheets beyond their caps (spec §6). Defaults chosen after docs/research/dm-memory.md's example budget for
+/// 16k, with the bible and sheets at the size #9 gave them room for in an 8k context.
 /// </summary>
 public static class PromptBudget
 {
@@ -34,14 +34,20 @@ public static class PromptBudget
     public const double MemoriesShare = 0.08;
 
     /// <summary>
-    /// The share of the public room (the budget less the fixed text, the sheets and the caps of the bible, synopsis, threads and scene) this
-    /// round's actions always get when they need it, shared equally: what the read limit promises each acting character, whatever the secret
-    /// bible and the memory hold.
+    /// The share of the public room (the budget less the fixed text at its longest, the sheets as players wrote them, the caps of the bible,
+    /// synopsis, threads and scene, and the two newest rounds at their floors) this round's actions always get when they need it, shared equally:
+    /// what the read limit promises each acting character, whatever the secret bible and the memory hold.
     /// </summary>
     public const double ActionsShare = 0.5;
 
-    /// <summary>The most each of the two newest past rounds' actions together take of the room, so their DM turns keep most of it.</summary>
-    public const double PastActionsShare = 0.125;
+    /// <summary>
+    /// The most a past round's actions together take, as a share of the budget (not of the room, which changes every turn: the prefix must not), so
+    /// their DM turns keep most of it.
+    /// </summary>
+    public const double PastActionsShare = 0.06;
+
+    /// <summary>What a DM turn cut to its floor keeps beyond <see cref="MinKeptPerPart"/>, so whitespace trimmed at the cut cannot take it below.</summary>
+    public const int CutMargin = 20;
 
     /// <summary>The bible takes leftover room in steps of this share of the budget, so its cut moves rarely and the prompt's prefix stays.</summary>
     public const double BibleStep = 0.05;
