@@ -527,24 +527,24 @@ curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_
 
 echo "== Archivist: every final turn is archived as memories and threads, read back by the admin and rebuilt (#17, JSON chat and new JSON types under AOT)"
 memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
-# Rounds 0 to 9 have DM turns; finishing made round 9's final (round 10 never got one): ten final rounds.
-for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
+# Rounds 0 to 10 have DM turns (round 10's came with #14's section); finishing made round 10's final (round 11 never got one): eleven final rounds.
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
 memory | tee "$WORK/memory.json"
 echo
 "$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
 import json, sys
 memory = json.load(open(sys.argv[1], encoding="utf-8"))
-assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
+assert [r["round"] for r in memory["rounds"]] == list(range(11)), memory["rounds"]
 summaries = [m for m in memory["memories"] if m["kind"] == "round_summary"]
-assert len(summaries) == 10 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
+assert len(summaries) == 11 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
 facts = [m for m in memory["memories"] if m["kind"] == "fact"]
 assert any(f["visibility"] == "dm_only" for f in facts) and any(f["visibility"] == "public" for f in facts), facts
 assert all(1 <= m["importance"] <= 10 for m in memory["memories"])
 assert any("Drachenhöhle" in f["entities"] for f in facts), facts
 [thread] = memory["threads"]
 assert thread["title"] == "Die Drachenhöhle" and thread["status"] == "open", thread
-assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 9, thread["entries"]
-assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 10, memory["jobs"]
+assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 10, thread["entries"]
+assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 11, memory["jobs"]
 print("memory ok")
 PY
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist"' && break; sleep 0.2; done
@@ -552,16 +552,16 @@ curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q 
   || fail "the Archivist's JSON chat is not in the call log"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory")"
 [[ "$STATUS" == "403" ]] || fail "a player's memory request returned $STATUS instead of 403"
-curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":10' \
-  || fail "the rebuild did not queue the adventure's ten final rounds"
-for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":11' \
+  || fail "the rebuild did not queue the adventure's eleven final rounds"
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
 memory >"$WORK/rebuilt.json"
 "$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
 import json, sys
 memory = json.load(open(sys.argv[1], encoding="utf-8"))
-assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
-assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 10, memory["threads"]
-assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 10
+assert [r["round"] for r in memory["rounds"]] == list(range(11)), memory["rounds"]
+assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 11, memory["threads"]
+assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 11
 print("rebuild ok")
 PY
 
