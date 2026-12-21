@@ -354,7 +354,8 @@ public sealed class Archivist(
         {
             if (result is not null)
             {
-                await Finality.CompleteAsync(run, (connection, transaction) => MemoryStore.ApplyAsync(connection, transaction, turn, result, clock.GetUtcNow()));
+                await Finality.CompleteAsync(run, (connection, transaction) => MemoryStore.ApplyAsync(connection, transaction, turn, result, clock.GetUtcNow(),
+                    logger));
                 return;
             }
         }
@@ -387,7 +388,7 @@ public sealed class Archivist(
             var reply = await llm.ChatJsonAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Archivist, turn.AdventureId, turn.Round),
                 input.Language, ArchivistPrompts.Messages(input), ArchivistSchema.Schema, MemoryJsonContext.Default.ArchivistReply,
                 ArchivistPrompts.MaxTokens(input.ContextSize), options.Value.LlmCallTimeout, cancel, ArchivistSchema.Shape);
-            var result = ArchivistRules.Validate(reply.Value, input.OpenThreads, new CardContext(input.Cards, input.Characters, input.Round, input.Language));
+            var result = ArchivistRules.Validate(reply.Value, input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language));
             if (result.Dropped.Count > 0)
             {
                 // Codes only: the operations are model text.

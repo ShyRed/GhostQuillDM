@@ -11,7 +11,7 @@ public sealed record MemoryRow(long Id, int Round, string Kind, string Text, int
 public sealed record CardValueRow(int Round, string Field, string Value, bool Pinned, string Source);
 public sealed record CardNoteRow(int Round, string Text, string Visibility, string Source);
 public sealed record CardRow(long Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
-    string Origin, long? CharacterId, List<string> Pinned, List<CardValueRow> History, List<CardNoteRow> Notes);
+    string Origin, long? CharacterId, List<string> Pinned, List<CardValueRow> History, List<CardNoteRow> Notes, bool SharedName = false);
 public sealed record ThreadEntryRow(int Round, string Change, string Status, string Note);
 public sealed record ThreadRow(long Id, string Title, int Round, string Status, List<ThreadEntryRow> Entries);
 public sealed record ArchivistJobRow(int Round, string State, int Attempts, string? Error);

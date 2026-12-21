@@ -86,13 +86,13 @@ public static class EntityCards
 
     /// <summary>
     /// The card each name stands for, by <see cref="StoryNames.Same"/> with a card's name or alias: how a fact's entity names link to cards
-    /// (#18). The Archivist cannot give two cards one name, but an NPC's seeded card may share a retired card's (or another kind's) name: then
-    /// the active card, then the newest, is meant, as when the Archivist names a card.
+    /// (#18). The Archivist cannot give two cards one name, but an NPC's seeded card may share another card's name: then the active card, then
+    /// one linked to a character (so an NPC's own name finds its card), then the newest, is meant, as when the Archivist names a card.
     /// </summary>
     public static Dictionary<string, long> ByName(IEnumerable<EntityCard> cards)
     {
         var byName = new Dictionary<string, long>(StoryNames.Comparer);
-        foreach (var card in cards.OrderBy(c => c.Status == Retired).ThenByDescending(c => c.Id))
+        foreach (var card in cards.OrderBy(c => c.Status == Retired).ThenByDescending(c => c.CharacterId is not null).ThenByDescending(c => c.Id))
         {
             foreach (var term in card.Terms.Select(StoryNames.Normalize).Where(t => t.Length > 0))
             {

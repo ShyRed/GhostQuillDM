@@ -30,8 +30,8 @@ public sealed record CardRequest(List<ArchivistNewCard> NewCards, List<Archivist
 
 /// <summary>
 /// What card operations of round <see cref="Round"/> are checked against: the adventure's cards as of that round, the names of the characters
-/// that were player characters in it, and the adventure language (its alias stop words). The same for a first pass and for a rebuild, so a
-/// rebuild accepts and refuses what the first pass did (ADR-0023).
+/// no card may take (<see cref="Characters"/>: the round's player characters and those with a player today), and the adventure language (its
+/// stop words). The same for a first pass and for a rebuild, so a rebuild accepts and refuses what the first pass did (ADR-0023).
 /// </summary>
 public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> Characters, int Round, string Language);
 
@@ -40,11 +40,11 @@ public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<
 /// cards, updates, notes, retirements), each against the cards as the operations before it left them. Invalid ones are dropped with a code:
 /// <list type="bullet">
 /// <item>a card named by an update, note or retirement must exist (its name or an alias, <see cref="StoryNames.Same"/>; or a card created
-/// earlier in the same reply); where two cards answer to a name (a seeded NPC may share a retired card's name), the active one, then the
-/// newest, is meant;</item>
-/// <item>a new name or alias must not be another card's name or alias (retired ones included), nor a player character's name; an alias must
-/// also not be a whole word of a player character's name ("Mira" against "Mira Stone"), must hold at least 3 letters and must not be made of
-/// stop words of the adventure language ("the", "der", …): an alias is a trigger, and such words would fire on every round;</item>
+/// earlier in the same reply); where two cards answer to a name (a seeded NPC may share another card's name), the active one, then one
+/// linked to a character, then the newest, is meant;</item>
+/// <item>a new name or alias must not be another card's name or alias (retired ones included), nor a whole word of a player character's
+/// name ("Mira" against "Mira Stone"), nor made of stop words of the adventure language only ("the", "Er", "der Alte"): names and aliases are
+/// triggers, and such words would fire on every round; an alias must also hold at least 3 letters;</item>
 /// <item>fields must be valid: a kind and visibility from their lists, a name and aliases of 1–60 code points, at most 8 aliases, a
 /// description up to 600 and a note of 1–400;</item>
 /// <item>a field whose newest value is pinned (the host's, #22) is never changed: only notes may be added to it. Retiring needs the status
@@ -68,13 +68,14 @@ public static class CardRules
     public const string Retire = "retire";
 
     /// <summary>
-    /// Words that never make an alias on their own, per adventure language: articles, pronouns and common short words of three letters or
-    /// more (shorter ones fail the letter count). An alias made only of them is refused.
+    /// Words that never make a card name or alias on their own, per adventure language: articles, pronouns and common short words. A name or
+    /// alias made only of them is refused.
     /// </summary>
     private static readonly Dictionary<string, HashSet<string>> StopWords = new(StringComparer.Ordinal)
     {
         ["en"] = new(StringComparer.OrdinalIgnoreCase)
         {
+            "a", "an", "i", "me", "my", "we", "us", "he", "it", "is", "of", "to", "in", "on", "at", "or", "so", "no", "be",
             "the", "and", "but", "not", "nor", "for", "you", "your", "yours", "she", "her", "hers", "him", "his", "its", "they", "them", "their",
             "theirs", "our", "ours", "mine", "this", "that", "these", "those", "who", "whom", "whose", "what", "which", "one", "ones", "all", "any",
             "some", "someone", "something", "somebody", "anyone", "anything", "everyone", "everything", "nobody", "nothing", "here", "there", "man",
@@ -82,6 +83,7 @@ public static class CardRules
         },
         ["de"] = new(StringComparer.OrdinalIgnoreCase)
         {
+            "er", "es", "ich", "du", "im", "in", "zu", "an", "am", "um", "ob", "so", "ja", "da",
             "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "einem", "einen", "eines", "und", "oder", "aber", "nicht", "sie",
             "ihr", "ihre", "ihm", "ihn", "ihnen", "sein", "seine", "seiner", "seinem", "seinen", "wir", "uns", "euch", "mich", "dich", "sich",
             "mir", "dir", "wer", "was", "wen", "wem", "man", "hier", "dort", "jemand", "etwas", "alle", "alles", "niemand", "nichts", "herr",
@@ -91,8 +93,11 @@ public static class CardRules
 
     /// <summary>A card while a reply's operations apply one after another.</summary>
     private sealed class Working(long? id, int? created, int? round, string name, List<string> aliases, string kind, string description,
-        string visibility, string status, IReadOnlyCollection<string> pinned, List<string> notesThisRound)
+        string visibility, string status, IReadOnlyCollection<string> pinned, List<string> notesThisRound, bool linked = false)
     {
+        /// <summary>Linked to a character (an NPC's card): it answers to a shared name before others.</summary>
+        public bool Linked { get; } = linked;
+
         public CardTarget Target { get; } = new(id, created);
 
         /// <summary>The round an existing card was created in; null for one this reply creates.</summary>
@@ -123,7 +128,7 @@ public static class CardRules
     public static CardChanges Validate(CardRequest request, CardContext context)
     {
         var state = context.Cards.Select(c => new Working(c.Id, null, c.Round, c.Name, [.. c.Aliases], c.Kind, c.Description, c.Visibility, c.Status, c.Pinned,
-            [.. c.Notes.Where(n => n.Round == context.Round).Select(n => n.Text)])).ToList();
+            [.. c.Notes.Where(n => n.Round == context.Round).Select(n => n.Text)], c.CharacterId is not null)).ToList();
         var valid = new List<ValidCardChange>();
         var dropped = new List<string>();
         var created = 0;
@@ -222,9 +227,13 @@ public static class CardRules
     /// <summary>Why a new card is refused, or null.</summary>
     private static string? NewCard(ArchivistNewCard card, string name, List<string> aliases, string description, List<Working> state, CardContext context)
     {
-        if (!ValidName(name))
+        if (!ValidName(name) || StopWordsOnly(name, context.Language))
         {
             return ArchivistDrops.CardName;
+        }
+        if (WordOfCharacter(name, context.Characters))
+        {
+            return ArchivistDrops.CardCharacter;
         }
         if (!EntityCards.Kinds.Contains(card.Kind))
         {
@@ -294,8 +303,9 @@ public static class CardRules
     /// <summary>Why an update of <paramref name="field"/> to <paramref name="value"/> is refused, or null.</summary>
     private static string? UpdateError(string field, string value, Working card, List<Working> state, CardContext context) => field switch
     {
-        EntityCards.Name => !ValidName(value) ? ArchivistDrops.CardName
+        EntityCards.Name => !ValidName(value) || StopWordsOnly(value, context.Language) ? ArchivistDrops.CardName
             : value == card.Name ? ArchivistDrops.CardUnchanged
+            : WordOfCharacter(value, context.Characters) ? ArchivistDrops.CardCharacter
             : Taken([value], card, state, context.Characters),
         EntityCards.Kind => !EntityCards.Kinds.Contains(value) ? ArchivistDrops.CardKind : value == card.Kind ? ArchivistDrops.CardUnchanged : null,
         EntityCards.Description => DmPrompts.Length(value) > DescriptionMax ? ArchivistDrops.CardDescription
@@ -361,13 +371,17 @@ public static class CardRules
         return card.NotesThisRound.Exists(n => StoryNames.Same(n, text)) ? ArchivistDrops.CardUnchanged : null;
     }
 
-    /// <summary>The card a name stands for (its name or an alias): the active one before a retired one, then the newest; or null.</summary>
+    /// <summary>
+    /// The card a name stands for (its name or an alias): the active one before a retired one, then one linked to a character (an NPC's card,
+    /// so the NPC's own name finds it), then the newest; or null.
+    /// </summary>
     private static Working? Find(List<Working> state, string named)
     {
         var name = Name(named);
         return name.Length == 0
             ? null
-            : state.Select((c, i) => (Card: c, Order: i)).Where(c => c.Card.Answers(name)).OrderBy(c => c.Card.Retired).ThenByDescending(c => c.Order)
+            : state.Select((c, i) => (Card: c, Order: i)).Where(c => c.Card.Answers(name)).OrderBy(c => c.Card.Retired).ThenByDescending(c => c.Card.Linked)
+                .ThenByDescending(c => c.Order)
                 .Select(c => c.Card).FirstOrDefault();
     }
 
@@ -385,14 +399,14 @@ public static class CardRules
     private static bool WordOfCharacter(string alias, IReadOnlyList<string> characters) => characters.Any(c => AliasMatcher.Mentions(c, alias));
 
     /// <summary>An alias holds at least <see cref="AliasMinLetters"/> letters and is not made of stop words of the adventure language only.</summary>
-    private static bool ValidAlias(string alias, string language)
+    private static bool ValidAlias(string alias, string language) =>
+        alias.EnumerateRunes().Count(Rune.IsLetter) >= AliasMinLetters && !StopWordsOnly(alias, language);
+
+    /// <summary>Whether a name or alias is made of stop words of the adventure language only (English for any other language).</summary>
+    private static bool StopWordsOnly(string name, string language)
     {
-        if (alias.EnumerateRunes().Count(Rune.IsLetter) < AliasMinLetters)
-        {
-            return false;
-        }
         var stop = StopWords.GetValueOrDefault(language) ?? StopWords["en"];
-        return !alias.Split(' ').All(word => stop.Contains(word.Trim('.', ',', '\'', '’', '-')));
+        return name.Split(' ').All(word => stop.Contains(word.Trim('.', ',', '\'', '’', '-')));
     }
 
     private static bool ValidName(string name) => name.Length > 0 && DmPrompts.Length(name) <= ArchivistRules.EntityMax;

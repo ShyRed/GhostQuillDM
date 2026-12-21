@@ -65,7 +65,8 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         // The cards as they were in this round, also in a rebuild: later ones (a card seeded or kept from a later round) are not shown or checked.
         var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
         var contextSize = providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : DefaultContextSize;
-        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards);
+        var names = await CharacterNamesAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
+        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names);
     }
 
     /// <summary>
@@ -95,6 +96,30 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     {
         await using var find = connection.Command("SELECT language FROM adventures WHERE id = $id", transaction).With("$id", adventureId);
         return await find.ExecuteScalarAsync(ct) as string ?? "en";
+    }
+
+    /// <summary>
+    /// The names no card of round <paramref name="round"/> may take or contain as a word (ADR-0023): those of the round's player characters
+    /// (<see cref="PlayerCharactersAsync"/>) and of every character that has a player now. The latter closes the race of a character created
+    /// while the round's pass runs, which the character side cannot see yet. A current player character and a card of an earlier round can
+    /// share a name only through that race, so a rebuild refusing such a card loses nothing that was valid.
+    /// </summary>
+    private static async Task<List<string>> CharacterNamesAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+        CancellationToken ct)
+    {
+        var names = await PlayerCharactersAsync(connection, transaction, adventureId, round, ct);
+        await using var find = connection.Command(
+            "SELECT name FROM characters WHERE adventure_id = $id AND user_id IS NOT NULL ORDER BY created_at, id", transaction).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var name = reader.GetString(0);
+            if (!names.Exists(n => StoryNames.Same(n, name)))
+            {
+                names.Add(name);
+            }
+        }
+        return names;
     }
 
     /// <summary>
@@ -145,7 +170,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     /// by this round get their cards (<see cref="EntityCardStore.SeedNpcsAsync"/>).
     /// </summary>
     public static async Task ApplyAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinal turn, ArchivistResult result,
-        DateTimeOffset now, CancellationToken ct = default)
+        DateTimeOffset now, ILogger? logger = null, CancellationToken ct = default)
     {
         var at = AdventureStore.Timestamp(now);
         // Which changes still hold, applied one after another to the threads open now (and those the result opens itself).
@@ -177,14 +202,21 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 open.Remove(change.ThreadId!.Value);
             }
         }
-        // Checked again against the cards and characters of this round as they are now: a value may have been pinned, or a card seeded,
-        // while the pass ran. If nothing of the result holds any more, the round is still archived, empty: it was gone through, and
+        // Checked again against the cards and characters of this round as they are now: a value may have been pinned, a card seeded or a
+        // character created while the pass ran. If nothing of the result holds any more, the round is still archived, empty: it was gone through, and
         // trying it again would ask the same.
         var language = await LanguageAsync(connection, transaction, turn.AdventureId, ct);
         var cards = CardRules.Validate(result.CardRequest, new CardContext(
             await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct),
-            await PlayerCharactersAsync(connection, transaction, turn.AdventureId, turn.Round, ct), turn.Round, language));
-        dropped += cards.Dropped.Count(ArchivistDrops.Counts) - result.Cards.Dropped.Count(ArchivistDrops.Counts);
+            await CharacterNamesAsync(connection, transaction, turn.AdventureId, turn.Round, ct), turn.Round, language));
+        var later = cards.Dropped.Count(ArchivistDrops.Counts) - result.Cards.Dropped.Count(ArchivistDrops.Counts);
+        if (later > 0)
+        {
+            // Codes only, as for the pass's own drops.
+            logger?.LogWarning("The Archivist's result for round {Round} of adventure {Adventure} had {Count} more invalid operation(s) when stored: {Codes}",
+                turn.Round, turn.AdventureId, later, string.Join(", ", cards.Dropped));
+        }
+        dropped += later;
         await using (var insert = connection.Command(
             """
             INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, dropped, archived_at)
@@ -204,7 +236,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             await InsertMemoryAsync(connection, transaction, turn, "fact", fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
         }
         await EntityCardStore.ApplyAsync(connection, transaction, turn, cards.Valid, now, ct);
-        await EntityCardStore.SeedNpcsAsync(connection, transaction, turn.AdventureId, turn.Round, now, ct);
+        await EntityCardStore.SeedNpcsAsync(connection, transaction, turn.AdventureId, turn.Round, now, logger, ct);
         var ids = new Dictionary<int, long>();
         foreach (var (change, index) in kept)
         {

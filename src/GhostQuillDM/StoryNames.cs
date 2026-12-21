@@ -8,8 +8,8 @@ namespace GhostQuillDM;
 /// How the names of the story are written and compared (#18, ADR-0009, ADR-0023): character names, entity card names and aliases, and the
 /// text the alias trigger searches. One rule for all of them, so a character and a card can never differ only in how a name is spelled.
 /// <list type="bullet">
-/// <item>Normalized: composed (a decomposed "Jo\u0308rg" is "Jörg"), without format characters (category Cf: soft hyphen, zero-width space
-/// and joiners, bidirectional marks), trimmed, with every run of whitespace as one space. Composition is the canonical composition of NFC for
+/// <item>Normalized: composed (a decomposed "Jo\u0308rg" is "Jörg"), without format characters (category Cf: soft hyphen, zero-width space,
+/// word joiner, bidirectional marks; but the zero-width non-joiner and joiner stay, they spell Persian and Indic names), trimmed, with every run of whitespace as one space. Composition is the canonical composition of NFC for
 /// Latin, Greek and Cyrillic letters with combining marks (<see cref="StoryNameCompositions"/>): <see cref="string.Normalize()"/> leaves text
 /// as it is in the invariant globalization mode the server runs in. Other scripts stay as written.</item>
 /// <item>Compared ordinal ignore-case: umlauts and other letters with a simple case mapping fold ("JÖRG" is "jörg"), but "ß" is not "SS" and
@@ -30,7 +30,8 @@ public static class StoryNames
         foreach (var c in text)
         {
             var category = char.GetUnicodeCategory(c);
-            if (category == UnicodeCategory.Format)
+            // Zero-width non-joiner and joiner are part of the spelling in Persian and Indic names (and emoji): kept; other format characters go.
+            if (category == UnicodeCategory.Format && c is not ('\u200C' or '\u200D'))
             {
                 continue;
             }

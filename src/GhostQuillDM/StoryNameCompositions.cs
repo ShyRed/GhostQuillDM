@@ -4,8 +4,8 @@ namespace GhostQuillDM;
 /// The canonical compositions <see cref="StoryNames"/> applies (#18): a letter followed by a combining mark becomes its precomposed letter, for
 /// the Latin, Greek and Cyrillic letters (U+00C0–U+04FF) and Latin Extended Additional and Greek Extended (U+1E00–U+1FFF), Unicode
 /// 16.0.0. Needed because <see cref="string.Normalize()"/> leaves text unchanged in the invariant globalization mode the server runs in.
-/// Generated with Python's unicodedata: every code point in those ranges whose canonical decomposition is one base and one mark and which NFC
-/// composes again; three characters per entry (base, mark, composed).
+/// Generated with Python's unicodedata by build/gen-story-name-compositions.py: every code point in those ranges whose canonical decomposition
+/// is one base and one mark and which NFC composes again; three characters per entry (base, mark, composed).
 /// </summary>
 internal static class StoryNameCompositions
 {

@@ -10,11 +10,12 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 /// <summary>
 /// Everything one Archivist job reads (ADR-0021): the round's every action in full (never its condensed version; holding back included), its
 /// rolls, the final DM turn's narration (without its tags), the open threads, the player characters' names, the adventure language, and the
-/// adventure's entity cards (#18; the prompt shows those the round involves, <see cref="ArchivistPrompts.InvolvedCards"/>).
+/// adventure's entity cards as of the round (#18; the prompt shows those the round involves, <see cref="ArchivistPrompts.InvolvedCards"/>), and
+/// the character names no card may take (<see cref="NameHolders"/>: the round's player characters and today's).
 /// </summary>
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
     IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,
-    IReadOnlyList<EntityCard> Cards);
+    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders);
 
 /// <summary>
 /// Builds the Archivist's prompt from the templates of the adventure language (<c>archivist-system</c>, <c>archivist-user</c>,

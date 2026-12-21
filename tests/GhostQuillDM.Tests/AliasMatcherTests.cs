@@ -105,6 +105,15 @@ public sealed class AliasMatcherTests
         Assert.True(AliasMatcher.Mentions(text, term));
     }
 
+    [Theory]
+    [InlineData("\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645")]
+    [InlineData("\u0915\u094D\u200D\u0937")]
+    public void Zero_width_non_joiner_and_joiner_stay_as_they_spell_names(string name)
+    {
+        Assert.Equal(name, StoryNames.Normalize(name));
+        Assert.False(StoryNames.Same(name, name.Replace("\u200C", "", StringComparison.Ordinal).Replace("\u200D", "", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void The_capital_sharp_s_is_not_folded()
     {
