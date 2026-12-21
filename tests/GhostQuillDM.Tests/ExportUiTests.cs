@@ -18,12 +18,19 @@ public sealed class ExportUiTests
           DateTimeFormat: class { constructor(locale) { this.locale = locale; } format(d) { return `[${this.locale}-date:${d.toISOString().slice(0, 16)}]`; } },
         };
         globalThis.document.documentElement = {};
-        Object.getPrototypeOf(document.createElement('x')).addEventListener = () => {};
+        globalThis.setTimeout = () => 0;
+        globalThis.clearTimeout = () => {};
+        globalThis.setInterval = () => 0;
+        globalThis.navigator = { language: 'en' };
+        globalThis.clearInterval = () => {};
+        const proto = Object.getPrototypeOf(document.createElement('x'));
+        proto.addEventListener = () => {};
+        Object.defineProperty(proto, 'dataset', { get() { return this.data ??= {}; } });
         globalThis.fetch = async (url) => {
           if (url.startsWith('i18n/')) return { ok: true, json: async () => JSON.parse(dictionaries[url.includes('/de.') ? 'de' : 'en']) };
           const reply = replies[url] ?? '500';
           const [status, body] = [Number(reply.slice(0, 3)), reply.slice(4)];
-          return { status, ok: status < 400, headers: { get: () => 'application/json' }, json: async () => JSON.parse(body) };
+          return { status, ok: status < 400, headers: { get: () => (body ? 'application/json' : 'text/plain') }, json: async () => JSON.parse(body) };
         };
         """;
 
@@ -43,7 +50,8 @@ public sealed class ExportUiTests
         engine.Modules.Add("harness",
             $$"""
             import { setLanguage } from './js/i18n.js';
-            import { adminAdventuresView, exportPanel } from './js/views/adventures.js';
+            import { adminAdventuresView, adventureView, exportPanel, saveExport } from './js/views/adventures.js';
+            import { el } from './js/dom.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
         return engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString();
@@ -55,7 +63,7 @@ public sealed class ExportUiTests
     [InlineData("en", "Export", "This adventure is finished. Take its story with you", "Download the story so far", "Story (Markdown)", "All data (JSON)",
         "the campaign bible and every DM-only secret")]
     [InlineData("de", "Exportieren", "Dieses Abenteuer ist beendet. Nimm seine Geschichte mit", "Lade die bisherige Geschichte", "Geschichte (Markdown)",
-        "Alle Daten (JSON)", "die Kampagnenbibel und jedes Geheimnis nur für den DM")]
+        "Alle Daten (JSON)", "die Kampagnenbibel und alle Geheimnisse des DM")]
     public void The_host_downloads_the_story_and_the_data_prominently_once_the_adventure_is_finished(string language, string title, string finishedIntro,
         string activeIntro, string story, string data, string secrets)
     {
@@ -78,6 +86,71 @@ public sealed class ExportUiTests
         Assert.Contains($"<a class=\"btn\" href=\"/api/adventures/7/export/markdown\" download=\"\">{story}</a>", active);
         Assert.Contains($"<a class=\"btn\" href=\"/api/adventures/7/export/json\" download=\"\">{data}</a>", active);
         Assert.Contains(secrets, active);
+    }
+
+    /// <summary>The canned replies of the adventure page of adventure 7 in <paramref name="state"/>, seen by a user in <paramref name="role"/>.</summary>
+    private static Dictionary<string, string> AdventurePage(string state, string role) => new()
+    {
+        ["/api/adventures/7"] = "200 " + Json(new
+        {
+            id = 7, title = "The Sunken Crown", state, language = "en", role, host = new { id = 1, username = "alice" }, premise = "", genre = "", tone = "",
+            lines = "", veils = "", providerId = 1, deathMode = "heroic", attributes = new[] { "Agility" }, attributeMin = -2, attributeMax = 3, maxPlayers = 4,
+            maxHp = 10, inviteCode = role == "host" ? "ABCD2345" : null, players = new[] { new { id = 2, username = "bob" } },
+            joinRequests = Array.Empty<object>(), maxPlayersLimit = 6,
+        }),
+        ["/api/adventures/providers"] = "200 " + Json(new[] { new { id = 1, name = "fake" } }),
+        ["/api/adventures/7/characters"] = "200 []",
+        ["/api/adventures/7/round"] = "200 " + Json(new
+        {
+            round = 1, phase = state == "finished" ? "finished" : "players", characters = Array.Empty<object>(), actionMaxLength = 20000,
+        }),
+    };
+
+    [Theory]
+    [InlineData("en", "Export")]
+    [InlineData("de", "Exportieren")]
+    public void The_adventure_page_shows_the_export_first_once_finished_lower_down_before_and_never_to_a_player(string language, string title)
+    {
+        string Page(string state, string role) => Run(language, "return (await adventureView({ me: { id: 1, username: 'alice' } }, 7)).html();",
+            AdventurePage(state, role));
+
+        var finished = Page("finished", "host");
+        var active = Page("active", "host");
+
+        // Finished: the export is the first card, before the host controls, and it stands out.
+        Assert.Contains($"<h2>{title}</h2>", finished);
+        var card = finished.IndexOf("class=\"card export-panel export-finished\"", StringComparison.Ordinal);
+        Assert.True(card > 0 && card < finished.IndexOf("host-controls", StringComparison.Ordinal), finished);
+        Assert.Equal(card, finished.IndexOf("class=\"card", StringComparison.Ordinal));
+        // Before: a plain card after the host controls and the settings, just above the danger zone.
+        var plain = active.IndexOf("class=\"card export-panel\"", StringComparison.Ordinal);
+        Assert.True(plain > active.IndexOf("host-controls", StringComparison.Ordinal), active);
+        Assert.True(plain < active.IndexOf("danger-zone", StringComparison.Ordinal), active);
+        Assert.DoesNotContain("export-finished", active);
+        // Players get no export, in any state.
+        foreach (var state in new[] { "active", "paused", "finished" })
+        {
+            var player = Page(state, "player");
+            Assert.DoesNotContain("export-panel", player);
+            Assert.DoesNotContain("/export/", player);
+        }
+    }
+
+    [Theory]
+    [InlineData("en", "403 {\"error\":\"not_host\"}", "Only the host can do that.")]
+    [InlineData("de", "403 {\"error\":\"not_host\"}", "Das darf nur der Host.")]
+    [InlineData("en", "401 ", "Please sign in again.")]
+    [InlineData("de", "404 {\"error\":\"not_found\"}", "Nicht gefunden.")]
+    public void A_refused_download_says_why_instead_of_saving_the_error_as_a_file(string language, string reply, string text)
+    {
+        var html = Run(language, """
+            const note = el('div');
+            await saveExport('/api/adventures/7/export/json', note);
+            return note.html();
+            """, new() { ["/api/adventures/7/export/json"] = reply });
+
+        Assert.Contains("msg-error", html);
+        Assert.Contains(text, html);
     }
 
     [Theory]

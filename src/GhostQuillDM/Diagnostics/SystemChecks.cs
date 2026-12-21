@@ -134,7 +134,7 @@ public static class SystemChecks
 
     /// <summary>
     /// The export's contract under AOT (#26): an export with every part filled, nulls, a feed payload and German letters written and read back by
-    /// <see cref="ExportJsonContext"/> gives the same text again, with the letters unescaped.
+    /// <see cref="ExportJson"/> gives the same text again, with the letters unescaped.
     /// </summary>
     private static CheckResult ExportRoundTrip()
     {
@@ -164,9 +164,9 @@ public static class SystemChecks
             new ExportUsage(2, 200, 40, 0, 0));
         try
         {
-            var written = JsonSerializer.Serialize(export, ExportJsonContext.File.AdventureExport);
-            var read = JsonSerializer.Deserialize(written, ExportJsonContext.File.AdventureExport);
-            var again = read is null ? "" : JsonSerializer.Serialize(read, ExportJsonContext.File.AdventureExport);
+            var written = JsonSerializer.Serialize(export, ExportJson.Export);
+            var read = JsonSerializer.Deserialize(written, ExportJson.Export);
+            var again = read is null ? "" : JsonSerializer.Serialize(read, ExportJson.Export);
             var passed = again == written && written.Contains("Königreich", StringComparison.Ordinal) && read?.Feed[0].Data.GetProperty("author").GetString() == "jörg";
             return new CheckResult(name, passed, passed ? null : "The export's JSON did not read back as it was written.");
         }

@@ -8,6 +8,8 @@
   <ItemGroup>
     <!-- Runs the browser's ES modules (e.g. the Markdown renderer) in tests, without Node or a browser. -->
     <PackageReference Include="Jint" />
+    <!-- A CommonMark renderer: the Markdown export is checked as a viewer would render it (#26). -->
+    <PackageReference Include="Markdig" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <!-- FakeTimeProvider: drives the server's TimeProvider timers (turn deadlines, #12) from tests. -->
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />

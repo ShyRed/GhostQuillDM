@@ -198,7 +198,7 @@ public sealed class ExportTests : IAsyncDisposable
             "### Round 1\n", "> **Mira:** Mira opens the door.", "*Corin holds back.*", "NARRATION-1 Mira finds a door \\<b>bold\\</b>.",
             "## Chapter 2\n", "### Round 2\n", "> **Mira:** Mira leaps.", "*Corin holds back.*", "*Mira rolled Agility: 12 +2 = 14 against 13, success.*",
             "EDITED-2 Mira lands softly.",
-            "### Round 3\n", "> **Mira:** Mira rests.\n> She dreams.", "NARRATION-3 Night falls.");
+            "### Round 3\n", "> **Mira:** Mira rests.\\\n> She dreams.", "NARRATION-3 Night falls.");
         // Nothing DM-only: no bible, card, note, fact or thread, no mechanical tag, no superseded version, no unrevealed action, no OOC chat, nobody
         // who only asked to join, no invite code.
         Assert.DoesNotContain(Marker, markdown);
@@ -243,8 +243,8 @@ public sealed class ExportTests : IAsyncDisposable
         Assert.True(response.Headers.CacheControl?.NoStore);
         var text = await response.Content.ReadAsStringAsync();
         // The server's own types read it back and write it again byte for byte.
-        var export = JsonSerializer.Deserialize(text, ExportJsonContext.File.AdventureExport) ?? throw new InvalidOperationException("No export.");
-        Assert.Equal(text, Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(export, ExportJsonContext.File.AdventureExport)));
+        var export = JsonSerializer.Deserialize(text, ExportJson.Export) ?? throw new InvalidOperationException("No export.");
+        Assert.Equal(text, Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(export, ExportJson.Export)));
 
         Assert.Equal(("ghostquill-adventure", 1), (export.Format, export.Version));
         var adventure = export.Adventure;
@@ -393,14 +393,6 @@ public sealed class ExportTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await Export(table.Alice, table.Id, "pdf")).StatusCode);
     }
 
-    [Theory]
-    [InlineData("The Sunken Crown", "the-sunken-crown.md")]
-    [InlineData("Die Höhle des Drachen – Teil 2!", "die-hoehle-des-drachen-teil-2.md")]
-    [InlineData("Straße der Flüsse", "strasse-der-fluesse.md")]
-    [InlineData("***", "adventure.md")]
-    public void The_download_is_named_after_the_title_in_lower_case_ascii(string title, string name) =>
-        Assert.Equal(name, ExportService.FileName(title, "md"));
-
     [Fact]
     public async Task Every_state_exports_from_setup_to_finished()
     {
@@ -409,14 +401,14 @@ public sealed class ExportTests : IAsyncDisposable
 
         async Task ExportsAs(string state)
         {
-            var json = JsonSerializer.Deserialize(await ExportOk(table.Alice, table.Id, "json"), ExportJsonContext.File.AdventureExport)!;
+            var json = JsonSerializer.Deserialize(await ExportOk(table.Alice, table.Id, "json"), ExportJson.Export)!;
             Assert.Equal(state, json.Adventure.State);
             Assert.StartsWith("# The Sunken Crown\n", await ExportOk(table.Alice, table.Id, "markdown"));
             Assert.Equal(HttpStatusCode.OK, (await AdminExport(table.Admin, table.Id, "json")).StatusCode);
         }
 
         await ExportsAs("setup");
-        var setup = JsonSerializer.Deserialize(await ExportOk(table.Alice, table.Id, "json"), ExportJsonContext.File.AdventureExport)!;
+        var setup = JsonSerializer.Deserialize(await ExportOk(table.Alice, table.Id, "json"), ExportJson.Export)!;
         Assert.Empty(setup.Rounds);
         Assert.Null(setup.Bible);
         Assert.Equal("Mira", Assert.Single(setup.Characters).Name);

@@ -273,21 +273,68 @@ export async function adventureView(app, id) {
   return root;
 }
 
+/** The error code a refused request answers with, or the status's own (as api.js names them). */
+const STATUS_CODES = { 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 429: 'too_many_requests' };
+
+/** The file name a download's Content-Disposition gives: its UTF-8 filename* if there is one, else its filename. */
+function downloadName(disposition) {
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition ?? '');
+  if (star) {
+    try { return decodeURIComponent(star[1]); } catch { /* the plain name below */ }
+  }
+  return /filename="?([^";]+)"?/i.exec(disposition ?? '')?.[1] ?? 'export';
+}
+
+/**
+ * Downloads an export (#26): the file is fetched first, so a refusal (the session ended, the adventure was deleted, the user is no longer its host)
+ * is said in `note` in the UI language rather than saved as a file of error JSON; the file itself is handed to the browser under the name the
+ * server gave it.
+ */
+export async function saveExport(url, note) {
+  note.replaceChildren();
+  let response;
+  try {
+    response = await fetch(url, { credentials: 'same-origin' });
+  } catch {
+    note.replaceChildren(message('error', errorText('network')));
+    return;
+  }
+  if (!response.ok) {
+    const isJson = (response.headers.get('content-type') || '').includes('json');
+    const data = isJson ? await response.json().catch(() => null) : null;
+    note.replaceChildren(message('error', errorText(data?.error ?? STATUS_CODES[response.status] ?? 'server_error')));
+    return;
+  }
+  const href = URL.createObjectURL(await response.blob());
+  const link = el('a', { href, download: downloadName(response.headers.get('content-disposition')) });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+/** A link to an export: it works as a plain download, and a click fetches it first to say why when it is refused. */
+function exportLink(className, href, label, note) {
+  return el('a', { class: className, href, download: true, onclick: (event) => { event.preventDefault(); saveExport(href, note); } }, label);
+}
+
 /**
  * The host's export (#26, ADR-0031): the story as Markdown, which holds only what the players saw, and all of the adventure's data as JSON, which
  * holds everything, the campaign bible and every secret included (so the hint says so to a host who stays surprised). In any state; once the
- * adventure is finished the card stands first and the story is the primary download. Plain links: the server sends each file as an attachment.
+ * adventure is finished the card stands first and the story is the primary download.
  */
 export function exportPanel(adventure) {
   const finished = adventure.state === 'finished';
   const base = `/api/adventures/${adventure.id}/export`;
+  const note = el('div', { 'aria-live': 'polite' });
   return el('section', { class: finished ? 'card export-panel export-finished' : 'card export-panel' },
     el('h2', {}, t('export.title')),
     el('p', { class: 'muted' }, t(finished ? 'export.finishedIntro' : 'export.intro')),
     el('div', { class: 'actions' },
-      el('a', { class: finished ? 'btn btn-primary' : 'btn', href: `${base}/markdown`, download: true }, t('export.story')),
-      el('a', { class: 'btn', href: `${base}/json`, download: true }, t('export.data'))),
-    el('small', { class: 'hint' }, t('export.hint')));
+      exportLink(finished ? 'btn btn-primary' : 'btn', `${base}/markdown`, t('export.story'), note),
+      exportLink('btn', `${base}/json`, t('export.data'), note)),
+    el('small', { class: 'hint' }, t('export.hint')),
+    note);
 }
 
 /**
@@ -787,8 +834,8 @@ export async function adminAdventuresView() {
         el('td', { class: 'row-actions' },
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/memory` }, t('memory.open')),
-          el('a', { class: 'btn btn-small', href: `/api/admin/adventures/${a.id}/export/markdown`, download: true }, t('export.storyShort')),
-          el('a', { class: 'btn btn-small', href: `/api/admin/adventures/${a.id}/export/json`, download: true }, t('export.dataShort')),
+          exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/markdown`, t('export.storyShort'), status),
+          exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/json`, t('export.dataShort'), status),
           rebuildButton(a.id, status),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
             try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); await jobs.load(); }

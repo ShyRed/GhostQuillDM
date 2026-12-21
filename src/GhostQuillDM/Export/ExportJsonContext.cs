@@ -1,25 +1,31 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.Unicode;
 
 namespace GhostQuillDM.Export;
 
 /// <summary>
-/// Source-generated JSON metadata of the export's contract (#26, ADR-0031), apart from the API's: camelCase like the API, but indented with <c>\n</c> line ends on every platform, every null
-/// written (so every export has the same fields), and letters of any script written as they are rather than as <c>\u</c> escapes, so the file reads
-/// well. The HTML-sensitive characters stay escaped, as the default encoder does.
+/// The JSON of the export's contract (#26, ADR-0031), apart from the API's: camelCase like the API, but indented with <c>\n</c> line ends on every
+/// platform, every null written (so every export has the same fields), and letters of any script written as they are rather than as <c>\u</c>
+/// escapes, so the file reads well; the HTML-sensitive characters stay escaped. <see cref="Export"/> is the one way to write and read it: the
+/// source-generated context is private, so its default options (CRLF on Windows, escaped letters) cannot be used by mistake.
 /// </summary>
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, WriteIndented = true)]
-[JsonSerializable(typeof(AdventureExport))]
-internal sealed partial class ExportJsonContext : JsonSerializerContext
+public static partial class ExportJson
 {
-    /// <summary>The options the export is written and read with.</summary>
-    public static ExportJsonContext File { get; } = new(new JsonSerializerOptions(JsonSerializerDefaults.Web)
+    /// <summary>How an export is written and read.</summary>
+    public static JsonTypeInfo<AdventureExport> Export => Context.Configured.AdventureExport;
+
+    [JsonSerializable(typeof(AdventureExport))]
+    private sealed partial class Context : JsonSerializerContext
     {
-        WriteIndented = true,
-        // The same file on every platform: Environment.NewLine would make it CRLF on Windows.
-        NewLine = "\n",
-        Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
-    });
+        public static Context Configured { get; } = new(new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            WriteIndented = true,
+            // The same file on every platform: Environment.NewLine would make it CRLF on Windows.
+            NewLine = "\n",
+            Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
+        });
+    }
 }

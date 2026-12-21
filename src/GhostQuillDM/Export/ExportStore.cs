@@ -27,25 +27,10 @@ public sealed class ExportStore(Db db)
             return null;
         }
         var characters = (await CharacterStore.ListAsync(connection, transaction, adventureId, ct)).Select(Character).ToList();
-        var memory = await MemoryStore.ViewAsync(connection, transaction, adventureId, adventure.Title, Archivist.HookName, ct);
         return new AdventureExport(AdventureExport.FormatName, AdventureExport.CurrentVersion, now, adventure,
             await PlayersAsync(connection, transaction, adventureId, ct), characters, await BibleAsync(connection, transaction, adventureId, ct),
-            await RoundsAsync(connection, transaction, adventureId, ct),
-            new ExportMemory(
-                [.. memory.Rounds.Select(r => new ExportArchivedRound(r.Round, r.SceneEnded, r.Dropped, r.ArchivedAt))],
-                [.. memory.Memories.Select(m => new ExportMemoryItem(m.Id, m.Round, m.Kind, m.Text, m.Importance, m.Visibility, m.Entities, m.EntityCards))],
-                [.. memory.Threads.Select(t => new ExportThread(t.Id, t.Title, t.Round, t.Status,
-                    [.. t.Entries.Select(e => new ExportThreadEntry(e.Round, e.Change, e.Status, e.Note))]))],
-                [.. memory.Cards.Select(c => new ExportCard(c.Id, c.Name, c.Kind, c.Aliases, c.Description, c.Visibility, c.Status, c.Round, c.Origin,
-                    c.CharacterId, c.Pinned, [.. c.History.Select(v => new ExportCardValue(v.Round, v.Field, v.Value, v.Pinned, v.Source))],
-                    [.. c.Notes.Select(n => new ExportCardNote(n.Round, n.Text, n.Visibility, n.Source))]))],
-                [.. memory.Chapters.Select(c => new ExportChapter(c.Number, c.FirstRound, c.LastRound, c.ClosedBy, c.Summary, c.RoundsSummarized, c.Pinned,
-                    c.ClosedAt))],
-                await ChapterEndsAsync(connection, transaction, adventureId, ct),
-                // The memory view lists the synopses newest first; the export keeps every list oldest first, so the current one is last.
-                [.. memory.Synopses.Select(s => new ExportSynopsis(s.ThroughRound, s.Chapters, s.Text, s.Pinned, s.CreatedAt)).Reverse()]),
-            await FeedAsync(connection, transaction, adventureId, ct),
-            await UsageAsync(connection, transaction, adventureId, ct));
+            await RoundsAsync(connection, transaction, adventureId, ct), await MemoryAsync(connection, transaction, adventureId, ct),
+            await FeedAsync(connection, transaction, adventureId, ct), await UsageAsync(connection, transaction, adventureId, ct));
     }
 
     private static async Task<ExportAdventure?> AdventureAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
@@ -99,10 +84,13 @@ public sealed class ExportStore(Db db)
         return players;
     }
 
-    private static ExportCharacter Character(Character c) => new(c.Id, c.Details.Name, c.Details.Concept, c.Details.Appearance, c.Details.Background,
-        [.. c.Attributes.Select(a => new ExportAttributeValue(a.Name, a.Value))], c.Hp, c.MaxHp, c.Down, c.Dead, [.. c.Conditions], [.. c.Inventory], c.Notes,
-        c.CastOrPlaying.Status, c.Username, c.CastOrPlaying.FormerUsername, c.CastOrPlaying.Departure, c.CastOrPlaying.JoinedRound, c.CastOrPlaying.LeftRound,
-        c.CastOrPlaying.DiedRound, c.CreatedAt, c.UpdatedAt);
+    private static ExportCharacter Character(Character c)
+    {
+        var cast = c.CastOrPlaying;
+        return new ExportCharacter(c.Id, c.Details.Name, c.Details.Concept, c.Details.Appearance, c.Details.Background,
+            [.. c.Attributes.Select(a => new ExportAttributeValue(a.Name, a.Value))], c.Hp, c.MaxHp, c.Down, c.Dead, [.. c.Conditions], [.. c.Inventory], c.Notes,
+            cast.Status, c.Username, cast.FormerUsername, cast.Departure, cast.JoinedRound, cast.LeftRound, cast.DiedRound, c.CreatedAt, c.UpdatedAt);
+    }
 
     private static async Task<ExportBible?> BibleAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
     {
@@ -215,6 +203,97 @@ public sealed class ExportStore(Db db)
             list.Add(new ExportReading(reader.GetInt64(1), reader.GetString(2)));
         }
         return reads;
+    }
+
+    /// <summary>
+    /// The memory, by the export's own queries, so the file's contract never follows a screen's view (only a card's state comes from
+    /// <see cref="EntityCardStore.CardsAsync"/>, the domain's fold of its values). Every list oldest first: archived rounds by round, memories by
+    /// round (the summary first) and id, threads by id with their entries by round and id, cards by round and id with their values and notes by
+    /// round and id, chapters by their first round, synopses by id (the current one last).
+    /// </summary>
+    private static async Task<ExportMemory> MemoryAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    {
+        var archived = new List<ExportArchivedRound>();
+        await Rows(connection, transaction, adventureId,
+            "SELECT round, scene_ended, dropped, archived_at FROM round_archives WHERE adventure_id = $id ORDER BY round",
+            r => archived.Add(new ExportArchivedRound(r.GetInt32(0), r.GetBoolean(1), r.GetInt32(2), Time(r, 3))), ct);
+
+        var cards = await EntityCardStore.CardsAsync(connection, transaction, adventureId, ct: ct);
+        var byName = EntityCards.ByName(cards, await MemoryStore.CurrentPlayersAsync(connection, transaction, adventureId, ct));
+        // A fact's entity name links, when read, to the card it is the name or alias of (ADR-0023).
+        long? Link(string name) => byName.TryGetValue(AliasMatcher.Key(name), out var card) ? card : null;
+        var entities = new Dictionary<long, List<string>>();
+        await Rows(connection, transaction, adventureId,
+            "SELECT e.memory_id, e.name FROM memory_entities e JOIN memories m ON m.id = e.memory_id WHERE m.adventure_id = $id ORDER BY e.memory_id, e.position",
+            r => Add(entities, r.GetInt64(0), r.GetString(1)), ct);
+        var memories = new List<ExportMemoryItem>();
+        await Rows(connection, transaction, adventureId,
+            "SELECT id, round, kind, text, importance, visibility FROM memories WHERE adventure_id = $id ORDER BY round, kind <> 'round_summary', id",
+            r =>
+            {
+                var names = entities.GetValueOrDefault(r.GetInt64(0)) ?? [];
+                memories.Add(new ExportMemoryItem(r.GetInt64(0), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetString(5), names,
+                    [.. names.Select(Link)]));
+            }, ct);
+
+        var entries = new Dictionary<long, List<ExportThreadEntry>>();
+        await Rows(connection, transaction, adventureId,
+            """
+            SELECT e.thread_id, e.round, e.change, e.status, e.note FROM thread_entries e JOIN threads t ON t.id = e.thread_id
+            WHERE t.adventure_id = $id ORDER BY e.thread_id, e.round, e.id
+            """,
+            r => Add(entries, r.GetInt64(0), new ExportThreadEntry(r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetString(4))), ct);
+        var threads = new List<ExportThread>();
+        await Rows(connection, transaction, adventureId, "SELECT id, title, round FROM threads WHERE adventure_id = $id ORDER BY id", r =>
+        {
+            var history = entries.GetValueOrDefault(r.GetInt64(0)) ?? [];
+            // A thread's state is its newest entry's (ADR-0021).
+            threads.Add(new ExportThread(r.GetInt64(0), r.GetString(1), r.GetInt32(2), history.Count > 0 ? history[^1].Status : "open", history));
+        }, ct);
+
+        var values = new Dictionary<long, List<ExportCardValue>>();
+        await Rows(connection, transaction, adventureId,
+            """
+            SELECT v.card_id, v.round, v.field, v.value, v.pinned, v.source FROM card_values v JOIN entity_cards c ON c.id = v.card_id
+            WHERE c.adventure_id = $id ORDER BY v.card_id, v.round, v.id
+            """,
+            r => Add(values, r.GetInt64(0), new ExportCardValue(r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetBoolean(4), r.GetString(5))), ct);
+        var exported = cards.Select(c => new ExportCard(c.Id, c.Name, c.Kind, [.. c.Aliases], c.Description, c.Visibility, c.Status, c.Round, c.Origin,
+            c.CharacterId, [.. EntityCards.Fields.Where(c.IsPinned)], values.GetValueOrDefault(c.Id) ?? [],
+            [.. c.Notes.Select(n => new ExportCardNote(n.Round, n.Text, n.Visibility, n.Source))])).ToList();
+
+        var chapters = new List<ExportChapter>();
+        await Rows(connection, transaction, adventureId,
+            "SELECT first_round, last_round, closed_by, summary, rounds_summarized, pinned, closed_at FROM chapters WHERE adventure_id = $id ORDER BY first_round",
+            r => chapters.Add(new ExportChapter(chapters.Count + 1, r.GetInt32(0), r.GetInt32(1), r.GetString(2), r.GetString(3), r.GetInt32(4),
+                r.GetBoolean(5), Time(r, 6))), ct);
+        var synopses = new List<ExportSynopsis>();
+        await Rows(connection, transaction, adventureId,
+            "SELECT through_round, chapters, text, pinned, created_at FROM synopses WHERE adventure_id = $id ORDER BY id",
+            r => synopses.Add(new ExportSynopsis(r.GetInt32(0), r.GetInt32(1), r.GetString(2), r.GetBoolean(3), Time(r, 4))), ct);
+
+        return new ExportMemory(archived, memories, threads, exported, chapters, await ChapterEndsAsync(connection, transaction, adventureId, ct), synopses);
+    }
+
+    /// <summary>Runs <paramref name="sql"/> for the adventure and hands each row to <paramref name="read"/>.</summary>
+    private static async Task Rows(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string sql, Action<SqliteDataReader> read,
+        CancellationToken ct)
+    {
+        await using var find = connection.Command(sql, transaction).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            read(reader);
+        }
+    }
+
+    private static void Add<T>(Dictionary<long, List<T>> lists, long key, T item)
+    {
+        if (!lists.TryGetValue(key, out var list))
+        {
+            lists[key] = list = [];
+        }
+        list.Add(item);
     }
 
     private static async Task<List<ExportChapterEnd>> ChapterEndsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
