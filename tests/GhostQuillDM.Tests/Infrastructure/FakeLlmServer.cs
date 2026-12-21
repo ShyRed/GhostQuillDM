@@ -61,12 +61,17 @@ public sealed class FakeLlmServer : IAsyncDisposable
         app.MapPost("/v1/chat/completions", async context =>
         {
             var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.Body);
-            server!.Record(new CapturedRequest(
+            server!.Record(body, new CapturedRequest(
                 context.Request.Headers.Authorization.ToString() is { Length: > 0 } auth ? auth : null,
                 context.Request.ContentLength,
                 context.Request.Headers.TransferEncoding.ToString() is { Length: > 0 } te ? te : null,
                 body));
             context.Items[BodyKey] = body;
+            if (IsArchivist(body))
+            {
+                await server.Archivist(context);
+                return;
+            }
             await server.Script(context);
         });
         await app.StartAsync();
@@ -75,13 +80,42 @@ public sealed class FakeLlmServer : IAsyncDisposable
         return server;
     }
 
-    private void Record(CapturedRequest request)
+    private void Record(JsonElement body, CapturedRequest request)
     {
         lock (_requestsLock)
         {
-            _requests.Add(request);
+            (IsArchivist(body) ? _archivistRequests : _requests).Add(request);
         }
     }
+
+    private readonly List<CapturedRequest> _archivistRequests = [];
+
+    /// <summary>
+    /// The Archivist's requests so far (#17), kept apart from <see cref="Requests"/>: every final turn starts one in the background, and the
+    /// tests of other calls should see only theirs.
+    /// </summary>
+    public IReadOnlyList<CapturedRequest> ArchivistRequests
+    {
+        get
+        {
+            lock (_requestsLock)
+            {
+                return [.. _archivistRequests];
+            }
+        }
+    }
+
+    /// <summary>How the server answers the Archivist's requests; by default with <see cref="QuietRound"/>, a valid result.</summary>
+    public Func<HttpContext, Task> Archivist { get; set; } = Completion(QuietRound);
+
+    /// <summary>A valid Archivist result with a summary and nothing else.</summary>
+    public const string QuietRound =
+        """{"round_summary":"A quiet round.","summary_importance":2,"facts":[],"thread_changes":[],"scene_ended":false}""";
+
+    /// <summary>Whether a request is the Archivist's: its schema, in the system message in every JSON mode, asks for a round summary.</summary>
+    public static bool IsArchivist(JsonElement body) =>
+        body.TryGetProperty("messages", out var messages) && messages.GetArrayLength() > 0
+        && (messages[0].GetProperty("content").GetString() ?? "").Contains("\"round_summary\"", StringComparison.Ordinal);
 
     /// <summary>
     /// Streams the events in order. A <see cref="Task"/> among them is a gate: the stream waits for it (at most 10 s, so nothing

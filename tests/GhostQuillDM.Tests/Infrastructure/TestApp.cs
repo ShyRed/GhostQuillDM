@@ -3,7 +3,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
+using GhostQuillDM.Turns;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
@@ -35,6 +37,16 @@ public sealed class TestApp(
         {
             builder.ConfigureTestServices(services);
         }
+    }
+
+    /// <summary>
+    /// Leaves out the Archivist's turn-final hook (#17), keeping #13's mechanics, for tests that count an adventure's LLM jobs or commands
+    /// exactly: every final turn would start an Archivist pass among them.
+    /// </summary>
+    public static void WithoutArchivist(IServiceCollection services)
+    {
+        services.RemoveAll<ITurnFinalHook>();
+        services.AddSingleton<ITurnFinalHook, MechanicsHook>();
     }
 
     /// <summary>A browser-like client with its own cookie jar (one per simulated user).</summary>

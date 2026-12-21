@@ -7,6 +7,7 @@ using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Memory;
 using GhostQuillDM.Turns;
 
 namespace GhostQuillDM;
@@ -88,4 +89,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(CharacterDiedEvent))]
 [JsonSerializable(typeof(BackupInfo))]
 [JsonSerializable(typeof(List<BackupInfo>))]
+[JsonSerializable(typeof(AdventureMemoryResponse))]
+[JsonSerializable(typeof(MemoryRebuildRequest))]
+[JsonSerializable(typeof(MemoryRebuildResponse))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

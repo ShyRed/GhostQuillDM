@@ -158,6 +158,12 @@ public sealed class MembershipTests : IAsyncDisposable
         await table.WaitForPhaseAsync(2, "players");
         Assert.DoesNotContain("SECRET-PLAN", Prompt(table, 2));
         Assert.DoesNotContain("Agility against difficulty 13", Prompt(table, 2));
+        // Nor does the Archivist (#17), which reads a round's full actions once its DM turn is final: round 1's has only Ivo's.
+        await table.ActOk(carol, 2, "Ivo dives.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 1);
+        var archived = table.Llm.ArchivistRequests.Select(MemoryApi.UserOf).ToList();
+        Assert.Contains(archived, text => text.Contains("Ivo watches the water.", StringComparison.Ordinal));
+        Assert.DoesNotContain(archived, text => text.Contains("SECRET-PLAN", StringComparison.Ordinal));
     }
 
     [Fact]

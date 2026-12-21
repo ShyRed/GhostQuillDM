@@ -30,6 +30,9 @@ public static class LlmPurposes
     /// <summary>Rewriting the broken mechanical tags of a DM turn on the utility model (#13, ADR-0019).</summary>
     public const string TagExtraction = "tag_extraction";
 
+    /// <summary>The Archivist turning a final round into memories and thread changes (#17, ADR-0021): a JSON chat on the utility model.</summary>
+    public const string Archivist = "archivist";
+
     /// <summary>An admin's provider test (streamed, or the structured-output test).</summary>
     public const string ProviderTest = "provider_test";
 }

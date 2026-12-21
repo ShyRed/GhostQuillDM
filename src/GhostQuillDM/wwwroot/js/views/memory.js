@@ -1,0 +1,130 @@
+// The admins' view of an adventure's memory (#17, ADR-0021): what the Archivist derived from each final round (summaries, facts with
+// importance, visibility and entities, threads with their history) and its jobs, with the rebuild. DM-only facts are shown, marked: only
+// admins see this page. Every text is model or player text, so it is set as text, never as Markdown or HTML.
+import { api } from '../api.js';
+import { confirmButton, el, message } from '../dom.js';
+import { errorText, t } from '../i18n.js';
+
+/** A translated label for a value the server sends, or the value itself if the UI has no text for it. */
+function label(prefix, value) {
+  const key = `${prefix}.${value}`;
+  const text = t(key);
+  return text === key ? value : text;
+}
+
+/** The rebuild button (a second click confirms: it costs one LLM call per final round); `done`, if given, runs once the rounds are queued. */
+export function rebuildButton(adventureId, status, done) {
+  return confirmButton(t('memory.rebuild'), t('memory.rebuildConfirm'), async () => {
+    try {
+      const result = await api('POST', `/api/admin/adventures/${adventureId}/memory/rebuild`, {});
+      status.replaceChildren(message('success', t('memory.rebuiltFrom', { rounds: result.rounds, from: result.fromRound })));
+      await done?.();
+    } catch (error) {
+      status.replaceChildren(message('error', errorText(error.code)));
+    }
+  }, 'btn btn-small');
+}
+
+function jobsCard(memory) {
+  const done = memory.jobs.filter((j) => j.state === 'done').length;
+  const open = memory.jobs.filter((j) => j.state !== 'done');
+  return el('section', { class: 'card memory-jobs' },
+    el('h2', {}, t('memory.jobs')),
+    el('p', {}, t('memory.archivedCount', { done, total: memory.jobs.length })),
+    open.length === 0 ? null : el('ul', { class: 'memory-list' }, open.map((j) => el('li', {},
+      el('span', { class: `badge ${j.state === 'failed' ? 'badge-locked' : 'badge-pending'}` }, label('memory.job', j.state)), ' ',
+      t('memory.jobLine', { round: j.round, attempts: j.attempts }),
+      j.error ? el('span', { class: 'muted', title: j.error }, ` · ${label('error', j.error)}`) : null))));
+}
+
+function threadsCard(memory) {
+  return el('section', { class: 'card' },
+    el('h2', {}, t('memory.threads')),
+    memory.threads.length === 0 ? el('p', { class: 'muted' }, t('memory.noThreads')) : el('ul', { class: 'memory-list' },
+      memory.threads.map((thread) => el('li', { class: 'memory-thread' },
+        el('div', { class: 'memory-head' },
+          el('strong', {}, thread.title),
+          el('span', { class: `badge ${thread.status === 'open' ? 'badge-pending' : 'badge-active'}` }, label('memory.status', thread.status))),
+        el('ol', { class: 'memory-history' }, thread.entries.map((entry) => el('li', {},
+          el('span', { class: 'muted' }, `${t('memory.round', { round: entry.round })} · ${label('memory.change', entry.change)}: `),
+          entry.note)))))));
+}
+
+function factItem(fact) {
+  return el('li', { class: 'memory-fact' },
+    el('span', {}, fact.text),
+    el('span', { class: 'memory-tags' },
+      el('span', { class: 'badge' }, t('memory.importance', { importance: fact.importance })),
+      el('span', { class: `badge ${fact.visibility === 'dm_only' ? 'badge-warning' : 'badge-active'}` }, label('memory.visibility', fact.visibility)),
+      fact.entities.length > 0 ? el('span', { class: 'muted' }, t('memory.entities', { names: fact.entities.join(', ') })) : null));
+}
+
+function roundCard(round, memories) {
+  const summary = memories.find((m) => m.kind === 'round_summary');
+  const facts = memories.filter((m) => m.kind === 'fact');
+  return el('section', { class: 'card memory-round' },
+    el('div', { class: 'memory-head' },
+      el('h3', {}, t('memory.round', { round: round.round })),
+      round.sceneEnded ? el('span', { class: 'badge badge-state' }, t('memory.sceneEnded')) : null,
+      round.dropped > 0 ? el('span', { class: 'badge badge-warning' }, t('memory.dropped', { count: round.dropped })) : null),
+    summary ? el('p', {}, summary.text, ' ', el('span', { class: 'badge' }, t('memory.importance', { importance: summary.importance }))) : null,
+    facts.length > 0 ? el('ul', { class: 'memory-list' }, facts.map(factItem)) : null);
+}
+
+/**
+ * How long until the view looks again: 2 s while the first open job (rounds run in order, the others wait for it) runs or is due within 10 s,
+ * 30 s while it waits for a later try, null when every job is settled.
+ */
+function nextLook(jobs) {
+  const first = jobs.filter((j) => j.state === 'pending' || j.state === 'running').sort((a, b) => a.round - b.round)[0];
+  if (!first) return null;
+  const soon = first.state === 'running' || first.nextAttemptAt == null || new Date(first.nextAttemptAt).getTime() - Date.now() < 10000;
+  return soon ? 2000 : 30000;
+}
+
+/** #/admin/adventures/{id}/memory */
+export async function memoryView(app, adventureId) {
+  const status = el('div');
+  const body = el('div', { class: 'stack' });
+  const heading = el('h1', {});
+
+  let timer = null;
+  let stopped = false;
+
+  async function load() {
+    clearTimeout(timer);
+    const memory = await api('GET', `/api/admin/adventures/${adventureId}/memory`);
+    heading.textContent = t('memory.title', { title: memory.title });
+    const rounds = [...memory.rounds].reverse();
+    body.replaceChildren(
+      jobsCard(memory),
+      threadsCard(memory),
+      el('h2', {}, t('memory.rounds')),
+      rounds.length === 0
+        ? el('p', { class: 'muted' }, t('memory.none'))
+        : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round)))));
+    // Look again soon while the Archivist works or a job is due within moments; slowly while jobs only wait for a later try; not at all
+    // when nothing is left to do.
+    const delay = nextLook(memory.jobs);
+    if (!stopped && delay !== null) {
+      timer = setTimeout(() => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))), delay);
+    }
+  }
+
+  await load();
+  const view = el('div', { class: 'stack' },
+    el('p', {}, el('a', { href: '#/admin/adventures' }, t('calls.back'))),
+    heading,
+    message('info', t('memory.intro')),
+    el('div', { class: 'actions' },
+      rebuildButton(adventureId, status, load),
+      el('button', { type: 'button', class: 'btn btn-small', onclick: () => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))) },
+        t('memory.refresh'))),
+    status,
+    body);
+  view.cleanup = () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+  return view;
+}

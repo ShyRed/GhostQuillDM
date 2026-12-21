@@ -24,6 +24,11 @@ as NPCs says "read-npcs".
 A non-streamed request is a JSON chat (#16): like LM Studio, "response_format": {"type": "json_object"} is refused with HTTP 400; a
 json_schema request gets a JSON object built from its schema, unless the model's name contains "no-schema" (then json_schema is refused
 too, so the chat falls back to no response_format and gets the object in a ```json fence, built from the schema in its system message).
+The Archivist's JSON chat (#17), recognised by "round_summary" in its schema, gets a result in the adventure language: a summary naming the
+round and its characters, a public fact and a dm_only fact about the first character, and a thread change (it opens "The dragon's cave" /
+"Die Drachenhöhle" while no thread is open, and updates the first open thread after that). A round whose record holds "scene-end" ends
+the scene; one holding "archivist-fail" gets HTTP 500 (the outbox retries it). Set FAKE_LLM_ARCHIVIST_DELAY (seconds) to make it slow,
+for trying a DM turn that waits for it.
 Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
 answers an unknown model with the one it has loaded (for trying the provider test's warning).
 """
@@ -165,6 +170,38 @@ def schema_in_prompt(messages):
     return json.loads(match.group(1)) if match else {"type": "object", "properties": {}}
 
 
+ARCHIVIST_DELAY = float(os.environ.get("FAKE_LLM_ARCHIVIST_DELAY", "0"))
+
+
+def is_archivist(messages):
+    system = messages[0].get("content", "") if messages else ""
+    return '"round_summary"' in system
+
+
+def archivist_reply(messages):
+    """An Archivist result for the round in the last message, in its language (see above)."""
+    record = messages[-1].get("content", "")
+    german = "Runde " in record
+    round_number = (re.findall(r"(?:Round|Runde) (\d+)\.", record) or ["?"])[0]
+    names = re.findall(r'<action character="([^"]*)">', record) or re.findall(r"(?:player characters|Spielerfiguren): ([^,\n(]+)", record) or ["?"]
+    name = names[0].strip()
+    open_thread = re.search(r"^- (#\d+) ", record, re.M)
+    if open_thread:
+        change = {"op": "update", "thread": open_thread.group(1), "note": f"Runde {round_number} bringt Neues." if german else f"Round {round_number} moved it on."}
+    else:
+        change = {"op": "open", "thread": "Die Drachenhöhle" if german else "The dragon's cave",
+                  "note": "Etwas wartet in der Höhle." if german else "Something waits in the cave."}
+    if german:
+        summary = f"In Runde {round_number} handelten {', '.join(names)}; die Drachenhöhle antwortete mit einem Grollen."
+        facts = [{"text": f"{name} hat die Drachenhöhle betreten.", "importance": 6, "visibility": "public", "entities": [name, "Drachenhöhle"]},
+                 {"text": "Der Drache hat {0} schon bemerkt.".format(name), "importance": 8, "visibility": "dm_only", "entities": ["Drache", name]}]
+    else:
+        summary = f"In round {round_number}, {', '.join(names)} acted; the dragon's cave answered with a rumble."
+        facts = [{"text": f"{name} entered the dragon's cave.", "importance": 6, "visibility": "public", "entities": [name, "dragon's cave"]},
+                 {"text": f"The dragon has already noticed {name}.", "importance": 8, "visibility": "dm_only", "entities": ["dragon", name]}]
+    return {"round_summary": summary, "summary_importance": 5, "facts": facts, "thread_changes": [change], "scene_ended": "scene-end" in record}
+
+
 def reply_for(prompt):
     if "Schreibe den DM-Zug" in prompt:
         return "turn-de"
@@ -255,10 +292,20 @@ class Handler(BaseHTTPRequestHandler):
             # LM Studio's answer to a response_format type it does not take.
             self.answer(400, {"error": "'response_format.type' must be 'json_schema' or 'text'"})
             return
-        if kind == "json_schema":
-            content = json.dumps(instance_of(body["response_format"]["json_schema"]["schema"]), ensure_ascii=False)
+        if is_archivist(messages):
+            time.sleep(ARCHIVIST_DELAY)
+            if "archivist-fail" in messages[-1].get("content", ""):
+                self.answer(500, {"error": {"message": "model not loaded"}})
+                return
+            value = archivist_reply(messages)
+        elif kind == "json_schema":
+            value = instance_of(body["response_format"]["json_schema"]["schema"])
         else:
-            content = "```json\n" + json.dumps(instance_of(schema_in_prompt(messages)), ensure_ascii=False, indent=2) + "\n```"
+            value = instance_of(schema_in_prompt(messages))
+        if kind == "json_schema":
+            content = json.dumps(value, ensure_ascii=False)
+        else:
+            content = "```json\n" + json.dumps(value, ensure_ascii=False, indent=2) + "\n```"
         self.answer(200, {
             "id": "chatcmpl-fake",
             "object": "chat.completion",
