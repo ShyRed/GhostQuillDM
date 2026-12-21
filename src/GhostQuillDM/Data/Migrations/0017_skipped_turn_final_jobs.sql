@@ -1,7 +1,8 @@
--- #30: an admin may skip a turn final job that was given up (ADR-0017). A skipped job is settled like a done one, so the hook's later rounds
--- of the adventure run, but its effect never happened: for the mechanics that round's tags are never applied, for the Archivist that round has
--- no memory until a rebuild queues it again. SQLite cannot widen a CHECK, so the table is rebuilt with the same rows, ids and index, and the
--- trigger that ties a job to a final round is made again.
+-- #30: an admin may retry or skip a turn final job that was given up (ADR-0017). A skipped job is settled like a done one, so the hook's later
+-- rounds of the adventure run, but its effect never happened: for the mechanics that round's tags are never applied, for the Archivist that
+-- round has no memory until a rebuild queues it again. A retried job keeps counting its tries (a run stays identified by job and try) and gets
+-- a fresh budget of tries counted from retry_base. SQLite cannot widen a CHECK, so the table is rebuilt with the same rows, ids and index, and
+-- the trigger that ties a job to a final round is made again.
 CREATE TABLE turn_final_jobs_new (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     adventure_id    INTEGER NOT NULL REFERENCES adventures(id) ON DELETE CASCADE,
@@ -10,6 +11,7 @@ CREATE TABLE turn_final_jobs_new (
     hook            TEXT    NOT NULL,
     state           TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'running', 'done', 'failed', 'skipped')),
     attempts        INTEGER NOT NULL DEFAULT 0,
+    retry_base      INTEGER NOT NULL DEFAULT 0 CHECK (retry_base >= 0),  -- tries before the admin's latest retry; the budget counts from here
     last_error      TEXT,
     next_attempt_at TEXT,
     running_since   TEXT,                -- running: when the run started its background work (its lease counts from here)

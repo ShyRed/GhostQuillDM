@@ -65,6 +65,7 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("invalid_schema")]
     [InlineData("invalid_chapter_fallback_rounds")]
     [InlineData("job_not_failed")]
+    [InlineData("hook_not_registered")]
     [InlineData("invalid_max_players_ceiling")]
     [InlineData("host_cannot_leave")]
     [InlineData("cannot_kick_host")]

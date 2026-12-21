@@ -681,10 +681,10 @@
   "error.character_not_down": "Only a character that is down can be let die.",
   "error.confirmation_required": "Please confirm first.",
   "story.playerDeleted": "{name} is no longer on this server.",
-  "error.archivist_invalid": "The Archivist's reply held nothing that could be stored; it is tried again.",
+  "error.archivist_invalid": "The Archivist's reply held nothing that could be stored.",
   "error.archivist_preempted": "A DM turn waited for the Archivist as long as it may and set it aside; it runs again after the turn (this does not count as a failed try).",
-  "error.lease_expired": "The work did not report in time; it is tried again.",
-  "error.hook_failed": "The work failed unexpectedly; it is tried again.",
+  "error.lease_expired": "The work did not report in time.",
+  "error.hook_failed": "The work failed unexpectedly.",
   "error.invalid_request": "The request was not understood.",
   "memory.rebuiltFrom": "The Archivist goes through {rounds} final rounds again, from round {from}, one after another.",
   "nav.settings": "Settings",
@@ -699,7 +699,7 @@
   "settings.callLogRetentionDays": "Keep call log entries for (days)",
   "settings.callLogRetentionDaysHint": "How long the full prompts and replies of LLM calls are kept (1–365; default 30). Older entries are deleted every hour, at startup and when you save; the token totals per adventure stay.",
   "settings.chapterFallbackRounds": "Chapter after at most (rounds)",
-  "settings.chapterFallbackRoundsHint": "A chapter closes after this many rounds when neither the DM nor the host closed it earlier (2–100; default 10).",
+  "settings.chapterFallbackRoundsHint": "A chapter will close after this many rounds when neither the DM nor the host closed it earlier (2–100; default 10). It takes effect once chapters arrive in a later version.",
   "users.settingsMoved": "Registration and the other server-wide settings are on their own page:",
   "calls.retentionOnSettings": "Change how long entries are kept under",
   "error.invalid_chapter_fallback_rounds": "A chapter closes after 2 to 100 rounds at the latest.",
@@ -730,5 +730,8 @@
   "jobs.skipConfirm": "Really skip?",
   "jobs.retried": "Round {round} of “{title}” is tried again.",
   "jobs.skipped": "Round {round} of “{title}” was skipped; the later rounds go ahead.",
-  "memory.job.skipped": "skipped"
+  "memory.job.skipped": "skipped",
+  "settings.unchanged": "Nothing changed.",
+  "error.hook_not_registered": "This work belongs to a part of the server that no longer exists, so it cannot be retried; skip it instead.",
+  "jobs.hookGone": "Its part of the server no longer exists: it cannot be retried, only skipped."
 }

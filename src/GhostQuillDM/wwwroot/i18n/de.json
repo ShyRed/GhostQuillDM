@@ -681,10 +681,10 @@
   "error.character_not_down": "Nur eine kampfunfähige Figur kann man sterben lassen.",
   "error.confirmation_required": "Bitte bestätige zuerst.",
   "story.playerDeleted": "{name} ist nicht mehr auf diesem Server.",
-  "error.archivist_invalid": "Die Antwort des Archivars enthielt nichts, was sich speichern ließ; er versucht es erneut.",
+  "error.archivist_invalid": "Die Antwort des Archivars enthielt nichts, was sich speichern ließ.",
   "error.archivist_preempted": "Ein DM-Zug hat so lange wie erlaubt auf den Archivar gewartet und ihn zurückgestellt; er läuft nach dem Zug erneut (das zählt nicht als gescheiterter Versuch).",
-  "error.lease_expired": "Die Arbeit hat sich nicht rechtzeitig zurückgemeldet; sie wird erneut versucht.",
-  "error.hook_failed": "Die Arbeit ist unerwartet gescheitert; sie wird erneut versucht.",
+  "error.lease_expired": "Die Arbeit hat sich nicht rechtzeitig zurückgemeldet.",
+  "error.hook_failed": "Die Arbeit ist unerwartet gescheitert.",
   "error.invalid_request": "Die Anfrage wurde nicht verstanden.",
   "memory.rebuiltFrom": "Der Archivar geht {rounds} finale Runden noch einmal durch, ab Runde {from}, eine nach der anderen.",
   "nav.settings": "Einstellungen",
@@ -699,7 +699,7 @@
   "settings.callLogRetentionDays": "Aufrufprotokoll aufbewahren (Tage)",
   "settings.callLogRetentionDaysHint": "Wie lange die vollständigen Prompts und Antworten der LLM-Aufrufe bleiben (1–365; Standard 30). Ältere Einträge werden stündlich, beim Start und beim Speichern gelöscht; die Token-Summen je Abenteuer bleiben.",
   "settings.chapterFallbackRounds": "Kapitel nach spätestens (Runden)",
-  "settings.chapterFallbackRoundsHint": "Ein Kapitel endet nach so vielen Runden, wenn weder der DM noch der Host es früher beendet hat (2–100; Standard 10).",
+  "settings.chapterFallbackRoundsHint": "Ein Kapitel wird nach so vielen Runden enden, wenn weder der DM noch der Host es früher beendet hat (2–100; Standard 10). Das gilt, sobald Kapitel in einer späteren Version kommen.",
   "users.settingsMoved": "Die Registrierung und die übrigen Servereinstellungen haben eine eigene Seite:",
   "calls.retentionOnSettings": "Wie lange Einträge bleiben, stellst du hier ein:",
   "error.invalid_chapter_fallback_rounds": "Ein Kapitel endet nach spätestens 2 bis 100 Runden.",
@@ -730,5 +730,8 @@
   "jobs.skipConfirm": "Wirklich überspringen?",
   "jobs.retried": "Runde {round} von „{title}“ wird erneut versucht.",
   "jobs.skipped": "Runde {round} von „{title}“ wurde übersprungen; die späteren Runden laufen weiter.",
-  "memory.job.skipped": "übersprungen"
+  "memory.job.skipped": "übersprungen",
+  "settings.unchanged": "Nichts geändert.",
+  "error.hook_not_registered": "Diese Arbeit gehört zu einem Teil des Servers, den es nicht mehr gibt; sie lässt sich nicht erneut versuchen, nur überspringen.",
+  "jobs.hookGone": "Ihren Teil des Servers gibt es nicht mehr: Sie lässt sich nicht erneut versuchen, nur überspringen."
 }

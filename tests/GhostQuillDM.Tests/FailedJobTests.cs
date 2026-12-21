@@ -30,12 +30,13 @@ public sealed class FailedJobTests : IDisposable
         }
     }
 
-    private sealed record FailedJobRow(long Id, long AdventureId, string AdventureTitle, int Round, string Hook, string? Error, int Attempts, DateTimeOffset FailedAt);
+    private sealed record FailedJobRow(long Id, long AdventureId, string AdventureTitle, int Round, string Hook, string? Error, int Attempts, DateTimeOffset FailedAt,
+        bool HookRegistered);
 
     private sealed record AdminRow(long Id, string Title, int FailedJobs);
 
     /// <summary>The app with <paramref name="hook"/> as its only hook, giving a job up after its first failed try.</summary>
-    private TestApp App(RecordingFinalHook hook) => new(
+    private TestApp App(RecordingFinalHook hook, string lease = "00:30:00") => new(
         dataDirectory: _directory,
         services: s =>
         {
@@ -46,6 +47,7 @@ public sealed class FailedJobTests : IDisposable
         {
             ["GhostQuill:TurnFinalRetryDelay"] = "00:00:00.020",
             ["GhostQuill:TurnFinalMaxAttempts"] = "1",
+            ["GhostQuill:TurnFinalLeaseTimeout"] = lease,
         });
 
     /// <summary>A hook that fails round 0 with <c>not_ready</c> until <paramref name="ready"/> says otherwise, and is done for every other round.</summary>
@@ -98,7 +100,7 @@ public sealed class FailedJobTests : IDisposable
     }
 
     [Fact]
-    public async Task Retrying_a_given_up_job_runs_it_again_from_no_tries_and_then_the_later_rounds()
+    public async Task Retrying_a_given_up_job_runs_it_again_with_a_fresh_budget_of_tries_and_then_the_later_rounds()
     {
         var ready = false;
         var hook = FailingRoundZero(() => Volatile.Read(ref ready));
@@ -112,8 +114,8 @@ public sealed class FailedJobTests : IDisposable
         Assert.Equal(HttpStatusCode.NoContent, retried.StatusCode);
         await WaitForJob(app, 1, "done");
         Assert.Equal("done", JobState(app, 0));
-        // One try after the reset: the earlier ones no longer count.
-        Assert.Equal(1, app.Scalar("SELECT attempts FROM turn_final_jobs WHERE round = 0"));
+        // The try counter keeps counting (try 2), while the budget starts again from the retry.
+        Assert.Equal((2L, 1L), (app.Scalar("SELECT attempts FROM turn_final_jobs WHERE round = 0"), app.Scalar("SELECT retry_base FROM turn_final_jobs WHERE round = 0")));
         Assert.Equal([0, 1], hook.Finals.Select(f => f.Round));
         Assert.Empty(await FailedJobs(table.Admin));
         Assert.Equal(0, Assert.Single((await table.Admin.GetFromJsonAsync<List<AdminRow>>("/api/admin/adventures"))!).FailedJobs);
@@ -130,8 +132,72 @@ public sealed class FailedJobTests : IDisposable
         (await table.Admin.PostAsync($"/api/admin/turn-final-jobs/{job.Id}/retry", null)).EnsureSuccessStatusCode();
 
         await PlayEvents.WaitUntilAsync(() => hook.Calls.Count(c => c.Round == 0) == 2 && JobState(app, 0) == "failed", "the retry to fail");
-        Assert.Equal(1, Assert.Single(await FailedJobs(table.Admin)).Attempts);
+        // It had its fresh budget (one try) after the retry: two tries in all.
+        Assert.Equal(2, Assert.Single(await FailedJobs(table.Admin)).Attempts);
         Assert.Equal("pending", JobState(app, 1));
+    }
+
+    [Fact]
+    public async Task A_given_up_job_of_a_hook_no_longer_registered_cannot_be_retried_only_skipped()
+    {
+        var hook = FailingRoundZero(() => false);
+        using var app = App(hook);
+        await using var table = await GivenUp(app);
+        // As if the hook had been renamed or removed in this version.
+        app.Scalar("UPDATE turn_final_jobs SET hook = 'ghost' WHERE round = 0 RETURNING id");
+        var job = Assert.Single(await FailedJobs(table.Admin));
+
+        var retried = await table.Admin.PostAsync($"/api/admin/turn-final-jobs/{job.Id}/retry", null);
+
+        Assert.Equal((HttpStatusCode.Conflict, "hook_not_registered"), (retried.StatusCode, await retried.ErrorCode()));
+        Assert.False(job.HookRegistered);
+        Assert.Equal("failed", JobState(app, 0));
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.PostAsync($"/api/admin/turn-final-jobs/{job.Id}/skip", null)).StatusCode);
+        Assert.Equal("skipped", JobState(app, 0));
+    }
+
+    [Fact]
+    public async Task A_late_report_of_a_run_from_before_the_retry_never_lands_on_the_retried_run()
+    {
+        // Round 0's hook starts slow work that never reports by itself: its lease runs out, and with one try the job is given up.
+        var runs = new List<TurnFinalRun>();
+        var hook = new RecordingFinalHook
+        {
+            Script = (turn, job, _) =>
+            {
+                if (turn.Round != 0)
+                {
+                    return Task.FromResult(TurnFinalResult.Done);
+                }
+                lock (runs)
+                {
+                    runs.Add(job.Run);
+                }
+                return Task.FromResult(TurnFinalResult.Started);
+            },
+        };
+        using var app = App(hook, lease: "00:00:03");
+        await using var table = await GivenUp(app);
+        var finality = app.Services.GetRequiredService<TurnFinality>();
+        var job = Assert.Single(await FailedJobs(table.Admin));
+        Assert.Equal("lease_expired", job.Error);
+
+        (await table.Admin.PostAsync($"/api/admin/turn-final-jobs/{job.Id}/retry", null)).EnsureSuccessStatusCode();
+        await WaitForJob(app, 0, "running");
+        TurnFinalRun stale, current;
+        lock (runs)
+        {
+            (stale, current) = (runs[0], runs[1]);
+        }
+
+        // The retried run keeps counting tries, so the stale run's reports match nothing.
+        Assert.Equal((job.Id, 1, 2), (stale.JobId, stale.Attempt, current.Attempt));
+        Assert.False(await finality.CompleteAsync(stale));
+        await finality.FailAsync(stale, "late_failure");
+        Assert.Equal("running", JobState(app, 0));
+        Assert.True(await finality.CompleteAsync(current));
+        await WaitForJob(app, 1, "done");
+        Assert.Equal("done", JobState(app, 0));
     }
 
     [Fact]
@@ -222,4 +288,48 @@ public sealed class FailedJobTests : IDisposable
         Assert.Equal(HttpStatusCode.Forbidden, (await table.Admin.SendAsync(crossOrigin)).StatusCode);
         Assert.Equal("failed", JobState(app, 0));
     }
+
+    [Fact]
+    public async Task Skipping_a_given_up_mechanics_job_never_applies_that_rounds_tags_while_the_later_rounds_tags_apply()
+    {
+        // The real mechanics, giving up after one try; the Archivist is left out.
+        using var app = new TestApp(dataDirectory: _directory, services: TestApp.WithoutArchivist, settings: new Dictionary<string, string>
+        {
+            ["GhostQuill:TurnFinalRetryDelay"] = "00:00:00.020",
+            ["GhostQuill:TurnFinalMaxAttempts"] = "1",
+        });
+        await using var table = await Table.CreateAsync(app, Sequence([
+            Reply("SECRET-BIBLE"), Reply("The tide turns.\n[[hp: Mira | -3]]"), Reply("A wave.\n[[hp: Mira | -2]]"), Reply("Round two.")]));
+        // Applying round 0's tag (Mira 10 → 7) fails, as a disk error would; round 1's (10 → 8) does not.
+        using (var connection = new SqliteConnection($"Data Source={app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TRIGGER test_mechanics_fail BEFORE UPDATE OF hp ON characters WHEN NEW.hp = 7
+                BEGIN SELECT RAISE(ABORT, 'disk trouble'); END;
+                """;
+            command.ExecuteNonQuery();
+        }
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        await table.WaitForPhaseAsync(2, "players");
+        await WaitForJob(app, 0, "failed");
+        await table.ActOk(table.Bob, 2, "Mira jumps.");
+        await table.WaitForPhaseAsync(3, "players");
+        // Round 1's mechanics wait behind round 0's: Mira is untouched.
+        Assert.Equal(("failed", "pending", 10), (JobState(app, 0), JobState(app, 1), Mira(await table.Bob.Characters(table.Id)).Hp));
+        var job = Assert.Single(await FailedJobs(table.Admin));
+        Assert.Equal("mechanics", job.Hook);
+
+        (await table.Admin.PostAsync($"/api/admin/turn-final-jobs/{job.Id}/skip", null)).EnsureSuccessStatusCode();
+
+        await WaitForJob(app, 1, "done");
+        Assert.Equal("skipped", JobState(app, 0));
+        // Only round 1's −2 applied; round 0's −3 never will.
+        Assert.Equal(8, Mira(await table.Bob.Characters(table.Id)).Hp);
+    }
+
+    private static CharacterSheet Mira(List<CharacterSheet> characters) => characters.Single(c => c.Name == "Mira");
 }

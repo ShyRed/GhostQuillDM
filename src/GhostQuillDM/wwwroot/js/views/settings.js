@@ -1,5 +1,6 @@
 // The admins' server settings (#30, docs/spec.md §2): every server-wide setting on one screen, each with what it does and its range. Saving
-// sends them all at once; the server checks each and refuses the whole save when one is out of range, naming that one by its error code.
+// sends only the settings changed on this screen, so it never overwrites what another admin saved meanwhile; the server checks each and
+// refuses the whole save when one is out of range, naming that one by its error code.
 import { api } from '../api.js';
 import { el, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
@@ -12,8 +13,13 @@ const NUMBERS = [
   { name: 'chapterFallbackRounds', min: 2, max: 100, step: 1, error: 'invalid_chapter_fallback_rounds' },
 ];
 
+/** The settings among `values` that differ from `loaded` (what the screen showed), as the body of a partial update. */
+export function changedSettings(loaded, values) {
+  return Object.fromEntries(Object.entries(values).filter(([name, value]) => loaded[name] !== value));
+}
+
 export async function settingsView() {
-  const settings = await api('GET', '/api/admin/settings');
+  let settings = await api('GET', '/api/admin/settings');
   const status = el('div');
 
   const registration = el('input', { type: 'checkbox', id: 'setting-registrationOpen', checked: settings.registrationOpen });
@@ -37,7 +43,7 @@ export async function settingsView() {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     status.replaceChildren();
-    const body = { registrationOpen: registration.checked };
+    const values = { registrationOpen: registration.checked };
     for (const s of NUMBERS) {
       const input = inputs[s.name];
       const value = Number(input.value);
@@ -49,10 +55,16 @@ export async function settingsView() {
         input.focus();
         return;
       }
-      body[s.name] = value;
+      values[s.name] = value;
+    }
+    const body = changedSettings(settings, values);
+    if (Object.keys(body).length === 0) {
+      status.replaceChildren(message('info', t('settings.unchanged')));
+      return;
     }
     try {
       const saved = await api('PUT', '/api/admin/settings', body);
+      settings = saved;
       registration.checked = saved.registrationOpen;
       for (const s of NUMBERS) inputs[s.name].value = saved[s.name];
       status.replaceChildren(message('success', t('users.settingsSaved')));

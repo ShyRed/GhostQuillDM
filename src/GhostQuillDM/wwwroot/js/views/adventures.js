@@ -566,16 +566,23 @@ function settingsForm(adventure, providers, reload) {
   return form;
 }
 
-/** Admins: every adventure on the server, with its token totals, its call log and delete. */
 // The admins' list of every adventure (#30): filtered by state and sorted by last activity (the server's order), creation or title, in the
-// browser. Last activity is when the adventure's newest stored feed event happened, or its creation while it has none.
+// browser. Last activity is when the adventure's newest stored feed event happened, or its creation while it has none. Times are compared as
+// instants: their JSON text drops trailing zeros of the fraction, so it does not sort as text.
 const ADMIN_STATES = ['setup', 'active', 'paused', 'finished'];
+const newestFirst = (a, b) => b - a;
 const ADMIN_SORTS = {
-  activity: (a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || b.id - a.id,
-  created: (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id,
+  activity: (a, b) => newestFirst(Date.parse(a.lastActivityAt), Date.parse(b.lastActivityAt)) || b.id - a.id,
+  created: (a, b) => newestFirst(Date.parse(a.createdAt), Date.parse(b.createdAt)) || b.id - a.id,
   title: (a, b) => a.title.localeCompare(b.title, language()) || a.id - b.id,
 };
 
+/** The adventures in `state` (all for an empty one), sorted by `sort` (`activity`, `created` or `title`; activity otherwise). */
+export function adminAdventureRows(adventures, state, sort) {
+  return adventures.filter((a) => !state || a.state === state).sort(ADMIN_SORTS[sort] ?? ADMIN_SORTS.activity);
+}
+
+/** Admins: every adventure on the server, with its last activity, token totals and given-up work, its call log, memory and delete. */
 export async function adminAdventuresView() {
   const status = el('div');
   const host = el('div', { class: 'table-wrap' });
@@ -597,7 +604,7 @@ export async function adminAdventuresView() {
   }
 
   function render() {
-    const shown = adventures.filter((a) => !stateFilter.value || a.state === stateFilter.value).sort(ADMIN_SORTS[sortBy.value] ?? ADMIN_SORTS.activity);
+    const shown = adminAdventureRows(adventures, stateFilter.value, sortBy.value);
     if (adventures.length === 0) {
       host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNone')));
       return;

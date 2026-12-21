@@ -190,21 +190,29 @@ public sealed class AdventureStore(Db db)
     }
 
     /// <summary>
+    /// The admins' list of every adventure (<see cref="ListAllAsync"/>). Each correlated subquery reads one adventure's rows through an index:
+    /// the newest feed event through <c>feed_events_adventure</c>, the given-up jobs through the partial index <c>turn_final_jobs_open</c>,
+    /// whose condition the count repeats so SQLite may use it (a given-up job is never done or skipped).
+    /// </summary>
+    internal const string AdminListSql =
+        $"""
+        SELECT id, title, state, username, players, created_at, COALESCE(last_event_at, created_at) AS last_activity_at, failed_jobs FROM (
+            SELECT a.id, a.title, a.state, u.username, {PlayerCount} AS players, a.created_at,
+                   (SELECT f.created_at FROM feed_events f WHERE f.adventure_id = a.id ORDER BY f.id DESC LIMIT 1) AS last_event_at,
+                   (SELECT COUNT(*) FROM turn_final_jobs j
+                    WHERE j.adventure_id = a.id AND j.state NOT IN ('done', 'skipped') AND j.state = 'failed') AS failed_jobs
+            FROM adventures a JOIN users u ON u.id = a.host_id)
+        ORDER BY last_activity_at DESC, id DESC
+        """;
+
+    /// <summary>
     /// Every adventure on the server, for admins, most recently active first. The last activity is when the adventure's newest stored feed event
     /// happened (the highest id, from the feed's index), or its creation while it has none.
     /// </summary>
     public async Task<List<AdminAdventureSummary>> ListAllAsync(CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
-            $"""
-            SELECT id, title, state, username, players, created_at, COALESCE(last_event_at, created_at) AS last_activity_at, failed_jobs FROM (
-                SELECT a.id, a.title, a.state, u.username, {PlayerCount} AS players, a.created_at,
-                       (SELECT f.created_at FROM feed_events f WHERE f.adventure_id = a.id ORDER BY f.id DESC LIMIT 1) AS last_event_at,
-                       (SELECT COUNT(*) FROM turn_final_jobs j WHERE j.adventure_id = a.id AND j.state = 'failed') AS failed_jobs
-                FROM adventures a JOIN users u ON u.id = a.host_id)
-            ORDER BY last_activity_at DESC, id DESC
-            """);
+        await using var command = connection.Command(AdminListSql);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var list = new List<AdminAdventureSummary>();
         while (await reader.ReadAsync(ct))

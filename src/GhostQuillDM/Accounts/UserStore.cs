@@ -167,7 +167,8 @@ public sealed class UserStore(Db db, TimeProvider clock)
     /// Deletes the user, unless that would leave no active admin or they host an adventure others take part in. In the same transaction they
     /// leave every adventure they play in that is not finished, as a player who leaves (#14, ADR-0022): their character there loses its player
     /// and is written out (the host may keep it as an NPC instead, and the DM's next turn is told), and their unrevealed action and rolls are
-    /// deleted. In a finished adventure, which is read-only, their character only loses its player (the foreign key). Returns those departures,
+    /// deleted. In a finished adventure, whose story is over, their character is written out as deleted quietly (#30): no DM turn is told (no
+    /// <c>left_round</c>) and no event is added, as migration 0015 did for older rows. Returns the departures of the adventures not finished,
     /// for the rest of leaving to run in each adventure's queue.
     /// </summary>
     public async Task<(ChangeResult Result, IReadOnlyList<Departure> Departures)> DeleteWithDeparturesAsync(long id, CancellationToken ct = default)

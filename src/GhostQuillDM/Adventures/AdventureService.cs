@@ -262,8 +262,9 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             var id = departure.AdventureId;
             // The user is gone already: finish their leaving even if this request is cancelled now. Each follow-up runs on its own, so one that
-            // fails (logged with its exception type only) neither fails the request nor skips the others or the other adventures.
-            await queue.RunAsync(id, async () =>
+            // fails (logged with its exception type only) neither fails the request nor skips the others or the other adventures; the same goes
+            // for the adventure's command as a whole (e.g. cancelled while the server stops).
+            await FollowUpAsync(id, "its command", () => queue.RunAsync(id, async () =>
             {
                 FeedEvent? appended = null;
                 await FollowUpAsync(id, "telling everyone", async () => appended = await store.RecordDeletedPlayerAsync(departure, userId, clock.GetUtcNow()));
@@ -290,7 +291,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
                 }
                 await FollowUpAsync(id, "starting the round", () => rounds.StartIfEveryoneActedAsync(id));
                 return true;
-            }, CancellationToken.None);
+            }, CancellationToken.None));
         }
         return result;
     }
@@ -301,6 +302,11 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         try
         {
             await work();
+        }
+        catch (OperationCanceledException)
+        {
+            // The server is stopping (the work itself runs without a token): the user is gone already, and the other follow-ups still get their turn.
+            logger.LogInformation("Deleting a user: {What} was cancelled in adventure {Adventure}.", what, adventureId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

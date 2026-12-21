@@ -388,7 +388,8 @@ public sealed class MigrationTests : IDisposable
     [Fact]
     public async Task Migration_0017_keeps_every_turn_final_job_and_its_id_and_lets_a_job_be_skipped()
     {
-        // A database from just before #30: a done and a given-up job, and a later one deleted (a rebuild deletes jobs), so ids went past the rows.
+        // A database from just before #30: jobs done, given up, waiting for a retry and running, and a later one deleted (a rebuild deletes
+        // jobs), so ids went past the rows.
         Directory.CreateDirectory(_directory);
         using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
         {
@@ -416,6 +417,9 @@ public sealed class MigrationTests : IDisposable
                     (5, 1, 1, 0, 'archivist', 'failed', 8, 'archivist_invalid', '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z'),
                     (9, 1, 2, 1, 'archivist', 'pending', 0, NULL, '2026-12-01T00:00:00Z', NULL);
                 DELETE FROM turn_final_jobs WHERE id = 9;
+                INSERT INTO turn_final_jobs (id, adventure_id, round_id, round, hook, state, attempts, last_error, next_attempt_at, running_since, created_at) VALUES
+                    (6, 1, 2, 1, 'legacy', 'pending', 2, 'hook_failed', '2026-12-01T00:20:00Z', NULL, '2026-12-01T00:00:00Z'),
+                    (7, 1, 2, 1, 'archivist', 'running', 1, NULL, NULL, '2026-12-01T00:15:00Z', '2026-12-01T00:00:00Z');
                 """);
         }
 
@@ -423,15 +427,25 @@ public sealed class MigrationTests : IDisposable
         (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
 
         Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
-        Assert.Equal("4 mechanics done 1 | 5 archivist failed 8 archivist_invalid",
-            app.Text("SELECT group_concat(id || ' ' || hook || ' ' || state || ' ' || attempts || COALESCE(' ' || last_error, ''), ' | ') FROM turn_final_jobs"));
+        // Every row kept with its id and state (the running one was taken back to pending at startup, as after any stop; it waits behind round
+        // 0's given-up job, and job 6 of a hook no longer registered waits too), none retried yet.
+        Assert.Equal("4 mechanics done 1 0 | 5 archivist failed 8 0 archivist_invalid | 6 legacy pending 2 0 hook_failed 2026-12-01T00:20:00Z"
+            + " | 7 archivist pending 1 0",
+            app.Text("""
+                SELECT group_concat(id || ' ' || hook || ' ' || state || ' ' || attempts || ' ' || retry_base || COALESCE(' ' || last_error, '')
+                    || COALESCE(' ' || next_attempt_at, ''), ' | ') FROM (SELECT * FROM turn_final_jobs ORDER BY id)
+                """));
         app.Scalar("UPDATE turn_final_jobs SET state = 'skipped' WHERE id = 5 RETURNING id");
-        Assert.Equal(10, app.Scalar("INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES (1, 2, 1, 'archivist', 'now') RETURNING id"));
+        Assert.Equal(10, app.Scalar("INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES (1, 2, 1, 'other', 'now') RETURNING id"));
         // A job still belongs to a final round, and its state to the known ones.
         Assert.Contains("final DM turn", Assert.Throws<SqliteException>(() =>
             app.Scalar("INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES (1, 3, 2, 'archivist', 'now') RETURNING id")).Message);
         Assert.Throws<SqliteException>(() => app.Scalar("UPDATE turn_final_jobs SET state = 'forgotten' WHERE id = 4 RETURNING id"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'turn_final_jobs_open'"));
+        // The rebuilt table still goes with its adventure (foreign key cascade).
+        Assert.Equal(5, app.Scalar("SELECT COUNT(*) FROM turn_final_jobs"));
+        Assert.Equal(1, app.Scalar("PRAGMA foreign_keys = ON; DELETE FROM adventures WHERE id = 1 RETURNING id"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM turn_final_jobs"));
     }
 
     [Fact]

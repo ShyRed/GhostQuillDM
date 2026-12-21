@@ -47,8 +47,8 @@ public sealed class AdminToolingUiTests
         engine.Modules.Add("harness",
             $$"""
             import { setLanguage } from './js/i18n.js';
-            import { settingsView } from './js/views/settings.js';
-            import { adminAdventuresView } from './js/views/adventures.js';
+            import { changedSettings, settingsView } from './js/views/settings.js';
+            import { adminAdventureRows, adminAdventuresView } from './js/views/adventures.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
         return engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString();
@@ -98,7 +98,7 @@ public sealed class AdminToolingUiTests
             new
             {
                 id = 3, adventureId = 7, adventureTitle = "The Sunken Crown", round = 4, hook, error = "connection_failed", attempts = 8,
-                failedAt = "2026-12-21T09:00:00Z",
+                failedAt = "2026-12-21T09:00:00Z", hookRegistered = true,
             },
         })),
     };
@@ -114,7 +114,7 @@ public sealed class AdminToolingUiTests
         Assert.Contains($"[{language}-date:2026-12-21T09:30]", html);
         Assert.Contains($">{count}</button>", html);
         Assert.Contains($"<span class=\"badge badge-locked\">{hookName}</span>", html);
-        Assert.Contains("connection_failed", html);
+        Assert.Contains("(connection_failed)", html);
         Assert.Contains(skipMeans, html);
         Assert.Contains($">{retry}</button>", html);
         Assert.Contains($">{skip}</button>", html);
@@ -129,5 +129,54 @@ public sealed class AdminToolingUiTests
 
         Assert.Contains("No given-up work.", html);
         Assert.DoesNotContain("given up</button>", html);
+    }
+
+    [Fact]
+    public void Saving_sends_only_the_settings_changed_on_the_screen()
+    {
+        var shown = Run("en", """
+            const loaded = { registrationOpen: true, maxPlayersCeiling: 6, actionMaxLength: 20000, callLogRetentionDays: 30, chapterFallbackRounds: 10 };
+            const changed = changedSettings(loaded, { ...loaded, maxPlayersCeiling: 8 });
+            const none = changedSettings(loaded, { ...loaded });
+            return JSON.stringify(changed) + '|' + JSON.stringify(none);
+            """, []);
+
+        // Another admin's retention saved meanwhile stays: this save names the ceiling only.
+        Assert.Equal("""{"maxPlayersCeiling":8}|{}""", shown);
+    }
+
+    [Theory]
+    [InlineData("", "activity", "3,1,2")]
+    [InlineData("active", "activity", "3,1")]
+    [InlineData("", "created", "2,1,3")]
+    [InlineData("", "title", "1,3,2")]
+    [InlineData("setup", "title", "2")]
+    [InlineData("", "", "3,1,2")]
+    public void The_adventure_list_filters_by_state_and_sorts_by_activity_creation_or_title(string state, string sort, string expected)
+    {
+        // Adventure 3 was active half a second after adventure 1; JSON drops the fraction's trailing zeros, so the text alone would sort them wrongly.
+        var shown = Run("en", $$"""
+            const adventures = [
+              { id: 1, title: 'Alpha', state: 'active', createdAt: '2026-12-20T10:00:00+00:00', lastActivityAt: '2026-12-21T10:00:59+00:00' },
+              { id: 2, title: 'Zeta', state: 'setup', createdAt: '2026-12-20T11:00:00+00:00', lastActivityAt: '2026-12-20T11:00:00+00:00' },
+              { id: 3, title: 'Mira', state: 'active', createdAt: '2026-12-19T09:00:00+00:00', lastActivityAt: '2026-12-21T10:00:59.5+00:00' },
+            ];
+            return adminAdventureRows(adventures, '{{state}}', '{{sort}}').map((a) => a.id).join(',');
+            """, []);
+
+        Assert.Equal(expected, shown);
+    }
+
+    [Fact]
+    public void A_job_of_a_hook_no_longer_registered_offers_only_skip()
+    {
+        var page = AdventuresPage(1, "ghost");
+        page["/api/admin/turn-final-jobs"] = page["/api/admin/turn-final-jobs"].Replace("\"hookRegistered\":true", "\"hookRegistered\":false", StringComparison.Ordinal);
+
+        var html = Run("en", "return (await adminAdventuresView()).html();", page);
+
+        Assert.Contains("it cannot be retried, only skipped", html);
+        Assert.DoesNotContain(">Retry</button>", html);
+        Assert.Contains(">Skip</button>", html);
     }
 }

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
@@ -124,6 +125,29 @@ public sealed class AdminToolingTests : IDisposable
         Assert.Equal([("alice", "setup", 0, start, 0)], after.Where(a => a.Id == older.Id).Select(a => (a.HostName, a.State, a.PlayerCount, a.CreatedAt, a.FailedJobs)));
     }
 
+    [Fact]
+    public async Task The_adventure_list_reads_each_adventures_feed_and_given_up_jobs_through_an_index()
+    {
+        await _app.Admin();
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + GhostQuillDM.Adventures.AdventureStore.AdminListSql;
+        var plan = new List<string>();
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                plan.Add(reader.GetString(3));
+            }
+        }
+
+        // One full scan of the adventures is expected; their jobs and feed events must never be scanned per adventure.
+        Assert.DoesNotContain(plan, p => p.StartsWith("SCAN j", StringComparison.Ordinal) || p.StartsWith("SCAN f", StringComparison.Ordinal));
+        Assert.Contains(plan, p => p.Contains("turn_final_jobs_open", StringComparison.Ordinal));
+        Assert.Contains(plan, p => p.Contains("feed_events_adventure", StringComparison.Ordinal));
+    }
+
     /// <summary>What one admin does to the other: demote, lock or delete them.</summary>
     private static Task<HttpResponseMessage> Remove(HttpClient admin, long other, string how) => how switch
     {
@@ -157,6 +181,33 @@ public sealed class AdminToolingTests : IDisposable
                 (survivor, survivorMe) = (other, otherMe);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("demote", "demote")]
+    [InlineData("lock", "lock")]
+    [InlineData("delete", "delete")]
+    [InlineData("demote", "lock")]
+    [InlineData("lock", "delete")]
+    public async Task A_removal_whose_request_was_let_in_before_the_other_admin_was_removed_is_still_refused(string first, string second)
+    {
+        // The deterministic interleaving of the test above: both requests passed their admin check while both were admins, then the first
+        // removal committed before the second ran. The store decides on what is committed when it writes, not on what the request saw.
+        var (admin, me) = await _app.Admin();
+        var (_, other) = await _app.ActiveUser(admin, "mira");
+        (await admin.PostAsJsonAsync($"/api/admin/users/{other.Id}/admin", new { isAdmin = true })).EnsureSuccessStatusCode();
+        var users = _app.Services.GetRequiredService<GhostQuillDM.Accounts.UserStore>();
+        Task<GhostQuillDM.Accounts.UserStore.ChangeResult> Remove(long id, string how) => how switch
+        {
+            "demote" => users.SetAdminAsync(id, false),
+            "lock" => users.LockAsync(id),
+            _ => users.DeleteAsync(id),
+        };
+
+        Assert.Equal(GhostQuillDM.Accounts.UserStore.ChangeResult.Done, await Remove(other.Id, first));
+        Assert.Equal(GhostQuillDM.Accounts.UserStore.ChangeResult.LastAdmin, await Remove(me.Id, second));
+        var remaining = (await users.ListAsync()).Where(u => u.IsAdmin && u.Status == GhostQuillDM.Accounts.UserStatus.Active).Select(u => u.Id);
+        Assert.Equal([me.Id], remaining);
     }
 
     /// <summary>The user list as whichever of the two clients is still an admin sees it.</summary>

@@ -7,6 +7,9 @@ public static class TurnFinalJobErrors
 {
     /// <summary>An admin retried or skipped a turn final job that is not given up (any more): it waits, runs, is done or was skipped.</summary>
     public const string JobNotFailed = "job_not_failed";
+
+    /// <summary>An admin retried a given-up job whose hook is no longer registered: nothing would run it, so it can only be skipped.</summary>
+    public const string HookNotRegistered = "hook_not_registered";
 }
 
 /// <summary>
@@ -31,6 +34,7 @@ public static class TurnFinalJobEndpoints
         {
             TurnFinality.AdminChange.Done => TypedResults.NoContent(),
             TurnFinality.AdminChange.NotFound => TypedResults.NotFound(new ApiError(ErrorCodes.NotFound)),
+            TurnFinality.AdminChange.HookNotRegistered => TypedResults.Conflict(new ApiError(TurnFinalJobErrors.HookNotRegistered)),
             _ => TypedResults.Conflict(new ApiError(TurnFinalJobErrors.JobNotFailed)),
         };
 }
