@@ -562,6 +562,7 @@
   "story.hostMechanics.unreadable": "The DM's mechanical tags could not be read, so this turn changes no character sheet. Edit the turn to add them in the fixed format.",
   "error.character_name_reserved": "A character name may not contain [ ] | < > or \".",
   "error.character_name_taken": "Another character in this adventure already has that name.",
+  "error.character_name_card": "An entity card of this adventure (a person, place or thing of the story) already has that name.",
   "error.character_down": "Your character is down and cannot act until healed.",
   "story.checks.dead": "{name} could not roll {attribute} (difficulty {difficulty}): dead.",
   "story.checks.down": "{name} could not roll {attribute} (difficulty {difficulty}): down.",

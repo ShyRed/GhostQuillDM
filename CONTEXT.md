@@ -85,7 +85,7 @@ _Avoid_: System prompt (that is only one of the messages)
 ### Characters and mechanics
 
 **Character**:
-A player's persona in one adventure; each player has exactly one **current** character per adventure. The player who built it is **the character's player**. A character **loses its player** when they leave or are kicked, when their user is deleted, or when they build a new character after its death; it then stays in the event log, written out or as an NPC, and is no longer anyone's current character. Its name is unique in the adventure (ignoring case): mechanical tags find it by name.
+A player's persona in one adventure; each player has exactly one **current** character per adventure. The player who built it is **the character's player**. A character **loses its player** when they leave or are kicked, when their user is deleted, or when they build a new character after its death; it then stays in the event log, written out or as an NPC, and is no longer anyone's current character. Its name is unique in the adventure (ignoring case): mechanical tags find it by name. It may not be an active entity card's name or alias either.
 _Avoid_: PC, avatar, hero
 
 **Written out**:
@@ -214,11 +214,11 @@ The compact memory the DM always sees: rules, campaign bible digest, synopsis, c
 _Avoid_: Main memory, system prompt
 
 **Entity card**:
-The DM's record of one NPC, place, item, faction or quest: its name and the aliases it can be recognised by, its kind, a description, notes, a visibility and whether it is **active** or **retired** (gone from the story for good). The Archivist creates and changes cards; a character turned into an NPC seeds one. Every value a card had stays with its round, so its state as of any round can be read. Its name and aliases are its own: no other card, and no player character, has them.
+The DM's record of one NPC, place, item, faction or quest: its name and the aliases it can be recognised by, its kind, a description, notes, a visibility and whether it is **active** or **retired** (gone from the story for good). The Archivist creates and changes cards; a character turned into an NPC seeds one. Every value a card had stays with its round, so its state as of any round can be read. A **retired** card takes notes only. Its name and aliases are its own: no other card, and no player character, has them (an NPC's seeded card is the one exception: it may share a retired card's name).
 _Avoid_: Lorebook entry, story card, world info
 
 **Alias trigger**:
-A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases.
+A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS, nor ẞ against ß): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases. An alias has at least three letters and is never a common word or part of a player character's name.
 _Avoid_: Keyword, lore key
 
 **Card note**:
@@ -256,7 +256,7 @@ _Avoid_: Summarizer, memory agent
 A final round the Archivist has recorded: its memories, thread changes and card changes are stored, with whether it ended a scene.
 
 **Rebuild**:
-An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log. Pinned values and cards seeded from characters are not the Archivist's and stay.
+An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log, each against the cards and player characters of its round. Cards linked to an NPC or holding pinned values stay whole.
 _Avoid_: Reindex, refresh
 
 **Visibility**:

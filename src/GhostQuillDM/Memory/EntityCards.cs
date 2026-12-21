@@ -62,36 +62,39 @@ public static class EntityCards
 
     /// <summary>
     /// The card as of round <paramref name="asOf"/> (null: now) from its values and notes in the order they were made (by round, then id): each
-    /// field takes its newest value up to that round, a field is pinned when that value is. Null if the card did not exist yet.
+    /// field takes its newest value up to that round, a field is pinned when that value is, and the character link counts from the round it
+    /// was made in (<paramref name="linkedRound"/>). Null if the card did not exist yet.
     /// </summary>
-    public static EntityCard? Fold(long id, int round, string origin, long? characterId, IEnumerable<CardValue> values, IEnumerable<CardNote> notes,
-        int? asOf = null)
+    public static EntityCard? Fold(long id, int round, string origin, long? characterId, int? linkedRound, IEnumerable<CardValue> values,
+        IEnumerable<CardNote> notes, int? asOf = null)
     {
         if (asOf is { } until && round > until)
         {
             return null;
         }
+        var link = asOf is { } at && (linkedRound ?? round) > at ? null : characterId;
         var current = new Dictionary<string, CardValue>(StringComparer.Ordinal);
         foreach (var value in values.Where(v => asOf is null || v.Round <= asOf))
         {
             current[value.Field] = value;
         }
         string Of(string field, string fallback) => current.TryGetValue(field, out var v) ? v.Value : fallback;
-        return new EntityCard(id, round, origin, characterId, Of(Name, ""), Of(Kind, Npc), SplitAliases(Of(Aliases, "")), Of(Description, ""),
+        return new EntityCard(id, round, origin, link, Of(Name, ""), Of(Kind, Npc), SplitAliases(Of(Aliases, "")), Of(Description, ""),
             Of(Visibility, ArchivistSchema.Public), Of(Status, Active), [.. current.Values.Where(v => v.Pinned).Select(v => v.Field)],
             [.. notes.Where(n => asOf is null || n.Round <= asOf)]);
     }
 
     /// <summary>
-    /// The card each name stands for, by <see cref="AliasMatcher.SameName"/> with a card's name or alias: how a fact's entity names link to cards
-    /// (#18). Names are unique among an adventure's cards (the server refuses a collision), so a name stands for at most one card.
+    /// The card each name stands for, by <see cref="StoryNames.Same"/> with a card's name or alias: how a fact's entity names link to cards
+    /// (#18). The Archivist cannot give two cards one name, but an NPC's seeded card may share a retired card's (or another kind's) name: then
+    /// the active card, then the newest, is meant, as when the Archivist names a card.
     /// </summary>
     public static Dictionary<string, long> ByName(IEnumerable<EntityCard> cards)
     {
-        var byName = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var card in cards)
+        var byName = new Dictionary<string, long>(StoryNames.Comparer);
+        foreach (var card in cards.OrderBy(c => c.Status == Retired).ThenByDescending(c => c.Id))
         {
-            foreach (var term in card.Terms.Select(AliasMatcher.Key).Where(t => t.Length > 0))
+            foreach (var term in card.Terms.Select(StoryNames.Normalize).Where(t => t.Length > 0))
             {
                 byName.TryAdd(term, card.Id);
             }

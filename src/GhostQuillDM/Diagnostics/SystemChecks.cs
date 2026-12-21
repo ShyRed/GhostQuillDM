@@ -95,6 +95,8 @@ public static class SystemChecks
         // The entity cards' alias trigger (#18, ADR-0023): whole words, umlauts folded, ß and SS kept apart.
         yield return Pair("alias_trigger_whole_word_umlauts", AliasMatcher.Mentions(GermanSentence, "JÖRG") && !AliasMatcher.Mentions(GermanSentence, "Höhle")
             && !AliasMatcher.Mentions("die Straße", "STRASSE"));
+        // Story names are composed and lose invisible characters in this mode too (#18): "Jo\u0308rg" and "Jö\u00ADrg" are "Jörg".
+        yield return Pair("story_names_composed", StoryNames.Same("Jo\u0308rg", "JÖRG") && StoryNames.Normalize("Jö\u00ADrg") == "Jörg");
     }
 
     private static CheckResult Pair(string name, bool passed) =>

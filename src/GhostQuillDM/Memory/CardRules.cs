@@ -1,3 +1,4 @@
+using System.Text;
 using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Memory;
@@ -28,35 +29,74 @@ public sealed record CardRequest(List<ArchivistNewCard> NewCards, List<Archivist
 }
 
 /// <summary>
+/// What card operations of round <see cref="Round"/> are checked against: the adventure's cards as of that round, the names of the characters
+/// that were player characters in it, and the adventure language (its alias stop words). The same for a first pass and for a rebuild, so a
+/// rebuild accepts and refuses what the first pass did (ADR-0023).
+/// </summary>
+public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> Characters, int Round, string Language);
+
+/// <summary>
 /// The server's validation of the Archivist's card operations (#18, spec §6, ADR-0023), operation by operation in the order they apply (new
 /// cards, updates, notes, retirements), each against the cards as the operations before it left them. Invalid ones are dropped with a code:
 /// <list type="bullet">
-/// <item>a card named by an update, note or retirement must exist (its name or an alias, <see cref="AliasMatcher.SameName"/>; or a card
-/// created earlier in the same reply);</item>
-/// <item>a new name or alias must not be another card's name or alias, nor a player character's name (names are unique among an adventure's
-/// cards, retired ones included, so a name stands for one card);</item>
+/// <item>a card named by an update, note or retirement must exist (its name or an alias, <see cref="StoryNames.Same"/>; or a card created
+/// earlier in the same reply); where two cards answer to a name (a seeded NPC may share a retired card's name), the active one, then the
+/// newest, is meant;</item>
+/// <item>a new name or alias must not be another card's name or alias (retired ones included), nor a player character's name; an alias must
+/// also not be a whole word of a player character's name ("Mira" against "Mira Stone"), must hold at least 3 letters and must not be made of
+/// stop words of the adventure language ("the", "der", …): an alias is a trigger, and such words would fire on every round;</item>
 /// <item>fields must be valid: a kind and visibility from their lists, a name and aliases of 1–60 code points, at most 8 aliases, a
 /// description up to 600 and a note of 1–400;</item>
 /// <item>a field whose newest value is pinned (the host's, #22) is never changed: only notes may be added to it. Retiring needs the status
-/// unpinned.</item>
+/// unpinned;</item>
+/// <item>a retired card is frozen: it takes notes, nothing else (<c>card_retired</c>); its name and aliases stay taken.</item>
 /// </list>
-/// An update that would change nothing is dropped too, so a card's history holds only changes.
+/// An update that would change nothing, or a note the card already has from the same round, is dropped as <c>card_unchanged</c>, so a
+/// card's history holds only changes and a rebuild does not repeat a kept card's notes; it is logged but not counted as invalid.
 /// </summary>
 public static class CardRules
 {
     /// <summary>The longest card description, in code points.</summary>
     public const int DescriptionMax = 600;
 
+    /// <summary>The fewest letters an alias needs.</summary>
+    public const int AliasMinLetters = 3;
+
     public const string Create = "create";
     public const string Update = "update";
     public const string Note = "note";
     public const string Retire = "retire";
 
+    /// <summary>
+    /// Words that never make an alias on their own, per adventure language: articles, pronouns and common short words of three letters or
+    /// more (shorter ones fail the letter count). An alias made only of them is refused.
+    /// </summary>
+    private static readonly Dictionary<string, HashSet<string>> StopWords = new(StringComparer.Ordinal)
+    {
+        ["en"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "the", "and", "but", "not", "nor", "for", "you", "your", "yours", "she", "her", "hers", "him", "his", "its", "they", "them", "their",
+            "theirs", "our", "ours", "mine", "this", "that", "these", "those", "who", "whom", "whose", "what", "which", "one", "ones", "all", "any",
+            "some", "someone", "something", "somebody", "anyone", "anything", "everyone", "everything", "nobody", "nothing", "here", "there", "man",
+            "woman", "men", "women", "sir", "lady", "old", "new", "yes", "now", "then", "with", "from", "into",
+        },
+        ["de"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "einem", "einen", "eines", "und", "oder", "aber", "nicht", "sie",
+            "ihr", "ihre", "ihm", "ihn", "ihnen", "sein", "seine", "seiner", "seinem", "seinen", "wir", "uns", "euch", "mich", "dich", "sich",
+            "mir", "dir", "wer", "was", "wen", "wem", "man", "hier", "dort", "jemand", "etwas", "alle", "alles", "niemand", "nichts", "herr",
+            "frau", "mann", "alt", "alte", "alter", "neu", "neue", "neuer", "mit", "von", "aus", "dies", "diese", "dieser", "jene", "jener",
+        },
+    };
+
     /// <summary>A card while a reply's operations apply one after another.</summary>
-    private sealed class Working(long? id, int? created, string name, List<string> aliases, string kind, string description, string visibility,
-        string status, IReadOnlyCollection<string> pinned)
+    private sealed class Working(long? id, int? created, int? round, string name, List<string> aliases, string kind, string description,
+        string visibility, string status, IReadOnlyCollection<string> pinned, List<string> notesThisRound)
     {
         public CardTarget Target { get; } = new(id, created);
+
+        /// <summary>The round an existing card was created in; null for one this reply creates.</summary>
+        public int? Round { get; } = round;
 
         public string Name { get; set; } = name;
 
@@ -72,12 +112,18 @@ public static class CardRules
 
         public IReadOnlyCollection<string> Pinned { get; } = pinned;
 
-        public bool Answers(string name) => AliasMatcher.SameName(Name, name) || Aliases.Exists(a => AliasMatcher.SameName(a, name));
+        /// <summary>The notes the card has from the round being validated (a kept card's in a rebuild, or this reply's).</summary>
+        public List<string> NotesThisRound { get; } = notesThisRound;
+
+        public bool Retired => Status == EntityCards.Retired;
+
+        public bool Answers(string name) => StoryNames.Same(Name, name) || Aliases.Exists(a => StoryNames.Same(a, name));
     }
 
-    public static CardChanges Validate(CardRequest request, IReadOnlyList<EntityCard> cards, IReadOnlyList<string> characters)
+    public static CardChanges Validate(CardRequest request, CardContext context)
     {
-        var state = cards.Select(c => new Working(c.Id, null, c.Name, [.. c.Aliases], c.Kind, c.Description, c.Visibility, c.Status, c.Pinned)).ToList();
+        var state = context.Cards.Select(c => new Working(c.Id, null, c.Round, c.Name, [.. c.Aliases], c.Kind, c.Description, c.Visibility, c.Status, c.Pinned,
+            [.. c.Notes.Where(n => n.Round == context.Round).Select(n => n.Text)])).ToList();
         var valid = new List<ValidCardChange>();
         var dropped = new List<string>();
         var created = 0;
@@ -88,15 +134,15 @@ public static class CardRules
                 dropped.Add(ArchivistDrops.TooMany);
                 continue;
             }
-            var name = ArchivistRules.Clean(card.Name, multiline: false);
+            var name = Name(card.Name);
             var aliases = Aliases(card.Aliases, name);
             var description = ArchivistRules.Clean(card.Description, multiline: false);
-            if (NewCard(card, name, aliases, description, state, characters) is { } error)
+            if (NewCard(card, name, aliases, description, state, context) is { } error)
             {
                 dropped.Add(error);
                 continue;
             }
-            var working = new Working(null, created++, name, aliases, card.Kind, description, card.Visibility, EntityCards.Active, []);
+            var working = new Working(null, created++, null, name, aliases, card.Kind, description, card.Visibility, EntityCards.Active, [], []);
             state.Add(working);
             valid.Add(new ValidCardChange(Create, working.Target,
             [
@@ -111,7 +157,7 @@ public static class CardRules
                 dropped.Add(ArchivistDrops.TooMany);
                 continue;
             }
-            if (Updated(update, state, characters, out var change) is { } error)
+            if (Updated(update, state, context, out var change) is { } error)
             {
                 dropped.Add(error);
                 continue;
@@ -131,7 +177,8 @@ public static class CardRules
                 dropped.Add(error);
                 continue;
             }
-            valid.Add(new ValidCardChange(Note, card!.Target, [], text, note.Visibility));
+            card!.NotesThisRound.Add(text);
+            valid.Add(new ValidCardChange(Note, card.Target, [], text, note.Visibility));
         }
         foreach (var (retire, index) in request.Retired.Select((r, i) => (r, i)))
         {
@@ -146,7 +193,7 @@ public static class CardRules
             {
                 error = ArchivistDrops.CardPinned;
             }
-            if (error is null && card!.Status == EntityCards.Retired)
+            if (error is null && card!.Retired)
             {
                 error = ArchivistDrops.CardRetired;
             }
@@ -156,21 +203,24 @@ public static class CardRules
                 continue;
             }
             card!.Status = EntityCards.Retired;
+            card.NotesThisRound.Add(text);
             valid.Add(new ValidCardChange(Retire, card.Target, [new(EntityCards.Status, EntityCards.Retired)], text, retire.Visibility));
         }
         return new CardChanges(valid, dropped);
     }
 
+    /// <summary>A card name or alias as the Archivist's text becomes one: cleaned like all its text, then normalized as every story name is.</summary>
+    private static string Name(string text) => StoryNames.Normalize(ArchivistRules.Clean(text, multiline: false));
+
     /// <summary>A new card's aliases: cleaned, empty ones and the name itself left out, each once (ignoring case), in order.</summary>
     private static List<string> Aliases(List<string> aliases, string name)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AliasMatcher.Key(name) };
-        return [.. aliases.Select(a => ArchivistRules.Clean(a, multiline: false)).Where(a => a.Length > 0 && seen.Add(AliasMatcher.Key(a)))];
+        var seen = new HashSet<string>(StoryNames.Comparer) { name };
+        return [.. aliases.Select(Name).Where(a => a.Length > 0 && seen.Add(a))];
     }
 
     /// <summary>Why a new card is refused, or null.</summary>
-    private static string? NewCard(ArchivistNewCard card, string name, List<string> aliases, string description, List<Working> state,
-        IReadOnlyList<string> characters)
+    private static string? NewCard(ArchivistNewCard card, string name, List<string> aliases, string description, List<Working> state, CardContext context)
     {
         if (!ValidName(name))
         {
@@ -188,18 +238,27 @@ public static class CardRules
         {
             return ArchivistDrops.CardDescription;
         }
-        if (aliases.Count > ArchivistSchema.MaxAliases || aliases.Exists(a => !ValidName(a)))
+        if (aliases.Count > ArchivistSchema.MaxAliases || aliases.Exists(a => !ValidAlias(a, context.Language)))
         {
             return ArchivistDrops.CardAlias;
         }
-        return Taken([name, .. aliases], null, state, characters);
+        if (aliases.Exists(a => WordOfCharacter(a, context.Characters)))
+        {
+            return ArchivistDrops.CardCharacter;
+        }
+        // In a rebuild, a card it kept was created in this very round: creating it again changes nothing.
+        if (state.Exists(c => c.Round == context.Round && StoryNames.Same(c.Name, name)))
+        {
+            return ArchivistDrops.CardUnchanged;
+        }
+        return Taken([name, .. aliases], null, state, context.Characters);
     }
 
     /// <summary>
     /// Why an update is refused (then <paramref name="change"/> is null), or null with the change it makes, already applied to the working
     /// state.
     /// </summary>
-    private static string? Updated(ArchivistCardUpdate update, List<Working> state, IReadOnlyList<string> characters, out ValidCardChange? change)
+    private static string? Updated(ArchivistCardUpdate update, List<Working> state, CardContext context, out ValidCardChange? change)
     {
         change = null;
         var card = Find(state, update.Card);
@@ -211,58 +270,76 @@ public static class CardRules
         {
             return ArchivistDrops.CardField;
         }
+        if (card.Retired)
+        {
+            return ArchivistDrops.CardRetired;
+        }
         var field = update.Field is EntityCards.AddAlias or EntityCards.RemoveAlias ? EntityCards.Aliases : update.Field;
-        if (card.Pinned.Contains(field))
+        if (card.Pinned.Contains(field) || (update.Field == EntityCards.Name && card.Pinned.Contains(EntityCards.Aliases)
+            && card.Aliases.Exists(a => StoryNames.Same(a, Name(update.Value)))))
         {
             return ArchivistDrops.CardPinned;
         }
-        var value = ArchivistRules.Clean(update.Value, multiline: false);
-        var error = update.Field switch
-        {
-            EntityCards.Name => !ValidName(value) ? ArchivistDrops.CardName
-                : value == card.Name ? ArchivistDrops.CardUnchanged
-                : Taken([value], card, state, characters),
-            EntityCards.Kind => !EntityCards.Kinds.Contains(value) ? ArchivistDrops.CardKind : value == card.Kind ? ArchivistDrops.CardUnchanged : null,
-            EntityCards.Description => value.Length == 0 || DmPrompts.Length(value) > DescriptionMax ? ArchivistDrops.CardDescription
-                : value == card.Description ? ArchivistDrops.CardUnchanged
-                : null,
-            EntityCards.Visibility => !ValidVisibility(value) ? ArchivistDrops.CardVisibility : value == card.Visibility ? ArchivistDrops.CardUnchanged : null,
-            EntityCards.AddAlias => !ValidName(value) ? ArchivistDrops.CardAlias
-                : card.Answers(value) ? ArchivistDrops.CardUnchanged
-                : card.Aliases.Count >= ArchivistSchema.MaxAliases ? ArchivistDrops.CardAlias
-                : Taken([value], card, state, characters),
-            _ => card.Aliases.Exists(a => AliasMatcher.SameName(a, value)) ? null : ArchivistDrops.CardAlias,
-        };
-        if (error is not null)
+        var value = update.Field is EntityCards.Kind or EntityCards.Visibility ? update.Value
+            : update.Field == EntityCards.Description ? ArchivistRules.Clean(update.Value, multiline: false)
+            : Name(update.Value);
+        if (UpdateError(update.Field, value, card, state, context) is { } error)
         {
             return error;
         }
-        string stored;
-        switch (update.Field)
+        change = new ValidCardChange(Update, card.Target, Apply(update.Field, value, card));
+        return null;
+    }
+
+    /// <summary>Why an update of <paramref name="field"/> to <paramref name="value"/> is refused, or null.</summary>
+    private static string? UpdateError(string field, string value, Working card, List<Working> state, CardContext context) => field switch
+    {
+        EntityCards.Name => !ValidName(value) ? ArchivistDrops.CardName
+            : value == card.Name ? ArchivistDrops.CardUnchanged
+            : Taken([value], card, state, context.Characters),
+        EntityCards.Kind => !EntityCards.Kinds.Contains(value) ? ArchivistDrops.CardKind : value == card.Kind ? ArchivistDrops.CardUnchanged : null,
+        EntityCards.Description => DmPrompts.Length(value) > DescriptionMax ? ArchivistDrops.CardDescription
+            : value == card.Description ? ArchivistDrops.CardUnchanged
+            : null,
+        EntityCards.Visibility => !ValidVisibility(value) ? ArchivistDrops.CardVisibility : value == card.Visibility ? ArchivistDrops.CardUnchanged : null,
+        EntityCards.AddAlias => !ValidName(value) || !ValidAlias(value, context.Language) ? ArchivistDrops.CardAlias
+            : card.Answers(value) ? ArchivistDrops.CardUnchanged
+            : card.Aliases.Count >= ArchivistSchema.MaxAliases ? ArchivistDrops.CardAlias
+            : WordOfCharacter(value, context.Characters) ? ArchivistDrops.CardCharacter
+            : Taken([value], card, state, context.Characters),
+        _ => card.Aliases.Exists(a => StoryNames.Same(a, value)) ? null : ArchivistDrops.CardAlias,
+    };
+
+    /// <summary>Applies a valid update to the working card and returns the values it writes.</summary>
+    private static List<CardFieldValue> Apply(string field, string value, Working card)
+    {
+        switch (field)
         {
             case EntityCards.Name:
-                stored = card.Name = value;
-                break;
+                card.Name = value;
+                // Renamed to one of its own aliases: the name is no longer an alias too.
+                if (card.Aliases.Exists(a => StoryNames.Same(a, value)))
+                {
+                    card.Aliases = [.. card.Aliases.Where(a => !StoryNames.Same(a, value))];
+                    return [new(EntityCards.Name, value), new(EntityCards.Aliases, EntityCards.JoinAliases(card.Aliases))];
+                }
+                return [new(EntityCards.Name, value)];
             case EntityCards.Kind:
-                stored = card.Kind = value;
-                break;
+                card.Kind = value;
+                return [new(EntityCards.Kind, value)];
             case EntityCards.Description:
-                stored = card.Description = value;
-                break;
+                card.Description = value;
+                return [new(EntityCards.Description, value)];
             case EntityCards.Visibility:
-                stored = card.Visibility = value;
-                break;
+                card.Visibility = value;
+                return [new(EntityCards.Visibility, value)];
             case EntityCards.AddAlias:
                 card.Aliases = [.. card.Aliases, value];
-                stored = EntityCards.JoinAliases(card.Aliases);
-                break;
+                return [new(EntityCards.Aliases, EntityCards.JoinAliases(card.Aliases))];
             default:
-                card.Aliases = [.. card.Aliases.Where(a => !AliasMatcher.SameName(a, value))];
-                stored = EntityCards.JoinAliases(card.Aliases);
-                break;
+                card.Aliases = [.. card.Aliases.Where(a => !StoryNames.Same(a, value))];
+                return [new(EntityCards.Aliases, EntityCards.JoinAliases(card.Aliases))];
         }
-        change = new ValidCardChange(Update, card.Target, [new(field, stored)]);
-        return null;
     }
 
     /// <summary>Why a note (or a retirement's note) is refused, or null with the card it names.</summary>
@@ -277,24 +354,45 @@ public static class CardRules
         {
             return ArchivistDrops.CardNote;
         }
-        return ValidVisibility(note.Visibility) ? null : ArchivistDrops.CardVisibility;
+        if (!ValidVisibility(note.Visibility))
+        {
+            return ArchivistDrops.CardVisibility;
+        }
+        return card.NotesThisRound.Exists(n => StoryNames.Same(n, text)) ? ArchivistDrops.CardUnchanged : null;
     }
 
-    /// <summary>The card a name stands for (its name or an alias), or null.</summary>
+    /// <summary>The card a name stands for (its name or an alias): the active one before a retired one, then the newest; or null.</summary>
     private static Working? Find(List<Working> state, string named)
     {
-        var name = ArchivistRules.Clean(named, multiline: false);
-        return name.Length == 0 ? null : state.Find(c => c.Answers(name));
+        var name = Name(named);
+        return name.Length == 0
+            ? null
+            : state.Select((c, i) => (Card: c, Order: i)).Where(c => c.Card.Answers(name)).OrderBy(c => c.Card.Retired).ThenByDescending(c => c.Order)
+                .Select(c => c.Card).FirstOrDefault();
     }
 
     /// <summary>Whether any of <paramref name="names"/> is a player character's (<c>card_character</c>) or another card's (<c>card_exists</c>).</summary>
     private static string? Taken(List<string> names, Working? self, List<Working> state, IReadOnlyList<string> characters)
     {
-        if (names.Exists(n => characters.Any(c => AliasMatcher.SameName(c, n))))
+        if (names.Exists(n => characters.Any(c => StoryNames.Same(c, n))))
         {
             return ArchivistDrops.CardCharacter;
         }
         return names.Exists(n => state.Exists(c => c != self && c.Answers(n))) ? ArchivistDrops.CardExists : null;
+    }
+
+    /// <summary>Whether an alias is a whole word (or words) of a player character's name: it would fire whenever the character is named.</summary>
+    private static bool WordOfCharacter(string alias, IReadOnlyList<string> characters) => characters.Any(c => AliasMatcher.Mentions(c, alias));
+
+    /// <summary>An alias holds at least <see cref="AliasMinLetters"/> letters and is not made of stop words of the adventure language only.</summary>
+    private static bool ValidAlias(string alias, string language)
+    {
+        if (alias.EnumerateRunes().Count(Rune.IsLetter) < AliasMinLetters)
+        {
+            return false;
+        }
+        var stop = StopWords.GetValueOrDefault(language) ?? StopWords["en"];
+        return !alias.Split(' ').All(word => stop.Contains(word.Trim('.', ',', '\'', '’', '-')));
     }
 
     private static bool ValidName(string name) => name.Length > 0 && DmPrompts.Length(name) <= ArchivistRules.EntityMax;

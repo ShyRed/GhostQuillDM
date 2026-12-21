@@ -86,7 +86,19 @@ function historyItem(value) {
     value.source === 'archivist' ? null : [' ', el('span', { class: 'muted' }, `(${label('memory.source', value.source)})`)]);
 }
 
-function cardItem(card, facts) {
+/**
+ * A folding section that stays open across the view's reloads (it polls while the Archivist works): `opened` holds the keys of the open
+ * ones, kept by the view.
+ */
+function folding(opened, key, summary, content) {
+  return el('details', {
+    class: 'memory-details',
+    open: opened.has(key),
+    ontoggle: (event) => (event.target.open ? opened.add(key) : opened.delete(key)),
+  }, el('summary', {}, summary), content);
+}
+
+function cardItem(card, facts, opened) {
   const about = facts.filter((f) => (f.entityCards ?? []).includes(card.id));
   return el('li', { class: `memory-card${card.status === 'retired' ? ' memory-retired' : ''}` },
     el('div', { class: 'memory-head' },
@@ -101,21 +113,19 @@ function cardItem(card, facts) {
       card.pinned.length > 0 ? [' · ', t('memory.card.pinnedFields', { fields: card.pinned.map((f) => label('memory.field', f)).join(', ') })] : null),
     card.notes.length === 0 ? null : el('ol', { class: 'memory-history' }, card.notes.map((note) => el('li', {},
       el('span', { class: 'muted' }, `${t('memory.round', { round: note.round })}: `), note.text, ' ', visibilityBadge(note.visibility)))),
-    el('details', { class: 'memory-details' },
-      el('summary', {}, t('memory.card.history', { count: card.history.length })),
+    folding(opened, `history-${card.id}`, t('memory.card.history', { count: card.history.length }),
       el('ol', { class: 'memory-history' }, card.history.map(historyItem))),
-    about.length === 0 ? null : el('details', { class: 'memory-details' },
-      el('summary', {}, t('memory.card.facts', { count: about.length })),
+    about.length === 0 ? null : folding(opened, `facts-${card.id}`, t('memory.card.facts', { count: about.length }),
       el('ul', { class: 'memory-history' }, about.map((f) => el('li', {},
         el('span', { class: 'muted' }, `${t('memory.round', { round: f.round })}: `), f.text, ' ', visibilityBadge(f.visibility))))));
 }
 
-function cardsCard(memory) {
+function cardsCard(memory, opened) {
   const facts = memory.memories.filter((m) => m.kind === 'fact');
   return el('section', { class: 'card' },
     el('h2', {}, t('memory.cards')),
     memory.cards.length === 0 ? el('p', { class: 'muted' }, t('memory.noCards')) : el('ul', { class: 'memory-list memory-cards' },
-      memory.cards.map((card) => cardItem(card, facts))));
+      memory.cards.map((card) => cardItem(card, facts, opened))));
 }
 
 function roundCard(round, memories, cards) {
@@ -149,6 +159,8 @@ export async function memoryView(app, adventureId) {
 
   let timer = null;
   let stopped = false;
+  // The cards' open history and facts sections, by card, kept across reloads.
+  const opened = new Set();
 
   async function load() {
     clearTimeout(timer);
@@ -159,7 +171,7 @@ export async function memoryView(app, adventureId) {
     body.replaceChildren(
       jobsCard(memory),
       threadsCard(memory),
-      cardsCard(memory),
+      cardsCard(memory, opened),
       el('h2', {}, t('memory.rounds')),
       rounds.length === 0
         ? el('p', { class: 'muted' }, t('memory.none'))

@@ -83,4 +83,32 @@ public sealed class AliasMatcherTests
     {
         Assert.False(AliasMatcher.SameName(a, b));
     }
+
+    [Theory]
+    [InlineData("Jo\u0308rg", "Jörg")]
+    [InlineData("Mi\u00ADra", "Mira")]
+    [InlineData("Mi\u200Bra", "Mira")]
+    [InlineData("\u200E Old\u00A0\u00A0Mara \n", "Old Mara")]
+    public void Story_names_are_nfc_without_format_characters_and_single_spaced(string raw, string normalized)
+    {
+        Assert.Equal(normalized, StoryNames.Normalize(raw));
+        Assert.True(StoryNames.Same(raw, normalized.ToUpperInvariant()));
+    }
+
+    [Theory]
+    [InlineData("Jörg", "Da kommt Jo\u0308rg.")]
+    [InlineData("Mira", "Then Mi\u00ADra waits.")]
+    [InlineData("Mira", "Then Mi\u200Bra waits.")]
+    [InlineData("Jo\u0308rg", "JÖRG!")]
+    public void Decomposed_letters_and_format_characters_never_hide_a_mention(string term, string text)
+    {
+        Assert.True(AliasMatcher.Mentions(text, term));
+    }
+
+    [Fact]
+    public void The_capital_sharp_s_is_not_folded()
+    {
+        Assert.False(StoryNames.Same("STRAẞE", "straße"));
+        Assert.False(AliasMatcher.Mentions("die straße", "STRAẞE"));
+    }
 }

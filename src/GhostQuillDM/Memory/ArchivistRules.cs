@@ -59,6 +59,12 @@ public static class ArchivistDrops
     public const string CardNote = "card_note";
     public const string CardRetired = "card_retired";
     public const string CardUnchanged = "card_unchanged";
+
+    /// <summary>
+    /// Whether a dropped operation counts as invalid with its round: all do but <see cref="CardUnchanged"/>, an update that would change nothing
+    /// (models often restate a value), which is only logged.
+    /// </summary>
+    public static bool Counts(string code) => code != CardUnchanged;
 }
 
 /// <summary>
@@ -87,11 +93,10 @@ public static class ArchivistRules
     public const int EntityMax = 60;
 
     /// <summary>
-    /// Validates <paramref name="reply"/> against the open threads, the adventure's entity cards and its player characters' names (the card
-    /// operations: <see cref="CardRules"/>).
+    /// Validates <paramref name="reply"/> against the open threads and, for its card operations (<see cref="CardRules"/>), the cards and player
+    /// characters of its round (<paramref name="cards"/>).
     /// </summary>
-    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open, IReadOnlyList<EntityCard> cards,
-        IReadOnlyList<string> characters)
+    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open, CardContext cards)
     {
         var dropped = new List<string>();
         var summary = Clean(reply.RoundSummary, multiline: true);
@@ -112,7 +117,7 @@ public static class ArchivistRules
         var facts = ValidateFacts(reply.Facts, dropped);
         var changes = ValidateThreads(reply.ThreadChanges, open, dropped);
         var request = new CardRequest(reply.NewCards, reply.CardUpdates, reply.CardNotes, reply.RetiredCards);
-        var cardChanges = CardRules.Validate(request, cards, characters);
+        var cardChanges = CardRules.Validate(request, cards);
         dropped.AddRange(cardChanges.Dropped);
         return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, dropped, cardChanges, request);
     }

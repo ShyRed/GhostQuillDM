@@ -13,14 +13,15 @@ namespace GhostQuillDM.Memory;
 public sealed class EntityCardStore(Db db)
 {
     /// <summary>A card's identity row with all its values and notes, in the order they were made.</summary>
-    private sealed record CardRows(long Id, int Round, string Origin, long? CharacterId, List<CardValue> Values, List<CardNote> Notes)
+    private sealed record CardRows(long Id, int Round, string Origin, long? CharacterId, int? LinkedRound, List<CardValue> Values, List<CardNote> Notes)
     {
-        public EntityCard? Fold(int? asOf = null) => EntityCards.Fold(Id, Round, Origin, CharacterId, Values, Notes, asOf);
+        public EntityCard? Fold(int? asOf = null) => EntityCards.Fold(Id, Round, Origin, CharacterId, LinkedRound, Values, Notes, asOf);
     }
 
     /// <summary>
     /// The card <paramref name="cardId"/> of the adventure as it was once round <paramref name="round"/> was archived: each field's newest value
-    /// up to that round, the notes up to it. Null if the card does not exist (in that adventure) or was created after that round.
+    /// up to that round, the notes up to it, its character link if made by then. Null if the card does not exist (in that adventure) or was
+    /// created after that round.
     /// </summary>
     public async Task<EntityCard?> CardAsOfAsync(long adventureId, long cardId, int round, CancellationToken ct = default)
     {
@@ -30,11 +31,12 @@ public sealed class EntityCardStore(Db db)
     }
 
     /// <summary>
-    /// Seeds the entity card of the character <paramref name="characterId"/> turned into an NPC (#14, NPC conversion), in the caller's transaction, and returns
-    /// its id: a card of kind npc named like the character, described by its concept and appearance (joined by "; "), public, created in round
-    /// <paramref name="round"/>, linked to the character. Not derived by the Archivist, so a rebuild keeps it. Idempotent: a character that has
-    /// a card keeps it; a card already named like the character (name or alias) is linked to it instead of a second one. Null if the
-    /// character is not one of the adventure's.
+    /// Seeds the entity card of the character <paramref name="characterId"/> turned into an NPC (#14, NPC conversion), in the caller's
+    /// transaction, and returns its id. A character that has a card keeps it. Otherwise an active npc card already named like the character (its
+    /// name or an alias) and linked to no character is linked to it, from round <paramref name="round"/>; any other card of that name (retired,
+    /// of another kind, or another character's) is left alone, and a new card is seeded: kind npc, named like the character, described by its
+    /// concept and appearance (joined by "; "), public, created in round <paramref name="round"/>, linked to the character. Not derived by the
+    /// Archivist, so a rebuild keeps it. Null if the character is not one of the adventure's.
     /// </summary>
     public static async Task<long?> SeedCharacterAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, long characterId,
         int round, DateTimeOffset now, CancellationToken ct = default)
@@ -57,10 +59,11 @@ public sealed class EntityCardStore(Db db)
         {
             return own.Id;
         }
-        if (cards.Select(c => c.Fold()!).FirstOrDefault(c => c.Terms.Any(t => AliasMatcher.SameName(t, name))) is { } named)
+        if (cards.Select(c => c.Fold()!).Where(c => c.CharacterId is null && c.Status == EntityCards.Active && c.Kind == EntityCards.Npc)
+            .OrderByDescending(c => c.Id).FirstOrDefault(c => c.Terms.Any(t => StoryNames.Same(t, name))) is { } named)
         {
-            await using var link = connection.Command("UPDATE entity_cards SET character_id = $character WHERE id = $id", transaction)
-                .With("$character", characterId).With("$id", named.Id);
+            await using var link = connection.Command("UPDATE entity_cards SET character_id = $character, linked_round = $round WHERE id = $id", transaction)
+                .With("$character", characterId).With("$round", round).With("$id", named.Id);
             await link.ExecuteNonQueryAsync(ct);
             return named.Id;
         }
@@ -68,8 +71,8 @@ public sealed class EntityCardStore(Db db)
         long id;
         await using (var insert = connection.Command(
             """
-            INSERT INTO entity_cards (adventure_id, round, origin, character_id, created_at)
-            VALUES ($adventure, $round, 'character', $character, $at) RETURNING id
+            INSERT INTO entity_cards (adventure_id, round, origin, character_id, linked_round, created_at)
+            VALUES ($adventure, $round, 'character', $character, $round, $at) RETURNING id
             """, transaction)
             .With("$adventure", adventureId).With("$round", round).With("$character", characterId).With("$at", at))
         {
@@ -78,13 +81,13 @@ public sealed class EntityCardStore(Db db)
         var description = DmPrompts.CutEnd(string.Join("; ", new[] { concept.Trim(), appearance.Trim() }.Where(p => p.Length > 0)), CardRules.DescriptionMax, "…");
         CardFieldValue[] values =
         [
-            new(EntityCards.Name, name), new(EntityCards.Kind, EntityCards.Npc), new(EntityCards.Aliases, ""),
+            new(EntityCards.Name, StoryNames.Normalize(name)), new(EntityCards.Kind, EntityCards.Npc), new(EntityCards.Aliases, ""),
             new(EntityCards.Description, ArchivistRules.Clean(description, multiline: false)), new(EntityCards.Visibility, ArchivistSchema.Public),
             new(EntityCards.Status, EntityCards.Active),
         ];
         foreach (var value in values)
         {
-            await InsertValueAsync(connection, transaction, id, null, round, value, EntityCards.FromCharacter, at, ct);
+            await InsertValueAsync(connection, transaction, id, round, value, EntityCards.FromCharacter, at, ct);
         }
         return id;
     }
@@ -92,8 +95,8 @@ public sealed class EntityCardStore(Db db)
     /// <summary>
     /// Seeds the cards of the adventure's NPC characters (#14) that the DM has been told about by round <paramref name="round"/> (their
     /// <c>left_round</c>) and that have none yet, in the transaction that stores that round's archive: by then the host can no longer switch
-    /// them back to written out (ADR-0022), and the round's narration has brought them into the story as NPCs. Each card is created in the
-    /// round the DM was told (<see cref="SeedCharacterAsync(SqliteConnection, SqliteTransaction, long, long, int, DateTimeOffset, CancellationToken)"/>).
+    /// them back to written out (ADR-0022), and the round's narration has brought them into the story as NPCs. Each card is created (or linked)
+    /// in the round the DM was told (<see cref="SeedCharacterAsync(SqliteConnection, SqliteTransaction, long, long, int, DateTimeOffset, CancellationToken)"/>).
     /// </summary>
     public static async Task SeedNpcsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round, DateTimeOffset now,
         CancellationToken ct = default)
@@ -129,10 +132,13 @@ public sealed class EntityCardStore(Db db)
         return id;
     }
 
-    /// <summary>The adventure's cards now (retired ones included), oldest first.</summary>
-    public static async Task<List<EntityCard>> CardsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+    /// <summary>
+    /// The adventure's cards (retired ones included), oldest first: now, or as of round <paramref name="asOf"/> (the cards that existed then,
+    /// each as it was), which is what an Archivist pass of that round sees and is checked against, also in a rebuild.
+    /// </summary>
+    public static async Task<List<EntityCard>> CardsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int? asOf = null,
         CancellationToken ct = default) =>
-        [.. (await RowsAsync(connection, transaction, adventureId, ct)).Select(c => c.Fold()!)];
+        [.. (await RowsAsync(connection, transaction, adventureId, ct)).Select(c => c.Fold(asOf)).OfType<EntityCard>()];
 
     /// <summary>
     /// Writes the valid card operations of the final turn <paramref name="turn"/>, in the transaction that stores its archived round: new cards,
@@ -160,72 +166,92 @@ public sealed class EntityCardStore(Db db)
             }
             foreach (var value in change.Values)
             {
-                await InsertValueAsync(connection, transaction, cardId, turn.RoundId, turn.Round, value, EntityCards.FromArchivist, at, ct);
+                await InsertValueAsync(connection, transaction, cardId, turn.Round, value, EntityCards.FromArchivist, at, ct);
             }
             if (change.Note is { } note)
             {
                 await using var insert = connection.Command(
                     """
-                    INSERT INTO card_notes (card_id, round_id, round, text, visibility, source, created_at)
-                    VALUES ($card, $round_id, $round, $text, $visibility, 'archivist', $at)
+                    INSERT INTO card_notes (card_id, round, text, visibility, source, created_at)
+                    VALUES ($card, $round, $text, $visibility, 'archivist', $at)
                     """, transaction)
-                    .With("$card", cardId).With("$round_id", turn.RoundId).With("$round", turn.Round).With("$text", note)
-                    .With("$visibility", change.NoteVisibility!).With("$at", at);
+                    .With("$card", cardId).With("$round", turn.Round).With("$text", note).With("$visibility", change.NoteVisibility!).With("$at", at);
                 await insert.ExecuteNonQueryAsync(ct);
             }
         }
     }
 
-    private static async Task InsertValueAsync(SqliteConnection connection, SqliteTransaction transaction, long cardId, long? roundId, int round,
-        CardFieldValue value, string source, string at, CancellationToken ct)
+    private static async Task InsertValueAsync(SqliteConnection connection, SqliteTransaction transaction, long cardId, int round, CardFieldValue value,
+        string source, string at, CancellationToken ct)
     {
         await using var insert = connection.Command(
             """
-            INSERT INTO card_values (card_id, round_id, round, field, value, source, created_at)
-            VALUES ($card, $round_id, $round, $field, $value, $source, $at)
+            INSERT INTO card_values (card_id, round, field, value, source, created_at)
+            VALUES ($card, $round, $field, $value, $source, $at)
             """, transaction)
-            .With("$card", cardId).With("$round_id", roundId).With("$round", round).With("$field", value.Field).With("$value", value.Value)
-            .With("$source", source).With("$at", at);
+            .With("$card", cardId).With("$round", round).With("$field", value.Field).With("$value", value.Value).With("$source", source).With("$at", at);
         await insert.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>Which of the adventure's cards (alias <c>e</c>) a rebuild keeps whole: linked to a character, seeded, or holding a host's row.</summary>
+    private const string Kept =
+        """
+        (e.character_id IS NOT NULL OR e.origin = 'character'
+         OR EXISTS (SELECT 1 FROM card_values v WHERE v.card_id = e.id AND v.source = 'host')
+         OR EXISTS (SELECT 1 FROM card_notes n WHERE n.card_id = e.id AND n.source = 'host'))
+        """;
+
     /// <summary>
-    /// Part of a rebuild from round <paramref name="fromRound"/>, after the archived rounds from it on were deleted (their values and notes went
-    /// with them): drops the cards the Archivist created from that round on, unless they hold a value no Archivist pass derived (the host's,
-    /// #22), which a rebuild keeps (ADR-0001).
+    /// Part of a rebuild from round <paramref name="fromRound"/> (ADR-0023): drops what the Archivist derived from that round on, card by card.
+    /// The cards it keeps whole, with their whole history and their link (<see cref="Kept"/>: an NPC's card, or one the host edited), stay as they
+    /// are; the passes then add to them only what differs (an unchanged value or a note the card has from that round is skipped). Of every other
+    /// card, the Archivist's values and notes from that round on go, and so do the cards it created from that round on.
     /// </summary>
     public static async Task DropDerivedAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int fromRound,
         CancellationToken ct = default)
     {
-        await using var drop = connection.Command(
-            """
-            DELETE FROM entity_cards WHERE adventure_id = $id AND origin = 'archivist' AND round >= $from
-            AND NOT EXISTS (SELECT 1 FROM card_values v WHERE v.card_id = entity_cards.id AND v.round_id IS NULL)
-            """, transaction).With("$id", adventureId).With("$from", fromRound);
-        await drop.ExecuteNonQueryAsync(ct);
+        foreach (var table in new[] { "card_values", "card_notes" })
+        {
+            await using var drop = connection.Command(
+                $"""
+                DELETE FROM {table} WHERE source = 'archivist' AND round >= $from
+                AND card_id IN (SELECT e.id FROM entity_cards e WHERE e.adventure_id = $id AND NOT {Kept})
+                """, transaction).With("$id", adventureId).With("$from", fromRound);
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+        await using var cards = connection.Command(
+            $"DELETE FROM entity_cards WHERE id IN (SELECT e.id FROM entity_cards e WHERE e.adventure_id = $id AND e.round >= $from AND NOT {Kept})",
+            transaction).With("$id", adventureId).With("$from", fromRound);
+        await cards.ExecuteNonQueryAsync(ct);
     }
 
-    /// <summary>The adventure's cards as admins see them: each card's state now, its pinned fields, its whole history and its notes.</summary>
-    public static async Task<List<CardView>> ViewAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
-        CancellationToken ct = default) =>
-        [.. (await RowsAsync(connection, transaction, adventureId, ct)).Select(rows =>
-        {
-            var card = rows.Fold()!;
-            return new CardView(card.Id, card.Name, card.Kind, [.. card.Aliases], card.Description, card.Visibility, card.Status, card.Round, card.Origin,
-                card.CharacterId, [.. EntityCards.Fields.Where(card.IsPinned)], rows.Values, rows.Notes);
-        })];
+    /// <summary>
+    /// The adventure's cards as admins see them (each card's state now, its pinned fields, its whole history and its notes), and the cards
+    /// themselves, which link the memories' entity names.
+    /// </summary>
+    public static async Task<(List<CardView> Views, List<EntityCard> Cards)> ViewAsync(SqliteConnection connection, SqliteTransaction transaction,
+        long adventureId, CancellationToken ct = default)
+    {
+        var rows = await RowsAsync(connection, transaction, adventureId, ct);
+        var cards = rows.Select(r => r.Fold()!).ToList();
+        var views = rows.Zip(cards, (r, card) => new CardView(card.Id, card.Name, card.Kind, [.. card.Aliases], card.Description, card.Visibility,
+            card.Status, card.Round, card.Origin, card.CharacterId, [.. EntityCards.Fields.Where(card.IsPinned)], r.Values, r.Notes)).ToList();
+        return (views, cards);
+    }
 
     /// <summary>Every card of the adventure with its values and notes, in the order they were made (by round, then id).</summary>
     private static async Task<List<CardRows>> RowsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
     {
         var cards = new List<CardRows>();
         await using (var find = connection.Command(
-            "SELECT id, round, origin, character_id FROM entity_cards WHERE adventure_id = $id ORDER BY round, id", transaction).With("$id", adventureId))
+            "SELECT id, round, origin, character_id, linked_round FROM entity_cards WHERE adventure_id = $id ORDER BY round, id", transaction)
+            .With("$id", adventureId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
             {
-                cards.Add(new CardRows(reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetInt64(3), [], []));
+                cards.Add(new CardRows(reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                    reader.IsDBNull(4) ? null : reader.GetInt32(4), [], []));
             }
         }
         var byId = cards.ToDictionary(c => c.Id);
@@ -256,4 +282,12 @@ public sealed class EntityCardStore(Db db)
         }
         return cards;
     }
+
+    /// <summary>
+    /// Whether a name is an active card's name or alias in the adventure (<see cref="StoryNames.Same"/>): a player character may not take it
+    /// (#18), so a name stands for one thing. Retired cards do not count: the story is done with them.
+    /// </summary>
+    public static async Task<bool> NameOfActiveCardAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string name,
+        CancellationToken ct = default) =>
+        (await CardsAsync(connection, transaction, adventureId, ct: ct)).Exists(c => c.Status == EntityCards.Active && c.Terms.Any(t => StoryNames.Same(t, name)));
 }

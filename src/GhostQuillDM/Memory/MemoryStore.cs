@@ -36,7 +36,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             language = reader.GetString(0);
             providerId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
         }
-        var characters = await PlayerCharactersAsync(connection, transaction, turn.AdventureId, ct);
+        var characters = await PlayerCharactersAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
         var actions = new List<RevealedAction>();
         await using (var find = connection.Command(
             "SELECT character_id, character_name, kind, text FROM actions WHERE round_id = $round ORDER BY character_id IS NULL, character_id, id", transaction)
@@ -62,24 +62,39 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             }
         }
         var open = await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct);
-        var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, ct);
+        // The cards as they were in this round, also in a rebuild: later ones (a card seeded or kept from a later round) are not shown or checked.
+        var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
         var contextSize = providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : DefaultContextSize;
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards);
     }
 
-    /// <summary>The names of the adventure's player characters (those with a player), in the order they were created.</summary>
-    private static async Task<List<string>> PlayerCharactersAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+    /// <summary>
+    /// The names of the characters that were player characters in round <paramref name="round"/>, in the order they were created: joined by
+    /// then (<c>joined_round</c>, #14) and not yet gone (<c>left_round</c> after it, or still played). Not the cast of today, so a rebuild checks
+    /// a round's card operations against the players of that round, as its first pass did (ADR-0023).
+    /// </summary>
+    private static async Task<List<string>> PlayerCharactersAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
         CancellationToken ct)
     {
         var characters = new List<string>();
         await using var find = connection.Command(
-            "SELECT name FROM characters WHERE adventure_id = $id AND user_id IS NOT NULL ORDER BY created_at, id", transaction).With("$id", adventureId);
+            """
+            SELECT name FROM characters WHERE adventure_id = $id AND COALESCE(joined_round, 0) <= $round
+            AND (left_round > $round OR (left_round IS NULL AND status = 'playing'))
+            ORDER BY created_at, id
+            """, transaction).With("$id", adventureId).With("$round", round);
         await using var reader = await find.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
             characters.Add(reader.GetString(0));
         }
         return characters;
+    }
+
+    private static async Task<string> LanguageAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    {
+        await using var find = connection.Command("SELECT language FROM adventures WHERE id = $id", transaction).With("$id", adventureId);
+        return await find.ExecuteScalarAsync(ct) as string ?? "en";
     }
 
     /// <summary>
@@ -137,7 +152,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         var open = (await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct)).Select(t => t.Id).ToHashSet();
         var openedHere = new HashSet<int>();
         var kept = new List<(ValidThreadChange Change, int Index)>();
-        var dropped = result.Dropped.Count;
+        var dropped = result.Dropped.Count(ArchivistDrops.Counts);
         foreach (var (change, index) in result.ThreadChanges.Select((c, i) => (c, i)))
         {
             if (change.Change == ArchivistSchema.Open)
@@ -162,9 +177,14 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 open.Remove(change.ThreadId!.Value);
             }
         }
-        var cards = CardRules.Validate(result.CardRequest, await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, ct),
-            await PlayerCharactersAsync(connection, transaction, turn.AdventureId, ct));
-        dropped += cards.Dropped.Count - result.Cards.Dropped.Count;
+        // Checked again against the cards and characters of this round as they are now: a value may have been pinned, or a card seeded,
+        // while the pass ran. If nothing of the result holds any more, the round is still archived, empty: it was gone through, and
+        // trying it again would ask the same.
+        var language = await LanguageAsync(connection, transaction, turn.AdventureId, ct);
+        var cards = CardRules.Validate(result.CardRequest, new CardContext(
+            await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct),
+            await PlayerCharactersAsync(connection, transaction, turn.AdventureId, turn.Round, ct), turn.Round, language));
+        dropped += cards.Dropped.Count(ArchivistDrops.Counts) - result.Cards.Dropped.Count(ArchivistDrops.Counts);
         await using (var insert = connection.Command(
             """
             INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, dropped, archived_at)
@@ -334,8 +354,8 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 names.Add(reader.GetString(1));
             }
         }
-        var cards = await EntityCardStore.ViewAsync(connection, transaction, adventureId, ct);
-        var byName = EntityCards.ByName(await EntityCardStore.CardsAsync(connection, transaction, adventureId, ct));
+        var (cards, folded) = await EntityCardStore.ViewAsync(connection, transaction, adventureId, ct);
+        var byName = EntityCards.ByName(folded);
         long? Link(string name) => byName.TryGetValue(AliasMatcher.Key(name), out var card) ? card : null;
         var memories = new List<MemoryItem>();
         await using (var find = connection.Command(

@@ -16,7 +16,9 @@ namespace GhostQuillDM.Memory;
 /// "Tamara". Anything else bounds a word, punctuation, hyphens and apostrophes included ("Eldmoor-Brücke" and "Jörg's" mention Eldmoor and
 /// Jörg). German compounds and inflected forms are words of their own: "Höhle" is not found in "Drachenhöhle", nor "Jörg" in "Jörgs"; such
 /// forms belong in the aliases. Good enough for v1 (ADR-0023).</item>
-/// <item>Runs of whitespace count as one space, in the text and in the terms, so a name broken over a line still matches.</item>
+/// <item>The text and the terms are normalized as every story name is (<see cref="StoryNames"/>): NFC, so a decomposed "Jo\u0308rg" is
+/// "Jörg"; format characters such as a soft hyphen or a zero-width space are dropped; runs of whitespace count as one space, so a name
+/// broken over a line still matches. The capital "ẞ" is not folded to "ß".</item>
 /// </list>
 /// </summary>
 public sealed class AliasMatcher
@@ -49,10 +51,10 @@ public sealed class AliasMatcher
     }
 
     /// <summary>
-    /// Whether two names are the same name: equal ordinal ignore-case once trimmed and with runs of whitespace as one space. How a card is named
-    /// in an Archivist operation and how a fact's entity names are linked to cards.
+    /// Whether two names are the same name (<see cref="StoryNames.Same"/>, as for characters): how a card is named in an Archivist operation
+    /// and how a fact's entity names are linked to cards.
     /// </summary>
-    public static bool SameName(string a, string b) => string.Equals(Collapse(a), Collapse(b), StringComparison.OrdinalIgnoreCase);
+    public static bool SameName(string a, string b) => StoryNames.Same(a, b);
 
     /// <summary>A name as a key for <see cref="StringComparer.OrdinalIgnoreCase"/> that agrees with <see cref="SameName"/>.</summary>
     public static string Key(string name) => Collapse(name);
@@ -98,6 +100,6 @@ public sealed class AliasMatcher
         Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
             or UnicodeCategory.EnclosingMark;
 
-    /// <summary>Trimmed, with every run of whitespace as one space.</summary>
-    private static string Collapse(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    /// <summary>Normalized as every story name is (<see cref="StoryNames.Normalize"/>): NFC, no format characters, single spaces.</summary>
+    private static string Collapse(string text) => StoryNames.Normalize(text);
 }
