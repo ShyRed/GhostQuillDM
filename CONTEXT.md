@@ -342,6 +342,17 @@ _Avoid_: Structured output call, function call
 A provider's optional endpoint that turns a memory, or a round's query, into a vector: its model, the vectors' dimension and a prefix scheme. With it, retrieval also scores how alike each memory and the round are (their **cosine**), less than a match of words; without it, or before the memories have vectors of the current model and scheme, retrieval is the search alone. Memories are embedded in the background after they are archived, and those from before the endpoint are **backfilled**; a change of model or scheme makes them be embedded again. A memory the endpoint refuses on its own is skipped for a while, and the others still get their vectors.
 _Avoid_: Semantic search, RAG, vector index
 
+**Memory test harness**:
+The manual tool that plays scripted long adventures against a provider's models and scores what the DM remembers, per model and adventure language: by probes, by whether a planted secret stays in DM-only memory, and by language drift. Not part of CI.
+_Avoid_: Benchmark, eval suite
+
+**Probe**:
+A question the memory test harness asks the DM after a round, in a prompt built as the next DM turn's (the same memory, retrieved for the question too), scored by the keywords a right answer names.
+_Avoid_: Quiz, test question
+
+**Language drift**:
+A DM turn, summary or other memory written in another language than the adventure language.
+
 **Model substitution**:
 A provider answering with another model than the one asked for (LM Studio does so for an unknown model id); the call log records the model that answered, and the provider test warns.
 

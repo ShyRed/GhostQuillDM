@@ -437,8 +437,8 @@ public sealed class PromptBudgetTests : IAsyncDisposable
 
     /// <summary>A call log entry as the writer hands it to the calibration: a finished call of the table's adventure on <c>fake-7b</c>.</summary>
     private static CallRecord Call(Table table, string prompt, int promptTokens, string outcome = CallOutcomes.Ok, int? status = null, string? error = null,
-        string response = "", int completionTokens = 0, int maxTokens = 2048) =>
-        new(DateTimeOffset.UtcNow, table.ProviderId, "fake", new LlmCallInfo(LlmPurposes.DmTurn, table.Id, 1, 1), null, "fake-7b", "fake-7b",
+        string response = "", int completionTokens = 0, int maxTokens = 2048, string purpose = LlmPurposes.DmTurn) =>
+        new(DateTimeOffset.UtcNow, table.ProviderId, "fake", new LlmCallInfo(purpose, table.Id, 1, 1), null, "fake-7b", "fake-7b",
             [new ChatMessage("user", prompt)], maxTokens, response, null, "stop", promptTokens, completionTokens, 0, false, 10, 1, 0, outcome, status, error);
 
     [Fact]
@@ -545,5 +545,33 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         // A prompt with room to spare is an ordinary sample.
         Assert.True(await calibration.ObserveAsync(Call(table, prompt, (4000 / 3) + 8)));
         Assert.Equal(2, (await calibration.ListAsync(table.ProviderId)).Single().Overflows);
+    }
+
+    [Fact]
+    public async Task A_call_whose_prompt_the_server_did_not_size_neither_calibrates_nor_resets_the_calibration()
+    {
+        var table = await Playing(Completion(QuietRound));
+        var calibration = _app.Services.GetRequiredService<TokenCalibrationStore>();
+        var prompt = new string('x', 4000);
+        for (var n = 0; n < 5; n++)
+        {
+            await calibration.ObserveAsync(Call(table, prompt, (4000 / 4) + 8));
+        }
+        Assert.Equal(3.6, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+
+        // The memory test harness's probe (#25) is the DM turn's prompt with a question after it: its overflow, refusal or full context is no sign that
+        // the estimate was too high, and its usage is no sample.
+        Assert.False(await calibration.ObserveAsync(Call(table, prompt, 0, LlmErrors.ContextOverflow, purpose: LlmPurposes.MemoryProbe)));
+        Assert.False(await calibration.ObserveAsync(Call(table, prompt, 0, LlmErrors.HttpError, 400, "the request exceeds the available context size",
+            purpose: LlmPurposes.MemoryProbe)));
+        Assert.False(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2048, completionTokens: 2048, purpose: LlmPurposes.MemoryProbe)));
+        Assert.False(await calibration.ObserveAsync(Call(table, prompt, (4000 / 3) + 8, purpose: LlmPurposes.MemoryProbe)));
+
+        var row = Assert.Single(await calibration.ListAsync(table.ProviderId));
+        Assert.Equal((5, 0), (row.PromptSamples, row.Overflows));
+        Assert.Equal(3.6, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+        // Condensing is sized by the estimate: its overflow still resets it.
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 0, LlmErrors.ContextOverflow, purpose: LlmPurposes.Condense)));
+        Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
     }
 }

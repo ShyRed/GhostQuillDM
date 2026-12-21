@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The memory test harness (#25, docs/memory-harness.md): plays scripted long adventures against a real provider and scores the DM's memory.
+    A JIT console tool, never published or run in CI (only its tiny run against the fake LLM is, from the tests); it hosts the real server in-process.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>GhostQuillDM.MemoryHarness</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <!-- Hosts the server in-process (WebApplicationFactory), as the integration tests do. -->
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <ProjectReference Include="..\..\src\GhostQuillDM\GhostQuillDM.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The scripted adventures, one per file, read from the Scripts folder next to the executable by default. -->
+    <None Include="Scripts\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="GhostQuillDM.Tests" />
+  </ItemGroup>
+
+</Project>

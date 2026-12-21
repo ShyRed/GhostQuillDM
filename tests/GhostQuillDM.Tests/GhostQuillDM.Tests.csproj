@@ -19,6 +19,8 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\GhostQuillDM\GhostQuillDM.csproj" />
+    <!-- The memory test harness (#25): its scoring, its report and a tiny scripted run against the fake LLM, so it does not rot. -->
+    <ProjectReference Include="..\..\tools\GhostQuillDM.MemoryHarness\GhostQuillDM.MemoryHarness.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -28,6 +30,8 @@
   <ItemGroup>
     <!-- The server's own JSON, checked by integration tests and fed to the browser's modules in Jint tests. -->
     <None Include="Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The memory harness's tiny script for its run in CI. -->
+    <None Include="Fixtures\harness\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
