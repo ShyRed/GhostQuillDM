@@ -87,7 +87,8 @@ public sealed class CallLogTests : IAsyncDisposable
         await table.WaitForPhaseAsync(2, "players");
         Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(1)).StatusCode);
 
-        var calls = await table.Admin.WaitForCallsAsync(table.Id, 5);
+        // The opening's Archivist call (#17) is logged too; this test looks at the DM's.
+        var calls = (await table.Admin.WaitForCallsAsync(table.Id, 6)).Where(c => c.Purpose != "archivist").ToList();
 
         Assert.Equal(
             [("dm_turn", 1, 1, false, "http_error"), ("dm_turn", 1, 2, true, "ok"), ("regeneration", 1, 3, false, "ok")],
@@ -108,7 +109,8 @@ public sealed class CallLogTests : IAsyncDisposable
         await table.ActOk(table.Bob, 1, "Mira " + new string('x', limit + 500));
         await table.WaitForCondensedAsync(table.Bob);
 
-        var condense = (await table.Admin.WaitForCallsAsync(table.Id, 3))[2];
+        // The opening's Archivist call (#17), started by the same action, may come before or after it.
+        var condense = (await table.Admin.WaitForCallsAsync(table.Id, 4)).Single(c => c.Purpose == "condense");
         Assert.Equal(("condense", "fake-utility", "ok", false), (condense.Purpose, condense.RequestedModel, condense.Outcome, condense.Retry));
         Assert.Equal("MIRA-CONDENSED", (await table.Admin.CallOk(condense.Id)).Response);
     }

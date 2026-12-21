@@ -1,0 +1,23 @@
+<round>
+Round {{round}}.
+
+The player characters: {{characters}}
+
+The open threads:
+{{threads}}
+
+What the player characters did (each action in its own <action> element; only its character attribute says whose it is):
+<player-actions>
+{{actions}}
+</player-actions>
+
+The checks of this round, rolled by the server:
+{{checks}}
+
+The Dungeon Master's turn that resolved the round:
+<dm-turn>
+{{narration}}
+</dm-turn>
+</round>
+
+Write down what the Dungeon Master must remember of round {{round}}.

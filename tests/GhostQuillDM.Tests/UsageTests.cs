@@ -282,13 +282,14 @@ public sealed class UsageTests : IAsyncDisposable
     [Fact]
     public async Task The_totals_agree_with_the_tokens_of_the_calls_in_the_inspector()
     {
-        // An estimated bible, an opening with reasoning tokens, a failed DM turn without tokens and its automatic retry.
+        // An estimated bible, an opening with reasoning tokens, a failed DM turn without tokens and its automatic retry, and the opening's
+        // Archivist call (#17) once the action made it final.
         var bible = Stream(Delta(new string('b', 300)), Finish(), "[DONE]");
         var opening = Stream(Delta("Opening."), Finish(), UsageWithReasoning(90, 50, 25), "[DONE]");
         var table = await Started(Sequence(bible, opening, Failing("http_500"), Reply("Round one.")));
         await table.ActOk(table.Bob, 1, "Mira acts.");
         await table.WaitForPhaseAsync(2, "players");
-        var calls = await table.Admin.WaitForCallsAsync(table.Id, 4);
+        var calls = await table.Admin.WaitForCallsAsync(table.Id, 5);
         var details = new List<CallDetailRow>();
         foreach (var call in calls)
         {
@@ -304,7 +305,7 @@ public sealed class UsageTests : IAsyncDisposable
             details.Sum(d => (long)(d.Call.PromptTokens ?? 0) + (d.Call.CompletionTokens ?? 0)));
         var list = (await table.Admin.GetFromJsonAsync<List<AdminAdventureUsageRow>>("/api/admin/adventures"))!;
 
-        Assert.Equal((4, 1, 25), (fromCalls.Calls, fromCalls.EstimatedCalls, fromCalls.ReasoningTokens)); // one failed without tokens, one estimated
+        Assert.Equal((5, 1, 25), (fromCalls.Calls, fromCalls.EstimatedCalls, fromCalls.ReasoningTokens)); // one failed without tokens, one estimated
         Assert.Equal(fromCalls, await UsageOk(table.Alice, table.Id));
         Assert.Equal(fromCalls, list.Single(a => a.Id == table.Id).Usage);
         Assert.Equal(fromCalls, Assert.Single((await ProviderUsageOk(table.Admin)).Providers).Usage);

@@ -6,7 +6,9 @@
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
-# admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), "Backup now" (SQLite online backup) and Kestrel HTTPS from configuration. Needs bash, curl, python and
+# admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the Archivist's memories and
+# threads of every final turn, read back by the admin and rebuilt (#17), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
@@ -242,7 +244,8 @@ grep -q '"purpose":"opening"' "$WORK/calls.json" || fail "the opening's call is 
 grep -q '"purpose":"dm_turn","providerId":[0-9]*,"providerName":"fake","requestedModel":"fake-7b","answeringModel":"fake-7b","modelSubstituted":false,"round":2' "$WORK/calls.json" \
   || fail "round 2's DM turn is not in the call log with its models"
 grep -q '"usage":{"calls":[4-9],"promptTokens":[0-9]*' "$WORK/calls.json" || fail "the adventure's token totals are missing"
-CALL_ID="$(sed -E 's/.*"calls":\[\{"id":([0-9]+).*/\1/' "$WORK/calls.json")"
+# The newest DM turn's call (an Archivist pass gives way to the turn, so its call may be newer still, #17).
+CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn"))' "$WORK/calls.json")"
 curl -fsS -b "$JAR" "$URL/api/admin/calls/${CALL_ID}" | tee "$WORK/call.json"
 echo
 grep -q '"messages":\[{"role":"system"' "$WORK/call.json" || fail "the call's prompt is not stored"
@@ -481,6 +484,46 @@ curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep 
 for _ in $(seq 1 50); do curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' && break; sleep 0.2; done
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
   || fail "the last turn's mechanics did not apply when the adventure finished"
+
+echo "== Archivist: every final turn is archived as memories and threads, read back by the admin and rebuilt (#17, JSON chat and new JSON types under AOT)"
+memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
+# Rounds 0 to 9 have DM turns; finishing made round 9's final (round 10 never got one): ten final rounds.
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
+memory | tee "$WORK/memory.json"
+echo
+"$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
+import json, sys
+memory = json.load(open(sys.argv[1], encoding="utf-8"))
+assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
+summaries = [m for m in memory["memories"] if m["kind"] == "round_summary"]
+assert len(summaries) == 10 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
+facts = [m for m in memory["memories"] if m["kind"] == "fact"]
+assert any(f["visibility"] == "dm_only" for f in facts) and any(f["visibility"] == "public" for f in facts), facts
+assert all(1 <= m["importance"] <= 10 for m in memory["memories"])
+assert any("Drachenhöhle" in f["entities"] for f in facts), facts
+[thread] = memory["threads"]
+assert thread["title"] == "Die Drachenhöhle" and thread["status"] == "open", thread
+assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 9, thread["entries"]
+assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 10, memory["jobs"]
+print("memory ok")
+PY
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist".*"jsonMode":"json_schema"' \
+  || fail "the Archivist's JSON chat is not in the call log"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory")"
+[[ "$STATUS" == "403" ]] || fail "a player's memory request returned $STATUS instead of 403"
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":10' \
+  || fail "the rebuild did not queue the adventure's ten final rounds"
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
+memory >"$WORK/rebuilt.json"
+"$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
+import json, sys
+memory = json.load(open(sys.argv[1], encoding="utf-8"))
+assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
+assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 10, memory["threads"]
+assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 10
+print("rebuild ok")
+PY
 
 echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
 curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"

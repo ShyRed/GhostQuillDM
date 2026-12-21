@@ -36,6 +36,9 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
       return;
     }
     clearTimeout(timer);
+    // Back to unarmed, so a button that stays on the page (e.g. a rebuild) asks again next time.
+    armed = false;
+    button.textContent = label;
     action();
   });
   return button;

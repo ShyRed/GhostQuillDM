@@ -73,6 +73,14 @@ public sealed class JsonSchema
     public static JsonSchema Array(JsonSchema items, int? maxItems = null, string? description = null) =>
         new(Kind.Array, description, items: items, maxItems: maxItems);
 
+    /// <summary>
+    /// The same shape (types, properties, required, no extra properties) without its value bounds: no integer minimum or maximum, no enum, no
+    /// <c>maxItems</c>. For checking a reply whose out-of-bounds values the caller drops one by one, while the server's grammar still gets the
+    /// strict schema (<see cref="LlmGateway.ChatJsonAsync"/>).
+    /// </summary>
+    public JsonSchema WithoutBounds() => new(_kind, Description, [.. _properties.Select(p => (p.Name, p.Schema.WithoutBounds()))],
+        items: _items?.WithoutBounds());
+
     /// <summary>The schema document, compact.</summary>
     public string ToJson()
     {

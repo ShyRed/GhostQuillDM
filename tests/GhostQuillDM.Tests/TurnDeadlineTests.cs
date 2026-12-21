@@ -28,7 +28,15 @@ public sealed class TurnDeadlineTests : IDisposable
     private readonly string _directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
     private readonly TestApp _app;
 
-    public TurnDeadlineTests() => _app = new TestApp(services: s => s.AddSingleton<TimeProvider>(_clock));
+    /// <summary>
+    /// Without the Archivist (#17): these tests count the adventure's queued commands exactly, and a final turn's Archivist pass records its
+    /// result with a command of its own.
+    /// </summary>
+    public TurnDeadlineTests() => _app = new TestApp(services: s =>
+    {
+        s.AddSingleton<TimeProvider>(_clock);
+        TestApp.WithoutArchivist(s);
+    });
 
     public void Dispose()
     {
@@ -704,7 +712,8 @@ public sealed class TurnDeadlineTests : IDisposable
         using var app = new TestApp(dataDirectory: _directory);
         (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
 
-        Assert.Equal(13, app.Scalar("PRAGMA user_version"));
+        // Migrated through 0013 and every later script.
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
         Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL AND id = 1"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventures WHERE paused_at IS NOT NULL AND id = 2"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM adventures WHERE turn_deadline_seconds IS NOT NULL"));

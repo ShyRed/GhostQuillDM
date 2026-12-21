@@ -235,6 +235,38 @@ public sealed class TurnFinality(
     }
 
     /// <summary>
+    /// Records that the background work of a run was set aside, not failed (#17: a DM turn stopped the Archivist's pass after waiting for it):
+    /// the job goes back to pending as it was before this run, with its try not counted and no backoff, so it can never be given up for it, and
+    /// runs again at once (the hook decides when its work may go ahead). <paramref name="reason"/> is kept as the job's last error code. Ignored
+    /// when the run no longer holds the job. The released run must not report anything after this. Call it from that background work, never
+    /// from a command.
+    /// </summary>
+    public async Task ReleaseAsync(TurnFinalRun run, string reason, CancellationToken ct = default)
+    {
+        if (await AdventureOfAsync(run.JobId, ct) is not { } adventureId)
+        {
+            return;
+        }
+        await queue.RunAsync(adventureId, async () =>
+        {
+            await using (var connection = await db.OpenAsync(ct))
+            await using (var update = connection.Command(
+                """
+                UPDATE turn_final_jobs SET state = 'pending', attempts = $attempt - 1, last_error = $reason, next_attempt_at = NULL, running_since = NULL
+                WHERE id = $id AND state = 'running' AND attempts = $attempt
+                """).With("$id", run.JobId).With("$attempt", run.Attempt).With("$reason", reason))
+            {
+                if (await update.ExecuteNonQueryAsync(ct) > 0)
+                {
+                    logger.LogInformation("Turn final job {Job} of adventure {Adventure} was set aside ({Reason}); its try does not count.", run.JobId,
+                        adventureId, reason);
+                }
+            }
+            await RunDueAsync(adventureId, ct);
+        }, ct);
+    }
+
+    /// <summary>
     /// At startup, before requests are served: jobs whose background work died with the last process run again, jobs of hooks no
     /// longer registered are logged (they wait), and every adventure with open jobs gets a dispatcher pass in the background. Runs no
     /// hook itself, so no hook can stop the server from starting. Returns how many adventures have open jobs.

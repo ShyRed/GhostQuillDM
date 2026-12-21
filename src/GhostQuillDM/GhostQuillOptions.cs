@@ -49,6 +49,19 @@ public sealed class GhostQuillOptions
     public TimeSpan CondenseWaitTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
+    /// Whether the DM turn's prompt reads memory, so that a DM turn waits for an Archivist pass still under way (ADR-0003, ADR-0021). Off until #19
+    /// builds the prompt from memory and turns this on by default: until then the wait would only delay the turn.
+    /// </summary>
+    public bool DmTurnReadsMemory { get; set; }
+
+    /// <summary>
+    /// The longest a DM turn waits, before its prompt is built, for an Archivist pass of its adventure that is still under way, once the prompt
+    /// reads memory (<see cref="DmTurnReadsMemory"/>; #17, ADR-0003, ADR-0021). After it, the pass is stopped and set aside without counting as a
+    /// try, it runs again after the turn, and the turn goes ahead with the memory as it is.
+    /// </summary>
+    public TimeSpan ArchivistWaitTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
     /// How long a failed "turn final" job (ADR-0017) waits before its first retry; each further retry waits twice as long as the one
     /// before.
     /// </summary>

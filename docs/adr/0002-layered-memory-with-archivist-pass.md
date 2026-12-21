@@ -7,4 +7,5 @@ We rejected in-loop self-editing memory via tool calls (MemGPT/Letta) because to
 ## Consequences
 
 - Required model capability: JSON-schema structured output for the utility model, with a fallback chain (json_schema → json_object + schema in prompt → tolerant parse → one retry with the validation error). Measured against LM Studio, which refuses `json_object`, the chain steps down on a refused mode, carries the schema in the prompt in every mode and remembers the mode that works ([ADR-0020](0020-call-log-stores-full-prompts-and-json-chat-remembers-its-mode.md)).
+- The Archivist is the slow-work turn-final hook `archivist`; its memory schema (rows with their round, thread history as one entry per change), its validation and the rebuild are [ADR-0021](0021-archivist-memory-rows-thread-history-and-rebuild.md).
 - Tool use by the DM (e.g. memory search) may be added later behind a per-provider capability flag, never as a requirement.

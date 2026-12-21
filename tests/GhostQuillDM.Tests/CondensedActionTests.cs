@@ -19,7 +19,11 @@ public sealed class CondensedActionTests : IAsyncDisposable
 {
     private const string Opening = "The tide turns.";
     private readonly List<Table> _tables = [];
-    private TestApp _app = new();
+    /// <summary>
+    /// The app without the Archivist (#17): these tests count the adventure's queued LLM jobs and commands exactly, and every final turn's
+    /// Archivist pass would add to them. The Archivist's own reading of condensed actions is tested in ArchivistTests.
+    /// </summary>
+    private TestApp _app = new(services: TestApp.WithoutArchivist);
 
     public async ValueTask DisposeAsync()
     {
@@ -435,7 +439,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
     private void WithSettings(params (string Key, string Value)[] settings)
     {
         _app.Dispose();
-        _app = new TestApp(settings: settings.ToDictionary(s => s.Key, s => s.Value));
+        _app = new TestApp(settings: settings.ToDictionary(s => s.Key, s => s.Value), services: TestApp.WithoutArchivist);
     }
 
     [Fact]
