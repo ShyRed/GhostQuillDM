@@ -44,8 +44,8 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         var found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
         if (found.Failed is { } code)
         {
-            logger.LogWarning("The full-text search of the memory retrieval of adventure {Adventure} failed ({Code}); round {Round} is scored without relevance",
-                query.AdventureId, code, query.Round);
+            logger.LogWarning("The index or the full-text search of the memory retrieval of adventure {Adventure} failed ({Code}); round {Round} is "
+                + "scored by what it found", query.AdventureId, code, query.Round);
         }
         // The round summaries the prompt shows anyway are neither offered nor ranked against (their match with the newest rounds is the best).
         var eligible = found.Candidates.Where(c => c.Kind != ArchivistSchema.RoundSummary || query.ShownFrom is not { } from || c.Round < from).ToList();
@@ -79,7 +79,17 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     /// </summary>
     public static async Task<Found> SearchAsync(Db db, long adventureId, int round, string? words, string? trigrams, CancellationToken ct = default)
     {
-        await MemoryIndex.SyncAsync(db, adventureId, ct);
+        // A catch-up that fails (the database busy past its timeout, a full disk) leaves the index as it stands: searched as it is, or, if it was
+        // never made, not at all. It never fails the turn; its code is reported like a search's.
+        int? syncFailed = null;
+        try
+        {
+            await MemoryIndex.SyncAsync(db, adventureId, ct);
+        }
+        catch (SqliteException ex)
+        {
+            syncFailed = ex.SqliteErrorCode;
+        }
         var wordSearch = Task.Run(() => MatchAsync(db, Matches(MemoryIndex.WordsTable(adventureId)), words, adventureId, round, ct), ct);
         var trigramSearch = Task.Run(() => MatchAsync(db, Matches(MemoryIndex.TrigramsTable(adventureId)), trigrams, adventureId, round, ct), ct);
         var read = ReadAsync(db, adventureId, round, ct);
@@ -89,7 +99,7 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         {
             Words = wordScores.GetValueOrDefault(c.Id),
             Trigram = trigramScores.GetValueOrDefault(c.Id),
-        })], candidates.Count == 0 ? [] : entities, wordFailed ?? trigramFailed);
+        })], candidates.Count == 0 ? [] : entities, syncFailed ?? wordFailed ?? trigramFailed);
     }
 
     /// <summary>The adventure's memories before the round as candidates (no scores yet), and their entity names.</summary>

@@ -484,11 +484,97 @@ public sealed class MemoryRetrievalTests : IDisposable
         // Deleting an adventure deletes its memories, and its index tables go with it: no one else's.
         Assert.Equal([kept], await FoundAsync(other, "dragon"));
         _db.Execute($"PRAGMA foreign_keys = ON; DELETE FROM adventures WHERE id = {adventure}");
-        Assert.Equal(2, await MemoryIndex.DropOrphansAsync(_db.Db));
+        Assert.Equal(2, await MemoryIndex.DropUnusedAsync(_db.Db));
         Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'memory\\_%\\_{adventure}%' ESCAPE '\\'"));
         AssertInStep(other);
         Assert.Equal([kept], await FoundAsync(other, "dragon"));
-        Assert.Equal(0, await MemoryIndex.DropOrphansAsync(_db.Db));
+        Assert.Equal(0, await MemoryIndex.DropUnusedAsync(_db.Db));
+    }
+
+    [Fact]
+    public async Task Catching_up_only_adds_new_memories_until_one_is_dropped_then_reconciles_in_full()
+    {
+        var adventure = _db.Adventure("en", rounds: 3);
+        var first = _db.Memory(adventure, new Row(0, "The dragon sleeps."));
+        await MemoryIndex.SyncAsync(_db.Db, adventure);
+        var words = MemoryIndex.WordsTable(adventure);
+        // A row lost from the index by hand, which only a full reconcile would notice.
+        _db.Execute($"DELETE FROM {words} WHERE rowid = {first}");
+
+        var second = _db.Memory(adventure, new Row(1, "The dragon wakes."));
+        await MemoryIndex.SyncAsync(_db.Db, adventure);
+        // New memories only: the one after the newest indexed is added, the lost row stays lost.
+        Assert.Equal([second], Ids($"SELECT rowid FROM {words}"));
+        Assert.Equal(second, _db.Count($"SELECT max_id FROM memory_indexes WHERE adventure_id = {adventure}"));
+
+        // A memory dropped (a rebuild) makes the next catch-up reconcile the tables with the memories in full.
+        var third = _db.Memory(adventure, new Row(2, "The dragon flies."));
+        _db.Execute($"PRAGMA foreign_keys = ON; DELETE FROM memories WHERE id = {second}");
+        await MemoryIndex.SyncAsync(_db.Db, adventure);
+        Assert.Equal([first, third], Ids($"SELECT rowid FROM {words}"));
+        Assert.Equal([first, third], Ids($"SELECT rowid FROM {MemoryIndex.TrigramsTable(adventure)}"));
+        Assert.Equal((1L, third), (_db.Count($"SELECT deletions FROM memory_indexes WHERE adventure_id = {adventure}"),
+            _db.Count($"SELECT max_id FROM memory_indexes WHERE adventure_id = {adventure}")));
+    }
+
+    private List<long> Ids(string sql)
+    {
+        using var connection = _db.Db.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql + " ORDER BY 1";
+        using var reader = command.ExecuteReader();
+        var ids = new List<long>();
+        while (reader.Read())
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+        return ids;
+    }
+
+    [Fact]
+    public async Task A_failed_catch_up_searches_the_index_as_it_stands_and_never_fails_the_retrieval()
+    {
+        var adventure = _db.Adventure("en", rounds: 3);
+        var indexed = _db.Memory(adventure, new Row(0, "The lighthouse keeper hides a map.", Importance: 2));
+        Assert.Equal([indexed], await FoundAsync(adventure, "lighthouse"));
+        // From now on every catch-up fails as a full disk or a busy database would.
+        _db.Execute("CREATE TRIGGER memory_indexes_fail BEFORE UPDATE ON memory_indexes BEGIN SELECT RAISE(ABORT, 'no room'); END; "
+            + "CREATE TRIGGER memory_indexes_fail_insert BEFORE INSERT ON memory_indexes BEGIN SELECT RAISE(ABORT, 'no room'); END;");
+        var later = _db.Memory(adventure, new Row(1, "Another lighthouse burns.", Importance: 9));
+
+        var terms = MemorySearch.Terms("lighthouse", "en");
+        var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, 3, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
+        var offered = await Retrieval().RetrieveAsync(Query(adventure, 3, "lighthouse"));
+
+        // The index as it stood: the old memory is found, the new one not yet, and both are offered.
+        Assert.NotNull(found.Failed);
+        Assert.Equal([indexed], found.Candidates.Where(c => c.Words > 0).Select(c => c.Id));
+        Assert.Equal([indexed, later], offered.Select(m => m.Id).Order());
+        // An adventure whose index was never made is searched not at all, and its memories are still offered.
+        var fresh = _db.Adventure("en", rounds: 1);
+        var unindexed = _db.Memory(fresh, new Row(0, "The lighthouse stands."));
+        Assert.Equal([unindexed], (await Retrieval().RetrieveAsync(Query(fresh, 1, "lighthouse"))).Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task A_finished_adventures_index_goes_until_something_retrieves_again_and_only_the_servers_own_tables_are_touched()
+    {
+        var adventure = _db.Adventure("en", rounds: 2);
+        var memory = _db.Memory(adventure, new Row(0, "The dragon sleeps."));
+        Assert.Equal([memory], await FoundAsync(adventure, "dragon"));
+        // A virtual table of the same prefix that the server never named so (a leading zero) is not the server's.
+        _db.Execute("CREATE VIRTUAL TABLE memory_words_0099 USING fts5(text)");
+
+        _db.Execute($"UPDATE adventures SET state = 'finished' WHERE id = {adventure}");
+        Assert.Equal(2, await MemoryIndex.DropUnusedAsync(_db.Db));
+
+        Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM sqlite_master WHERE name IN ('{MemoryIndex.WordsTable(adventure)}', '{MemoryIndex.TrigramsTable(adventure)}')"));
+        Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM memory_indexes WHERE adventure_id = {adventure}"));
+        Assert.Equal(1, _db.Count("SELECT COUNT(*) FROM sqlite_master WHERE name = 'memory_words_0099'"));
+        // A retrieval builds it again.
+        Assert.Equal([memory], await FoundAsync(adventure, "dragon"));
+        Assert.Equal(2, await MemoryIndex.DropUnusedAsync(_db.Db));
+        Assert.Equal(0, await MemoryIndex.DropUnusedAsync(_db.Db));
     }
 }
 

@@ -287,6 +287,10 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         Assert.DoesNotContain("OLD-FACT", notes);
         AssertIndexInStep(table.Id);
 
+        // Finishing the adventure drops its index: no DM turn reads it any more.
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
+        Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM sqlite_master WHERE name IN ('{words}', '{trigrams}')"));
+
         // Deleting the adventure deletes its index.
         Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).StatusCode);
         Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM sqlite_master WHERE name IN ('{words}', '{trigrams}')"));

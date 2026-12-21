@@ -25,22 +25,44 @@ An indexed adventure token ANDed into the query (`adv : "a1" AND (...)`) bounds 
 
 `memory_words_<id>` and `memory_trigrams_<id>`, where `<id>` is the adventure's integer id (`MemoryIndex.WordsTable` / `TrigramsTable`, formatted invariant from a `long`). No text ever goes into a table name or the SQL built around it.
 
-The startup sweep reads names back from `sqlite_master`. It accepts only virtual tables named with one of the two prefixes, and a suffix that parses as a non-negative integer (`NumberStyles.None`). It then rebuilds the name from that number before dropping, so a name it did not make is never used in SQL. FTS5's shadow tables (`_data`, `_idx`, `_content`, `_docsize`, `_config`) go with their virtual table.
+The sweep (`DropUnusedAsync`) reads names back from `sqlite_master`. It treats a table as its own only if all of these hold:
+- it is a virtual table named with one of the two prefixes;
+- its suffix parses as a non-negative integer (`NumberStyles.None`);
+- the name is exactly what `WordsTable` or `TrigramsTable` writes for that number. So "memory_words_007" is not the server's.
+
+It drops by the name rebuilt from the number, so a name it did not make is never used in SQL, and it counts only the tables it dropped. FTS5's shadow tables (`_data`, `_idx`, `_content`, `_docsize`, `_config`) go with their virtual table.
+
+**Schema growth.** Each adventure's index adds 12 entries to `sqlite_master`: two virtual tables with five shadow tables each. Every connection parses the schema before its first statement, and again after any schema change by another connection. Creating or dropping an index table counts as one; the server does that when an adventure's index is first built, or is built again after it finished. The review measured about 125 ms for a connection's first statement at 1,000 adventures' indexes.
+
+So the indexes of finished adventures are dropped. No DM turn reads them any more, and a later retrieval would build them again. The schema then holds only the adventures in play.
 
 ## Lifecycle
 
 **Creation.** Tables are created on demand by `MemoryIndex.Create`, inside the write transaction that first brings the adventure's index up to date. Nothing is created for an adventure that does not exist. The tokenizers are constants in `MemoryIndex`: `unicode61 remove_diacritics 2` with `prefix = '3 4 5 6'`, and `trigram remove_diacritics 1`.
 
-**In step.** Migration 0019 adds `memory_versions` (per adventure, bumped by triggers on every insert into and delete from `memories`, by any path, cascades included) and `memory_indexes` (the version the tables were last brought up to).
+**In step.** Migration 0019 adds two tables:
+- `memory_versions`: per adventure, a version and a count of drops. Triggers bump them on every insert into and delete from `memories`, by any path, cascades included.
+- `memory_indexes`: the version and drops the tables were last brought up to, and the newest memory id indexed.
 
-Before every retrieval, `MemoryIndex.SyncAsync` brings the tables up to date when the versions differ or a table is missing. It creates any missing table, drops the rows of memories that are gone, adds missing ones normalized in C# (`StoryNames.Normalize`), and records the version, all in one write transaction. A rebuild does the same in its own transaction, so dropped memories leave the index at once. Memories are never updated (ADR-0021).
+Before every retrieval, `MemoryIndex.SyncAsync` brings the tables up to date when the versions differ or a table is missing, in one write transaction:
+- **While no memory was dropped since the last catch-up**, which is the common case of a round archived, it only adds the memories after the newest id it indexed. Memory ids only grow, since `memories` is `AUTOINCREMENT` and its writers are serialized.
+- **After a drop (a rebuild), or when a table is missing**, it reconciles in full: it drops the rows of memories that are gone and adds the missing ones.
+- Either way, it normalizes in C# (`StoryNames.Normalize`) and records the version, the drops and the newest id.
+
+At 50,000 memories in one adventure, catching up ten new ones takes 5 ms on the add-only path and 65 ms in a full reconcile; indexing all 50,000 the first time takes 1.3 s (Release).
+
+A rebuild reconciles in its own transaction, so dropped memories leave the index at once. It makes no tables for an adventure that has none, for example a finished one. Memories are never updated (ADR-0021).
+
+**A failed catch-up never fails a turn**, for example with the database busy past its timeout or a full disk. The retrieval logs its SQLite code (never text) and searches the index as it stands. If the index was never made, the memories are offered without relevance.
 
 The migration only gives existing adventures a version. Their first retrieval indexes them: about 0.5 s per 5,000 memories, once.
 
-**Deletion and the sweep.** `MemoryIndex.DropOrphansAsync` drops the tables of every adventure that no longer exists. It runs:
-- in the transaction that deletes an adventure (by its host or an admin);
-- in the one that deletes a user, whose adventures go with the account;
-- at startup, for anything a crash left behind.
+**Deletion, finishing and the sweep.**
+- Finishing an adventure drops its tables and what `memory_indexes` recorded of them (`MemoryIndex.DropAsync`).
+- `MemoryIndex.DropUnusedAsync` drops the tables of every adventure that no longer exists or is finished. It runs:
+  - in the transaction that deletes an adventure (by its host or an admin);
+  - in the one that deletes a user, whose adventures go with the account;
+  - at startup, for anything a crash left behind, or a finished adventure's index that a later retrieval built again.
 
 ## Backups, export and migrations
 

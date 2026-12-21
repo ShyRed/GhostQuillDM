@@ -230,7 +230,7 @@ public sealed class UserStore(Db db, TimeProvider clock)
             return null;
         }
         // The adventures the user hosted alone went with the account: their memory index too (#20).
-        await MemoryIndex.DropOrphansAsync(connection, transaction, ct);
+        await MemoryIndex.DropUnusedAsync(connection, transaction, ct);
         await transaction.CommitAsync(ct);
         return departures;
     }

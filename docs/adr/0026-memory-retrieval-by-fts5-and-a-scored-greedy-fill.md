@@ -38,7 +38,7 @@ Scripts written without spaces (Chinese, Japanese) make one "word" per run and a
 
 Safety:
 - Every stem goes in as a string in double quotes, with any double quote doubled, and a term holds word characters only. So no operator, column filter, `-`, `^`, `*` or parenthesis of the text means anything to FTS5. The only operators are the `OR`s and stars put there by the server, and the query is a bound parameter.
-- Should FTS5 still refuse a query, the search counts as having found nothing and its SQLite code is logged, never the text. Retrieval never fails a turn.
+- Should FTS5 still refuse a query, or the index's catch-up fail (ADR-0028), the search counts as having found nothing (or searches the index as it stands) and its SQLite code is logged, never the text. Retrieval never fails a turn.
 
 ## Scoring by fixed weights, each part in [0, 1]
 
@@ -50,6 +50,7 @@ The scoring follows Generative Agents (docs/research/dm-memory.md §2, §3), wit
 - **relevance:** each search's negated `bm25()` against the best match of the same search among the memories the prompt may show.
   - The round summaries the prompt shows anyway are left out before ranking, since the newest one usually matches the newest DM turn word for word.
   - The best match is measured against a floor of 1.0. That is about one word found in a quarter of the adventure's memories, and FTS5 counts a word found in half of them as nearly nothing. So a lone weak match does not count as a full one.
+  - In a young adventure of a few dozen memories, BM25 scores are small, since every word is in a large share of them. The floor damps relevance there, and importance and recency count for more until the adventure has memories to tell apart. This is accepted: a young adventure's memories are mostly in the prompt anyway (verbatim, compacted, the scene).
   - A match in the trigram table only counts half (`TrigramShare`).
   - A memory found by both searches counts its better match, never both.
 - **shares:** the memory's entity names (`memory_entities`, as the Archivist wrote them) include either a card that the turn's text brings in by its alias trigger (#18's automaton over the same text), linked by `EntityCards.ByName`, or a name no card answers to that the text mentions as a whole word. A player character's name never counts, nor a single common word.

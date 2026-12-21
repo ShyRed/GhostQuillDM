@@ -644,7 +644,7 @@ public sealed class AdventureStore(Db db)
         {
             deleted = await command.ExecuteNonQueryAsync(ct) > 0;
         }
-        await MemoryIndex.DropOrphansAsync(connection, transaction, ct);
+        await MemoryIndex.DropUnusedAsync(connection, transaction, ct);
         await transaction.CommitAsync(ct);
         return deleted;
     }
