@@ -3,6 +3,7 @@ import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
+import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { charactersPanel, signed } from './characters.js';
 import { failedJobsSection } from './jobs.js';
 import { rebuildButton } from './memory.js';
@@ -18,27 +19,102 @@ function roleBadge(role) {
   return badge(role === 'requested' ? 'pending' : 'active', t(`adventures.role.${role}`));
 }
 
-/** Home: the adventures the user hosts, plays in, or waits to join. */
-export async function adventureListView(app) {
-  const adventures = await api('GET', '/api/adventures');
-  const list = adventures.length === 0
-    ? el('p', { class: 'muted' }, t('adventures.none'))
-    : el('ul', { class: 'adventure-list' }, adventures.map((a) => {
-      const meta = el('div', { class: 'adventure-meta' },
-        roleBadge(a.role),
-        badge('state', t(`adventures.state.${a.state}`)),
-        el('span', {}, t(`adventures.language.${a.language}`)),
-        el('span', {}, t('adventures.players', { count: a.playerCount, max: a.maxPlayers })),
-        a.role !== 'host' ? el('span', {}, t('adventures.hostedBy', { name: a.hostName })) : null,
-        a.joinRequestCount ? badge('pending', t('adventures.requestsWaiting', { count: a.joinRequestCount })) : null);
-      const title = a.role === 'requested'
-        ? el('span', { class: 'adventure-title' }, a.title)
-        : el('a', { class: 'adventure-title', href: `#/adventures/${a.id}` }, a.title);
-      return el('li', { class: 'card adventure-item' }, title, meta,
-        a.role === 'requested' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null);
-    }));
+/**
+ * What an adventure waits for from this user (#28), as badges with text: their turn (a link to the feed), and for the host a failed DM turn
+ * to retry or a deadline that passed with nobody acting. Join requests keep their own badge in the meta line.
+ */
+function attentionBadges(a) {
+  const needs = (a.needs ?? []).filter((need) => need !== 'join_requests');
+  if (!a.yourTurn && needs.length === 0) return null;
+  const feed = `#/adventures/${a.id}/feed`;
+  return el('div', { class: 'adventure-attention' },
+    a.yourTurn ? el('a', { class: 'badge badge-turn', href: feed }, t('adventures.yourTurn')) : null,
+    needs.map((need) => el('a', { class: 'badge badge-needs', href: need === 'retry' ? feed : `#/adventures/${a.id}` },
+      t(`adventures.needs.${need}`))));
+}
 
-  return el('div', { class: 'stack' },
+export function adventureList(adventures) {
+  if (adventures.length === 0) return el('p', { class: 'muted' }, t('adventures.none'));
+  return el('ul', { class: 'adventure-list' }, adventures.map((a) => {
+    const meta = el('div', { class: 'adventure-meta' },
+      roleBadge(a.role),
+      badge('state', t(`adventures.state.${a.state}`)),
+      el('span', {}, t(`adventures.language.${a.language}`)),
+      el('span', {}, t('adventures.players', { count: a.playerCount, max: a.maxPlayers })),
+      a.role !== 'host' ? el('span', {}, t('adventures.hostedBy', { name: a.hostName })) : null,
+      a.joinRequestCount ? badge('pending', t('adventures.requestsWaiting', { count: a.joinRequestCount })) : null,
+      // Informational only: the window closes by itself with the next round's first action.
+      a.editWindow ? el('span', { class: 'edit-window-note' }, t('adventures.editWindow')) : null);
+    const title = a.role === 'requested'
+      ? el('span', { class: 'adventure-title' }, a.title)
+      : el('a', { class: 'adventure-title', href: `#/adventures/${a.id}` }, a.title);
+    const wanted = a.yourTurn || (a.needs ?? []).length > 0;
+    return el('li', { class: wanted ? 'card adventure-item wanted' : 'card adventure-item' }, title, attentionBadges(a), meta,
+      a.role === 'requested' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null);
+  }));
+}
+
+/**
+ * The opt-in to browser notifications, remembered in this browser for this user; the browser asks for permission only from this toggle
+ * (#28). It says when the browser blocks notifications, cannot show them, or keeps no site data to remember the choice.
+ */
+export function notificationToggle() {
+  const box = el('input', { type: 'checkbox', name: 'notifications' });
+  const note = el('div');
+  const NOTES = { denied: 'notify.denied', unsupported: 'notify.unsupported', unsaved: 'notify.unsaved' };
+  function show(state) {
+    box.checked = state === 'on';
+    box.disabled = state === 'unsupported';
+    note.replaceChildren(NOTES[state] ? message('info', t(NOTES[state])) : '');
+  }
+  show(notificationState());
+  box.addEventListener('change', async () => {
+    box.disabled = true;
+    let state;
+    try {
+      state = await setNotifications(box.checked);
+    } catch {
+      // e.g. an older browser whose permission request fails: show where things stand.
+      state = notificationState();
+    }
+    show(state);
+  });
+  return el('div', { class: 'notify-toggle' },
+    el('label', { class: 'check' }, box, el('span', {}, t('notify.toggle'))),
+    el('small', { class: 'hint' }, t('notify.hint')),
+    note);
+}
+
+/**
+ * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list comes from the notifications'
+ * copy of it (notify.js), which is asked for every minute while it is shown and when the user comes back to the tab; an older answer
+ * arriving late never replaces a newer one.
+ */
+export async function adventureListView(app) {
+  const holder = el('div');
+  const unwatch = watchList((adventures) => holder.replaceChildren(adventureList(adventures)));
+  try {
+    await fetchList();
+  } catch (error) {
+    unwatch();
+    throw error;
+  }
+  let fetchedAt = Date.now();
+
+  async function refresh() {
+    // Coming back fires both focus and visibilitychange: one request is enough.
+    if (document.visibilityState !== 'visible' || Date.now() - fetchedAt < 2000) return;
+    fetchedAt = Date.now();
+    try {
+      await fetchList();
+    } catch {
+      // Keep showing the last list; the next refresh tries again.
+    }
+  }
+  document.addEventListener('visibilitychange', refresh);
+  window.addEventListener('focus', refresh);
+
+  const view = el('div', { class: 'stack' },
     el('div', { class: 'page-head' },
       el('div', {},
         el('h1', {}, t('adventures.title')),
@@ -46,7 +122,14 @@ export async function adventureListView(app) {
       el('div', { class: 'actions' },
         el('a', { class: 'btn btn-primary', href: '#/adventures/new' }, t('adventures.new')),
         el('a', { class: 'btn', href: '#/join' }, t('adventures.join')))),
-    list);
+    holder,
+    notificationToggle());
+  view.cleanup = () => {
+    unwatch();
+    document.removeEventListener('visibilitychange', refresh);
+    window.removeEventListener('focus', refresh);
+  };
+  return view;
 }
 
 /** Step one of Setup: title and the adventure language, which cannot change later. */

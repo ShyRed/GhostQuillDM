@@ -250,6 +250,16 @@ textarea { resize: vertical; }
 a.adventure-title:hover { color: var(--accent); }
 .adventure-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; align-items: center; color: var(--muted); font-size: 0.9rem; }
 .badge-state { color: var(--accent); background: var(--accent-soft); }
+/* What waits for the user (#28): text badges; the accent stripe only repeats what they say. */
+.adventure-item.wanted { border-left: 4px solid var(--accent); }
+.adventure-attention { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.badge-turn, .badge-needs { text-decoration: none; padding: 0.2rem 0.65rem; font-size: 0.85rem; }
+.badge-turn { color: var(--accent-text); background: var(--accent); }
+.badge-needs { color: var(--danger); background: var(--surface-2); border: 1px solid currentColor; }
+.badge-turn:hover, .badge-needs:hover { text-decoration: underline; }
+.edit-window-note { font-style: italic; }
+.notify-toggle { border-top: 1px solid var(--border); padding-top: 0.75rem; }
+.notify-toggle .hint { margin-bottom: 0.25rem; }
 
 .invite-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .invite-code {
