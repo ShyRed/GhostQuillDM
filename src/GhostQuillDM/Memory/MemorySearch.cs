@@ -114,12 +114,15 @@ public static class MemorySearch
         var terms = new List<string>();
         for (var rank = 0; terms.Count < MaxTerms && ranked.Exists(r => rank < r.Count); rank++)
         {
-            foreach (var word in ranked.Where(r => rank < r.Count).Select(r => r[rank]))
+            // Lazily, so a word an earlier source gave in this round counts as seen.
+            foreach (var word in ranked.Where(r => rank < r.Count).Select(r => r[rank]).Where(w => !seen.Contains(w)))
             {
-                if (terms.Count < MaxTerms && seen.Add(word))
+                if (terms.Count >= MaxTerms)
                 {
-                    terms.Add(word);
+                    break;
                 }
+                seen.Add(word);
+                terms.Add(word);
             }
         }
         return terms;
