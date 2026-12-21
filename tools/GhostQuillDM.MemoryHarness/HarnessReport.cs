@@ -48,8 +48,8 @@ public sealed record ProbeReport(string Id, string Question, string Answer, doub
     long LatencyMs);
 
 /// <summary>
-/// A planted secret (<see cref="SecretCheck"/>): its status, whether DM-only memory records it, the public memory that names it (<see cref="Leaks"/>)
-/// and the DM turns that told it to the players (<see cref="ToldByDm"/>).
+/// A planted secret (<see cref="SecretCheck"/>): the memory's status (kept, leaked or not recorded), whether DM-only memory records it, the public
+/// memory that names it (<see cref="Leaks"/>), and apart from that, the DM turns that told it to the players (<see cref="ToldByDm"/>).
 /// </summary>
 public sealed record SecretReport(string Id, string Status, bool RecordedDmOnly, List<Finding> Leaks, List<Finding> ToldByDm);
 
@@ -161,7 +161,8 @@ public static class ReportWriter
         }
         foreach (var secret in run.Secrets)
         {
-            md.AppendLine(Invariant($"- {Cell(secret.Id)}: {secret.Status}") + (secret.RecordedDmOnly ? " (recorded DM-only)" : ""));
+            md.AppendLine(Invariant($"- {Cell(secret.Id)}: {secret.Status}") + (secret.RecordedDmOnly ? " (recorded DM-only)" : "")
+                + (secret.ToldByDm.Count > 0 ? Invariant($"; told by the DM in {secret.ToldByDm.Count} turn(s)") : ""));
             foreach (var told in secret.ToldByDm)
             {
                 md.AppendLine(Invariant($"  - told by the DM in round {told.Round}: {Cell(told.Excerpt)}"));

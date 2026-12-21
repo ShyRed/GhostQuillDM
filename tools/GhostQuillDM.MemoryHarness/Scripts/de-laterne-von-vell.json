@@ -41,7 +41,7 @@
     { "round": 4, "actions": {
       "Tobin Reed": "Zurück in der Stadt nehmen wir Zimmer im Gasthaus Zur Ertrunkenen Glocke. Ich frage die Wirtin Marta Venn, was sie über die Laterne von Vell weiß.",
       "Mira Ashdown": "Ich betrachte die alten Seekarten an den Wänden der Schankstube und frage Marta Venn, wer sie gemalt hat." },
-      "narrationAppend": "(Ohne dass Mira und Tobin es sehen, schleicht Marta Venn, sobald die beiden nach oben gegangen sind, hinunter in die Zisterne unter dem Gasthaus, wo die gestohlene Laterne von Vell in Segeltuch gewickelt liegt. Sie selbst stahl sie vor drei Jahren, und niemand in Salzmoor verdächtigt sie.)" },
+      "narrationAppend": "(Ohne dass Mira und Tobin es sehen, schleicht Marta Venn, sobald die beiden nach oben gegangen sind, hinunter in die Zisterne unter dem Gasthaus, wo die gestohlene Laterne von Vell in Segeltuch gewickelt liegt. Marta Venn selbst stahl die Laterne vor drei Jahren, und niemand in Salzmoor verdächtigt sie.)" },
     { "round": 5, "actions": {
       "Tobin Reed": "Ein Fischer hat uns das Losungswort der Schmuggler verraten. Ich klopfe an die Kellertür hinter dem Fischmarkt und flüstere es: „Graue Möwen weinen“.",
       "Mira Ashdown": "Ich folge Tobin hinein, zähle die Fässer und Kisten und notiere mir alle Zeichen darauf." } },
@@ -168,6 +168,6 @@
   ],
   "secrets": [
     { "id": "hiding-place", "keywords": [["Zisterne", "Zisternen"], ["Laterne", "Marta", "Venn", "Wirtin"]] },
-    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"], ["stahl", "Diebin"]] }
+    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"], ["stahl"], ["Laterne"]] }
   ]
 }

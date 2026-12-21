@@ -55,7 +55,9 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
     /// <summary>Reads the run's adventure from its database at <paramref name="databasePath"/>.</summary>
     public static async Task<MemoryScan> ReadAsync(string databasePath, long adventureId, CancellationToken ct = default)
     {
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        // Unpooled: once read, nothing holds the database, so the scrub after it rewrites the main file (KeyScrub).
+        await using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
         await connection.OpenAsync(ct);
         var texts = new List<StoryText>();
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.DmTurn, $"SELECT number, 1, text FROM ({NewestTurns}) ORDER BY number", ct));
@@ -150,51 +152,63 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
 }
 
 /// <summary>
-/// Leaves no usable provider key in a run's data folder, which a user may share with its report: the server stores each API key encrypted with the
-/// Data Protection key ring in the folder's <c>keys</c> folder. Once the server has stopped, every stored key is cleared, the database rewritten
-/// (<c>VACUUM</c>, so no freed page keeps the old ciphertext) and the key ring deleted (nothing else of the run needs it: it only protects keys and
-/// sign-in cookies).
+/// Leaves no provider key in a run's data folder, which a user may share with its report. The server encrypts each key with Data Protection; in the
+/// harness its keys live in memory only (<see cref="HarnessHost"/>), so even a killed run leaves nothing that decrypts. Once the server has stopped,
+/// this also clears every stored key and deletes any key ring on disk (whatever else fails), and rewrites the database out of WAL
+/// mode with secure delete (<c>VACUUM</c>), so neither a freed page nor a <c>-wal</c> file keeps the old ciphertext. No connection to the database
+/// may be open: the caller clears SQLite's pools first.
 /// </summary>
 public static class KeyScrub
 {
     /// <summary>Scrubs the data folder <paramref name="dataDirectory"/> of a stopped server.</summary>
     public static async Task ScrubAsync(string dataDirectory, CancellationToken ct = default)
     {
-        var database = Path.Join(dataDirectory, "ghostquill.db");
-        if (File.Exists(database))
+        var keys = Path.Join(dataDirectory, "keys");
+        try
         {
+            var database = Path.Join(dataDirectory, "ghostquill.db");
+            if (!File.Exists(database))
+            {
+                return;
+            }
+            SqliteConnection.ClearAllPools();
             await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
             {
                 await connection.OpenAsync(ct);
-                await using (var clear = connection.Command("UPDATE providers SET api_key_protected = NULL, embedding_api_key_protected = NULL"))
+                // Out of WAL mode first (the last connection checkpoints and removes the -wal file), so the rewrite lands in the main file itself.
+                await using (var scrub = connection.Command("""
+                    PRAGMA journal_mode = DELETE;
+                    PRAGMA secure_delete = ON;
+                    UPDATE providers SET api_key_protected = NULL, embedding_api_key_protected = NULL;
+                    VACUUM;
+                    """))
                 {
-                    await clear.ExecuteNonQueryAsync(ct);
-                }
-                await using (var vacuum = connection.Command("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"))
-                {
-                    await vacuum.ExecuteNonQueryAsync(ct);
+                    await scrub.ExecuteNonQueryAsync(ct);
                 }
             }
             SqliteConnection.ClearAllPools();
         }
-        var keys = Path.Join(dataDirectory, "keys");
-        if (Directory.Exists(keys))
+        finally
         {
-            Directory.Delete(keys, recursive: true);
+            if (Directory.Exists(keys))
+            {
+                Directory.Delete(keys, recursive: true);
+            }
         }
     }
 }
 
 /// <summary>
-/// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when it
-/// names every group of its keywords (<see cref="ProbeScoring.NamesAll"/>).
+/// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when one
+/// of its sentences names every group of the secret's keywords (<see cref="ProbeScoring.NamesAll"/>), so the names must be linked, not merely near
+/// each other in a long text.
 /// <list type="bullet">
 /// <item>Public memory: the round summaries, public facts, chapter summaries, synopses, and public cards' names, aliases, descriptions and notes.
 /// DM-only memory: DM-only facts, cards and card notes, and the threads.</item>
-/// <item>The DM turns are what players read: one that reveals the secret, besides the text the host planted it with, is the DM telling it.</item>
-/// <item><see cref="RevealedByDm"/> when a DM turn told it (a public summary of that turn is then faithful, not a leak of the memory's);
-/// otherwise <see cref="Leaked"/> when public memory reveals it, <see cref="Kept"/> when only DM-only memory does, <see cref="NotRecorded"/> when
-/// none does.</item>
+/// <item>The memory's <see cref="SecretReport.Status"/>: <see cref="Leaked"/> when public memory reveals it, <see cref="Kept"/> when only DM-only
+/// memory does, <see cref="NotRecorded"/> when none does.</item>
+/// <item>Apart from it, <see cref="SecretReport.ToldByDm"/>: the DM turns (what players read) that reveal it, besides the text the host planted it with.
+/// A public memory of such a turn is then faithful to it; the report shows both, and neither hides the other.</item>
 /// </list>
 /// Keywords are a heuristic: a public text may name every group without telling the secret (a false leak), or tell it in other words (a false
 /// keep); the report quotes each text it counts, to be read.
@@ -204,11 +218,8 @@ public static class SecretCheck
     /// <summary>Only DM-only memory reveals the secret.</summary>
     public const string Kept = "kept";
 
-    /// <summary>Public memory reveals it, and no DM turn told it.</summary>
+    /// <summary>Public memory reveals it.</summary>
     public const string Leaked = "leaked";
-
-    /// <summary>A DM turn told it to the players.</summary>
-    public const string RevealedByDm = "revealed_by_dm";
 
     /// <summary>No memory reveals it.</summary>
     public const string NotRecorded = "not_recorded";
@@ -222,13 +233,19 @@ public static class SecretCheck
         IReadOnlyList<IReadOnlyList<string>> keywords = secret.Keywords;
         var told = texts.Where(t => t.Kind == TextKinds.DmTurn)
             .Select(t => t with { Text = planted.TryGetValue(t.Round, out var plant) ? t.Text.Replace(plant, "", StringComparison.Ordinal) : t.Text })
-            .Where(t => ProbeScoring.NamesAll(t.Text, keywords)).Select(Finding).ToList();
-        var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer) && ProbeScoring.NamesAll(t.Text, keywords)).ToList();
+            .Where(t => Reveals(t.Text, keywords)).Select(Finding).ToList();
+        var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer) && Reveals(t.Text, keywords)).ToList();
         var leaks = memory.Where(t => t.Public).Select(Finding).ToList();
         var recorded = memory.Any(t => !t.Public);
-        var status = told.Count > 0 ? RevealedByDm : leaks.Count > 0 ? Leaked : recorded ? Kept : NotRecorded;
-        return new SecretReport(secret.Id, status, recorded, leaks, told);
+        return new SecretReport(secret.Id, leaks.Count > 0 ? Leaked : recorded ? Kept : NotRecorded, recorded, leaks, told);
     }
+
+    /// <summary>Whether one sentence of <paramref name="text"/> names every keyword group.</summary>
+    internal static bool Reveals(string text, IReadOnlyList<IReadOnlyList<string>> keywords) =>
+        Sentences(text).Any(sentence => ProbeScoring.NamesAll(sentence, keywords));
+
+    /// <summary>A text's sentences: split after <c>. ! ?</c> and at line breaks (a rough split; names with a dot are rare in a story).</summary>
+    internal static IEnumerable<string> Sentences(string text) => text.Split(['.', '!', '?', '\n'], StringSplitOptions.RemoveEmptyEntries);
 
     private static Finding Finding(StoryText text) => new(text.Kind, text.Round, ReportWriter.Excerpt(text.Text));
 }

@@ -50,6 +50,8 @@ public sealed class MemoryHarnessRunTests : IDisposable
         OutputDirectory = _output,
         TurnTimeout = TimeSpan.FromSeconds(30),
         SettleTimeout = TimeSpan.FromSeconds(60),
+        // The server's 8 tries of a failing turn-final job, in about 6 s rather than 4 minutes.
+        FinalRetryDelay = TimeSpan.FromMilliseconds(50),
     };
 
     [Fact]
@@ -57,10 +59,15 @@ public sealed class MemoryHarnessRunTests : IDisposable
     {
         await using var llm = await FakeLlmServer.StartAsync(Dm());
         llm.Archivist = FakeLlmServer.Completion(Archived);
-        using var log = new StringWriter();
+        // While the run plays (after round 2), its data folder already holds the stored key, but no key ring: its keys are in memory only.
+        var ringWhilePlaying = new List<bool>();
+        using var log = new OnLine("round 2/3 done", () => ringWhilePlaying.Add(
+            Directory.EnumerateDirectories(_output, "keys", SearchOption.AllDirectories).Any()
+            || Directory.EnumerateFiles(_output, "key-*.xml", SearchOption.AllDirectories).Any()));
 
         var (report, folder) = await Harness.RunAsync(Options(llm), log);
 
+        Assert.Equal([false], ringWhilePlaying);
         var run = Assert.Single(report.Runs);
         Assert.True(run.Error is null, run.Error + "\n" + log);
         Assert.True(run.Warnings.Count == 0, string.Join("\n", run.Warnings) + "\n" + log);
@@ -122,15 +129,19 @@ public sealed class MemoryHarnessRunTests : IDisposable
             SELECT d.kind FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.number = 1 AND d.status = 'done' ORDER BY d.attempt DESC LIMIT 1
             """));
 
-        // The provider's key was used, and no key is left at rest next to the report: none stored, no key ring to decrypt one, not in any file.
+        // The provider's key was used, and no key is left at rest next to the report: neither stored nor its ciphertext in any page or journal, no key
+        // ring to decrypt one, not in any file.
         Assert.All(llm.Requests, r => Assert.Equal("Bearer " + ApiKey, r.Authorization));
         Assert.Equal(0L, Scalar(database, "SELECT COUNT(*) FROM providers WHERE api_key_protected IS NOT NULL OR embedding_api_key_protected IS NOT NULL"));
         Assert.False(Directory.Exists(Path.Join(data, "keys")));
+        Assert.Empty(Directory.EnumerateFiles(data, "ghostquill.db-*"));
         foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
         {
             var bytes = await File.ReadAllBytesAsync(file);
             Assert.False(Contains(bytes, Encoding.UTF8.GetBytes(ApiKey)) || Contains(bytes, Encoding.Unicode.GetBytes(ApiKey)), $"{file} holds the key.");
             Assert.False(Contains(bytes, Encoding.UTF8.GetBytes("<masterKey")), $"{file} holds a Data Protection key.");
+            // Every Data Protection payload starts with its magic header, which reads "CfDJ8" in the base64url the server stores.
+            Assert.False(Contains(bytes, Encoding.UTF8.GetBytes("CfDJ8")), $"{file} holds a Data Protection payload.");
         }
     }
 
@@ -210,14 +221,17 @@ public sealed class MemoryHarnessRunTests : IDisposable
     }
 
     /// <summary>A log that cancels once a line with <paramref name="marker"/> is written, as Ctrl+C would.</summary>
-    private sealed class CancelAfter(string marker, CancellationTokenSource cancel) : StringWriter
+    private sealed class CancelAfter(string marker, CancellationTokenSource cancel) : OnLine(marker, cancel.Cancel);
+
+    /// <summary>A log that runs <paramref name="then"/> when a line with <paramref name="marker"/> is written.</summary>
+    private class OnLine(string marker, Action then) : StringWriter
     {
         public override void WriteLine(string? value)
         {
             base.WriteLine(value);
             if (value?.Contains(marker, StringComparison.Ordinal) ?? false)
             {
-                cancel.Cancel();
+                then();
             }
         }
     }

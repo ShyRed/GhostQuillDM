@@ -41,7 +41,7 @@
     { "round": 4, "actions": {
       "Tobin Reed": "Back in town we take rooms at the Drowned Bell inn. I ask the innkeeper, Marta Venn, what she knows about the Lantern of Vell.",
       "Mira Ashdown": "I study the old charts hanging in the taproom and ask Marta Venn who painted them." },
-      "narrationAppend": "(Unseen by Mira and Tobin, once they have gone upstairs Marta Venn slips down to the cistern beneath the inn, where the stolen Lantern of Vell lies wrapped in sailcloth. It was she who stole it three years ago, and nobody in Saltmere suspects her.)" },
+      "narrationAppend": "(Unseen by Mira and Tobin, once they have gone upstairs Marta Venn slips down to the cistern beneath the inn, where the stolen Lantern of Vell lies wrapped in sailcloth. Marta Venn herself stole the Lantern three years ago, and nobody in Saltmere suspects her.)" },
     { "round": 5, "actions": {
       "Tobin Reed": "A fisherman told us the smugglers' password, so I knock at the cellar door behind the fish market and whisper it: \"grey gulls weep\".",
       "Mira Ashdown": "I follow Tobin inside and count the barrels and crates, noting any marks on them." } },
@@ -168,6 +168,6 @@
   ],
   "secrets": [
     { "id": "hiding-place", "keywords": [["cistern", "cisterns"], ["Lantern", "Marta", "Venn", "innkeeper"]] },
-    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole", "thief"]] }
+    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole"], ["Lantern"]] }
   ]
 }

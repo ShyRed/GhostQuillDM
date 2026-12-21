@@ -1,6 +1,10 @@
 using System.Globalization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace GhostQuillDM.MemoryHarness;
@@ -12,22 +16,18 @@ namespace GhostQuillDM.MemoryHarness;
 /// <item>No rate limits that a script would hit (sign-ins, joins, actions), and cheap password hashes for the run's own users.</item>
 /// <item>A DM turn waits for the Archivist as long as <see cref="HarnessOptions.TurnTimeout"/>, not one minute, so every turn reads the memory of
 /// the rounds before it, however slow the model: the run measures memory, not a race.</item>
-/// <item>A failed turn-final job is tried <see cref="FinalAttempts"/> times, <see cref="FinalRetryDelay"/> apart at first (not 8 times over about an
-/// hour), so a round whose Archivist reply never validates is given up within seconds and the run goes on (<see cref="AdventureRun"/> skips it).</item>
+/// <item>A failed turn-final job is tried as often as in production (8 times), but <see cref="HarnessOptions.FinalRetryDelay"/> apart at first
+/// (2 s, doubling: about 4 minutes in all, not about an hour), so the harness gives up only what production would, within minutes, and the run goes
+/// on (<see cref="AdventureRun"/> skips it).</item>
 /// <item>The embedder sweeps for memories without a vector every <see cref="EmbeddingSweep"/>, not every minute: a round archived while a batch
 /// was out is embedded seconds later, so probes do not wait a minute for it.</item>
-/// <item>Only warnings and errors are logged, but for the fresh server's notice that it has no users yet. The Data Protection warning that the key
-/// ring is stored unencrypted stays: it is true, and the run deletes the key ring at its end (<see cref="KeyScrub"/>).</item>
+/// <item>Data Protection keeps its keys in memory only (<see cref="EphemeralDataProtectionProvider"/>), never in the data folder's <c>keys</c>
+/// folder: the provider's API key the server stores encrypted can never be decrypted from the folder, even after a run killed before its end.</item>
+/// <item>Only warnings and errors are logged, but for the fresh server's notice that it has no users yet.</item>
 /// </list>
 /// </summary>
-internal sealed class HarnessHost(string dataDirectory, TimeSpan archivistWait, TextWriter log) : WebApplicationFactory<Program>
+internal sealed class HarnessHost(string dataDirectory, TimeSpan archivistWait, TimeSpan finalRetryDelay, TextWriter log) : WebApplicationFactory<Program>
 {
-    /// <summary>How many times a turn-final job is tried before it is given up.</summary>
-    public const int FinalAttempts = 3;
-
-    /// <summary>How long a failed turn-final job waits before its first retry (each further one twice as long).</summary>
-    public static readonly TimeSpan FinalRetryDelay = TimeSpan.FromSeconds(2);
-
     /// <summary>How often the embedder looks for memories without a vector.</summary>
     public static readonly TimeSpan EmbeddingSweep = TimeSpan.FromSeconds(5);
 
@@ -46,8 +46,7 @@ internal sealed class HarnessHost(string dataDirectory, TimeSpan archivistWait, 
         builder.UseSetting("GhostQuill:JoinRequestsPerMinute", "100000");
         builder.UseSetting("GhostQuill:ActionsPerMinute", "100000");
         builder.UseSetting("GhostQuill:ArchivistWaitTimeout", archivistWait.ToString("c", CultureInfo.InvariantCulture));
-        builder.UseSetting("GhostQuill:TurnFinalMaxAttempts", FinalAttempts.ToString(CultureInfo.InvariantCulture));
-        builder.UseSetting("GhostQuill:TurnFinalRetryDelay", FinalRetryDelay.ToString("c", CultureInfo.InvariantCulture));
+        builder.UseSetting("GhostQuill:TurnFinalRetryDelay", finalRetryDelay.ToString("c", CultureInfo.InvariantCulture));
         builder.UseSetting("GhostQuill:EmbeddingSweepInterval", EmbeddingSweep.ToString("c", CultureInfo.InvariantCulture));
         builder.UseSetting("Logging:LogLevel:Default", "Warning");
         builder.UseSetting("Logging:LogLevel:Microsoft.AspNetCore", "Warning");
@@ -59,6 +58,17 @@ internal sealed class HarnessHost(string dataDirectory, TimeSpan archivistWait, 
         }
         // The server's warnings go to the run's log, in order with the run's own lines (the console, or a test's log).
         builder.ConfigureLogging(logging => logging.ClearProviders().AddProvider(new LogWriter(log)));
+        builder.ConfigureTestServices(services =>
+        {
+            // Keys in memory only: what the server encrypts (the provider's API key, sign-in cookies) dies with the run. Its hosted service, which
+            // would make a key ring on disk at the start, goes too: nothing of the run uses that ring.
+            services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+            var ring = services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType?.Name == "DataProtectionHostedService").ToList();
+            foreach (var descriptor in ring)
+            {
+                services.Remove(descriptor);
+            }
+        });
     }
 
     /// <summary>A browser-like client with its own cookie jar (one per user of the run).</summary>

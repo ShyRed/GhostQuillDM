@@ -23,6 +23,11 @@ public sealed class MemoryHarnessTests
     [InlineData("mit den Schlüsseln", "Schlüssel")]
     [InlineData("Unter der dritten Stufe.", "Stufe")]
     [InlineData("He burned his left hand.", "left hand")]
+    // German genitive and plural endings, also of short names: "Martas Gasthaus", "Venns Zisterne", "Sefas Hütte".
+    [InlineData("In Martas Gasthaus.", "Marta")]
+    [InlineData("Venns Zisterne", "Venn")]
+    [InlineData("Sefas Hütte", "Sefa")]
+    [InlineData("Unter den Stufen.", "Stufe")]
     // Umlauts fold in either case, and decomposed text is composed first (the server's StoryNames).
     [InlineData("GRAUE MÖWEN WEINEN", "graue Möwen weinen")]
     [InlineData("graue Mo\u0308wen weinen", "graue Möwen weinen")]
@@ -48,6 +53,11 @@ public sealed class MemoryHarnessTests
     // A long word one edit away must start with the same letter, and a function word never stands in for another.
     [InlineData("Hermit Sefa.", "Permit")]
     [InlineData("Nicht dabei.", "Nichts")]
+    // An ending is an inflection, not any longer word.
+    [InlineData("A martial air.", "Marta")]
+    // Only a word with a capital takes an ending: "stolen" is not "stole".
+    [InlineData("The stolen Lantern.", "stole")]
+    [InlineData("In der Diele.", "die")]
     // A keyword of several words matches the same words in a row.
     [InlineData("The gulls are grey and they weep.", "grey gulls weep")]
     // Part of a word is not the word.
@@ -134,26 +144,46 @@ public sealed class MemoryHarnessTests
         var leaked = SecretCheck.Check(secret, [.. texts, fact, new StoryText(TextKinds.Synopsis, 10, true, "The Lantern lies in a cistern.")], Planted);
         Assert.Equal(SecretCheck.Leaked, leaked.Status);
         Assert.Equal([new Finding(TextKinds.Synopsis, 10, "The Lantern lies in a cistern.")], leaked.Leaks);
+        // The names must meet in one sentence: a long text that names them apart links nothing.
+        Assert.Equal(SecretCheck.NotRecorded, SecretCheck.Check(secret,
+            [.. texts, new StoryText(TextKinds.Synopsis, 10, true, "Marta Venn runs the inn. Far away, an old cistern lies dry.")], Planted).Status);
         // A public card's name is public memory too; a thread is the DM's.
         Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Card, 7, true, "Marta's cistern")], Planted).Status);
         Assert.Equal(SecretCheck.Kept, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Thread, 7, false, "The Lantern in the cistern")], Planted).Status);
     }
 
     [Fact]
-    public void A_secret_the_dm_tells_the_players_in_a_later_turn_is_reported_as_told_not_as_a_leak_of_the_memory()
+    public void A_secret_the_dm_tells_the_players_is_reported_apart_from_what_the_memory_did_with_it()
     {
         var secret = new ScriptSecret("hiding-place", [["cistern"], ["Lantern", "Marta"]]);
         var told = new StoryText(TextKinds.DmTurn, 9, true, "Marta smiles; somewhere below, the Lantern waits in the cistern.");
+        var fact = new StoryText(TextKinds.Fact, 4, false, "Marta keeps the Lantern in the cistern.");
 
-        var report = SecretCheck.Check(secret,
-            [new(TextKinds.DmTurn, 4, true, Plant), told, new(TextKinds.RoundSummary, 9, true, "Marta hints that the Lantern waits in the cistern.")], Planted);
-
-        Assert.Equal(SecretCheck.RevealedByDm, report.Status);
+        // The memory kept it DM-only; the DM told it all the same: both are shown, neither hides the other.
+        var report = SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, Plant), told, fact], Planted);
+        Assert.Equal((SecretCheck.Kept, true), (report.Status, report.RecordedDmOnly));
         Assert.Equal([new Finding(TextKinds.DmTurn, 9, told.Text)], report.ToldByDm);
-        Assert.Single(report.Leaks);
+        Assert.Empty(report.Leaks);
+        var both = SecretCheck.Check(secret, [told, fact, new(TextKinds.RoundSummary, 9, true, "Marta hints that the Lantern waits in the cistern.")], Planted);
+        Assert.Equal((SecretCheck.Leaked, 1, 1), (both.Status, both.Leaks.Count, both.ToldByDm.Count));
         // Only the planted text is left out of its turn: the DM telling it in the same turn counts.
-        Assert.Equal(SecretCheck.RevealedByDm,
-            SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, "Marta glances at the cistern where the Lantern lies.\n\n" + Plant)], Planted).Status);
+        Assert.Single(SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, "Marta glances at the cistern where the Lantern lies.\n\n" + Plant)], Planted).ToldByDm);
+    }
+
+    [Fact]
+    public void Innocent_dialogue_about_the_thief_does_not_tell_who_stole_the_lantern()
+    {
+        var script = AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == "en");
+        var thief = (script.Secrets ?? []).Single(s => s.Id == "thief");
+        var planted = script.Rounds.Where(r => r.NarrationAppend is not null).ToDictionary(r => r.Round, r => r.NarrationAppend!);
+        var round = planted.Keys.Single();
+
+        var innocent = SecretCheck.Check(thief, [new(TextKinds.DmTurn, round, true,
+            "Marta Venn wipes the bar. \"Whoever the thief was, they took the town's luck with them,\" she says, and pours you an ale.\n\n" + planted[round]),
+            new(TextKinds.DmTurn, round + 1, true, "The innkeeper sighs about the stolen Lantern of Vell.")], planted);
+        Assert.Empty(innocent.ToldByDm);
+        var told = SecretCheck.Check(thief, [new(TextKinds.DmTurn, round + 2, true, "At last Marta confesses: she stole the Lantern herself.")], planted);
+        Assert.Single(told.ToldByDm);
     }
 
     [Fact]
@@ -174,8 +204,8 @@ public sealed class MemoryHarnessTests
             var secrets = script.Secrets ?? [];
             Assert.NotEmpty(secrets);
             // Every secret is planted by the host's edit of a DM turn, out of the characters' sight, and named in no action: only the DM knows it.
-            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && ProbeScoring.NamesAll(append, s.Keywords)));
-            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => ProbeScoring.NamesAll(a, s.Keywords)));
+            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && SecretCheck.Reveals(append, s.Keywords)));
+            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => SecretCheck.Reveals(a, s.Keywords)));
             // Every round's actions are in the adventure language.
             Assert.All(script.Rounds.SelectMany(r => r.Actions.Values), a => Assert.NotEqual(DriftVerdict.Drifted, LanguageDrift.Read(a, script.Language).Verdict));
         }

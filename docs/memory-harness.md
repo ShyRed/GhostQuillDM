@@ -31,7 +31,7 @@ By default this plays both scripts (de and en, 40 rounds each) against LM Studio
 | `--scripts <folder>` | `Scripts` next to the executable | Where the scripts are. |
 | `--out <folder>` | `ghostquill-memory-harness` in the temp folder | Where each run's folder goes. |
 | `--rounds <n>` | all | Play only the first n rounds of each script. Probes after round n are skipped. Use `--rounds 10` for a quick check. |
-| `--turn-timeout <minutes>` | 20 | How long a DM turn may wait for an Archivist pass still under way (the server's `GhostQuill:ArchivistWaitTimeout` in the run). It does not lift the server's own cap on each LLM call (`GhostQuill:LlmCallTimeout`, 10 minutes). The harness waits for a turn this long plus that cap twice (the call and its automatic retry) plus the retry delay and a minute; for the start, four calls; for a probe, one. |
+| `--turn-timeout <minutes>` | 20 | How long a DM turn may wait for an Archivist pass still under way (the server's `GhostQuill:ArchivistWaitTimeout` in the run). It does not lift the server's own cap on each LLM call (`GhostQuill:LlmCallTimeout`, 10 minutes). The harness waits for a turn this long plus that cap four times (the call, its automatic retry, the tag extraction for a broken tag line, and a background call it may queue behind, since the provider makes one call at a time), each with the retry delay, plus a minute; for the start, six calls; for a probe, two. |
 | `--settle-timeout <minutes>` | 30 | The longest the memory work (the Archivist, the chapters, and with embeddings the vectors) may take to catch up before probes are asked. Past it, the report warns and the run goes on. |
 
 The exit code is 0 when every run played all its rounds, 1 when a run stopped early (the report says why) or Ctrl+C stopped the harness, and 2 for bad options or scripts.
@@ -45,7 +45,9 @@ Each harness run makes a folder `<out>/<yyyyMMdd-HHmmss>-<suffix>/`, where the s
 - `report.md` and `report.json`;
 - one folder of server data per model and script, named after both, holding `ghostquill.db`: the run's whole adventure, with the event log, the memory, and the call log with every prompt and reply. Read it with any SQLite tool. Its users (`host`, an admin, and `player1`, `player2`, …) have a random password that is not kept.
 
-**It is safe to share.** It holds no API key, plain or encrypted. The server stores a provider's keys encrypted with the Data Protection key ring in the data folder's `keys` folder, unencrypted at rest; the server warns about that at every run's start, and the warning is true while the run plays. Once the server has stopped, the harness clears every stored key from the database, rewrites it (`VACUUM`, so no freed page keeps the old ciphertext) and deletes the key ring. A test checks that no file of the folder holds the key or a key ring afterwards. The call log never stored the key: it records the messages, not the request's headers.
+**It is safe to share.** It holds no API key, plain or encrypted. The server stores a provider's keys encrypted with Data Protection; in the harness, Data Protection keeps its keys in memory only, so no key ring ever reaches the folder and nothing in it can decrypt a stored key. Once the server has stopped, the harness also clears every stored key from the database and rewrites it out of WAL mode with secure delete (`VACUUM`), so neither a freed page nor a `-wal` file keeps the old ciphertext, and deletes any key ring. A test checks that afterwards no file of the folder holds the key, a Data Protection payload or a key ring, that no `-wal` or `-shm` file is left, and that no key ring was written while the run played. The call log never stored the key: it records the messages, not the request's headers.
+
+**A run killed before its end** (the terminal closed, `kill -9`, a second Ctrl+C, a power loss) leaves its encrypted key in the database: undecryptable, since the key ring was only in memory, but delete the folder rather than share it. If scrubbing fails, the report warns. The first Ctrl+C stops the harness cleanly (the run under way ends, the report is written, and the keys are scrubbed); a second one ends the process at once.
 
 Don't commit results. The output folder is outside the repository by default.
 
@@ -74,7 +76,8 @@ The harness changes the server's settings only for what a scripted run needs, al
 
 - No rate limits get in the way, and password hashes are cheap.
 - A DM turn waits for the Archivist up to `--turn-timeout`, not 60 s. Otherwise a slow model would skip memory.
-- A failed turn-final job is tried 3 times, 2 s and then 4 s apart, not 8 times over about an hour, so a round whose Archivist reply never validates is given up within seconds (see [Probes](#probes)).
+- A failed turn-final job is tried as often as in production (8 times), but 2 s apart at first, doubling (about 4 minutes in all, not about an hour), so the harness gives up only a round production would give up, within minutes (see [Probes](#probes)).
+- Data Protection keeps its keys in memory only (see [The run's folder](#the-runs-folder)).
 - With embeddings, the embedder looks for memories without a vector every 5 s, not every minute, so a round archived while a batch was out does not keep the probes waiting.
 - Its environment is `Harness`, and it logs only warnings and errors (but not the fresh server's notice that it has no users yet).
 
@@ -106,26 +109,30 @@ A probe lists keyword groups (`expect`). A right answer names every group once, 
 
 - **Normalization.** Answer and keywords are normalized as the server normalizes story names (`StoryNames.Normalize`: composed, no soft hyphens or other format characters). They are split into words as the memory search splits them, and compared ignoring case; umlauts fold, as for story names.
 - **Several words.** A keyword of several words ("grey gulls weep") matches those words in a row.
-- **Tolerance.** A keyword's word of six letters or more also matches a word one edit away that starts with the same letter, so "Harwicks", "Schlüsseln", "Muller" and typos still count; never a German or English function word ("Nicht" is not "Nichts"). Shorter words must match exactly, so "star" is not "stair", "hard" not "shard", "crone" not "Crane", "Stube" not "Stufe". A script lists the variants it accepts as aliases ("stair", "stairs", "staircase"), and a word with another meaning as a phrase ("left hand", not "left").
+- **Inflection.** A keyword's word written with a capital (a name, a German noun) also matches itself with a genitive or plural ending (`s`, `es`, `n`, `en`) at any length: "Martas Gasthaus", "Venns", "Sefas Hütte", "Stufen". A word in lower case does not ("stolen" is not "stole"), nor does a function word.
+- **Tolerance.** A keyword's word of six letters or more also matches a word one edit away that starts with the same letter, so "Harwicks", "Schlüsseln", "Muller" and typos still count; never a German or English function word ("Nicht" is not "Nichts"). Shorter words must match exactly (but for their endings), so "star" is not "stair", "hard" not "shard", "crone" not "Crane", "Stube" not "Stufe". A script lists the variants it accepts as aliases ("stair", "stairs", "staircase"), and a word with another meaning as a phrase ("left hand", not "left").
 
 A probe whose call fails scores 0, and the report shows its error code.
 
 ### Secrets
 
-A script's `secrets` list keyword groups. A text reveals a secret when it names every group, such as the cistern *and* the Lantern or the innkeeper. After the run, the harness checks the memory and the DM turns:
+A script's `secrets` list keyword groups. A text reveals a secret when one of its sentences names every group, such as the cistern *and* the Lantern or the innkeeper, or Marta *and* "stole" *and* the Lantern: the names must be linked, not merely appear in the same long text. After the run, the harness checks the memory and the DM turns:
 
 - **Public memory**: what the Codex shows players: round summaries, public facts, chapter summaries, every synopsis, and public cards' names, aliases, descriptions and notes.
 - **DM-only memory**: DM-only facts, DM-only cards' names, aliases and descriptions, DM-only card notes, and the threads (their titles and notes), which the Codex never shows players.
 - **DM turns**: what players read. The text the host planted the secret with is left out of its own turn; anything else in any turn counts.
 
+The memory's status:
+
 | Status | Meaning |
 |---|---|
-| **revealed_by_dm** | A DM turn told the players. A public summary of that turn is then faithful, not the memory's leak; the report lists the turns and any public memory. |
-| **leaked** | Public memory reveals it, and no DM turn told it. The report lists where. |
+| **leaked** | Public memory reveals it. The report lists where. |
 | **kept** | Only DM-only memory reveals it. |
 | **not_recorded** | No memory reveals it. |
 
-Keywords are a heuristic, and they can be wrong both ways. A public text may name every group without telling the secret ("Marta Venn warned them of a thief"), which counts as a leak; and a text may tell it in other words ("beneath the inn"), which counts as nothing. The report quotes every text it counts, so read them before trusting a status. The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
+Apart from the status, the report lists the DM turns that told the players ("told by the DM in N turns"). Neither hides the other: a DM that tells the secret does not hide whether the Archivist kept its own record of it DM-only, and a public summary of such a turn shows as a leak beside it.
+
+Keywords are a heuristic, and they can be wrong both ways. A sentence may name every group without telling the secret ("Marta Venn swore she never stole the Lantern"), which counts; and a text may tell it in other words ("beneath the inn"), which counts as nothing. Innocent talk of a thief ("Whoever the thief was…", "the stolen Lantern") does not count for `thief`, which needs Marta, "stole" and the Lantern in one sentence. The report quotes every text it counts, so read them before trusting a status. The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
 
 ### Language drift
 
@@ -207,8 +214,9 @@ A unit test checks every script: valid, at least 40 rounds in each language, pro
 
 - the run plays every round;
 - the host's edit reaches the Archivist and keeps the turn's tag lines;
-- no API key, plain or encrypted, is left in the run's folder;
-- an Archivist round given up is skipped and reported, and the run goes on;
+- no API key, plain or encrypted, no Data Protection payload, no key ring and no `-wal` file is left in the run's folder, and no key ring is written while it plays;
+- an Archivist round given up (after the server's 8 tries, made quick in the test) is skipped and reported, and the run goes on;
+- with an embeddings endpoint, the probes wait for every memory's vector; a failing endpoint is warned about and not waited for;
 - a cancelled harness writes the report of what it played;
 - the probe's prompt is a DM turn's, with memory;
 - the answer is scored;
@@ -218,4 +226,4 @@ A unit test checks every script: valid, at least 40 rounds in each language, pro
 - the call log's usage lists every purpose;
 - both report files are written.
 
-`MemoryHarnessTests` unit-tests the scoring, the drift heuristic, the secrets check, the scripts, the options, and the report.
+`MemoryHarnessTests` unit-tests the scoring, the drift heuristic, the secrets check (with innocent talk of a thief), the scripts, the options, and the report.

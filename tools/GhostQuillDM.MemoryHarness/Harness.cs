@@ -93,8 +93,13 @@ public static class HarnessMain
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
         {
-            e.Cancel = true;
-            cancel.Cancel();
+            // The first Ctrl+C stops the run under way and writes the report; a second one ends the process at once.
+            e.Cancel = !cancel.IsCancellationRequested;
+            if (e.Cancel)
+            {
+                Console.Error.WriteLine("Stopping after the run under way's report; press Ctrl+C again to quit at once.");
+                cancel.Cancel();
+            }
         };
         try
         {

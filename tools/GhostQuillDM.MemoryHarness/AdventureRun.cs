@@ -53,8 +53,9 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
 
     /// <summary>
     /// How long the run waits for the server's work, from the server's own bounds (<see cref="GhostQuillOptions"/>): a DM turn may wait for the
-    /// Archivist (<see cref="HarnessOptions.TurnTimeout"/>), then make its call and one automatic retry, each up to the call cap after the retry
-    /// delay; the start makes two such calls (the bible and the opening); a probe makes one.
+    /// Archivist (<see cref="HarnessOptions.TurnTimeout"/>), then make its call and one automatic retry and, for a broken tag line, the tag extraction,
+    /// each up to the call cap after the retry delay, and may first queue behind a background call of the provider (one call at a time); the start
+    /// makes two such turns' calls (the bible and the opening); a probe makes one call, perhaps after a queued one.
     /// </summary>
     private sealed record Waits(TimeSpan Turn, TimeSpan Opening, TimeSpan Probe)
     {
@@ -62,7 +63,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         public static Waits Of(HarnessOptions options, GhostQuillOptions server)
         {
             var call = server.LlmCallTimeout + server.LlmRetryDelay;
-            return new Waits(options.TurnTimeout + (2 * call) + Margin, (4 * call) + Margin, server.LlmCallTimeout + Margin);
+            return new Waits(options.TurnTimeout + (4 * call) + Margin, (6 * call) + Margin, (2 * call) + Margin);
         }
     }
 
@@ -75,7 +76,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         long adventureId = 0;
         var played = 0;
         string? error = null;
-        var host = new HarnessHost(dataDirectory, options.TurnTimeout, log);
+        var host = new HarnessHost(dataDirectory, options.TurnTimeout, options.FinalRetryDelay, log);
         await using (host)
         {
             try
@@ -107,10 +108,30 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
                 log.WriteLine($"  {model} {script.Language}: stopped: {error}");
             }
         }
-        // The server is stopped: its call log is written, and nothing holds the database any more. What it holds is read whatever stopped the run.
+        // The server is stopped: its call log is written, and nothing holds the database any more. What it holds is read whatever stopped the run,
+        // then the keys are scrubbed; a failure of either is the run's (its report says so), never the harness's.
         SqliteConnection.ClearAllPools();
-        var scan = adventureId > 0 && File.Exists(host.DatabasePath) ? await MemoryScan.ReadAsync(host.DatabasePath, adventureId, CancellationToken.None) : MemoryScan.Empty;
-        await KeyScrub.ScrubAsync(dataDirectory, CancellationToken.None);
+        var scan = MemoryScan.Empty;
+        try
+        {
+            if (adventureId > 0 && File.Exists(host.DatabasePath))
+            {
+                scan = await MemoryScan.ReadAsync(host.DatabasePath, adventureId, CancellationToken.None);
+            }
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException)
+        {
+            error ??= $"Reading the run's memory failed: {ex.GetType().Name}: {ex.Message}";
+        }
+        try
+        {
+            await KeyScrub.ScrubAsync(dataDirectory, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            Warn($"Scrubbing the provider's keys from the run's data failed ({ex.GetType().Name}: {ex.Message}); its keys were in memory only, but delete the "
+                + "run's data folder before sharing it.");
+        }
         var answers = checkpoints.SelectMany(c => c.Probes.Where(p => p.Error is null).Select(p => new StoryText(TextKinds.ProbeAnswer, c.Round, false, p.Answer)));
         var planted = rounds.Where(r => r.NarrationAppend is { Length: > 0 }).ToDictionary(r => r.Round, r => r.NarrationAppend!);
         return new RunReport(model, UtilityModel, script.Language, script.Id, rounds.Count, played, Math.Round(clock.Elapsed.TotalSeconds, 1), error,

@@ -90,7 +90,8 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
 
     /// <summary>
     /// The purposes whose prompts the server sizes by the estimate: those that calibrate, and condensing and the tag extraction. Only their overflow
-    /// says the estimate was too high; another call's (the memory test harness's probe, #25, an embedding) leaves the calibration alone.
+    /// says the estimate was too high; another call's leaves the calibration alone: the memory test harness's probe (#25), and an embedding, whose
+    /// overflow would reset the embeddings model's key, which nothing reads (the embedder sizes its inputs by the utility model's estimate).
     /// </summary>
     private static readonly HashSet<string> Sized = [.. Calibrating, LlmPurposes.Condense, LlmPurposes.TagExtraction];
 

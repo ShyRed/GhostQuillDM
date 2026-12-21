@@ -72,6 +72,12 @@ public sealed record HarnessOptions
     /// <summary>The longest the background memory work (Archivist, chapters) may take to settle before probes are asked.</summary>
     public TimeSpan SettleTimeout { get; init; } = TimeSpan.FromMinutes(30);
 
+    /// <summary>
+    /// How long a failed turn-final job waits before its first retry, each further one twice as long, up to the server's 8 tries (no option: the
+    /// tests shorten it, so a given-up round takes seconds, not minutes).
+    /// </summary>
+    internal TimeSpan FinalRetryDelay { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <summary>The command line's help.</summary>
     public const string Usage = """
         GhostQuillDM memory harness: plays scripted adventures against an OpenAI-compatible provider and scores the DM's memory.

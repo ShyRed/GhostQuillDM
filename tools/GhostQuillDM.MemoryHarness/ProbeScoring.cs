@@ -13,15 +13,20 @@ public sealed record ProbeScore(double Score, IReadOnlyList<string> Matched, IRe
 /// <item>Texts are normalized as the server normalizes story names (<see cref="StoryNames.Normalize"/>: composed, no format characters) and split
 /// into words as the memory search splits them (<see cref="MemorySearch.Words"/>). Words compare ignoring case (umlauts fold, as for story names).</item>
 /// <item>A keyword of several words matches the same words in a row ("left hand", "graue Möwen weinen").</item>
-/// <item>A small tolerance for inflection and typos: a keyword's word of at least <see cref="TolerantLength"/> letters also matches a word one edit
-/// away that starts with the same letter ("Harwicks", "Schlüsseln", "Muller"), unless either word is a function word of German or English. Shorter
-/// words match exactly, so "star" is not "stair" nor "hard" "shard": a script lists the variants it accepts as aliases.</item>
+/// <item>Inflection: a keyword's word written with a capital (a name, a German noun) also matches itself with an ending of <see cref="Endings"/>
+/// ("Martas", "Venns", "Sefas", "Stufen"), at any length. A word in lower case does not ("stolen" is not "stole"), nor does a function word.</item>
+/// <item>A small tolerance for typos: a keyword's word of at least <see cref="TolerantLength"/> letters also matches a word one edit away that
+/// starts with the same letter ("Muller", "Harwik"), unless either word is a function word of German or English. Shorter words match exactly (but
+/// for their endings), so "star" is not "stair" nor "hard" "shard": a script lists the variants it accepts as aliases.</item>
 /// </list>
 /// </summary>
 public static class ProbeScoring
 {
     /// <summary>The fewest letters of a keyword's word that tolerate one edit.</summary>
     public const int TolerantLength = 6;
+
+    /// <summary>The endings of German and English inflection a keyword's word may take: genitive and plural.</summary>
+    public static readonly IReadOnlyList<string> Endings = ["s", "es", "n", "en"];
 
     /// <summary>The score of <paramref name="answer"/> against the keyword groups of a probe.</summary>
     public static ProbeScore Score(string answer, IReadOnlyList<IReadOnlyList<string>> expect)
@@ -59,6 +64,11 @@ public static class ProbeScoring
     internal static bool Close(string word, string wanted)
     {
         if (string.Equals(word, wanted, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (char.IsUpper(wanted[0]) && !FunctionWord(wanted) && word.StartsWith(wanted, StringComparison.OrdinalIgnoreCase)
+            && Endings.Contains(word[wanted.Length..], StringComparer.OrdinalIgnoreCase))
         {
             return true;
         }
