@@ -34,8 +34,9 @@ export GhostQuill__TurnDeadlineMinimum="00:00:02"
 # The background embedding of memories (#24) looks for memories without a vector every second and backfills ten calls a second.
 export GhostQuill__EmbeddingSweepInterval="00:00:01"
 export GhostQuill__EmbeddingBatchInterval="00:00:00.100"
-# A turn-final job that fails (the Archivist's or a chapter close's call to the fake LLM, which a busy runner may fail to connect to) is tried
-# again after a second, doubling, rather than after 30 s: the waits for the memory below then cover a retry or two (#63).
+# A turn-final job may fail now and then (the Archivist's or a chapter close's call to the fake LLM failing for whatever reason; in #63, once
+# with connection_failed, cause unknown). It is tried again after a second, doubling, rather than after 30 s: the waits for the memory below
+# then cover a retry or two.
 export GhostQuill__TurnFinalRetryDelay="00:00:01"
 PID=""
 LLM_PID=""
@@ -329,8 +330,9 @@ grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed
 
 echo "== Codex: a player reads the public memory without anything DM-only, the host edits the dragon's card, pinned (#22, new JSON types under AOT)"
 # The memory is written in the background (turn-final jobs, retried after a failure), so a step that reads it waits for what it reads.
-memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
-memory_has() { memory | grep_q "$1"; }
+# A probe in a wait passes its own short bound (memory --max-time "$PROBE_TIME"), so a stalled request fails the wait, not the test at once.
+memory() { curl -fsS -b "$JAR" "$@" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
+memory_has() { memory --max-time "$PROBE_TIME" | grep_q "$1"; }
 wait_for memory_has '"name":"Drache"' || fail "round 0's Archivist did not make the dragon's card"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex" >"$WORK/codex-player.json" || fail "the player could not read the Codex"
 "$PYTHON" - "$WORK/codex-player.json" <<'PY' || fail "the player's Codex is wrong"
@@ -645,7 +647,7 @@ curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${
 # Round 10's DM turn reads the memory checked below. It waits for a memory pass under way (round 9's Archivist, which round 10's action starts),
 # but not for a job that failed and waits for its retry: play never waits for one (spec §5, ADR-0027). So before the action, the memory of
 # rounds 0 to 8 is written: their Archivist's and chapters jobs done, chapter 1's close with its synopsis among them (#63).
-memory_settled() { memory | "$PYTHON" -c '
+memory_settled() { memory --max-time "$PROBE_TIME" | "$PYTHON" -c '
 import json, sys
 memory = json.load(sys.stdin)
 jobs, chapter_jobs = memory["jobs"], memory["chapterJobs"]
@@ -750,7 +752,7 @@ curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_
 echo "== Archivist: every final turn is archived as memories, threads and entity cards with their history, read back by the admin and rebuilt (#17, #18, JSON chat and new JSON types under AOT)"
 # Rounds 0 to 10 have DM turns (round 10's came with #14's section); finishing made round 10's final (round 11 never got one): eleven final rounds.
 # Each final round's chapters job runs after its Archivist job (#21), so once all eleven are done, so is the Archivist (and the last close).
-chapters_done() { memory | "$PYTHON" -c 'import json, sys; jobs = json.load(sys.stdin)["chapterJobs"]; sys.exit(0 if len(jobs) == 11 and all(j["state"] == "done" for j in jobs) else 1)'; }
+chapters_done() { memory --max-time "$PROBE_TIME" | "$PYTHON" -c 'import json, sys; jobs = json.load(sys.stdin)["chapterJobs"]; sys.exit(0 if len(jobs) == 11 and all(j["state"] == "done" for j in jobs) else 1)'; }
 wait_for chapters_done || { memory >&2; echo >&2; fail "the memory of the eleven final rounds was not written in time"; }
 memory | tee "$WORK/memory.json"
 echo
