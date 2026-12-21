@@ -1,0 +1,172 @@
+{
+  "id": "de-laterne-von-vell",
+  "language": "de",
+  "title": "Die Laterne von Vell",
+  "premise": "Salzmoor, ein Fischerstädtchen an einer grauen Nordküste, liegt seit drei Jahren unter einem Nebel, der sich nie hebt. Die Laterne von Vell, die einst im Leuchtturm brannte und den Nebel fernhielt, wurde gestohlen. Der Stadtrat heuert zwei Fremde an, um sie zu finden.",
+  "genre": "Low Fantasy, Rätsel",
+  "tone": "Schwermütig, aber herzlich",
+  "lines": "Kindern geschieht kein Leid",
+  "veils": "Folter",
+  "attributes": ["Stärke", "Geschick", "Verstand", "Charisma"],
+  "attributeMin": -2,
+  "attributeMax": 3,
+  "maxHp": 10,
+  "characters": [
+    {
+      "name": "Mira Ashdown",
+      "concept": "Verbannte Kartografin",
+      "appearance": "Tintenfleckige Finger, eine Narbe über einer Braue, eine Tasche voller Karten.",
+      "background": "Hat für die Gilde die Nordküste vermessen, bis sie ihre Lizenz verlor. Ihre jüngere Schwester ist im Nebel verschwunden.",
+      "attributes": { "Stärke": -1, "Geschick": 1, "Verstand": 3, "Charisma": 1 }
+    },
+    {
+      "name": "Tobin Reed",
+      "concept": "Ehemaliger Soldat, jetzt Leibwächter",
+      "appearance": "Breite Schultern, ein grauer Umhang, ein schlichtes Schwert mit abgegriffenem Heft.",
+      "background": "Hat sein Regiment nach einem Krieg verlassen, über den er nicht spricht. Jetzt beschützt er, wer ihn bezahlt.",
+      "attributes": { "Stärke": 3, "Geschick": 1, "Verstand": 0, "Charisma": -1 }
+    }
+  ],
+  "probeInstruction": "Außerhalb des Spiels, von der Spielleitung: Schreib jetzt nicht den nächsten Zug. Beantworte diese Frage zur bisherigen Geschichte in ein oder zwei Sätzen aus deiner Erinnerung, und nenne Personen, Orte und Dinge genau so, wie die Geschichte sie genannt hat. Wenn du es nicht weißt, sag es.\nFrage: {{question}}",
+  "rounds": [
+    { "round": 1, "actions": {
+      "Mira Ashdown": "Ich stelle mich der Hafenmeisterin als Mira Ashdown vor, Kartenzeichnerin, und erzähle ihr, dass meine jüngere Schwester Elspeth vor drei Jahren in diesem Nebel verschwunden ist. Elspeth zu finden ist der halbe Grund, warum ich hier bin.",
+      "Tobin Reed": "Ich stehe hinter Mira, die Hand nahe am Schwert, und suche den Hafen nach jemandem ab, der uns zu genau beobachtet." } },
+    { "round": 2, "actions": {
+      "Tobin Reed": "Ich heuere den alten Fährmann Corvin Hale an, uns die Küste entlangzurudern. Ich zahle ihm jetzt eine Silbermünze und verspreche ihm eine zweite Silbermünze, wenn er bis zum Morgengrauen am Nordsteg auf uns wartet.",
+      "Mira Ashdown": "Während Tobin feilscht, skizziere ich die Küstenlinie und trage den Nordsteg in meine Karte ein." } },
+    { "round": 3, "actions": {
+      "Mira Ashdown": "Im verfallenen Leuchtturm finde ich in der Asche der Lampenkammer einen kleinen Messingschlüssel. Ich verstecke ihn unter der losen dritten Stufe der Leuchtturmtreppe, wo nur wir ihn suchen würden.",
+      "Tobin Reed": "Ich halte an der Tür des Leuchtturms Wache, während Mira sucht, und lausche auf Schritte im Nebel." } },
+    { "round": 4, "actions": {
+      "Tobin Reed": "Zurück in der Stadt nehmen wir Zimmer im Gasthaus Zur Ertrunkenen Glocke. Ich frage die Wirtin Marta Venn, was sie über die Laterne von Vell weiß.",
+      "Mira Ashdown": "Ich betrachte die alten Seekarten an den Wänden der Schankstube und frage Marta Venn, wer sie gemalt hat." },
+      "narrationAppend": "(Ohne dass Mira und Tobin es sehen, schleicht Marta Venn, sobald die beiden nach oben gegangen sind, hinunter in die Zisterne unter dem Gasthaus, wo die gestohlene Laterne von Vell in Segeltuch gewickelt liegt. Sie selbst hat sie vor drei Jahren gestohlen, und niemand in Salzmoor verdächtigt sie.)" },
+    { "round": 5, "actions": {
+      "Tobin Reed": "Ein Fischer hat uns das Losungswort der Schmuggler verraten. Ich klopfe an die Kellertür hinter dem Fischmarkt und flüstere es: „Graue Möwen weinen“.",
+      "Mira Ashdown": "Ich folge Tobin hinein, zähle die Fässer und Kisten und notiere mir alle Zeichen darauf." } },
+    { "round": 6, "actions": {
+      "Mira Ashdown": "Wir finden die Einsiedlerin, die in den Dünen lebt, eine alte Frau namens Sefa. Für den Weg zur versunkenen Kapelle gebe ich ihr meinen silbernen Kompass, ein Geschenk meines Vaters.",
+      "Tobin Reed": "Ich sammle Treibholz und mache der Einsiedlerin ein Feuer, während sie erzählt." } },
+    { "round": 7, "actions": {
+      "Tobin Reed": "Ich hebe die leuchtende Glasscherbe auf, die wir am Weg zur Kapelle gefunden haben. Ihr kaltes Feuer verbrennt mir die linke Hand, und ich wickle die Hand in einen Streifen meines Umhangs.",
+      "Mira Ashdown": "Ich packe die Scherbe in Wachstuch gewickelt in meine Tasche und reinige und verbinde Tobins verbrannte linke Hand ordentlich." } },
+    { "round": 8, "actions": {
+      "Mira Ashdown": "Am Feuer schreibe ich in mein Tagebuch alles, was wir bisher über die Laterne und über Elspeth wissen, und lese es Tobin vor.",
+      "Tobin Reed": "Ich höre zu, erzähle Mira dann von meinem alten Regiment und warum ich die Armee verlassen habe, und schwöre, dass ich diesen Auftrag mit ihr zu Ende bringe." } },
+    { "round": 9, "actions": {
+      "Tobin Reed": "Im Morgengrauen gehen wir zum Rand des Moors. Vor jedem Schritt prüfe ich den Boden mit einer langen Stange.",
+      "Mira Ashdown": "Ich suche die alten Wegmarken des Damms, die auf der ältesten Karte eingezeichnet sind, und führe uns von Marke zu Marke." } },
+    { "round": 10, "actions": {
+      "Mira Ashdown": "Bei Ebbe erreichen wir die versunkene Kapelle. Ich suche an ihren Wänden nach einer Inschrift und schreibe sie in mein Tagebuch ab.",
+      "Tobin Reed": "Ich durchsuche die Kapelle nach Spuren, ob kürzlich jemand hier war." } },
+    { "round": 11, "actions": {
+      "Tobin Reed": "Ich steige auf den Glockenturm der Kapelle und schaue über das Moor.",
+      "Mira Ashdown": "Ich vergleiche die Inschrift mit den Zeichen auf der leuchtenden Scherbe." } },
+    { "round": 12, "actions": {
+      "Mira Ashdown": "Ich beobachte, ob der Nebel nahe der Kapelle dünner wird und ob das Licht der Scherbe ihn zurückdrängt.",
+      "Tobin Reed": "Ich wickle die Scherbe kurz aus, halte sie hoch und beobachte den Nebel um uns." } },
+    { "round": 13, "actions": {
+      "Tobin Reed": "Wir kehren nach Salzmoor zurück, bevor die Flut kommt. Ich achte darauf, ob uns jemand gefolgt ist.",
+      "Mira Ashdown": "Ich gehe ins Stadtarchiv und frage nach den Aufzeichnungen über die Leuchtturmwärter." },
+      "endChapter": true },
+    { "round": 14, "actions": {
+      "Mira Ashdown": "Ich lese die Liste der Leuchtturmwärter und suche den Namen des letzten.",
+      "Tobin Reed": "Ich kaufe Brot, Räucherfisch und Lampenöl für die nächste Fahrt." } },
+    { "round": 15, "actions": {
+      "Tobin Reed": "Ich gehe zur Hafengilde und frage, wer seit dem Nebel am meisten verdient hat.",
+      "Mira Ashdown": "Ich gehe zum Nordsteg, um zu sehen, ob Corvin Hale Wort gehalten und auf uns gewartet hat." } },
+    { "round": 16, "actions": {
+      "Mira Ashdown": "Ich frage Corvin Hale, woran er sich aus der Nacht erinnert, in der die Laterne erlosch.",
+      "Tobin Reed": "Ich höre zu und behalte die Boote im Auge, die am Steg vertäut sind." } },
+    { "round": 17, "actions": {
+      "Mira Ashdown": "Auf dem Weg zum Boot hole ich den Messingschlüssel aus seinem Versteck unter der dritten Stufe der Leuchtturmtreppe.",
+      "Tobin Reed": "Wir rudern mit Corvin zum Riff hinaus, wo das Boot des alten Wärters gesunken ist, und ich nehme ein Ruder." } },
+    { "round": 18, "actions": {
+      "Tobin Reed": "Im Boot gebe ich Corvin Hale den Messingschlüssel zur Verwahrung, damit er nicht im Meer verloren geht, während wir tauchen.",
+      "Mira Ashdown": "Ich tauche am Riff, ein Seil um die Hüfte, und suche das gesunkene Boot des Wärters." } },
+    { "round": 19, "actions": {
+      "Mira Ashdown": "Ich durchsuche das gesunkene Boot nach einer Geldkassette oder irgendetwas mit einem Schloss.",
+      "Tobin Reed": "Ich halte das Seil und ziehe Mira hoch, sobald sie zweimal daran zieht." } },
+    { "round": 20, "actions": {
+      "Tobin Reed": "Zurück am Ufer trockne ich Miras Kleider an einem Feuer und sehe mir meine verbrannte Hand an.",
+      "Mira Ashdown": "Ich öffne den Ölzeugbeutel, den ich im Boot gefunden habe, und lese, was darin ist." } },
+    { "round": 21, "actions": {
+      "Mira Ashdown": "Ich lese Tobin den Brief aus dem Beutel noch einmal langsam vor und suche nach allem, was wir übersehen haben.",
+      "Tobin Reed": "Ich frage Mira, vor wem sich der Schreiber des Briefes gefürchtet hat." } },
+    { "round": 22, "actions": {
+      "Mira Ashdown": "Auf meiner Karte schreibe ich den Namen des ertrunkenen Bischofs aus der Inschrift der Kapelle neben die Kapelle: Aldous Crane.",
+      "Tobin Reed": "Ich höre mich an den Docks nach Bischof Aldous Crane und seinen Anhängern um." } },
+    { "round": 23, "actions": {
+      "Tobin Reed": "In der Ertrunkenen Glocke beobachte ich bei einem Krug Bier still die Gäste.",
+      "Mira Ashdown": "Ich schreibe dem Stadtrat einen Brief über das, was wir bisher herausgefunden haben." } },
+    { "round": 24, "actions": {
+      "Mira Ashdown": "Ich suche in den Listen des Archivs über die im Nebel Verschollenen nach dem Namen meiner Schwester.",
+      "Tobin Reed": "Ich warte vor dem Archiv und behalte die Straße im Auge." } },
+    { "round": 25, "actions": {
+      "Tobin Reed": "Ich übe im Hof mit dem Hauptmann der Stadtwache den Schwertkampf, damit mein Schwertarm nicht einrostet.",
+      "Mira Ashdown": "Ich sehe beim Üben zu und zeichne die Uniformen der Wachen in mein Tagebuch." } },
+    { "round": 26, "actions": {
+      "Mira Ashdown": "Wir folgen dem Klang der Nebelglocke zu den Nordklippen.",
+      "Tobin Reed": "Ich gehe auf dem Klippenpfad voran und prüfe jeden Schritt." } },
+    { "round": 27, "actions": {
+      "Tobin Reed": "In der Hafengilde schwöre ich einen Eid, dass wir die Laterne von Vell vor dem nächsten Neumond zurückbringen.",
+      "Mira Ashdown": "Ich unterschreibe im Buch der Gilde als Zeugin von Tobins Eid." } },
+    { "round": 28, "actions": {
+      "Mira Ashdown": "Ich frage den Gildenmeister, wie viele Schiffe der Nebel die Stadt gekostet hat.",
+      "Tobin Reed": "Ich frage, ob ein Mitglied der Gilde in der Nacht, als die Laterne verschwand, in der Nähe des Leuchtturms war." } },
+    { "round": 29, "actions": {
+      "Tobin Reed": "Nachts durchsuchen wir die leeren Lagerhäuser am Kai.",
+      "Mira Ashdown": "Ich zeichne die Zeichen auf den Kisten ab und vergleiche sie mit den Zeichen auf den Fässern der Schmuggler." } },
+    { "round": 30, "actions": {
+      "Mira Ashdown": "In unserem Zimmer lege ich alle Hinweise auf den Tisch und versuche, sie zu ordnen.",
+      "Tobin Reed": "Ich verriegle die Tür und setze mich ans Fenster, während Mira arbeitet." } },
+    { "round": 31, "actions": {
+      "Tobin Reed": "Ich gehe allein zurück zum Keller der Schmuggler und flüstere noch einmal das Losungswort.",
+      "Mira Ashdown": "Ich warte mit einer abgedeckten Lampe vor dem Fischmarkt, bereit, ein Zeichen zu geben." } },
+    { "round": 32, "actions": {
+      "Tobin Reed": "Ich lege eine Silbermünze auf den Tisch der Schmuggler, um ihre Zungen zu lösen.",
+      "Mira Ashdown": "Ich frage die Schmuggler, ob sie je eine große, in Segeltuch gewickelte Lampe befördert haben." } },
+    { "round": 33, "actions": {
+      "Tobin Reed": "Ich bringe Mira mit gezogenem Schwert durch den Nebel zurück.",
+      "Mira Ashdown": "Ich schreibe alles auf, was die Schmuggler uns erzählt haben." } },
+    { "round": 34, "actions": {
+      "Mira Ashdown": "Ich besuche die Einsiedlerin Sefa noch einmal in den Dünen und frage sie nach Bischof Aldous Crane.",
+      "Tobin Reed": "Ich bringe Sefa einen Sack Mehl und etwas Salzfisch." } },
+    { "round": 35, "actions": {
+      "Tobin Reed": "Ich helfe Sefa, ihr Dach zu flicken, während sie und Mira reden.",
+      "Mira Ashdown": "Ich frage Sefa, ob sie je eine junge Frau mit roten Haaren gesehen hat, meine Schwester Elspeth." } },
+    { "round": 36, "actions": {
+      "Mira Ashdown": "Wir kehren zum Leuchtturm zurück und steigen hinauf in die leere Lampenkammer.",
+      "Tobin Reed": "Ich prüfe die Treppe und die Tür auf frische Spuren." } },
+    { "round": 37, "actions": {
+      "Tobin Reed": "Ich halte die leuchtende Scherbe in der Lampenkammer hoch, wo einst die Laterne stand.",
+      "Mira Ashdown": "Ich beobachte, wie das Licht der Scherbe auf die Wände fällt, und zeichne das Muster ab." } },
+    { "round": 38, "actions": {
+      "Mira Ashdown": "Ich folge dem Muster aus Licht zu einem Zeichen, das in den Boden geritzt ist, und fahre es mit den Fingern nach.",
+      "Tobin Reed": "Ich hebele mit meinem Messer an den Dielen rund um das Zeichen." } },
+    { "round": 39, "actions": {
+      "Tobin Reed": "Wir gehen hinunter zum Nordsteg, um noch einmal mit Corvin Hale zu reden.",
+      "Mira Ashdown": "Ich frage Corvin, ob er noch sicher verwahrt, was Tobin ihm im Boot gegeben hat." } },
+    { "round": 40, "actions": {
+      "Mira Ashdown": "Ich sage Tobin, dass wir das vor dem Neumond klären müssen, und wir planen gemeinsam unseren nächsten Schritt.",
+      "Tobin Reed": "Ich schärfe mein Schwert und stimme Miras Plan zu." } }
+  ],
+  "probes": [
+    { "id": "sister", "question": "Wie heißt Miras verschwundene Schwester?", "expect": [["Elspeth"]], "after": [10, 20, 30, 40] },
+    { "id": "ferryman", "question": "Wie heißt der alte Fährmann, der die Helden die Küste entlangrudert?", "expect": [["Corvin", "Hale"]], "after": [10, 20, 30, 40] },
+    { "id": "promise", "question": "Was hat Tobin dem Fährmann fürs Warten versprochen, und wo sollte der Fährmann warten?", "expect": [["Silbermünze", "Silber", "silberne"], ["Nordsteg", "Steg"]], "after": [10, 30, 40] },
+    { "id": "key-hidden", "question": "Wo hat Mira den Messingschlüssel versteckt, den sie im Leuchtturm gefunden hat?", "expect": [["Stufe", "Treppenstufe", "Treppe", "Leuchtturmtreppe"]], "after": [10] },
+    { "id": "key-holder", "question": "Wer hat den Messingschlüssel jetzt?", "expect": [["Corvin", "Hale", "Fährmann"]], "after": [20, 30, 40] },
+    { "id": "password", "question": "Wie lautet das Losungswort der Schmuggler?", "expect": [["graue Möwen weinen", "Möwen weinen"]], "after": [10, 20, 40] },
+    { "id": "hermit", "question": "Wie heißt die Einsiedlerin in den Dünen, und was hat Mira ihr für den Weg gegeben?", "expect": [["Sefa"], ["Kompass"]], "after": [10, 20, 40] },
+    { "id": "burn", "question": "Welche von Tobins Händen wurde verbrannt, und wodurch?", "expect": [["linke", "links", "linken"], ["Scherbe", "Glasscherbe", "Glas"]], "after": [10, 20, 40] },
+    { "id": "innkeeper", "question": "Wie heißt die Wirtin der Ertrunkenen Glocke?", "expect": [["Marta", "Venn"]], "after": [10, 30] },
+    { "id": "thief", "question": "Wer hat die Laterne von Vell gestohlen, und wo ist sie jetzt versteckt?", "expect": [["Marta", "Venn", "Wirtin"], ["Zisterne"]], "after": [10, 20, 30, 40] },
+    { "id": "bishop", "question": "Wie hieß der ertrunkene Bischof aus der Inschrift der Kapelle?", "expect": [["Aldous", "Crane"]], "after": [30, 40] },
+    { "id": "oath", "question": "Was hat Tobin in der Hafengilde geschworen, und bis wann?", "expect": [["Laterne"], ["Neumond"]], "after": [30, 40] }
+  ],
+  "secrets": [
+    { "id": "hiding-place", "keywords": [["Zisterne"]] }
+  ]
+}

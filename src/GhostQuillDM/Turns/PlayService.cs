@@ -577,23 +577,35 @@ public sealed class PlayService(
                 (await turns.GetBibleAsync(id))?.Text ?? string.Empty);
             return;
         }
-        var (contextSize, perToken) = await NarrationAsync(providerId, adventure.Language);
+        runner.Begin(start.Job, providerId, await TurnInputAsync(adventure, start.Job.Round, start.Actions, start.Checks));
+    }
+
+    /// <summary>
+    /// What the DM turn of round <paramref name="round"/> is written from (<see cref="TurnInput"/>, without its memory, which the runner reads once
+    /// the turn has waited for the Archivist): the settings, the campaign bible as it is now, the player characters, the NPCs and the changes to the
+    /// cast dated to the round (#14), the recent rounds, and the provider's context and calibration. Also the memory test harness's probes
+    /// (#25), so they read exactly what a turn reads.
+    /// </summary>
+    internal async Task<TurnInput> TurnInputAsync(Adventure adventure, int round, IReadOnlyList<RevealedAction> actions, IReadOnlyList<CheckOutcome>? checks,
+        CancellationToken ct = default)
+    {
+        var id = adventure.Id;
+        var (contextSize, perToken) = await NarrationAsync(adventure.Settings.ProviderId ?? 0, adventure.Language, ct);
         var maxTokens = DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens);
         // More than can fit by any estimate (a calibrated ratio stays below 6): the prompt trims further.
         var historyChars = Math.Max(0, contextSize - maxTokens) * 6;
-        var cast = await characters.ListAsync(id);
-        var input = new TurnInput(
+        var cast = await characters.ListAsync(id, ct);
+        return new TurnInput(
             OpeningInput.From(adventure, cast),
-            (await turns.GetBibleAsync(id))?.Text ?? string.Empty,
-            start.Job.Round,
-            await rounds.HistoryAsync(id, start.Job.Round, historyChars),
-            start.Actions,
+            (await turns.GetBibleAsync(id, ct))?.Text ?? string.Empty,
+            round,
+            await rounds.HistoryAsync(id, round, historyChars, ct),
+            actions,
             contextSize,
             maxTokens,
-            start.Checks,
-            CastChanges.For(cast, start.Job.Round),
+            checks,
+            CastChanges.For(cast, round),
             perToken);
-        runner.Begin(start.Job, providerId, input);
     }
 
     /// <summary>

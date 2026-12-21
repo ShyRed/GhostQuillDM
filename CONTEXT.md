@@ -338,6 +338,17 @@ _Avoid_: Cost, consumption
 An LLM call whose reply is one JSON object matching a schema, used for structured background work (the Archivist). It steps down a **fallback chain** of **JSON modes** (`json_schema`, `json_object`, then none with the schema in the prompt) when the server rejects one, remembers the mode that works per provider and model, and tries once more when the reply does not match the schema.
 _Avoid_: Structured output call, function call
 
+**Memory test harness**:
+The manual tool that plays scripted long adventures against a provider's models and scores what the DM remembers, per model and adventure language: by probes, by whether a planted secret stays in DM-only memory, and by language drift. Not part of CI.
+_Avoid_: Benchmark, eval suite
+
+**Probe**:
+A question the memory test harness asks the DM after a round, in a prompt built as the next DM turn's (the same memory, retrieved for the question too), scored by the keywords a right answer names.
+_Avoid_: Quiz, test question
+
+**Language drift**:
+A DM turn, summary or other memory written in another language than the adventure language.
+
 **Model substitution**:
 A provider answering with another model than the one asked for (LM Studio does so for an unknown model id); the call log records the model that answered, and the provider test warns.
 
