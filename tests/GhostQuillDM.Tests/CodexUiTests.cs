@@ -57,7 +57,7 @@ public sealed class CodexUiTests
         object[]? notes = null, long? characterId = null) => new
     {
         id, name, kind, aliases = new[] { $"alias {Xss}" }, description = $"About {name} {Xss}", visibility, status, round = 0, origin = "archivist",
-        characterId, pinned = pinned ?? [], notes = notes ?? [],
+        characterId, pinned = pinned ?? [], notes = notes ?? [], version = id + 40,
     };
 
     private static object Codex(bool host, bool secrets) => new
@@ -255,7 +255,7 @@ public sealed class CodexUiTests
         Assert.Equal("GET /api/adventures/7/codex ", sent[0]);
         Assert.Equal("POST /api/adventures/7/codex/chapters/0/unpin ", sent[1]);
         Assert.Equal("GET /api/adventures/7/codex ", sent[2]);
-        Assert.Equal("""PUT /api/adventures/7/codex/cards/1 {"name":"Jörg Ashford","kind":"npc","aliases":["Jörg","the innkeeper"],"description":"The host says so.","visibility":"public","status":"retired"}""",
+        Assert.Equal("""PUT /api/adventures/7/codex/cards/1 {"name":"Jörg Ashford","kind":"npc","aliases":["Jörg","the innkeeper"],"description":"The host says so.","visibility":"public","status":"retired","version":41}""",
             sent[3]);
         Assert.Equal("GET /api/adventures/7/codex ", sent[4]);
     }

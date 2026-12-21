@@ -464,8 +464,9 @@ public sealed class CodexTests : IAsyncDisposable
         }
         Assert.All(events, e => Assert.DoesNotContain(Marker, e.Data));
         Assert.Equal(
-            [("card", "Jörg", null), (null, null, null), (null, null, null), (null, null, null), ("chapter", null, 1), ("synopsis", null, null)],
-            events.Select(e => e.Data<CodexChangedRow>()).Select(e => (e.Entry, e.Name, e.Chapter)));
+            [("card", "Jörg", null, null), (null, null, null, null), (null, null, null, null), (null, null, null, null), ("chapter", null, 0, 1),
+                ("synopsis", null, null, null)],
+            events.Select(e => e.Data<CodexChangedRow>()).Select(e => (e.Entry, e.Name, e.FirstRound, e.LastRound)));
     }
 
     [Fact]
@@ -674,5 +675,71 @@ public sealed class CodexTests : IAsyncDisposable
         var refused = await table.Alice.SetSynopsis(table.Id, new string('x', 6001));
         Assert.Equal((HttpStatusCode.Conflict, "adventure_finished"), (refused.StatusCode, await refused.ErrorCode()));
         Assert.Equal("adventure_finished", await (await table.Alice.AddNote(table.Id, 1, "")).ErrorCode());
+    }
+
+    [Fact]
+    public async Task An_edit_of_a_card_the_archivist_made_secret_since_the_form_was_loaded_is_refused_so_the_secret_stays_secret()
+    {
+        var table = await Playing(new Dictionary<int, string>
+        {
+            [0] = Result("Mira meets Jörg.", newCards: [NewCard("Jörg", description: "The innkeeper.")]),
+            [1] = Result("Jörg poisons the wine.", updates: [Update("Jörg", "visibility", "dm_only")]),
+        });
+        await PlayAsync(table, 1, 1);
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        // The host stays surprised and opens Jörg's card: public, at this version.
+        var loaded = Assert.Single((await table.Alice.CodexOk(table.Id)).Cards);
+        long Events() => _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND type = 'codex_changed'", table.Id);
+
+        // Meanwhile round 1 becomes final and its Archivist makes the card DM-only.
+        await PlayAsync(table, 2, 2);
+        await table.Admin.WaitForArchivedAsync(table.Id, 1);
+        var stale = await table.Alice.UpdateCard(table.Id, loaded.Id!.Value,
+            new { name = "Jörg", kind = "npc", aliases = Array.Empty<string>(), description = "The innkeeper, typo fixed.", visibility = "public", status = "active", version = loaded.Version });
+
+        Assert.Equal((HttpStatusCode.Conflict, "card_changed"), (stale.StatusCode, await stale.ErrorCode()));
+        var memory = await table.Admin.MemoryOk(table.Id);
+        Assert.Equal(("dm_only", "The innkeeper."), (CardNamed(memory, "Jörg").Visibility, CardNamed(memory, "Jörg").Description));
+        Assert.Empty((await table.Bob.CodexOk(table.Id)).Cards);
+        Assert.Equal(0, Events());
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM card_values WHERE source = 'host'"));
+        // An edit without a version is refused; one made from the card as it is now is saved.
+        var unversioned = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/codex/cards/{loaded.Id}",
+            new { name = "Jörg", kind = "npc", aliases = Array.Empty<string>(), description = "X.", visibility = "dm_only", status = "active" });
+        Assert.Equal("invalid_request", await unversioned.ErrorCode());
+        var current = (await table.Alice.CodexOk(table.Id, secrets: true)).Cards.Single().Version;
+        Assert.NotEqual(loaded.Version, current);
+        var saved = await table.Alice.UpdateCardOk(table.Id, loaded.Id.Value, new
+        {
+            name = "Jörg", kind = "npc", aliases = Array.Empty<string>(), description = "The innkeeper, typo fixed.", visibility = "dm_only",
+            status = "active", version = current,
+        });
+        Assert.Equal("dm_only", saved.Visibility);
+        Assert.NotEqual(current, saved.Version);
+        Assert.Equal(1, Events());
+    }
+
+    [Fact]
+    public async Task A_chapter_edit_made_for_rounds_a_rebuild_closed_differently_since_is_refused()
+    {
+        var table = await Playing(fallback: 2);
+        await PlayAsync(table, 1, 4);
+        await SettledAsync(table, 3);
+        var read = (await table.Alice.CodexOk(table.Id)).Chapters[0];
+        Assert.Equal((0, 1), (read.FirstRound, read.LastRound));
+
+        // A rebuild under a fallback of 3 closes the chapter of round 0 again with rounds 0 to 2.
+        (await table.Admin.PutAsJsonAsync("/api/admin/settings", new { chapterFallbackRounds = 3 })).EnsureSuccessStatusCode();
+        (await table.Admin.Rebuild(table.Id)).EnsureSuccessStatusCode();
+        var memory = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Chapters!.Count > 0 && m.Chapters[0].LastRound == 2
+            && m.ChapterJobs!.All(j => j.State is "done" or "skipped"), "chapter 1 to close again with rounds 0 to 2");
+
+        var stale = await table.Alice.SetChapter(table.Id, 0, "About rounds 0 and 1.", lastRound: read.LastRound);
+        Assert.Equal((HttpStatusCode.Conflict, "chapter_changed"), (stale.StatusCode, await stale.ErrorCode()));
+        Assert.Equal(("A quiet chapter passed.", false), (memory.Chapters![0].Summary, memory.Chapters[0].Pinned));
+        Assert.False((await table.Admin.MemoryOk(table.Id)).Chapters![0].Pinned);
+        var unnamed = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/codex/chapters/0", new { text = "About rounds 0 to 2." });
+        Assert.Equal("invalid_request", await unnamed.ErrorCode());
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetChapter(table.Id, 0, "About rounds 0 to 2.", lastRound: 2)).StatusCode);
     }
 }

@@ -42,9 +42,10 @@ public sealed class CodexStore(Db db)
         var characters = (await CharacterStore.ListAsync(connection, transaction, adventureId, ct))
             .Select(c => new CodexCharacter(c.Id, c.Details.Name, c.Details.Concept, c.Details.Appearance, c.CastOrPlaying.Status, c.Down, c.Dead, c.Username))
             .ToList();
+        var versions = host ? await VersionsAsync(connection, transaction, adventureId, ct) : [];
         var cards = (await EntityCardStore.CardsAsync(connection, transaction, adventureId, ct: ct))
             .Where(c => secrets || c.Visibility == ArchivistSchema.Public)
-            .Select(c => View(c, secrets, host))
+            .Select(c => View(c, secrets, host ? versions.GetValueOrDefault(c.Id) : null))
             .ToList();
         var chapters = (await ChapterStore.ChaptersAsync(connection, transaction, adventureId, ct)).Select(CodexChapter.From).ToList();
         var synopsis = await ChapterStore.CurrentSynopsisAsync(connection, transaction, adventureId, ct) is { } current ? CodexSynopsis.From(current) : null;
@@ -82,12 +83,32 @@ public sealed class CodexStore(Db db)
     }
 
     /// <summary>
-    /// A card as the Codex shows it; without <paramref name="secrets"/> its public notes only, and its id only for the host (<paramref name="host"/>),
-    /// whose tools name it.
+    /// A card as the Codex shows it; without <paramref name="secrets"/> its public notes only. Its id and <paramref name="version"/> only for the host
+    /// (null for players), whose tools name the card and the version an edit was made from.
     /// </summary>
-    private static CodexCard View(EntityCard card, bool secrets, bool host) =>
-        new(host ? card.Id : null, card.Name, card.Kind, [.. card.Aliases], card.Description, card.Visibility, card.Status, card.Round, card.Origin,
-            card.CharacterId, [.. EntityCards.Fields.Where(card.IsPinned)], [.. card.Notes.Where(n => secrets || n.Visibility == ArchivistSchema.Public)]);
+    private static CodexCard View(EntityCard card, bool secrets, long? version) =>
+        new(version is null ? null : card.Id, card.Name, card.Kind, [.. card.Aliases], card.Description, card.Visibility, card.Status, card.Round,
+            card.Origin, card.CharacterId, [.. EntityCards.Fields.Where(card.IsPinned)],
+            [.. card.Notes.Where(n => secrets || n.Visibility == ArchivistSchema.Public)], version);
+
+    /// <summary>
+    /// Each card's version: the row id of its newest value. Values are only added (or dropped by a rebuild), so any change of a field, by the Archivist,
+    /// a rebuild or the host, gives the card another version; a note does not, as an edit cannot overwrite one.
+    /// </summary>
+    private static async Task<Dictionary<long, long>> VersionsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct)
+    {
+        var versions = new Dictionary<long, long>();
+        await using var find = connection.Command(
+            "SELECT v.card_id, MAX(v.id) FROM card_values v JOIN entity_cards e ON e.id = v.card_id WHERE e.adventure_id = $id GROUP BY v.card_id",
+            transaction).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            versions[reader.GetInt64(0)] = reader.GetInt64(1);
+        }
+        return versions;
+    }
 
     /// <summary>
     /// The host makes a card: checked by the Archivist's rules for a new card, then written whole as pinned host values. The answer shows the card as
@@ -105,14 +126,23 @@ public sealed class CodexStore(Db db)
             return await CardChangedAsync(connection, transaction, adventureId, id, secrets, ct);
         }, ct);
 
-    /// <summary>The host's edit of a whole card: checked like a new card (the names it has already are not checked again), written as pinned host values.</summary>
-    public Task<(Outcome<CodexCard> Outcome, FeedEvent? Event)> UpdateCardAsync(long adventureId, long cardId, HostCardInput card, bool secrets,
+    /// <summary>
+    /// The host's edit of a whole card, made from its version <paramref name="version"/>: refused (<c>card_changed</c>) when the card has changed
+    /// since, in the same transaction as the write, so a stale form never overwrites a newer value (above all a visibility the Archivist set to
+    /// DM-only while a host who stays surprised had it open, which would make the secret public, pinned). Checked like a new card (the names it has
+    /// already are not checked again), written as pinned host values.
+    /// </summary>
+    public Task<(Outcome<CodexCard> Outcome, FeedEvent? Event)> UpdateCardAsync(long adventureId, long cardId, long version, HostCardInput card, bool secrets,
         DateTimeOffset now, CancellationToken ct = default) =>
         EditAsync<CodexCard>(adventureId, now, async (connection, transaction, round) =>
         {
             if (await CardAsync(connection, transaction, adventureId, cardId, ct) is not { } self)
             {
                 return new(Outcome<CodexCard>.NotFound());
+            }
+            if ((await VersionsAsync(connection, transaction, adventureId, ct)).GetValueOrDefault(cardId) != version)
+            {
+                return new(Outcome<CodexCard>.Fail(Failure.Conflict, CodexErrors.CardChanged));
             }
             if (await CardErrorAsync(connection, transaction, adventureId, card, self, ct) is { } error)
             {
@@ -149,11 +179,22 @@ public sealed class CodexStore(Db db)
             return await CardChangedAsync(connection, transaction, adventureId, cardId, secrets, ct) with { Changed = changed };
         }, ct);
 
-    /// <summary>The host's summary of the closed chapter that begins with round <paramref name="firstRound"/>, pinned.</summary>
-    public Task<(Outcome<CodexChapter> Outcome, FeedEvent? Event)> SetChapterAsync(long adventureId, int firstRound, string summary, DateTimeOffset now,
-        CancellationToken ct = default) =>
+    /// <summary>
+    /// The host's summary of the closed chapter that begins with round <paramref name="firstRound"/> and, as the host read it, ends with
+    /// <paramref name="lastRound"/>, pinned. A chapter a rebuild closed again with the same first round but another last round is refused
+    /// (<c>chapter_changed</c>): the text was written for other rounds.
+    /// </summary>
+    public Task<(Outcome<CodexChapter> Outcome, FeedEvent? Event)> SetChapterAsync(long adventureId, int firstRound, int lastRound, string summary,
+        DateTimeOffset now, CancellationToken ct = default) =>
         EditAsync<CodexChapter>(adventureId, now, async (connection, transaction, _) =>
-            Chapter(await ChapterStore.SetSummaryAsync(connection, transaction, adventureId, firstRound, summary, ct), changed: true), ct);
+        {
+            var chapter = (await ChapterStore.ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.FirstRound == firstRound);
+            if (chapter is not null && chapter.LastRound != lastRound)
+            {
+                return new(Outcome<CodexChapter>.Fail(Failure.Conflict, CodexErrors.ChapterChanged));
+            }
+            return Chapter(await ChapterStore.SetSummaryAsync(connection, transaction, adventureId, firstRound, summary, ct), changed: true);
+        }, ct);
 
     /// <summary>The host gives a chapter back to the Archivist: no longer pinned, so a rebuild may close it again.</summary>
     public Task<(Outcome<CodexChapter> Outcome, FeedEvent? Event)> UnpinChapterAsync(long adventureId, int firstRound, DateTimeOffset now,
@@ -180,12 +221,12 @@ public sealed class CodexStore(Db db)
     private static Edit<CodexChapter> Chapter(ChapterView? chapter, bool changed) =>
         chapter is null
             ? new(Outcome<CodexChapter>.NotFound())
-            : new(Outcome<CodexChapter>.Ok(CodexChapter.From(chapter)), new CodexChangedEvent(CodexEvents.Chapter, null, chapter.Number, default), changed);
+            : new(Outcome<CodexChapter>.Ok(CodexChapter.From(chapter)), new CodexChangedEvent(CodexEvents.Chapter, null, chapter.FirstRound, chapter.LastRound, default), changed);
 
     private static Edit<CodexSynopsis> Synopsis(SynopsisView? synopsis, bool changed) =>
         synopsis is null
             ? new(Outcome<CodexSynopsis>.Fail(Failure.Conflict, CodexErrors.NoSynopsis))
-            : new(Outcome<CodexSynopsis>.Ok(CodexSynopsis.From(synopsis)), new CodexChangedEvent(CodexEvents.Synopsis, null, null, default), changed);
+            : new(Outcome<CodexSynopsis>.Ok(CodexSynopsis.From(synopsis)), new CodexChangedEvent(CodexEvents.Synopsis, null, null, null, default), changed);
 
     /// <summary>
     /// Runs one host edit in its own transaction: refused while the adventure is in Setup (<c>not_started</c>) or finished (<c>adventure_finished</c>);
@@ -218,7 +259,7 @@ public sealed class CodexStore(Db db)
         FeedEvent? appended = null;
         if (changed)
         {
-            var data = JsonSerializer.Serialize((entry ?? new CodexChangedEvent(null, null, null, default)) with { At = now },
+            var data = JsonSerializer.Serialize((entry ?? new CodexChangedEvent(null, null, null, null, default)) with { At = now },
                 AppJsonContext.Default.CodexChangedEvent);
             appended = await FeedStore.AppendAsync(connection, transaction, adventureId, CodexEvents.CodexChanged, data, now, null, ct);
         }
@@ -239,8 +280,9 @@ public sealed class CodexStore(Db db)
         bool secrets, CancellationToken ct)
     {
         var card = (await CardAsync(connection, transaction, adventureId, cardId, ct))!;
-        return new(Outcome<CodexCard>.Ok(View(card, secrets, host: true)),
-            card.Visibility == ArchivistSchema.Public ? new CodexChangedEvent(CodexEvents.Card, card.Name, null, default) : null);
+        var version = (await VersionsAsync(connection, transaction, adventureId, ct))[cardId];
+        return new(Outcome<CodexCard>.Ok(View(card, secrets, version)),
+            card.Visibility == ArchivistSchema.Public ? new CodexChangedEvent(CodexEvents.Card, card.Name, null, null, default) : null);
     }
 
     /// <summary>Why the host's card is refused (<see cref="CardRules.HostCard"/> against every card now and today's player characters), or null.</summary>

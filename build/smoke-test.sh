@@ -287,7 +287,9 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adve
 # Players get no card ids (their gaps would count the secret cards); the host's view has them.
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex" >"$WORK/codex-host.json" || fail "the host could not read the Codex"
 DRAGON_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["cards"] if c["name"] == "Drache"))' "$WORK/codex-host.json")"
-printf '{"name":"Drache","kind":"npc","aliases":["der Drache","Drachen"],"description":"Ein alter Drache, vom Host festgelegt.","visibility":"public","status":"active"}' >"$WORK/dragon.json"
+# An edit names the version of the card it was made from (a card changed since is refused, card_changed).
+DRAGON_VERSION="$("$PYTHON" -c 'import json, sys; print(next(c["version"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["cards"] if c["name"] == "Drache"))' "$WORK/codex-host.json")"
+printf '{"name":"Drache","kind":"npc","aliases":["der Drache","Drachen"],"description":"Ein alter Drache, vom Host festgelegt.","visibility":"public","status":"active","version":%s}' "$DRAGON_VERSION" >"$WORK/dragon.json"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/dragon.json" "$URL/api/adventures/${ADVENTURE_ID}/codex/cards/${DRAGON_ID}")"
 [[ "$STATUS" == "403" ]] || fail "a player's Codex edit returned $STATUS instead of 403"
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/dragon.json" "$URL/api/adventures/${ADVENTURE_ID}/codex/cards/${DRAGON_ID}" \

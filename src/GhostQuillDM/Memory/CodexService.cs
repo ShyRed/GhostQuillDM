@@ -36,12 +36,16 @@ public sealed class CodexService(CodexStore store, AdventureStore adventures, Ad
             : EditAsync(userId, id, () => store.CreateCardAsync(id,
                 CardRules.CleanHost(name, kind, request.Aliases ?? [], request.Description ?? "", visibility, EntityCards.Active), secrets, clock.GetUtcNow()), ct);
 
-    /// <summary>The host's edit of a whole card (every field given), pinned.</summary>
+    /// <summary>The host's edit of a whole card (every field given, and the version it was made from), pinned.</summary>
     public Task<Outcome<CodexCard>> UpdateCardAsync(long userId, long id, long cardId, CodexCardRequest request, bool secrets, CancellationToken ct = default) =>
-        request is not { Name: { } name, Kind: { } kind, Aliases: { } aliases, Description: { } description, Visibility: { } visibility, Status: { } status }
+        request is not
+        {
+            Name: { } name, Kind: { } kind, Aliases: { } aliases, Description: { } description, Visibility: { } visibility, Status: { } status,
+            Version: { } version,
+        }
             ? RefuseAsync<CodexCard>(userId, id, CodexErrors.InvalidRequest, ct)
-            : EditAsync(userId, id, () => store.UpdateCardAsync(id, cardId, CardRules.CleanHost(name, kind, aliases, description, visibility, status), secrets,
-                clock.GetUtcNow()), ct);
+            : EditAsync(userId, id, () => store.UpdateCardAsync(id, cardId, version, CardRules.CleanHost(name, kind, aliases, description, visibility, status),
+                secrets, clock.GetUtcNow()), ct);
 
     /// <summary>The host appends a note (1–400 code points, public or dm_only) to a card.</summary>
     public Task<Outcome<CodexCard>> AddNoteAsync(long userId, long id, long cardId, CodexNoteRequest request, bool secrets, CancellationToken ct = default)
@@ -60,11 +64,20 @@ public sealed class CodexService(CodexStore store, AdventureStore adventures, Ad
     public Task<Outcome<CodexCard>> UnpinCardAsync(long userId, long id, long cardId, bool secrets, CancellationToken ct = default) =>
         EditAsync(userId, id, () => store.UnpinCardAsync(id, cardId, secrets, clock.GetUtcNow()), ct);
 
-    /// <summary>The host's summary (1–3,000 code points) of the chapter that begins with round <paramref name="firstRound"/>, pinned.</summary>
-    public Task<Outcome<CodexChapter>> SetChapterAsync(long userId, long id, int firstRound, CodexTextRequest request, CancellationToken ct = default) =>
-        HostText(request, ChapterPrompts.MaxChapterSummary) is { } text
-            ? EditAsync(userId, id, () => store.SetChapterAsync(id, firstRound, text, clock.GetUtcNow()), ct)
+    /// <summary>
+    /// The host's summary (1–3,000 code points) of the chapter that begins with round <paramref name="firstRound"/> and ends with the request's last
+    /// round (required: <c>invalid_request</c>), pinned.
+    /// </summary>
+    public Task<Outcome<CodexChapter>> SetChapterAsync(long userId, long id, int firstRound, CodexTextRequest request, CancellationToken ct = default)
+    {
+        if (request.LastRound is not { } lastRound)
+        {
+            return RefuseAsync<CodexChapter>(userId, id, CodexErrors.InvalidRequest, ct);
+        }
+        return HostText(request, ChapterPrompts.MaxChapterSummary) is { } text
+            ? EditAsync(userId, id, () => store.SetChapterAsync(id, firstRound, lastRound, text, clock.GetUtcNow()), ct)
             : RefuseAsync<CodexChapter>(userId, id, CodexErrors.InvalidSummary, ct, ChapterPrompts.MaxChapterSummary);
+    }
 
     /// <summary>The host gives the chapter that begins with round <paramref name="firstRound"/> back to the Archivist.</summary>
     public Task<Outcome<CodexChapter>> UnpinChapterAsync(long userId, long id, int firstRound, CancellationToken ct = default) =>

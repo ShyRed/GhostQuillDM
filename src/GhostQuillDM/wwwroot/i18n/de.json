@@ -891,7 +891,7 @@
   "codex.unpinHint": "Hebt die Festlegung auf: Der Archivar darf es ab der neuesten finalen Runde wieder ändern.",
   "codex.unpinned": "Dem Archivar zurückgegeben.",
   "story.codexCard": "Der Host hat {name} im Kodex überarbeitet.",
-  "story.codexChapter": "Der Host hat Kapitel {number} im Kodex neu geschrieben.",
+  "story.codexChapter": "Der Host hat das Kapitel der Runden {first}–{last} im Kodex neu geschrieben.",
   "story.codexSynopsis": "Der Host hat die Synopsis im Kodex neu geschrieben.",
   "story.codexChanged": "Der Host hat den Kodex überarbeitet.",
   "error.invalid_card_name": "Der Name einer Karte braucht 1 bis 60 Zeichen und darf kein einzelnes häufiges Wort wie „der“ sein.",
@@ -905,5 +905,7 @@
   "error.invalid_note": "Eine Notiz braucht 1 bis 400 Zeichen.",
   "error.invalid_chapter_summary": "Eine Kapitelzusammenfassung braucht 1 bis 3.000 Zeichen.",
   "error.invalid_synopsis": "Die Synopsis braucht 1 bis 6.000 Zeichen.",
-  "error.no_synopsis": "Es gibt noch keine Synopsis: Sie entsteht, wenn das erste Kapitel endet."
+  "error.no_synopsis": "Es gibt noch keine Synopsis: Sie entsteht, wenn das erste Kapitel endet.",
+  "error.card_changed": "Diese Karte hat sich geändert, seit du sie geöffnet hast, deshalb wurde deine Änderung nicht gespeichert. Der Kodex wurde neu geladen; bearbeite die Karte noch einmal, wenn du willst.",
+  "error.chapter_changed": "Dieses Kapitel wurde seit dem Öffnen mit anderen Runden neu abgeschlossen, deshalb wurde deine Änderung nicht gespeichert. Der Kodex wurde neu geladen."
 }

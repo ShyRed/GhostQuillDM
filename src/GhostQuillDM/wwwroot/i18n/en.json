@@ -891,7 +891,7 @@
   "codex.unpinHint": "Unpins it: the Archivist may change it again from the newest final round on.",
   "codex.unpinned": "Given back to the Archivist.",
   "story.codexCard": "The host updated {name} in the Codex.",
-  "story.codexChapter": "The host rewrote chapter {number} in the Codex.",
+  "story.codexChapter": "The host rewrote the chapter of rounds {first}–{last} in the Codex.",
   "story.codexSynopsis": "The host rewrote the synopsis in the Codex.",
   "story.codexChanged": "The host updated the Codex.",
   "error.invalid_card_name": "A card's name needs 1 to 60 characters and must not be a single common word such as “the”.",
@@ -905,5 +905,7 @@
   "error.invalid_note": "A note needs 1 to 400 characters.",
   "error.invalid_chapter_summary": "A chapter summary needs 1 to 3,000 characters.",
   "error.invalid_synopsis": "The synopsis needs 1 to 6,000 characters.",
-  "error.no_synopsis": "There is no synopsis yet: it is written when the first chapter closes."
+  "error.no_synopsis": "There is no synopsis yet: it is written when the first chapter closes.",
+  "error.card_changed": "This card changed since you opened it, so your edit was not saved. The Codex has been loaded again; edit the card anew if you still want to.",
+  "error.chapter_changed": "This chapter was closed again with other rounds since you opened it, so your edit was not saved. The Codex has been loaded again."
 }

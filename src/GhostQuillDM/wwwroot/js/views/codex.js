@@ -168,7 +168,10 @@ function select(name, values, current, label) {
   return el('select', { name }, values.map((value) => el('option', { value, selected: value === current }, label(value))));
 }
 
-/** The host's card form: every field, the whole card is saved and pinned. `card` is null for a new card. */
+/**
+ * The host's card form: every field, the whole card is saved and pinned, with the version it was loaded at (the server refuses the edit if the card
+ * changed since). `card` is null for a new card.
+ */
 export function cardForm(card, onSave, onCancel) {
   const name = el('input', { name: 'name', maxlength: NAME_MAX, required: true, value: card?.name ?? '' });
   const kind = select('kind', KINDS, card?.kind ?? 'npc', (k) => t(`codex.kind.${k}`));
@@ -194,6 +197,7 @@ export function cardForm(card, onSave, onCancel) {
       description: description.value,
       visibility: visibility.value,
       status: card ? status.value : 'active',
+      ...(card ? { version: card.version } : {}),
     }, save);
   });
   return form;
@@ -265,9 +269,15 @@ export async function codexView(app, id) {
       editor.replaceChildren();
       await load(note);
     } catch (error) {
+      // Changed since it was loaded (by the Archivist, or a rebuild): the form is stale, so it closes and the Codex loads again.
+      if (error.code === 'card_changed' || error.code === 'chapter_changed') {
+        editor.replaceChildren();
+        await load().catch(() => {});
+      } else if (button) {
+        button.disabled = false;
+      }
       status.replaceChildren(message('error', errorText(error.code)));
       status.scrollIntoView?.({ block: 'nearest' });
-      if (button) button.disabled = false;
     }
   }
 
@@ -281,7 +291,8 @@ export async function codexView(app, id) {
       if (kind === 'card') editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.editCard', { name: item.name })),
         cardForm(item, save(`/cards/${item.id}${view()}`), close)));
       else if (kind === 'chapter') editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.chapter', { number: item.number })),
-        textForm(t('codex.summary'), item.summary, SUMMARY_MAX, save(`/chapters/${item.firstRound}`), close)));
+        textForm(t('codex.summary'), item.summary, SUMMARY_MAX,
+          (data, button) => save(`/chapters/${item.firstRound}`)({ ...data, lastRound: item.lastRound }, button), close)));
       else editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.section.synopsis')),
         textForm(t('codex.section.synopsis'), item.text, SYNOPSIS_MAX, save('/synopsis'), close)));
       editor.querySelector?.('input, textarea')?.focus();

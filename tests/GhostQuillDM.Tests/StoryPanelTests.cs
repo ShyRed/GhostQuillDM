@@ -404,7 +404,7 @@ public sealed class StoryPanelTests : IDisposable
         var text = Story("player", """
             [
               ['codex_changed', { entry: 'card', name: 'Jörg', at: '2026-12-20T10:00:00Z' }],
-              ['codex_changed', { entry: 'chapter', chapter: 2, at: '2026-12-20T10:01:00Z' }],
+              ['codex_changed', { entry: 'chapter', firstRound: 3, lastRound: 5, at: '2026-12-20T10:01:00Z' }],
               ['codex_changed', { entry: 'synopsis', at: '2026-12-20T10:02:00Z' }],
               ['codex_changed', { at: '2026-12-20T10:03:00Z' }],
             ]

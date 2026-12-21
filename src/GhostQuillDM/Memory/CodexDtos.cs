@@ -11,10 +11,11 @@ public sealed record CodexCharacter(long Id, string Name, string Concept, string
 /// <summary>
 /// An entity card as the Codex shows it (#22): its state now, the fields the host pinned, where it came from (<c>archivist</c>, <c>character</c>,
 /// <c>host</c>), the character it stands for (an NPC's card) and its notes. A player sees public cards only, with their public notes, and no
-/// <see cref="Id"/>: card ids count every card, so the gaps between public ones would tell how many secret ones there are (ADR-0030).
+/// <see cref="Id"/>: card ids count every card, so the gaps between public ones would tell how many secret ones there are (ADR-0030). The host also
+/// gets its <see cref="Version"/> (its newest value's row id), which an edit sends back: an edit of a card changed since is refused.
 /// </summary>
 public sealed record CodexCard(long? Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
-    string Origin, long? CharacterId, List<string> Pinned, List<CardNote> Notes);
+    string Origin, long? CharacterId, List<string> Pinned, List<CardNote> Notes, long? Version = null);
 
 /// <summary>
 /// A closed chapter in the Codex: its number, rounds, summary (empty when its rounds had none) and whether the host pinned it. The host's edits name
@@ -48,24 +49,29 @@ public sealed record CodexResponse(long AdventureId, string Title, string State,
     List<CodexCard> Cards, List<CodexChapter> Chapters, CodexSynopsis? Synopsis, List<CodexThread>? Threads = null, List<CodexFact>? Facts = null);
 
 /// <summary>
-/// The host's card (#22): every field; a missing one is refused (<c>invalid_request</c>). For a new card <see cref="Status"/> may be left out
-/// (active). Aliases are the whole list.
+/// The host's card (#22): every field; a missing one is refused (<c>invalid_request</c>). For a new card <see cref="Status"/> and
+/// <see cref="Version"/> may be left out (active). Aliases are the whole list. An edit names the <see cref="Version"/> of the card it was made
+/// from (<see cref="CodexCard.Version"/>), so it never overwrites what changed since, a visibility the Archivist set to DM-only least of all.
 /// </summary>
-public sealed record CodexCardRequest(string? Name, string? Kind, List<string>? Aliases, string? Description, string? Visibility, string? Status);
+public sealed record CodexCardRequest(string? Name, string? Kind, List<string>? Aliases, string? Description, string? Visibility, string? Status,
+    long? Version = null);
 
 /// <summary>A note the host appends to a card (#22), with its visibility.</summary>
 public sealed record CodexNoteRequest(string? Text, string? Visibility);
 
-/// <summary>The host's text for a chapter summary or the synopsis (#22).</summary>
-public sealed record CodexTextRequest(string? Text);
+/// <summary>
+/// The host's text for a chapter summary or the synopsis (#22). A chapter's edit also names the chapter's <see cref="LastRound"/> as the host read
+/// it: a chapter a rebuild closed again with the same first round but other rounds is another chapter (<c>chapter_changed</c>).
+/// </summary>
+public sealed record CodexTextRequest(string? Text, int? LastRound = null);
 
 /// <summary>
 /// Payload of a <see cref="CodexEvents.CodexChanged"/> feed event: the host changed the Codex (#22, ADR-0030). It names what changed only when that is
 /// public after the change: <see cref="Entry"/> (<c>card</c>, <c>chapter</c>, <c>synopsis</c>) with the card's <see cref="Name"/> or the chapter's
-/// <see cref="Chapter"/> number. A change to anything DM-only (a secret card, a DM-only note, a card made secret) carries only its time, as the feed
-/// is everyone's.
+/// rounds (<see cref="FirstRound"/> to <see cref="LastRound"/>: its number shifts while a rebuild closes chapters again, its rounds do not). A change
+/// to anything DM-only (a secret card, a DM-only note, a card made secret) carries only its time, as the feed is everyone's.
 /// </summary>
-public sealed record CodexChangedEvent(string? Entry, string? Name, int? Chapter, DateTimeOffset At);
+public sealed record CodexChangedEvent(string? Entry, string? Name, int? FirstRound, int? LastRound, DateTimeOffset At);
 
 /// <summary>The Codex's feed event (#22).</summary>
 public static class CodexEvents
@@ -112,6 +118,12 @@ public static class CodexErrors
 
     /// <summary>A synopsis is empty or longer than 6,000 code points.</summary>
     public const string InvalidSynopsis = "invalid_synopsis";
+
+    /// <summary>The card changed since the host loaded it (the edit names an older version): the edit would overwrite what changed.</summary>
+    public const string CardChanged = "card_changed";
+
+    /// <summary>The chapter of that first round ends with another round than the host read: a rebuild closed it again.</summary>
+    public const string ChapterChanged = "chapter_changed";
 
     /// <summary>The adventure has no synopsis yet to edit: it gets its first when its first chapter closes.</summary>
     public const string NoSynopsis = "no_synopsis";

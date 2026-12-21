@@ -720,7 +720,7 @@ export function storyPanel(adventure) {
   function codexText(data) {
     switch (data.entry) {
       case 'card': return t('story.codexCard', { name: data.name });
-      case 'chapter': return t('story.codexChapter', { number: data.chapter });
+      case 'chapter': return t('story.codexChapter', { first: data.firstRound, last: data.lastRound });
       case 'synopsis': return t('story.codexSynopsis');
       default: return t('story.codexChanged');
     }
