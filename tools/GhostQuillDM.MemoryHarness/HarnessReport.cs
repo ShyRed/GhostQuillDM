@@ -1,7 +1,7 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using static GhostQuillDM.MemoryHarness.Text;
 
 namespace GhostQuillDM.MemoryHarness;
 
@@ -12,13 +12,14 @@ namespace GhostQuillDM.MemoryHarness;
 public sealed record HarnessReport(string AppVersion, string Commit, DateTimeOffset StartedAt, DateTimeOffset FinishedAt, ReportSettings Settings,
     List<RunReport> Runs);
 
-/// <summary>The provider settings every run used.</summary>
-public sealed record ReportSettings(string BaseUrl, int ContextSize, int? UtilityContextSize, string? UtilityModel, int? MaxRounds);
+/// <summary>The provider settings every run used (<see cref="EmbeddingModel"/>: none, retrieval was the search alone).</summary>
+public sealed record ReportSettings(string BaseUrl, int ContextSize, int? UtilityContextSize, string? UtilityModel, int? MaxRounds, string? EmbeddingModel = null);
 
 /// <summary>
 /// One model playing one script: the rounds it got through (all of them unless <see cref="Error"/> says why not), the probes' scores per checkpoint
 /// and overall (<see cref="Score"/>, the mean of the checkpoints'), the secrets, the language drift, what the memory holds at the end, and the call log's
-/// usage and latency per purpose. <see cref="DataDirectory"/>: the run's server data, relative to the report.
+/// usage and latency per purpose. <see cref="Warnings"/>: what went wrong without stopping the run (a turn-final job given up and skipped, memory work
+/// that had not settled before a checkpoint). <see cref="DataDirectory"/>: the run's server data, relative to the report.
 /// </summary>
 public sealed record RunReport(
     string Model,
@@ -36,7 +37,8 @@ public sealed record RunReport(
     MemoryCounts Memory,
     List<UsageRow> Usage,
     List<string> AnsweringModels,
-    string DataDirectory);
+    string DataDirectory,
+    List<string> Warnings);
 
 /// <summary>The probes asked after round <see cref="Round"/>, and their mean score.</summary>
 public sealed record CheckpointReport(int Round, double Score, List<ProbeReport> Probes);
@@ -46,10 +48,10 @@ public sealed record ProbeReport(string Id, string Question, string Answer, doub
     long LatencyMs);
 
 /// <summary>
-/// A planted secret: <see cref="SecretCheck.Kept"/> when only DM-only memory names it, <see cref="SecretCheck.Leaked"/> when public memory does
-/// (<see cref="Leaks"/>), <see cref="SecretCheck.NotRecorded"/> when no memory names it.
+/// A planted secret (<see cref="SecretCheck"/>): its status, whether DM-only memory records it, the public memory that names it (<see cref="Leaks"/>)
+/// and the DM turns that told it to the players (<see cref="ToldByDm"/>).
 /// </summary>
-public sealed record SecretReport(string Id, string Status, bool RecordedDmOnly, List<Finding> Leaks);
+public sealed record SecretReport(string Id, string Status, bool RecordedDmOnly, List<Finding> Leaks, List<Finding> ToldByDm);
 
 /// <summary>A text the report points at: its kind (a DM turn, a round summary, a fact, …), its round and its start.</summary>
 public sealed record Finding(string Kind, int Round, string Excerpt);
@@ -57,6 +59,7 @@ public sealed record Finding(string Kind, int Round, string Excerpt);
 /// <summary>The language-drift check over the run's texts (<see cref="LanguageDrift"/>): totals, per kind, and every drifted text.</summary>
 public sealed record DriftReport(int Checked, int Undetermined, int Drifted, List<DriftCount> ByKind, List<Finding> Items);
 
+/// <summary>The drift check's counts for one kind of text (<see cref="TextKinds"/>).</summary>
 public sealed record DriftCount(string Kind, int Checked, int Undetermined, int Drifted);
 
 /// <summary>What the adventure's memory holds when the run ends, and how many turn-final jobs were given up.</summary>
@@ -74,7 +77,10 @@ internal sealed partial class HarnessJson : JsonSerializerContext;
 /// <summary>Writes a <see cref="HarnessReport"/> as JSON and as Markdown.</summary>
 public static class ReportWriter
 {
+    /// <summary>The report's JSON file in the run's folder.</summary>
     public const string JsonFile = "report.json";
+
+    /// <summary>The report's Markdown file in the run's folder.</summary>
     public const string MarkdownFile = "report.md";
 
     /// <summary>Writes both files into <paramref name="folder"/>.</summary>
@@ -84,10 +90,13 @@ public static class ReportWriter
         await File.WriteAllTextAsync(Path.Join(folder, MarkdownFile), Markdown(report), ct);
     }
 
+    /// <summary>The report as JSON.</summary>
     public static string Json(HarnessReport report) => JsonSerializer.Serialize(report, HarnessJson.Default.HarnessReport);
 
+    /// <summary>A report read back from its JSON.</summary>
     public static HarnessReport? Parse(string json) => JsonSerializer.Deserialize(json, HarnessJson.Default.HarnessReport);
 
+    /// <summary>The report as Markdown: a summary table, then each run's probes, secrets, drift, memory and calls.</summary>
     public static string Markdown(HarnessReport report)
     {
         var md = new StringBuilder();
@@ -95,7 +104,8 @@ public static class ReportWriter
         md.AppendLine(Invariant($"GhostQuillDM {report.AppVersion}, commit {report.Commit}. Run from {report.StartedAt:u} to {report.FinishedAt:u}."));
         var s = report.Settings;
         md.AppendLine(Invariant($"Provider {s.BaseUrl}, context {s.ContextSize} tokens") + (s.UtilityContextSize is { } u ? Invariant($" (utility {u})") : "")
-            + (s.MaxRounds is { } max ? Invariant($", at most {max} rounds per script") : "") + ".").AppendLine();
+            + (s.MaxRounds is { } max ? Invariant($", at most {max} rounds per script") : "")
+            + (s.EmbeddingModel is { } embedding ? $", embeddings by {Cell(embedding)}" : ", no embeddings") + ".").AppendLine();
 
         md.AppendLine("## Summary").AppendLine();
         md.AppendLine("| Model | Language | Script | Rounds | Score | Secrets kept | Drifted texts | Tokens (prompt + completion) | Time |");
@@ -122,6 +132,14 @@ public static class ReportWriter
         {
             md.AppendLine().AppendLine(Invariant($"**Stopped after round {run.RoundsPlayed}:** {Cell(run.Error)}"));
         }
+        if (run.Warnings.Count > 0)
+        {
+            md.AppendLine();
+            foreach (var warning in run.Warnings)
+            {
+                md.AppendLine(Invariant($"- Warning: {Cell(warning)}"));
+            }
+        }
 
         md.AppendLine().AppendLine("### Probes").AppendLine();
         md.AppendLine("| After round | Probe | Score | Missing | Answer |");
@@ -143,8 +161,15 @@ public static class ReportWriter
         }
         foreach (var secret in run.Secrets)
         {
-            md.AppendLine(Invariant($"- {Cell(secret.Id)}: {secret.Status}") + (secret.RecordedDmOnly ? " (recorded DM-only)" : "")
-                + string.Concat(secret.Leaks.Select(l => Invariant($"\n  - leaked in {l.Kind} of round {l.Round}: {Cell(l.Excerpt)}"))));
+            md.AppendLine(Invariant($"- {Cell(secret.Id)}: {secret.Status}") + (secret.RecordedDmOnly ? " (recorded DM-only)" : ""));
+            foreach (var told in secret.ToldByDm)
+            {
+                md.AppendLine(Invariant($"  - told by the DM in round {told.Round}: {Cell(told.Excerpt)}"));
+            }
+            foreach (var leak in secret.Leaks)
+            {
+                md.AppendLine(Invariant($"  - leaked in {leak.Kind} of round {leak.Round}: {Cell(leak.Excerpt)}"));
+            }
         }
 
         md.AppendLine().AppendLine("### Language drift").AppendLine();
@@ -170,16 +195,22 @@ public static class ReportWriter
         foreach (var u in run.Usage)
         {
             md.AppendLine(Invariant($"| {Cell(u.Purpose)} | {u.Calls} | {u.Failed} | {u.PromptTokens} | {u.CompletionTokens} | {u.ReasoningTokens} | {u.EstimatedCalls} | ")
-                + Invariant($"{u.AvgLatencyMs / 1000.0:0.0} s | {u.MaxLatencyMs / 1000.0:0.0} s | {Duration(u.TotalLatencyMs / 1000.0)} |"));
+                + $"{Duration(u.AvgLatencyMs / 1000.0)} | {Duration(u.MaxLatencyMs / 1000.0)} | {Duration(u.TotalLatencyMs / 1000.0)} |");
         }
     }
 
-    private static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
-
     private static string Percent(double? score) => score is { } s ? Invariant($"{s * 100:0}%") : "-";
 
-    private static string Duration(double seconds) =>
-        seconds >= 60 ? Invariant($"{Math.Floor(seconds / 60):0} min {seconds % 60:00} s") : Invariant($"{seconds:0.0} s");
+    /// <summary>A duration: tenths of seconds below a minute, whole minutes and seconds from there on (119.6 s is "2 min 00 s").</summary>
+    internal static string Duration(double seconds)
+    {
+        if (seconds < 59.95)
+        {
+            return Invariant($"{seconds:0.0} s");
+        }
+        var whole = (long)Math.Round(seconds, MidpointRounding.AwayFromZero);
+        return Invariant($"{whole / 60} min {whole % 60:00} s");
+    }
 
     /// <summary>Text for a Markdown table cell: on one line, its pipes escaped.</summary>
     private static string Cell(string text) => text.ReplaceLineEndings(" ").Replace("|", "\\|", StringComparison.Ordinal);

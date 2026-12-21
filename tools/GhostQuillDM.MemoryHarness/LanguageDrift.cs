@@ -23,8 +23,8 @@ public sealed record DriftReading(DriftVerdict Verdict, int Own, int Other);
 /// simple heuristic over function words, which every sentence has and names never are:
 /// <list type="bullet">
 /// <item>The words are counted that are stop words of running text (the memory search's lists, <see cref="MemorySearch.StopWord"/>) in exactly
-/// one of German and English; a word on both lists ("in", "so", "was") says nothing. So are the few words of one list that are common words of
-/// the other language (<see cref="Ambiguous"/>: "die", "war", "man", "also").</item>
+/// one of German and English; a word on both lists ("in", "so", "was") says nothing, nor do the few words of one list that are common words of
+/// the other language (<see cref="Ambiguous"/>: "die", "war", "man", "see", "still", "also").</item>
 /// <item>With fewer than <see cref="MinEvidence"/> such words the text is <see cref="DriftVerdict.Undetermined"/> (a name, a short note); with
 /// more words of the other language than of its own it has <see cref="DriftVerdict.Drifted"/>; otherwise it is in its language.</item>
 /// </list>
@@ -38,9 +38,13 @@ public static class LanguageDrift
     /// <summary>Stop words of one language that are ordinary words of the other, and so never count.</summary>
     private static readonly HashSet<string> Ambiguous = new(StringComparer.OrdinalIgnoreCase)
     {
-        "die", "war", "man", "hat", "bin", "mag", "um", "ab", "also",
+        // German stop words that are English words.
+        "die", "war", "man", "hat", "bin", "mag", "um", "ab",
+        // English stop words that are German words (der See, still, das All, die Most), or used in German too (also, per, via).
+        "also", "see", "still", "all", "most", "made", "per", "via",
     };
 
+    /// <summary>The verdict on <paramref name="text"/> in the adventure language <paramref name="language"/> (see <see cref="LanguageDrift"/>).</summary>
     public static DriftReading Read(string text, string language)
     {
         var german = 0;

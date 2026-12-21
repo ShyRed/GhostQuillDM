@@ -88,6 +88,12 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
     private static readonly HashSet<string> Calibrating =
         [LlmPurposes.DmTurn, LlmPurposes.Regeneration, LlmPurposes.Opening, LlmPurposes.Bible, LlmPurposes.Archivist, LlmPurposes.ChapterSummary, LlmPurposes.Synopsis];
 
+    /// <summary>
+    /// The purposes whose prompts the server sizes by the estimate: those that calibrate, and condensing and the tag extraction. Only their overflow
+    /// says the estimate was too high; another call's (the memory test harness's probe, #25, an embedding) leaves the calibration alone.
+    /// </summary>
+    private static readonly HashSet<string> Sized = [.. Calibrating, LlmPurposes.Condense, LlmPurposes.TagExtraction];
+
     /// <summary>The characters per token to size a prompt in <paramref name="language"/> for <paramref name="model"/> of the provider by.</summary>
     public async Task<double> CharsPerTokenAsync(long providerId, string model, string language, CancellationToken ct = default)
     {
@@ -126,7 +132,8 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
     /// over its completion tokens less the reasoning tokens (a reasoning model's thinking is not reply text); samples outside
     /// <see cref="TokenEstimates.Bounds"/> are ignored. A call the server refused as too long for its context (<c>context_overflow</c>, or an HTTP
     /// 400 that says so), or one whose reported prompt and reply tokens together reach the model's context (the prompt barely fitted, or the
-    /// server cut it silently), resets the key's prompt estimate to the seed and counts the overflow. Returns whether anything was stored.
+    /// server cut it silently), resets the key's prompt estimate to the seed and counts the overflow, when the server sized that call's prompt by the
+    /// estimate (<see cref="Sized"/>). Returns whether anything was stored.
     /// </summary>
     public async Task<bool> ObserveAsync(CallRecord record, CancellationToken ct = default)
     {
@@ -134,7 +141,7 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
         {
             return false;
         }
-        var overflow = IsOverflow(record) || await FillsContextAsync(record, ct);
+        var overflow = Sized.Contains(record.Call.Purpose) && (IsOverflow(record) || await FillsContextAsync(record, ct));
         if (!overflow && (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || !Calibrating.Contains(record.Call.Purpose)
             || record.PromptTokens is null))
         {

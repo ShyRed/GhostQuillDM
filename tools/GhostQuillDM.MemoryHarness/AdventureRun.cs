@@ -8,6 +8,8 @@ using GhostQuillDM.Llm;
 using GhostQuillDM.Turns;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using static GhostQuillDM.MemoryHarness.Text;
 
 namespace GhostQuillDM.MemoryHarness;
 
@@ -18,30 +20,50 @@ namespace GhostQuillDM.MemoryHarness;
 /// joins and builds it; the host starts the adventure, and the campaign bible and the opening are written.</item>
 /// <item>Each round, every player first rolls the checks the DM asked of their character, then submits the scripted action; the turn starts once
 /// everyone has acted (the host starts it when a character holds back), and the run waits until it is stored. A failed turn is retried by the host
-/// twice. The host then adds the round's <see cref="ScriptRound.NarrationAppend"/> to the turn by an edit, and ends the chapter if the script says so.
-/// Every turn becomes final with the next round's first action or roll, so the Archivist and the chapters run as in play.</item>
-/// <item>After a round with probes, the run waits until the turn-final jobs of the final rounds are done, then asks each probe
+/// twice. The host then adds the round's <see cref="ScriptRound.NarrationAppend"/> to the turn by an edit, keeping its tag lines as the host's UI
+/// does, and ends the chapter if the script says so. Every turn becomes final with the next round's first action or roll, so the Archivist and the
+/// chapters run as in play.</item>
+/// <item>After a round with probes, the run waits until the memory work has settled (<see cref="SettleAsync"/>), then asks each probe
 /// (<see cref="ProbeAsync"/>).</item>
-/// <item>After the last round it waits for the memory to settle once more, stops the server (which writes the call log) and reads the memory, the
-/// turns and the call log from its database (<see cref="MemoryScan"/>).</item>
+/// <item>After the last round it lets the memory settle once more, stops the server (which writes the call log), reads the memory, the turns and the
+/// call log from its database (<see cref="MemoryScan"/>), and scrubs the provider's keys from the data (<see cref="KeyScrub"/>).</item>
 /// </list>
+/// Whatever stops a run (a refusal, a wait in vain, an unexpected error, Ctrl+C), its report is made of what it got so far, with the reason.
 /// </summary>
 internal sealed class AdventureRun(HarnessOptions options, string model, AdventureScript script, string dataDirectory, TextWriter log)
 {
-    /// <summary>The call log's purpose of a probe's call.</summary>
-    public const string ProbePurpose = "memory_probe";
-
     /// <summary>How often the run looks whether what it waits for has happened.</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>What every wait for the server's own bounded work allows beyond those bounds.</summary>
+    private static readonly TimeSpan Margin = TimeSpan.FromMinutes(1);
 
     /// <summary>The host retries a failed DM turn this many times before the run gives up.</summary>
     private const int TurnRetries = 2;
 
+    private readonly List<string> _warnings = [];
+
     private string UtilityModel => options.UtilityModel ?? model;
 
-    /// <summary>The run's users and adventure.</summary>
-    private sealed record Table(ServerApi Host, Dictionary<string, ServerApi> Players, long AdventureId, long ProviderId);
+    /// <summary>The run's users (the host, and each character's player by the character's name) and its adventure and provider.</summary>
+    private sealed record RunUsers(ServerApi Host, Dictionary<string, ServerApi> Players, long AdventureId, long ProviderId);
 
+    /// <summary>
+    /// How long the run waits for the server's work, from the server's own bounds (<see cref="GhostQuillOptions"/>): a DM turn may wait for the
+    /// Archivist (<see cref="HarnessOptions.TurnTimeout"/>), then make its call and one automatic retry, each up to the call cap after the retry
+    /// delay; the start makes two such calls (the bible and the opening); a probe makes one.
+    /// </summary>
+    private sealed record Waits(TimeSpan Turn, TimeSpan Opening, TimeSpan Probe)
+    {
+        /// <summary>The waits for the harness's options and the server's own bounds.</summary>
+        public static Waits Of(HarnessOptions options, GhostQuillOptions server)
+        {
+            var call = server.LlmCallTimeout + server.LlmRetryDelay;
+            return new Waits(options.TurnTimeout + (2 * call) + Margin, (4 * call) + Margin, server.LlmCallTimeout + Margin);
+        }
+    }
+
+    /// <summary>Plays the script and reports it; <paramref name="reportFolder"/> is where the report goes, for the data folder's relative path.</summary>
     public async Task<RunReport> RunAsync(string reportFolder, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
@@ -55,38 +77,47 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         {
             try
             {
-                var table = await SetUpAsync(host, ct);
-                adventureId = table.AdventureId;
+                var waits = Waits.Of(options, host.Services.GetRequiredService<IOptions<GhostQuillOptions>>().Value);
+                var users = await SetUpAsync(host, waits, ct);
+                adventureId = users.AdventureId;
                 foreach (var round in rounds)
                 {
-                    await PlayRoundAsync(host, table, round, ct);
+                    await PlayRoundAsync(host, users, round, waits, ct);
                     played = round.Round;
                     log.WriteLine(Invariant($"  {model} {script.Language}: round {round.Round}/{rounds.Count} done after {clock.Elapsed:hh\\:mm\\:ss}."));
                     if (script.Probes.Where(p => p.After.Contains(round.Round)).ToList() is { Count: > 0 } probes)
                     {
-                        checkpoints.Add(await CheckpointAsync(host, table, round.Round, probes, ct));
+                        checkpoints.Add(await CheckpointAsync(host, users, round.Round, probes, waits, ct));
                     }
                 }
-                await SettleAsync(host, adventureId, ct);
+                await SettleAsync(host, users, Invariant($"the end of the run after round {played}"), ct);
             }
-            catch (Exception ex) when (ex is HarnessException or HttpRequestException or TimeoutException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                error = ex.Message;
+                error = "Cancelled.";
+                log.WriteLine($"  {model} {script.Language}: cancelled.");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // Anything else ends this run only: its report says why, and the other runs go on.
+                error = ex is HarnessException or TimeoutException ? ex.Message : $"{ex.GetType().Name}: {ex.Message}";
                 log.WriteLine($"  {model} {script.Language}: stopped: {error}");
             }
         }
-        // The server is stopped: its call log is written, and nothing holds the database any more.
+        // The server is stopped: its call log is written, and nothing holds the database any more. What it holds is read whatever stopped the run.
         SqliteConnection.ClearAllPools();
-        var scan = adventureId > 0 ? await MemoryScan.ReadAsync(host.DatabasePath, adventureId, ct) : MemoryScan.Empty;
+        var scan = adventureId > 0 && File.Exists(host.DatabasePath) ? await MemoryScan.ReadAsync(host.DatabasePath, adventureId, CancellationToken.None) : MemoryScan.Empty;
+        await KeyScrub.ScrubAsync(dataDirectory, CancellationToken.None);
         var answers = checkpoints.SelectMany(c => c.Probes.Where(p => p.Error is null).Select(p => new StoryText(TextKinds.ProbeAnswer, c.Round, false, p.Answer)));
+        var planted = rounds.Where(r => r.NarrationAppend is { Length: > 0 }).ToDictionary(r => r.Round, r => r.NarrationAppend!);
         return new RunReport(model, UtilityModel, script.Language, script.Id, rounds.Count, played, Math.Round(clock.Elapsed.TotalSeconds, 1), error,
             checkpoints.Count == 0 ? null : checkpoints.Average(c => c.Score), checkpoints,
-            [.. (script.Secrets ?? []).Select(s => SecretCheck.Check(s, scan.Texts))],
+            [.. (script.Secrets ?? []).Select(s => SecretCheck.Check(s, scan.Texts, planted))],
             DriftCheck.Check([.. scan.Texts, .. answers], script.Language), scan.Counts, scan.Usage, scan.AnsweringModels,
-            Path.GetRelativePath(reportFolder, dataDirectory).Replace('\\', '/'));
+            Path.GetRelativePath(reportFolder, dataDirectory).Replace('\\', '/'), [.. _warnings]);
     }
 
-    private async Task<Table> SetUpAsync(HarnessHost host, CancellationToken ct)
+    private async Task<RunUsers> SetUpAsync(HarnessHost host, Waits waits, CancellationToken ct)
     {
         // The run's users are its own, on its own server; their password is never shown or stored outside the server.
         var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -103,6 +134,11 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
             ["utilityContextSize"] = options.UtilityContextSize,
             // Gentle on a local server: one call at a time, the DM's and the Archivist's alike.
             ["maxParallel"] = 1,
+            ["embeddingModel"] = options.EmbeddingModel,
+            ["embeddingDimension"] = options.EmbeddingDimension,
+            ["embeddingPrefix"] = options.EmbeddingPrefix,
+            ["embeddingBaseUrl"] = options.EmbeddingBaseUrl,
+            ["embeddingApiKey"] = options.EmbeddingApiKey,
         }, ct);
         var providerId = Id(provider);
         var created = await admin.PostAsync("/api/adventures", new JsonObject { ["title"] = script.Title, ["language"] = script.Language }, ct);
@@ -144,25 +180,25 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
             players[character.Name] = player;
         }
         await admin.PostAsync($"/api/adventures/{adventureId}/start", null, ct);
-        var table = new Table(admin, players, adventureId, providerId);
+        var users = new RunUsers(admin, players, adventureId, providerId);
         await WaitAsync(async () =>
         {
             if ((await admin.GetAsync($"/api/adventures/{adventureId}", ct))["state"]?.GetValue<string>() == "setup")
             {
                 throw new HarnessException("The start failed (the campaign bible or the opening); the adventure is back in Setup. See the call log in the run's data.");
             }
-            return await RoundAsync(table, ct) is { Round: >= 1, Phase: Phases.Players };
-        }, options.TurnTimeout, "the campaign bible and the opening", ct);
-        return table;
+            return await RoundAsync(users, ct) is { Round: >= 1, Phase: Phases.Players };
+        }, waits.Opening, "the campaign bible and the opening", ct);
+        return users;
     }
 
     private static JsonObject Register(string username, string password) =>
         new() { ["username"] = username, ["password"] = password, ["uiLanguage"] = "en" };
 
-    private async Task PlayRoundAsync(HarnessHost host, Table table, ScriptRound round, CancellationToken ct)
+    private async Task PlayRoundAsync(HarnessHost host, RunUsers users, ScriptRound round, Waits waits, CancellationToken ct)
     {
-        var id = table.AdventureId;
-        foreach (var (name, player) in table.Players)
+        var id = users.AdventureId;
+        foreach (var (name, player) in users.Players)
         {
             await RollAsync(player, id, round.Round, ct);
             if (round.Actions.TryGetValue(name, out var text))
@@ -172,13 +208,13 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         }
         for (var tries = 0; ; tries++)
         {
-            if (await RoundAsync(table, ct) is { Phase: Phases.Players or Phases.Failed } open && open.Round == round.Round)
+            if (await RoundAsync(users, ct) is { Phase: Phases.Players or Phases.Failed } open && open.Round == round.Round)
             {
                 // Someone held back (or the turn failed): the host starts the turn.
-                await table.Host.PostAsync($"/api/adventures/{id}/turn", new JsonObject { ["round"] = round.Round }, ct);
+                await users.Host.PostAsync($"/api/adventures/{id}/turn", new JsonObject { ["round"] = round.Round }, ct);
             }
-            var settled = await WaitForAsync(async () => await RoundAsync(table, ct) is var r && Settled(r, round.Round) ? r : null,
-                options.TurnTimeout, Invariant($"the DM turn of round {round.Round}"), ct);
+            var settled = await WaitForAsync(async () => await RoundAsync(users, ct) is var r && Settled(r, round.Round) ? r : null,
+                waits.Turn, Invariant($"the DM turn of round {round.Round}"), ct);
             if (settled.Phase == Phases.Players)
             {
                 break;
@@ -191,15 +227,15 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         }
         if (round.NarrationAppend is { Length: > 0 } append)
         {
-            var window = (await RoundAsync(table, ct)).EditWindow ?? throw new HarnessException(Invariant($"Round {round.Round}'s DM turn has no edit window."));
-            var text = TurnText(host, id, round.Round) + "\n\n" + append;
-            await table.Host.PutAsync($"/api/adventures/{id}/turn", new JsonObject { ["round"] = round.Round, ["attempt"] = window.Attempt, ["text"] = text }, ct);
+            var window = (await RoundAsync(users, ct)).EditWindow ?? throw new HarnessException(Invariant($"Round {round.Round}'s DM turn has no edit window."));
+            await users.Host.PutAsync($"/api/adventures/{id}/turn",
+                new JsonObject { ["round"] = round.Round, ["attempt"] = window.Attempt, ["text"] = Edited(TurnText(host, id, round.Round), append, window.Mechanics) }, ct);
         }
         if (round.EndChapter)
         {
             try
             {
-                await table.Host.PostAsync($"/api/adventures/{id}/chapter/end", null, ct);
+                await users.Host.PostAsync($"/api/adventures/{id}/chapter/end", null, ct);
             }
             catch (HarnessException ex) when (ex.Code == Memory.MemoryErrors.ChapterJustStarted)
             {
@@ -208,6 +244,13 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
             }
         }
     }
+
+    /// <summary>
+    /// The host's edit of a DM turn: its narration, the planted text, then its tag lines (the edit window's mechanics), joined as the host's UI joins
+    /// them, so the edit keeps every check, damage, condition and item the DM gave.
+    /// </summary>
+    internal static string Edited(string narration, string append, string? mechanics) =>
+        string.Join("\n\n", new[] { narration, append, mechanics }.Where(part => !string.IsNullOrWhiteSpace(part)));
 
     /// <summary>Whether round <paramref name="round"/>'s DM turn has settled: stored (the next round's player phase is open), or failed.</summary>
     private static bool Settled(RoundView view, int round)
@@ -241,13 +284,14 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         }
     }
 
-    private async Task<CheckpointReport> CheckpointAsync(HarnessHost host, Table table, int round, IReadOnlyList<ScriptProbe> probes, CancellationToken ct)
+    private async Task<CheckpointReport> CheckpointAsync(HarnessHost host, RunUsers users, int round, IReadOnlyList<ScriptProbe> probes, Waits waits,
+        CancellationToken ct)
     {
-        await SettleAsync(host, table.AdventureId, ct);
+        await SettleAsync(host, users, Invariant($"the probes after round {round}"), ct);
         var reports = new List<ProbeReport>();
         foreach (var probe in probes)
         {
-            reports.Add(await ProbeAsync(host, table, round, probe, ct));
+            reports.Add(await ProbeAsync(host, users, round, probe, waits, ct));
         }
         var checkpoint = new CheckpointReport(round, reports.Average(r => r.Score), reports);
         log.WriteLine(Invariant($"  {model} {script.Language}: probes after round {round}: {checkpoint.Score * 100:0}%."));
@@ -256,35 +300,39 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
 
     /// <summary>
     /// Asks one probe after round <paramref name="round"/> (docs/memory-harness.md): the prompt is the DM turn of the next round as the server would
-    /// build it now (<see cref="PlayService.TurnInputAsync"/>, with every character holding back), reading the memory a turn reads
-    /// (<see cref="TurnRunner.WithMemoryAsync"/>) for what the turn is about plus the question, built within the same budgets
-    /// (<see cref="DmPrompts.TryPlan(TurnInput)"/>); the probe's instruction (<see cref="ProbePrompt"/>) follows the turn's own in its last message.
-    /// The call goes through the DM's own call path (<see cref="DmWork.GenerateAsync"/>), so the call log records it (<see cref="ProbePurpose"/>).
+    /// build it now (<see cref="PlayService.TurnInputAsync"/>, with every character holding back and the round's check requests, none rolled yet),
+    /// reading the memory a turn reads (<see cref="TurnRunner.WithMemoryAsync"/>) for what the turn is about plus the question, built within the same
+    /// budgets (<see cref="DmPrompts.TryPlan(TurnInput)"/>); the probe's instruction (<see cref="ProbePrompt"/>) follows the turn's own in its last
+    /// message, and comes out of the reply's reserve, so prompt and reply still fit the context the turn was planned for. The call goes through the
+    /// DM's own call path (<see cref="DmWork.GenerateAsync"/>), so the call log records it (<see cref="LlmPurposes.MemoryProbe"/>, which never
+    /// calibrates).
     /// </summary>
-    private async Task<ProbeReport> ProbeAsync(HarnessHost host, Table table, int round, ScriptProbe probe, CancellationToken ct)
+    private async Task<ProbeReport> ProbeAsync(HarnessHost host, RunUsers users, int round, ScriptProbe probe, Waits waits, CancellationToken ct)
     {
         var services = host.Services;
-        var adventure = await services.GetRequiredService<AdventureStore>().GetAsync(table.AdventureId, ct)
+        var adventure = await services.GetRequiredService<AdventureStore>().GetAsync(users.AdventureId, ct)
             ?? throw new HarnessException("The adventure is gone.");
         var next = round + 1;
-        var input = await services.GetRequiredService<PlayService>().TurnInputAsync(adventure, next, [], null, ct);
+        var checks = await services.GetRequiredService<RoundStore>().CheckOutcomesAsync(users.AdventureId, next, ct);
+        var input = await services.GetRequiredService<PlayService>().TurnInputAsync(adventure, next, [], checks, ct);
         input = input with { Actions = [.. input.Adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, HoldingBack: true, Text: ""))] };
-        input = await services.GetRequiredService<TurnRunner>().WithMemoryAsync(table.AdventureId, input, [probe.Question, .. TurnRunner.Query(input)], ct);
+        input = await services.GetRequiredService<TurnRunner>().WithMemoryAsync(users.AdventureId, input, [probe.Question, .. TurnRunner.Query(input)], ct);
         if (DmPrompts.TryPlan(input) is not { } plan)
         {
             return Failed(probe, TurnErrors.ContextTooSmall, 0);
         }
-        var messages = ProbePrompt.With(plan.Messages, script.ProbeInstruction, probe.Question);
+        var instruction = ProbePrompt.Instruction(script.ProbeInstruction, probe.Question);
+        var replyTokens = ProbePrompt.ReplyTokens(input, instruction);
         var clock = Stopwatch.StartNew();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(options.TurnTimeout);
-        var reply = await services.GetRequiredService<DmWork>().GenerateAsync(table.ProviderId, new LlmCallInfo(ProbePurpose, table.AdventureId, next), messages, null,
-            timeout.Token);
+        timeout.CancelAfter(waits.Probe);
+        var reply = await services.GetRequiredService<DmWork>().GenerateAsync(users.ProviderId, new LlmCallInfo(LlmPurposes.MemoryProbe, users.AdventureId, next),
+            ProbePrompt.With(plan.Messages, instruction), null, timeout.Token, replyTokens);
         var latency = clock.ElapsedMilliseconds;
         if (reply is null)
         {
             ct.ThrowIfCancellationRequested();
-            return Failed(probe, "timeout", latency);
+            return Failed(probe, LlmErrors.Timeout, latency);
         }
         if (reply.Error is { } error)
         {
@@ -298,43 +346,84 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
     private static ProbeReport Failed(ScriptProbe probe, string error, long latency) =>
         new(probe.Id, probe.Question, "", 0, [], [.. probe.Expect.Select(g => g[0])], error, latency);
 
-    /// <summary>Waits until no turn-final job of the adventure is pending or running: the final rounds are archived and their chapters closed.</summary>
-    private async Task SettleAsync(HarnessHost host, long adventureId, CancellationToken ct) =>
-        await WaitAsync(async () =>
+    /// <summary>
+    /// Waits until the memory work has settled before <paramref name="what"/>: no turn-final job of the adventure is pending or running, and with an
+    /// embeddings endpoint every memory has its vector or a recorded failure. A job the server gave up (its hook failed on every try: an Archivist reply
+    /// that never validates) is skipped by the host's admin, as an admin would, so the later rounds go ahead; that round's work never happens, which
+    /// the report's warnings say. Work that has not settled within <see cref="HarnessOptions.SettleTimeout"/> is a warning too, and the run goes on.
+    /// </summary>
+    private async Task SettleAsync(HarnessHost host, RunUsers users, string what, CancellationToken ct)
+    {
+        var clock = Stopwatch.StartNew();
+        var skipped = new HashSet<long>();
+        while (clock.Elapsed < options.SettleTimeout)
         {
-            await using var connection = await host.Services.GetRequiredService<Db>().OpenAsync(ct);
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM turn_final_jobs WHERE adventure_id = $id AND state IN ('pending', 'running')";
-            command.Parameters.AddWithValue("$id", adventureId);
-            return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) == 0;
-        }, options.SettleTimeout, "the Archivist and the chapters", ct);
+            var jobs = await users.Host.GetAsync("/api/admin/turn-final-jobs", ct);
+            foreach (var job in (jobs as JsonArray ?? []).OfType<JsonObject>().Where(j => j["adventureId"]?.GetValue<long>() == users.AdventureId))
+            {
+                var id = Id(job);
+                if (skipped.Add(id))
+                {
+                    await users.Host.PostAsync($"/api/admin/turn-final-jobs/{id}/skip", null, ct);
+                    Warn(Invariant($"The {job["hook"]?.GetValue<string>()} job of round {job["round"]?.GetValue<int>()} was given up ({job["error"]?.GetValue<string>()}) and skipped: that round's work is missing from the memory."));
+                }
+            }
+            if (await UnsettledAsync(host, users.AdventureId, ct) == 0)
+            {
+                return;
+            }
+            await Task.Delay(PollInterval, ct);
+        }
+        Warn(Invariant($"The memory work had not settled after {options.SettleTimeout.TotalMinutes:0.#} minutes before {what}; the run went on."));
+    }
 
-    /// <summary>The text of the round's DM turn as the event log holds it now: its newest finished attempt.</summary>
+    /// <summary>The adventure's turn-final jobs pending or running, and with embeddings, its memories with neither a vector nor a failure yet.</summary>
+    private async Task<long> UnsettledAsync(HarnessHost host, long adventureId, CancellationToken ct)
+    {
+        await using var connection = await host.Services.GetRequiredService<Db>().OpenAsync(ct);
+        var sql = "SELECT COUNT(*) FROM turn_final_jobs WHERE adventure_id = $id AND state IN ('pending', 'running')";
+        if (options.EmbeddingModel is not null)
+        {
+            sql += """
+                 + (SELECT COUNT(*) FROM memories m WHERE m.adventure_id = $id
+                    AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id = m.id)
+                    AND NOT EXISTS (SELECT 1 FROM memory_vector_failures f WHERE f.memory_id = m.id))
+                """;
+        }
+        await using var command = connection.Command(sql).With("$id", adventureId);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    private void Warn(string warning)
+    {
+        _warnings.Add(warning);
+        log.WriteLine($"  {model} {script.Language}: {warning}");
+    }
+
+    /// <summary>The narration of the round's DM turn as the event log holds it now (its newest finished attempt, without its tag lines).</summary>
     private static string TurnText(HarnessHost host, long adventureId, int round)
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = host.DatabasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
         connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT d.text FROM dm_turns d JOIN rounds r ON r.id = d.round_id
-            WHERE r.adventure_id = $id AND r.number = $round AND d.status = 'done' ORDER BY d.attempt DESC LIMIT 1
-            """;
-        command.Parameters.AddWithValue("$id", adventureId);
-        command.Parameters.AddWithValue("$round", round);
+        using var command = connection.Command($"SELECT text FROM ({MemoryScan.NewestTurns}) WHERE number = $round").With("$id", adventureId).With("$round", round);
         return command.ExecuteScalar() as string ?? throw new HarnessException(Invariant($"Round {round} has no DM turn."));
     }
 
     private sealed record RoundView(int? Round, string Phase, string? Error, EditWindowRef? EditWindow);
 
-    private sealed record EditWindowRef(int Round, int Attempt);
+    /// <summary>The host's view of the latest DM turn's edit window: its round, attempt and tag lines.</summary>
+    private sealed record EditWindowRef(int Round, int Attempt, string? Mechanics);
 
-    private static async Task<RoundView> RoundAsync(Table table, CancellationToken ct)
+    private static async Task<RoundView> RoundAsync(RunUsers users, CancellationToken ct)
     {
-        var view = await table.Host.GetAsync($"/api/adventures/{table.AdventureId}/round", ct);
+        var view = await users.Host.GetAsync($"/api/adventures/{users.AdventureId}/round", ct);
         var window = view["editWindow"];
         return new RoundView(view["round"]?.GetValue<int>(), view["phase"]?.GetValue<string>() ?? "", view["error"]?.GetValue<string>(),
-            window is null ? null : new EditWindowRef(window["round"]!.GetValue<int>(), window["attempt"]!.GetValue<int>()));
+            window is null ? null : new EditWindowRef(Number(window, "round"), Number(window, "attempt"), window["mechanics"]?.GetValue<string>()));
     }
+
+    private static int Number(JsonNode node, string name) =>
+        node[name]?.GetValue<int>() ?? throw new HarnessException($"The server's round view has no {name}.");
 
     private static long Id(JsonNode node) => node["id"]?.GetValue<long>() ?? throw new HarnessException("The server's reply has no id.");
 
@@ -357,8 +446,6 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
             await Task.Delay(PollInterval, ct);
         }
     }
-
-    private static string Invariant(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 }
 
 /// <summary>
@@ -367,11 +454,24 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
 /// </summary>
 public static class ProbePrompt
 {
-    public static IReadOnlyList<ChatMessage> With(IReadOnlyList<ChatMessage> messages, string instruction, string question)
+    /// <summary>The script's probe instruction with <paramref name="question"/> in place of its placeholder.</summary>
+    public static string Instruction(string template, string question) => template.Replace(AdventureScript.QuestionPlaceholder, question, StringComparison.Ordinal);
+
+    /// <summary>The turn's <paramref name="messages"/> with <paramref name="instruction"/> after the last one's text.</summary>
+    public static IReadOnlyList<ChatMessage> With(IReadOnlyList<ChatMessage> messages, string instruction) =>
+        messages.Count > 0 && messages[^1] is { Role: "user" } last
+            ? [.. messages.Take(messages.Count - 1), last with { Content = last.Content + Separator + instruction }]
+            : [.. messages, new ChatMessage("user", instruction)];
+
+    /// <summary>
+    /// The probe's reply cap: the turn's reply reserve less what the instruction costs by the turn's estimate of characters per token, so the prompt
+    /// planned for the turn and the instruction still leave the reply its room within the context.
+    /// </summary>
+    public static int ReplyTokens(TurnInput turn, string instruction)
     {
-        var probe = instruction.Replace(AdventureScript.QuestionPlaceholder, question, StringComparison.Ordinal);
-        return messages.Count > 0 && messages[^1] is { Role: "user" } last
-            ? [.. messages.Take(messages.Count - 1), last with { Content = last.Content + "\n\n" + probe }]
-            : [.. messages, new ChatMessage("user", probe)];
+        var perToken = turn.CharsPerToken ?? DmPrompts.CharsPerToken(turn.Adventure.Language);
+        return Math.Max(1, turn.MaxTokens - (int)Math.Ceiling(DmPrompts.Length(Separator + instruction) / perToken));
     }
+
+    private const string Separator = "\n\n";
 }

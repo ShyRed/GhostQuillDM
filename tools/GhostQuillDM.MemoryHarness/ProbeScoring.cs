@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Text;
+using GhostQuillDM.Memory;
 
 namespace GhostQuillDM.MemoryHarness;
 
@@ -11,18 +11,19 @@ public sealed record ProbeScore(double Score, IReadOnlyList<string> Matched, IRe
 /// the score is the share of the groups it names, 0 to 1.
 /// <list type="bullet">
 /// <item>Texts are normalized as the server normalizes story names (<see cref="StoryNames.Normalize"/>: composed, no format characters) and split
-/// into words: runs of letters, digits and combining marks, as the memory search splits them. Words compare ignoring case (umlauts fold, as for
-/// story names).</item>
-/// <item>A keyword of several words matches the same words in a row.</item>
-/// <item>A small tolerance for inflection and typos: a keyword's word of at least <see cref="TolerantLength"/> letters also matches a word one
-/// edit away (one letter added, dropped or changed: "Harwicks", "Schlüsseln", "Muller"). Shorter words must match exactly.</item>
+/// into words as the memory search splits them (<see cref="MemorySearch.Words"/>). Words compare ignoring case (umlauts fold, as for story names).</item>
+/// <item>A keyword of several words matches the same words in a row ("left hand", "graue Möwen weinen").</item>
+/// <item>A small tolerance for inflection and typos: a keyword's word of at least <see cref="TolerantLength"/> letters also matches a word one edit
+/// away that starts with the same letter ("Harwicks", "Schlüsseln", "Muller"), unless either word is a function word of German or English. Shorter
+/// words match exactly, so "star" is not "stair" nor "hard" "shard": a script lists the variants it accepts as aliases.</item>
 /// </list>
 /// </summary>
 public static class ProbeScoring
 {
     /// <summary>The fewest letters of a keyword's word that tolerate one edit.</summary>
-    public const int TolerantLength = 5;
+    public const int TolerantLength = 6;
 
+    /// <summary>The score of <paramref name="answer"/> against the keyword groups of a probe.</summary>
     public static ProbeScore Score(string answer, IReadOnlyList<IReadOnlyList<string>> expect)
     {
         var words = Words(answer);
@@ -48,17 +49,13 @@ public static class ProbeScoring
     private static bool Mentions(IReadOnlyList<string> words, string keyword)
     {
         var wanted = Words(keyword);
-        if (wanted.Count == 0)
-        {
-            return false;
-        }
-        return Enumerable.Range(0, Math.Max(0, words.Count - wanted.Count + 1)).Any(start => MatchesAt(words, wanted, start));
+        return wanted.Count > 0 && Enumerable.Range(0, Math.Max(0, words.Count - wanted.Count + 1)).Any(start => MatchesAt(words, wanted, start));
     }
 
     private static bool MatchesAt(IReadOnlyList<string> words, IReadOnlyList<string> wanted, int start) =>
         wanted.Select((w, i) => (Wanted: w, At: start + i)).All(x => Close(words[x.At], x.Wanted));
 
-    /// <summary>Whether <paramref name="word"/> is <paramref name="wanted"/>, ignoring case, or one edit away when the wanted word is long enough.</summary>
+    /// <summary>Whether <paramref name="word"/> is <paramref name="wanted"/>, ignoring case, or within the tolerance (see <see cref="ProbeScoring"/>).</summary>
     internal static bool Close(string word, string wanted)
     {
         if (string.Equals(word, wanted, StringComparison.OrdinalIgnoreCase))
@@ -67,40 +64,14 @@ public static class ProbeScoring
         }
         var a = Letters(word);
         var b = Letters(wanted);
-        return b.Length >= TolerantLength && Math.Abs(a.Length - b.Length) <= 1 && Distance(a, b) <= 1;
+        return b.Length >= TolerantLength && a.Length > 0 && a[0] == b[0] && Math.Abs(a.Length - b.Length) <= 1 && !FunctionWord(word) && !FunctionWord(wanted)
+            && Distance(a, b) <= 1;
     }
 
     /// <summary>The words of a text, normalized as story names are (see <see cref="ProbeScoring"/>).</summary>
-    internal static IReadOnlyList<string> Words(string text)
-    {
-        var normalized = StoryNames.Normalize(text);
-        var words = new List<string>();
-        var start = -1;
-        for (var at = 0; at < normalized.Length;)
-        {
-            Rune.DecodeFromUtf16(normalized.AsSpan(at), out var rune, out var length);
-            if (IsWord(rune))
-            {
-                start = start < 0 ? at : start;
-            }
-            else if (start >= 0)
-            {
-                words.Add(normalized[start..at]);
-                start = -1;
-            }
-            at += length;
-        }
-        if (start >= 0)
-        {
-            words.Add(normalized[start..]);
-        }
-        return words;
-    }
+    internal static IReadOnlyList<string> Words(string text) => [.. MemorySearch.Words(StoryNames.Normalize(text))];
 
-    /// <summary>Letters, digits and combining marks make up words (as for the memory search and the alias trigger).</summary>
-    internal static bool IsWord(Rune rune) =>
-        Rune.IsLetterOrDigit(rune) || Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
-            or UnicodeCategory.EnclosingMark;
+    private static bool FunctionWord(string word) => MemorySearch.StopWord(word, "de") || MemorySearch.StopWord(word, "en");
 
     /// <summary>The word's code points, each in lower case.</summary>
     private static int[] Letters(string word) => [.. word.EnumerateRunes().Select(r => Rune.ToLowerInvariant(r).Value)];

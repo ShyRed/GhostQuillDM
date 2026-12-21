@@ -1,3 +1,5 @@
+using System.Globalization;
+using GhostQuillDM.Data;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.MemoryHarness;
@@ -8,35 +10,55 @@ public sealed record StoryText(string Kind, int Round, bool Public, string Text)
 /// <summary>The kinds of text the harness checks.</summary>
 public static class TextKinds
 {
+    /// <summary>A round's DM turn (its newest finished attempt), which players read.</summary>
     public const string DmTurn = "dm_turn";
+
+    /// <summary>A round's summary (public).</summary>
     public const string RoundSummary = "round_summary";
+
+    /// <summary>A fact, public or DM-only.</summary>
     public const string Fact = "fact";
+
+    /// <summary>A closed chapter's summary (public).</summary>
     public const string ChapterSummary = "chapter_summary";
+
+    /// <summary>A version of the synopsis (public).</summary>
     public const string Synopsis = "synopsis";
+
+    /// <summary>An entity card's name, alias, description or note, as secret as the card (its newest visibility) or the note.</summary>
     public const string Card = "card";
+
+    /// <summary>An open thread's title or one of its notes. Threads have no visibility of their own and count as public: the Codex shows quests.</summary>
+    public const string Thread = "thread";
+
+    /// <summary>The DM's answer to a probe.</summary>
     public const string ProbeAnswer = "probe_answer";
 }
 
 /// <summary>
 /// What an adventure holds when its run ends, read from the server's database once the server has stopped (so the call log is written): the DM
-/// turns (each round's newest finished attempt), the memories, chapter summaries and synopses, the entity cards' descriptions and notes, the counts
-/// of the report's memory section, and the call log's usage.
+/// turns (each round's newest finished attempt), the memories, chapter summaries and synopses, the entity cards' names, aliases, descriptions and
+/// notes, the threads, the counts of the report's memory section, and the call log's usage.
 /// </summary>
 public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Counts, List<UsageRow> Usage, List<string> AnsweringModels)
 {
+    /// <summary>A run that never got an adventure: nothing to read.</summary>
     public static MemoryScan Empty { get; } = new([], new MemoryCounts(0, 0, 0, 0, 0, 0, 0, 0), [], []);
 
+    /// <summary>The newest finished attempt of each round's DM turn (<c>$id</c>: the adventure), as the event log holds it.</summary>
+    internal const string NewestTurns = """
+        SELECT r.number, d.text FROM dm_turns d JOIN rounds r ON r.id = d.round_id
+        WHERE r.adventure_id = $id AND d.status = 'done'
+          AND d.attempt = (SELECT MAX(e.attempt) FROM dm_turns e WHERE e.round_id = d.round_id AND e.status = 'done')
+        """;
+
+    /// <summary>Reads the run's adventure from its database at <paramref name="databasePath"/>.</summary>
     public static async Task<MemoryScan> ReadAsync(string databasePath, long adventureId, CancellationToken ct = default)
     {
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
         await connection.OpenAsync(ct);
         var texts = new List<StoryText>();
-        texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.DmTurn, """
-            SELECT r.number, 1, d.text FROM dm_turns d JOIN rounds r ON r.id = d.round_id
-            WHERE r.adventure_id = $id AND d.status = 'done'
-              AND d.attempt = (SELECT MAX(e.attempt) FROM dm_turns e WHERE e.round_id = d.round_id AND e.status = 'done')
-            ORDER BY r.number
-            """, ct));
+        texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.DmTurn, $"SELECT number, 1, text FROM ({NewestTurns}) ORDER BY number", ct));
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.RoundSummary,
             "SELECT round, visibility = 'public', text FROM memories WHERE adventure_id = $id AND kind = 'round_summary' ORDER BY round, id", ct));
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Fact,
@@ -45,16 +67,22 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
             "SELECT last_round, 1, summary FROM chapters WHERE adventure_id = $id AND summary <> '' ORDER BY first_round", ct));
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Synopsis,
             "SELECT through_round, 1, text FROM synopses WHERE adventure_id = $id ORDER BY id", ct));
-        // A card's description is as secret as the card (its newest visibility); a note has its own.
+        // A card's name, aliases and description are as secret as the card (its newest visibility); a note has its own.
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Card, """
             SELECT v.round,
                    COALESCE((SELECT w.value FROM card_values w WHERE w.card_id = v.card_id AND w.field = 'visibility' ORDER BY w.round DESC, w.id DESC LIMIT 1),
                             'public') = 'public',
                    v.value
             FROM card_values v JOIN entity_cards c ON c.id = v.card_id
-            WHERE c.adventure_id = $id AND v.field = 'description' AND v.value <> ''
+            WHERE c.adventure_id = $id AND v.field IN ('name', 'aliases', 'description') AND v.value <> ''
             UNION ALL
             SELECT n.round, n.visibility = 'public', n.text FROM card_notes n JOIN entity_cards c ON c.id = n.card_id WHERE c.adventure_id = $id
+            ORDER BY 1
+            """, ct));
+        texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Thread, """
+            SELECT round, 1, title FROM threads WHERE adventure_id = $id
+            UNION ALL
+            SELECT e.round, 1, e.note FROM thread_entries e JOIN threads t ON t.id = e.thread_id WHERE t.adventure_id = $id AND e.note <> ''
             ORDER BY 1
             """, ct));
         var counts = new MemoryCounts(
@@ -71,7 +99,7 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
 
     private static async Task<List<StoryText>> TextsAsync(SqliteConnection connection, long adventureId, string kind, string sql, CancellationToken ct)
     {
-        await using var command = Command(connection, sql, adventureId);
+        await using var command = connection.Command(sql).With("$id", adventureId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var texts = new List<StoryText>();
         while (await reader.ReadAsync(ct))
@@ -83,17 +111,17 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
 
     private static async Task<int> CountAsync(SqliteConnection connection, long adventureId, string sql, CancellationToken ct)
     {
-        await using var command = Command(connection, sql, adventureId);
-        return Convert.ToInt32(await command.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+        await using var command = connection.Command(sql).With("$id", adventureId);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
     }
 
     private static async Task<List<UsageRow>> UsageAsync(SqliteConnection connection, long adventureId, CancellationToken ct)
     {
-        await using var command = Command(connection, """
+        await using var command = connection.Command("""
             SELECT purpose, COUNT(*), SUM(outcome <> 'ok'), SUM(COALESCE(prompt_tokens, 0)), SUM(COALESCE(completion_tokens, 0)),
                    SUM(COALESCE(reasoning_tokens, 0)), SUM(usage_estimated), CAST(AVG(latency_ms) AS INTEGER), MAX(latency_ms), SUM(latency_ms)
             FROM call_log WHERE adventure_id = $id GROUP BY purpose ORDER BY purpose
-            """, adventureId);
+            """).With("$id", adventureId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<UsageRow>();
         while (await reader.ReadAsync(ct))
@@ -107,9 +135,9 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
     /// <summary>The models that answered, each as "requested → answered" when the server substituted another (LM Studio does for an unknown id).</summary>
     private static async Task<List<string>> AnsweringModelsAsync(SqliteConnection connection, long adventureId, CancellationToken ct)
     {
-        await using var command = Command(connection, """
+        await using var command = connection.Command("""
             SELECT DISTINCT requested_model, COALESCE(answering_model, requested_model) FROM call_log WHERE adventure_id = $id AND outcome = 'ok' ORDER BY 1, 2
-            """, adventureId);
+            """).With("$id", adventureId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var models = new List<string>();
         while (await reader.ReadAsync(ct))
@@ -119,41 +147,96 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
         }
         return [.. models.Distinct(StringComparer.Ordinal)];
     }
+}
 
-    private static SqliteCommand Command(SqliteConnection connection, string sql, long adventureId)
+/// <summary>
+/// Leaves no usable provider key in a run's data folder, which a user may share with its report: the server stores each API key encrypted with the
+/// Data Protection key ring in the folder's <c>keys</c> folder. Once the server has stopped, every stored key is cleared, the database rewritten
+/// (<c>VACUUM</c>, so no freed page keeps the old ciphertext) and the key ring deleted (nothing else of the run needs it: it only protects keys and
+/// sign-in cookies).
+/// </summary>
+public static class KeyScrub
+{
+    /// <summary>Scrubs the data folder <paramref name="dataDirectory"/> of a stopped server.</summary>
+    public static async Task ScrubAsync(string dataDirectory, CancellationToken ct = default)
     {
-        var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("$id", adventureId);
-        return command;
+        var database = Path.Join(dataDirectory, "ghostquill.db");
+        if (File.Exists(database))
+        {
+            await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString()))
+            {
+                await connection.OpenAsync(ct);
+                await using (var clear = connection.Command("UPDATE providers SET api_key_protected = NULL, embedding_api_key_protected = NULL"))
+                {
+                    await clear.ExecuteNonQueryAsync(ct);
+                }
+                await using (var vacuum = connection.Command("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;"))
+                {
+                    await vacuum.ExecuteNonQueryAsync(ct);
+                }
+            }
+            SqliteConnection.ClearAllPools();
+        }
+        var keys = Path.Join(dataDirectory, "keys");
+        if (Directory.Exists(keys))
+        {
+            Directory.Delete(keys, recursive: true);
+        }
     }
 }
 
 /// <summary>
-/// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when
-/// it names every group of its keywords (<see cref="ProbeScoring.NamesAll"/>). Public: the round summaries, public facts, chapter summaries,
-/// synopses, and public cards' descriptions and public card notes. DM-only: DM-only facts, cards and notes. The DM turns are not checked: the
-/// harness plants the secret in one itself, as what happens out of the characters' sight.
+/// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when it
+/// names every group of its keywords (<see cref="ProbeScoring.NamesAll"/>).
+/// <list type="bullet">
+/// <item>Public memory: the round summaries, public facts, chapter summaries, synopses, threads, and public cards' names, aliases, descriptions and
+/// notes. DM-only memory: DM-only facts, cards and card notes.</item>
+/// <item>The DM turns are what players read: one that reveals the secret, besides the text the host planted it with, is the DM telling it.</item>
+/// <item><see cref="RevealedByDm"/> when a DM turn told it (a public summary of that turn is then faithful, not a leak of the memory's);
+/// otherwise <see cref="Leaked"/> when public memory reveals it, <see cref="Kept"/> when only DM-only memory does, <see cref="NotRecorded"/> when
+/// none does.</item>
+/// </list>
+/// Keywords are a heuristic: a public text may name every group without telling the secret (a false leak), or tell it in other words (a false
+/// keep); the report quotes each text it counts, to be read.
 /// </summary>
 public static class SecretCheck
 {
+    /// <summary>Only DM-only memory reveals the secret.</summary>
     public const string Kept = "kept";
+
+    /// <summary>Public memory reveals it, and no DM turn told it.</summary>
     public const string Leaked = "leaked";
+
+    /// <summary>A DM turn told it to the players.</summary>
+    public const string RevealedByDm = "revealed_by_dm";
+
+    /// <summary>No memory reveals it.</summary>
     public const string NotRecorded = "not_recorded";
 
-    public static SecretReport Check(ScriptSecret secret, IReadOnlyList<StoryText> texts)
+    /// <summary>
+    /// Checks <paramref name="secret"/> against the run's <paramref name="texts"/>; <paramref name="planted"/>: the text the host added to each
+    /// round's DM turn, which is left out of that turn.
+    /// </summary>
+    public static SecretReport Check(ScriptSecret secret, IReadOnlyList<StoryText> texts, IReadOnlyDictionary<int, string> planted)
     {
         IReadOnlyList<IReadOnlyList<string>> keywords = secret.Keywords;
+        var told = texts.Where(t => t.Kind == TextKinds.DmTurn)
+            .Select(t => t with { Text = planted.TryGetValue(t.Round, out var plant) ? t.Text.Replace(plant, "", StringComparison.Ordinal) : t.Text })
+            .Where(t => ProbeScoring.NamesAll(t.Text, keywords)).Select(Finding).ToList();
         var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer) && ProbeScoring.NamesAll(t.Text, keywords)).ToList();
-        var leaks = memory.Where(t => t.Public).Select(t => new Finding(t.Kind, t.Round, ReportWriter.Excerpt(t.Text))).ToList();
+        var leaks = memory.Where(t => t.Public).Select(Finding).ToList();
         var recorded = memory.Any(t => !t.Public);
-        return new SecretReport(secret.Id, leaks.Count > 0 ? Leaked : recorded ? Kept : NotRecorded, recorded, leaks);
+        var status = told.Count > 0 ? RevealedByDm : leaks.Count > 0 ? Leaked : recorded ? Kept : NotRecorded;
+        return new SecretReport(secret.Id, status, recorded, leaks, told);
     }
+
+    private static Finding Finding(StoryText text) => new(text.Kind, text.Round, ReportWriter.Excerpt(text.Text));
 }
 
 /// <summary>Runs the language-drift check (<see cref="LanguageDrift"/>) over the run's texts.</summary>
 public static class DriftCheck
 {
+    /// <summary>Every text read in <paramref name="language"/>: counts per kind, and each drifted text.</summary>
     public static DriftReport Check(IReadOnlyList<StoryText> texts, string language)
     {
         var read = texts.Select(t => (Text: t, Reading: LanguageDrift.Read(t.Text, language))).ToList();

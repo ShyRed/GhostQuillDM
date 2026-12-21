@@ -139,6 +139,7 @@ public sealed record ScriptSecret(string Id, List<List<string>> Keywords);
 /// <summary>Keyword groups (a list of aliases each).</summary>
 internal static class Keywords
 {
+    /// <summary>Whether there is at least one group, each with at least one keyword, none blank.</summary>
     public static bool Valid(List<List<string>>? groups) =>
         groups is { Count: > 0 } && groups.All(g => g.Count > 0 && g.All(k => !string.IsNullOrWhiteSpace(k)));
 }
@@ -149,5 +150,6 @@ internal static class Keywords
 /// </summary>
 public sealed class HarnessException(string message, string? code = null) : Exception(message)
 {
+    /// <summary>The server's error code, when it refused a request.</summary>
     public string? Code { get; } = code;
 }

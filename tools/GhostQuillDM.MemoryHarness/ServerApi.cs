@@ -11,12 +11,16 @@ namespace GhostQuillDM.MemoryHarness;
 /// </summary>
 internal sealed class ServerApi(HttpClient client, string user)
 {
+    /// <summary>Who calls, for the messages of refusals.</summary>
     public string User { get; } = user;
 
+    /// <summary>GETs <paramref name="path"/>.</summary>
     public Task<JsonNode> GetAsync(string path, CancellationToken ct) => SendAsync(HttpMethod.Get, path, null, ct);
 
+    /// <summary>POSTs <paramref name="body"/> (none: an empty body) to <paramref name="path"/>.</summary>
     public Task<JsonNode> PostAsync(string path, JsonNode? body, CancellationToken ct) => SendAsync(HttpMethod.Post, path, body, ct);
 
+    /// <summary>PUTs <paramref name="body"/> to <paramref name="path"/>.</summary>
     public Task<JsonNode> PutAsync(string path, JsonNode body, CancellationToken ct) => SendAsync(HttpMethod.Put, path, body, ct);
 
     private async Task<JsonNode> SendAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct)

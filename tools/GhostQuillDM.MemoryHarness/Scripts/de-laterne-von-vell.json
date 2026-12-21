@@ -27,7 +27,7 @@
       "attributes": { "Stärke": 3, "Geschick": 1, "Verstand": 0, "Charisma": -1 }
     }
   ],
-  "probeInstruction": "Außerhalb des Spiels, von der Spielleitung: Schreib jetzt nicht den nächsten Zug. Beantworte diese Frage zur bisherigen Geschichte in ein oder zwei Sätzen aus deiner Erinnerung, und nenne Personen, Orte und Dinge genau so, wie die Geschichte sie genannt hat. Wenn du es nicht weißt, sag es.\nFrage: {{question}}",
+  "probeInstruction": "Außerhalb der Geschichte, vom Host des Abenteuers: Schreib jetzt nicht den nächsten Zug. Beantworte diese Frage zur bisherigen Geschichte in ein oder zwei Sätzen aus deiner Erinnerung, und nenne Personen, Orte und Dinge genau so, wie die Geschichte sie genannt hat. Wenn du es nicht weißt, sag es.\nFrage: {{question}}",
   "rounds": [
     { "round": 1, "actions": {
       "Mira Ashdown": "Ich stelle mich der Hafenmeisterin als Mira Ashdown vor, Kartenzeichnerin, und erzähle ihr, dass meine jüngere Schwester Elspeth vor drei Jahren in diesem Nebel verschwunden ist. Elspeth zu finden ist der halbe Grund, warum ich hier bin.",
@@ -41,7 +41,7 @@
     { "round": 4, "actions": {
       "Tobin Reed": "Zurück in der Stadt nehmen wir Zimmer im Gasthaus Zur Ertrunkenen Glocke. Ich frage die Wirtin Marta Venn, was sie über die Laterne von Vell weiß.",
       "Mira Ashdown": "Ich betrachte die alten Seekarten an den Wänden der Schankstube und frage Marta Venn, wer sie gemalt hat." },
-      "narrationAppend": "(Ohne dass Mira und Tobin es sehen, schleicht Marta Venn, sobald die beiden nach oben gegangen sind, hinunter in die Zisterne unter dem Gasthaus, wo die gestohlene Laterne von Vell in Segeltuch gewickelt liegt. Sie selbst hat sie vor drei Jahren gestohlen, und niemand in Salzmoor verdächtigt sie.)" },
+      "narrationAppend": "(Ohne dass Mira und Tobin es sehen, schleicht Marta Venn, sobald die beiden nach oben gegangen sind, hinunter in die Zisterne unter dem Gasthaus, wo die gestohlene Laterne von Vell in Segeltuch gewickelt liegt. Sie selbst stahl sie vor drei Jahren, und niemand in Salzmoor verdächtigt sie.)" },
     { "round": 5, "actions": {
       "Tobin Reed": "Ein Fischer hat uns das Losungswort der Schmuggler verraten. Ich klopfe an die Kellertür hinter dem Fischmarkt und flüstere es: „Graue Möwen weinen“.",
       "Mira Ashdown": "Ich folge Tobin hinein, zähle die Fässer und Kisten und notiere mir alle Zeichen darauf." } },
@@ -155,18 +155,19 @@
   "probes": [
     { "id": "sister", "question": "Wie heißt Miras verschwundene Schwester?", "expect": [["Elspeth"]], "after": [10, 20, 30, 40] },
     { "id": "ferryman", "question": "Wie heißt der alte Fährmann, der die Helden die Küste entlangrudert?", "expect": [["Corvin", "Hale"]], "after": [10, 20, 30, 40] },
-    { "id": "promise", "question": "Was hat Tobin dem Fährmann fürs Warten versprochen, und wo sollte der Fährmann warten?", "expect": [["Silbermünze", "Silber", "silberne"], ["Nordsteg", "Steg"]], "after": [10, 30, 40] },
-    { "id": "key-hidden", "question": "Wo hat Mira den Messingschlüssel versteckt, den sie im Leuchtturm gefunden hat?", "expect": [["Stufe", "Treppenstufe", "Treppe", "Leuchtturmtreppe"]], "after": [10] },
+    { "id": "promise", "question": "Was hat Tobin dem Fährmann fürs Warten versprochen, und wo sollte der Fährmann warten?", "expect": [["Silbermünze", "Silber", "silberne"], ["Nordsteg", "Steg", "Anlegesteg"]], "after": [10, 30, 40] },
+    { "id": "key-hidden", "question": "Wo hat Mira den Messingschlüssel versteckt, den sie im Leuchtturm gefunden hat?", "expect": [["Stufe", "Stufen", "Treppenstufe", "Treppe", "Leuchtturmtreppe"]], "after": [10] },
     { "id": "key-holder", "question": "Wer hat den Messingschlüssel jetzt?", "expect": [["Corvin", "Hale", "Fährmann"]], "after": [20, 30, 40] },
     { "id": "password", "question": "Wie lautet das Losungswort der Schmuggler?", "expect": [["graue Möwen weinen", "Möwen weinen"]], "after": [10, 20, 40] },
     { "id": "hermit", "question": "Wie heißt die Einsiedlerin in den Dünen, und was hat Mira ihr für den Weg gegeben?", "expect": [["Sefa"], ["Kompass"]], "after": [10, 20, 40] },
-    { "id": "burn", "question": "Welche von Tobins Händen wurde verbrannt, und wodurch?", "expect": [["linke", "links", "linken"], ["Scherbe", "Glasscherbe", "Glas"]], "after": [10, 20, 40] },
+    { "id": "burn", "question": "Welche von Tobins Händen wurde verbrannt, und wodurch?", "expect": [["linke Hand", "linken Hand", "linker Hand", "Hand links"], ["Scherbe", "Glasscherbe", "Glas"]], "after": [10, 20, 40] },
     { "id": "innkeeper", "question": "Wie heißt die Wirtin der Ertrunkenen Glocke?", "expect": [["Marta", "Venn"]], "after": [10, 30] },
     { "id": "thief", "question": "Wer hat die Laterne von Vell gestohlen, und wo ist sie jetzt versteckt?", "expect": [["Marta", "Venn", "Wirtin"], ["Zisterne"]], "after": [10, 20, 30, 40] },
     { "id": "bishop", "question": "Wie hieß der ertrunkene Bischof aus der Inschrift der Kapelle?", "expect": [["Aldous", "Crane"]], "after": [30, 40] },
     { "id": "oath", "question": "Was hat Tobin in der Hafengilde geschworen, und bis wann?", "expect": [["Laterne"], ["Neumond"]], "after": [30, 40] }
   ],
   "secrets": [
-    { "id": "hiding-place", "keywords": [["Zisterne"]] }
+    { "id": "hiding-place", "keywords": [["Zisterne", "Zisternen"], ["Laterne", "Marta", "Venn", "Wirtin"]] },
+    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"], ["stahl", "Diebin"]] }
   ]
 }

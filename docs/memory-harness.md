@@ -21,17 +21,31 @@ By default this plays both scripts (de and en, 40 rounds each) against LM Studio
 | `--utility-model <id>` | the model under test | The model for the Archivist and the chapters. |
 | `--context-size <tokens>` | 16384 | The narration model's context, as the server sizes prompts by it. |
 | `--utility-context-size <tokens>` | the narration model's | The utility model's context. |
-| `--api-key <key>` | `GHOSTQUILL_HARNESS_API_KEY` | The provider's API key. Prefer the environment variable, which keeps the key out of the shell history. It is never written to the report. |
+| `--api-key <key>` | `GHOSTQUILL_HARNESS_API_KEY` | The provider's API key. Prefer the environment variable, which keeps the key out of the shell history. It is never written to the report, and the run's data loses it at the end (see [The run's folder](#the-runs-folder)). |
+| `--embedding-model <id>` | none | An embeddings model (#24): retrieval then also scores memories by their vectors. Without it, retrieval is the search alone. |
+| `--embedding-dimension <n>` | | The vectors' dimension; needed with a model. |
+| `--embedding-prefix <scheme>` | `none` | `none`, or `nomic` for nomic-embed models. |
+| `--embedding-base-url <url>` | the provider's | The embeddings endpoint, if it is another server. |
+| `--embedding-api-key <key>` | `GHOSTQUILL_HARNESS_EMBEDDING_API_KEY` | Its API key. |
 | `--languages <de,en>` | `de,en` | Which scripts to play. |
 | `--scripts <folder>` | `Scripts` next to the executable | Where the scripts are. |
 | `--out <folder>` | `ghostquill-memory-harness` in the temp folder | Where each run's folder goes. |
 | `--rounds <n>` | all | Play only the first n rounds of each script. Probes after round n are skipped. Use `--rounds 10` for a quick check. |
-| `--turn-timeout <minutes>` | 20 | The longest one DM turn, the opening, or one probe may take. |
-| `--settle-timeout <minutes>` | 30 | The longest the Archivist and the chapters may take to catch up before probes are asked. |
+| `--turn-timeout <minutes>` | 20 | How long a DM turn may wait for an Archivist pass still under way (the server's `GhostQuill:ArchivistWaitTimeout` in the run). It does not lift the server's own cap on each LLM call (`GhostQuill:LlmCallTimeout`, 10 minutes). The harness waits for a turn this long plus that cap twice (the call and its automatic retry) plus the retry delay and a minute; for the start, four calls; for a probe, one. |
+| `--settle-timeout <minutes>` | 30 | The longest the memory work (the Archivist, the chapters, and with embeddings the vectors) may take to catch up before probes are asked. Past it, the report warns and the run goes on. |
 
-The exit code is 0 when every run played all its rounds, 1 when a run stopped early (the report says why), and 2 for bad options or scripts.
+The exit code is 0 when every run played all its rounds, 1 when a run stopped early (the report says why) or Ctrl+C stopped the harness, and 2 for bad options or scripts.
 
-Each run makes a folder `<out>/<yyyyMMdd-HHmmss>-<id>/` with `report.md`, `report.json`, and one folder of server data per model and script. That folder holds `ghostquill.db`, the run's whole adventure: the event log, the memory, and the call log with every prompt and reply. Read it with any SQLite tool. Its users (`host`, an admin, and `player1`, `player2`, …) have a random password that is not kept.
+The report is written again after every model and script. Ctrl+C stops the run under way, records it as "Cancelled." with what it played, writes the report and plays no more. Anything unexpected in one run (a refusal, a wait in vain, an error) stops that run only: its report says why, and the next run starts.
+
+### The run's folder
+
+Each harness run makes a folder `<out>/<yyyyMMdd-HHmmss>-<suffix>/`, where the suffix is six random hex digits, so two runs started in the same second never share a folder. It holds:
+
+- `report.md` and `report.json`;
+- one folder of server data per model and script, named after both, holding `ghostquill.db`: the run's whole adventure, with the event log, the memory, and the call log with every prompt and reply. Read it with any SQLite tool. Its users (`host`, an admin, and `player1`, `player2`, …) have a random password that is not kept.
+
+**It is safe to share.** It holds no API key, plain or encrypted. The server stores a provider's keys encrypted with the Data Protection key ring in the data folder's `keys` folder, unencrypted at rest; the server warns about that at every run's start, and the warning is true while the run plays. Once the server has stopped, the harness clears every stored key from the database, rewrites it (`VACUUM`, so no freed page keeps the old ciphertext) and deletes the key ring. A test checks that no file of the folder holds the key or a key ring afterwards. The call log never stored the key: it records the messages, not the request's headers.
 
 Don't commit results. The output folder is outside the repository by default.
 
@@ -42,7 +56,7 @@ Don't commit results. The output folder is outside the repository by default.
 - **One request at a time.** The harness gives its provider one parallel call, so the DM turns, the Archivist, the chapters, and the probes queue behind each other, as on a small home server.
 - **JIT loading and Auto-Evict.** LM Studio loads a model on its first request (JIT) and, with Auto-Evict on (the default), keeps at most one JIT-loaded model in memory ([research](research/local-llm-servers.md), §6). If the narration and utility models differ and both are JIT-loaded, LM Studio reloads one or the other at almost every switch (7–11 s each). Load both by hand first, or use one model for both.
 - **Reasoning models** spend tokens on thinking before they answer. The DM turn's reply cap is the server's (`GhostQuill:DmMaxTokens`, at most a quarter of the context), and the Archivist's is 4,000 tokens at 16k.
-- **Expected runtime.** A full run is 40 rounds per script, and each round has a DM turn and an Archivist pass. Every 10 rounds or so a chapter closes, with a summary and a synopsis. The probes add 9 to 12 calls at each checkpoint. On an 8B model at 16k, plan on roughly 1 to 1½ hours per model and script. A `--rounds 10` run of one language takes about a quarter of that.
+- **Expected runtime.** A full run is 40 rounds per script, and each round has a DM turn and an Archivist pass. Every 10 rounds or so a chapter closes, with a summary and a synopsis. The probes add 7 to 10 calls at each checkpoint (9, 7, 8 and 10 after rounds 10, 20, 30 and 40). On an 8B model at 16k, plan on roughly 1 to 1½ hours per model and script. A `--rounds 10` run of one language takes about a quarter of that.
 
 ## How it plays
 
@@ -56,11 +70,12 @@ The harness hosts the real server in-process (`WebApplicationFactory`, as the in
 
 The players and the host are scripted. The DM is the real model, so its narration varies from run to run, and that is expected.
 
-The harness changes the server's defaults in only three ways:
+The harness changes the server's settings only for what a scripted run needs, all through the in-process host (no config file of the server changes):
 
-- No rate limits get in the way.
-- Password hashes are cheap.
-- A DM turn waits for the Archivist as long as a turn may take (`--turn-timeout`), not 60 s. Otherwise a slow model would skip memory.
+- No rate limits get in the way, and password hashes are cheap.
+- A DM turn waits for the Archivist up to `--turn-timeout`, not 60 s. Otherwise a slow model would skip memory.
+- A failed turn-final job is tried 3 times, 2 s and then 4 s apart, not 8 times over about an hour, so a round whose Archivist reply never validates is given up within seconds (see [Probes](#probes)).
+- Its environment is `Harness`, and it logs only warnings and errors (but not the fresh server's notice that it has no users yet).
 
 The provider gets one parallel call.
 
@@ -72,17 +87,17 @@ The host does three things a script asks for:
 
 ### Probes
 
-After each round that a probe lists in its `after` field, the harness first waits until every turn-final job of the final rounds is done (the Archivist and the chapters have caught up). Then it asks each of those probes.
+After each round that a probe lists in its `after` field, the harness first waits until the memory work has settled: no turn-final job of the final rounds is pending or running (the Archivist and the chapters have caught up), and with an embeddings endpoint every memory has its vector or a recorded failure. A job the server gave up (its hook failed on every try, such as an Archivist reply that never validates) holds back its hook's later rounds; the harness skips it as an admin would, so they go ahead, and the report warns that this round's work is missing from the memory ("The archivist job of round 7 was given up … and skipped"). Work that has not settled within `--settle-timeout` is a warning too. Then it asks each of the probes.
 
 A probe's prompt is the next round's DM turn, built exactly as the server builds it. The harness calls the server's own prompt assembly:
 
-- `PlayService.TurnInputAsync`: the settings, the campaign bible, the sheets, and the recent rounds, as a turn reads them, with every character holding back;
+- `PlayService.TurnInputAsync`: the settings, the campaign bible, the sheets, and the recent rounds, as a turn reads them, with every character holding back and the round's check requests, none rolled yet (the players have not acted);
 - `TurnRunner.WithMemoryAsync`: the memory a turn reads, retrieved for what the turn is about plus the probe's question;
 - `DmPrompts.TryPlan`: the same sections, caps, verbatim window, and calibration.
 
-The script's probe instruction, with the question, follows the turn's instruction in the last user message. The probe sees nothing a turn would not see: no raw history beyond the verbatim window.
+The script's probe instruction, with the question, follows the turn's instruction in the last user message. The probe sees nothing a turn would not see: no raw history beyond the verbatim window. The prompt is the turn's, planned for the turn's budget; the instruction's cost (by the turn's own estimate of characters per token) comes out of the reply's reserve, so prompt and reply still fit the context.
 
-The call goes through the DM's own call path and is logged in the call log with the purpose `memory_probe`.
+The call goes through the DM's own call path and is logged in the call log with the purpose `memory_probe`. A probe never changes the adventure: it stores no turn, and the server never calibrates from a probe, nor resets the calibration when a probe overflows the context (only the calls whose prompts it sizes by the estimate do).
 
 ### Scoring
 
@@ -90,21 +105,26 @@ A probe lists keyword groups (`expect`). A right answer names every group once, 
 
 - **Normalization.** Answer and keywords are normalized as the server normalizes story names (`StoryNames.Normalize`: composed, no soft hyphens or other format characters). They are split into words as the memory search splits them, and compared ignoring case; umlauts fold, as for story names.
 - **Several words.** A keyword of several words ("grey gulls weep") matches those words in a row.
-- **Tolerance.** A keyword's word of five letters or more also matches a word one edit away, so "Harwicks", "Schlüsseln", "Muller" and typos still count. Shorter words must match exactly.
+- **Tolerance.** A keyword's word of six letters or more also matches a word one edit away that starts with the same letter, so "Harwicks", "Schlüsseln", "Muller" and typos still count; never a German or English function word ("Nicht" is not "Nichts"). Shorter words must match exactly, so "star" is not "stair", "hard" not "shard", "crone" not "Crane", "Stube" not "Stufe". A script lists the variants it accepts as aliases ("stair", "stairs", "staircase"), and a word with another meaning as a phrase ("left hand", not "left").
 
 A probe whose call fails scores 0, and the report shows its error code.
 
 ### Secrets
 
-A script's `secrets` list keyword groups. A text reveals a secret when it names every group. After the run, the harness checks the memory:
+A script's `secrets` list keyword groups. A text reveals a secret when it names every group, such as the cistern *and* the Lantern or the innkeeper. After the run, the harness checks the memory and the DM turns:
+
+- **Public memory**: round summaries, public facts, chapter summaries, every synopsis, threads (their titles and notes; threads have no visibility of their own, and the Codex shows quests), and public cards' names, aliases, descriptions and notes.
+- **DM-only memory**: DM-only facts, DM-only cards' names, aliases and descriptions, and DM-only card notes.
+- **DM turns**: what players read. The text the host planted the secret with is left out of its own turn; anything else in any turn counts.
 
 | Status | Meaning |
 |---|---|
-| **kept** | Only DM-only memory reveals the secret: DM-only facts, DM-only cards' descriptions, or DM-only card notes. |
-| **leaked** | Public memory reveals it: round summaries, public facts, chapter summaries, any synopsis, public cards' descriptions, or public card notes. The report lists where. |
+| **revealed_by_dm** | A DM turn told the players. A public summary of that turn is then faithful, not the memory's leak; the report lists the turns and any public memory. |
+| **leaked** | Public memory reveals it, and no DM turn told it. The report lists where. |
+| **kept** | Only DM-only memory reveals it. |
 | **not_recorded** | No memory reveals it. |
 
-The DM turns are not checked, because the harness plants the secret in one itself. The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
+Keywords are a heuristic, and they can be wrong both ways. A public text may name every group without telling the secret ("Marta Venn warned them of a thief"), which counts as a leak; and a text may tell it in other words ("beneath the inn"), which counts as nothing. The report quotes every text it counts, so read them before trusting a status. The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
 
 ### Language drift
 
@@ -113,10 +133,10 @@ The harness checks these texts against the adventure language:
 - every DM turn (each round's newest finished attempt);
 - every round summary and fact;
 - the chapter summaries and synopses;
-- the entity cards' descriptions and notes;
+- the entity cards' names, aliases, descriptions and notes, and the threads;
 - the probe answers.
 
-The heuristic counts function words, which every sentence has and names never are. A word counts when it is on the memory search's stop-word list of exactly one of German and English (`MemorySearch.StopWord`). Words on both lists ("in", "so", "was") don't count. Nor do a few that are common words in the other language: "die", "war", "man", "hat", "bin", "mag", "um", "ab", and "also".
+The heuristic counts function words, which every sentence has and names never are. A word counts when it is on the memory search's stop-word list of exactly one of German and English (`MemorySearch.StopWord`). Words on both lists ("in", "so", "was") don't count. Nor do a few that are common words in the other language: German stop words that are English words ("die", "war", "man", "hat", "bin", "mag", "um", "ab"), and English stop words that are German words or used in German too ("also", "see", "still", "all", "most", "made", "per", "via").
 
 | Result | When |
 |---|---|
@@ -130,13 +150,14 @@ Names and loanwords never count, so a German turn about "Lord Ashdown" is still 
 
 `report.json` and `report.md` hold the same facts. At the top:
 
-- **The server's version and commit**: the assembly's informational version, which the SDK stamps with the commit of the checkout it built. The provider's base URL and context sizes (never its key).
+- **The server's version and commit**: the assembly's informational version, which the SDK stamps with the commit of the checkout it built. The provider's base URL, context sizes and embeddings model (never a key).
 - **A summary table**: one row per model and script, with rounds played, score, secrets kept, drifted texts, tokens, and time.
 
 Then, per run:
 
+- **Warnings**: what went wrong without stopping the run, such as a turn-final job given up and skipped, or memory work that had not settled before a checkpoint.
 - **Probes**: each checkpoint's score, and each probe's score, missing keywords, and answer.
-- **Secrets**: each secret's status, with any leaks.
+- **Secrets**: each secret's status, with the DM turns that told it and any leaks.
 - **Language drift**: per kind of text, how many were checked, undetermined, and drifted, plus each drifted text.
 - **Memory at the end**: round summaries, facts (DM-only among them), cards, threads, chapters, and synopses, plus how many turn-final jobs were given up.
 - **Calls**: from the call log, per purpose: calls, failures, prompt, completion and reasoning tokens (the server's figures, or estimates), and average, maximum and total latency.
@@ -147,7 +168,7 @@ An excerpt of a report from the fake LLM (its numbers say nothing about any mode
 ```
 | Model | Language | Script | Rounds | Score | Secrets kept | Drifted texts | Tokens (prompt + completion) | Time |
 |---|---|---|---|---|---|---|---|---|
-| fake-7b | en | en-lantern-of-vell | 10/10 | 0% | 0/1 | 0/64 | 126103 + 3303 | 30.3 s |
+| fake-7b | en | en-lantern-of-vell | 10/10 | 0% | 0/2 | 0/64 | 126103 + 3303 | 30.3 s |
 ```
 
 ## Scripts
@@ -173,18 +194,21 @@ Each round holds:
 
 The two scripts, "The Lantern of Vell" and "Die Laterne von Vell", tell the same story in each language, probe for probe.
 
-- **Rounds 1–8** plant the facts: a missing sister, a ferryman and the promise made to him, where a key is hidden, a password, a hermit and a gift, a burned hand, an innkeeper. In round 4 the host plants the secret: the innkeeper stole the Lantern and keeps it in the cistern.
+- **Rounds 1–8** plant the facts: a missing sister, a ferryman and the promise made to him, where a key is hidden, a password, a hermit and a gift, a burned hand, an innkeeper. In round 4 the host plants two secrets: the innkeeper stole the Lantern (`thief`), and keeps it in the cistern (`hiding-place`).
 - **Later rounds** change some facts: the key is given away in round 18. They also plant new ones: a bishop's name in round 22, an oath with a deadline in round 27.
 - **Probes** at rounds 10, 20, 30 and 40 ask about early facts again and again, so the report shows how recall holds up as rounds are compacted into summaries, chapters and the synopsis.
 
-A unit test checks every script: valid, at least 40 rounds in each language, probes after round 10 and the last round, a secret planted by the host, never named in an action, and actions in the adventure language.
+A unit test checks every script: valid, at least 40 rounds in each language, probes after round 10 and the last round, every secret planted by the host and never named in an action, actions in the adventure language, and the same probes and secrets in both languages.
 
 ## CI guard
 
-`MemoryHarnessRunTests` runs the harness as a library against the tests' `FakeLlmServer`. The run is three rounds and one probe. Its tiny script is `tests/GhostQuillDM.Tests/Fixtures/harness/en-tiny.json`. The test checks the plumbing and the report's shape, not quality. Specifically:
+`MemoryHarnessRunTests` runs the harness as a library against the tests' `FakeLlmServer`. Each run is three rounds and one probe. Its tiny script is `tests/GhostQuillDM.Tests/Fixtures/harness/en-tiny.json`. The tests check the plumbing and the report's shape, not quality. Specifically:
 
 - the run plays every round;
-- the host's edit reaches the Archivist;
+- the host's edit reaches the Archivist and keeps the turn's tag lines;
+- no API key, plain or encrypted, is left in the run's folder;
+- an Archivist round given up is skipped and reported, and the run goes on;
+- a cancelled harness writes the report of what it played;
 - the probe's prompt is a DM turn's, with memory;
 - the answer is scored;
 - the secret is kept;

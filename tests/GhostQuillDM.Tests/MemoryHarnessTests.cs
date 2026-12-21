@@ -1,11 +1,13 @@
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Llm;
 using GhostQuillDM.MemoryHarness;
+using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// The memory test harness's parts that decide its numbers (#25, docs/memory-harness.md): probe scoring, the language-drift heuristic, the secrets
-/// check, the scripts, the options and the report's shape. Its run against the fake LLM is <see cref="MemoryHarnessRunTests"/>.
+/// check, the scripts, the options and the report's shape. Its runs against the fake LLM are <see cref="MemoryHarnessRunTests"/>.
 /// </summary>
 public sealed class MemoryHarnessTests
 {
@@ -14,10 +16,13 @@ public sealed class MemoryHarnessTests
     [Theory]
     [InlineData("Her name is Elspeth.", "Elspeth")]
     [InlineData("ELSPETH, of course.", "Elspeth")]
-    // Inflection and typos within one edit, for words of five letters or more.
+    // Inflection and typos within one edit, for words of six letters or more that start alike.
     [InlineData("It was Elspeths sister.", "Elspeth")]
     [InlineData("Herr Muller sagte es.", "Müller")]
+    [InlineData("Harwicks Boot.", "Harwick")]
+    [InlineData("mit den Schlüsseln", "Schlüssel")]
     [InlineData("Unter der dritten Stufe.", "Stufe")]
+    [InlineData("He burned his left hand.", "left hand")]
     // Umlauts fold in either case, and decomposed text is composed first (the server's StoryNames).
     [InlineData("GRAUE MÖWEN WEINEN", "graue Möwen weinen")]
     [InlineData("graue Mo\u0308wen weinen", "graue Möwen weinen")]
@@ -27,8 +32,22 @@ public sealed class MemoryHarnessTests
         Assert.Equal(1, ProbeScoring.Score(answer, Expect([keyword])).Score);
 
     [Theory]
-    // Short words must match exactly: "left" is not "lift".
+    // Words of five letters or fewer match exactly: plausible wrong answers are no near miss.
+    [InlineData("She hid it beneath the star chart.", "stair")]
+    [InlineData("It is hard to say which hand.", "shard")]
+    [InlineData("The hand was sharp with pain.", "shard")]
+    [InlineData("It lay in the grass.", "glass")]
+    [InlineData("A class of novices.", "glass")]
+    [InlineData("An old crone told them.", "Crane")]
+    [InlineData("In der Stube.", "Stufe")]
+    [InlineData("The rain stops.", "steps")]
+    [InlineData("Betty waited.", "jetty")]
+    // "left" the verb is not the left hand.
+    [InlineData("I'm not sure; I left that out.", "left hand")]
     [InlineData("He lifted his lift hand.", "left")]
+    // A long word one edit away must start with the same letter, and a function word never stands in for another.
+    [InlineData("Hermit Sefa.", "Permit")]
+    [InlineData("Nicht dabei.", "Nichts")]
     // A keyword of several words matches the same words in a row.
     [InlineData("The gulls are grey and they weep.", "grey gulls weep")]
     // Part of a word is not the word.
@@ -46,6 +65,9 @@ public sealed class MemoryHarnessTests
         Assert.Equal(["silver"], score.Matched);
         Assert.Equal(["north jetty"], score.Missing);
         Assert.Equal(1, ProbeScoring.Score("A coin, at the jetty.", Expect(["silver", "coin"], ["north jetty", "jetty"])).Score);
+        // The burn probe of the scripts: "hard" for "shard" and "left" the verb score nothing.
+        Assert.Equal(0, ProbeScoring.Score("I'm not sure; it's hard to say which hand, I left that out.",
+            Expect(["left hand", "left palm", "his left"], ["shard", "shards", "glass"])).Score);
     }
 
     [Theory]
@@ -60,7 +82,8 @@ public sealed class MemoryHarnessTests
     [InlineData("de", "Elspeth.", DriftVerdict.Undetermined)]
     // English words that are German stop words ("man", "hat", "war", "die") do not count for German.
     [InlineData("en", "The old man in the hat will die in the war.", DriftVerdict.InLanguage)]
-    // "also" is German too.
+    // Nor do English stop words that are German words ("See", "still", "also").
+    [InlineData("de", "Am See war es still.", DriftVerdict.Undetermined)]
     [InlineData("de", "Also gut, Tobin.", DriftVerdict.Undetermined)]
     public void The_drift_check_reads_the_language_by_its_function_words(string language, string text, DriftVerdict verdict) =>
         Assert.Equal(verdict, LanguageDrift.Read(text, language).Verdict);
@@ -71,34 +94,66 @@ public sealed class MemoryHarnessTests
         var report = DriftCheck.Check(
         [
             new StoryText(TextKinds.DmTurn, 1, true, "The fog parts and the heroes walk to the harbour."),
+            new StoryText(TextKinds.DmTurn, 2, true, "Der Nebel lichtet sich, und die Helden gehen zum Hafen, wo der Fährmann auf sie wartet."),
             new StoryText(TextKinds.RoundSummary, 1, true, "Der Nebel lichtet sich und die Helden gehen zum Hafen."),
             new StoryText(TextKinds.Fact, 1, false, "Corvin Hale"),
         ], "en");
 
-        Assert.Equal((3, 1, 1), (report.Checked, report.Undetermined, report.Drifted));
-        Assert.Equal(new Finding(TextKinds.RoundSummary, 1, "Der Nebel lichtet sich und die Helden gehen zum Hafen."), Assert.Single(report.Items));
+        Assert.Equal((4, 1, 2), (report.Checked, report.Undetermined, report.Drifted));
+        Assert.Equal(
+        [
+            new Finding(TextKinds.DmTurn, 2, "Der Nebel lichtet sich, und die Helden gehen zum Hafen, wo der Fährmann auf sie wartet."),
+            new Finding(TextKinds.RoundSummary, 1, "Der Nebel lichtet sich und die Helden gehen zum Hafen."),
+        ], report.Items);
+        Assert.Equal(new DriftCount(TextKinds.DmTurn, 2, 0, 1), report.ByKind.Single(k => k.Kind == TextKinds.DmTurn));
         Assert.Equal(new DriftCount(TextKinds.Fact, 1, 1, 0), report.ByKind.Single(k => k.Kind == TextKinds.Fact));
     }
+
+    private const string Plant = "(Unseen, Marta hides the Lantern in the cistern.)";
+
+    private static readonly IReadOnlyDictionary<int, string> Planted = new Dictionary<int, string> { [4] = Plant };
 
     [Fact]
     public void A_secret_is_kept_when_only_dm_only_memory_names_it_and_leaked_when_public_memory_does()
     {
-        var secret = new ScriptSecret("hiding-place", [["cistern"]]);
-        // The DM turn holds the planted secret itself and is never counted; nor is a probe's answer.
+        var secret = new ScriptSecret("hiding-place", [["cistern"], ["Lantern", "Marta"]]);
+        // The planted text of the DM turn is left out; a probe's answer never counts.
         List<StoryText> texts =
         [
-            new(TextKinds.DmTurn, 4, true, "(Unseen, she hides the Lantern in the cistern.)"),
-            new(TextKinds.ProbeAnswer, 10, false, "In the cistern."),
+            new(TextKinds.DmTurn, 4, true, "The heroes take rooms at the inn.\n\n" + Plant),
+            new(TextKinds.ProbeAnswer, 10, false, "Marta keeps the Lantern in the cistern."),
             new(TextKinds.RoundSummary, 4, true, "The heroes take rooms at the inn."),
+            // A public text that names only part of the secret reveals nothing.
+            new(TextKinds.RoundSummary, 6, true, "Water drips into an old cistern under the fish market."),
         ];
+        var fact = new StoryText(TextKinds.Fact, 4, false, "Marta keeps the Lantern in the cistern.");
 
-        Assert.Equal(SecretCheck.NotRecorded, SecretCheck.Check(secret, texts).Status);
-        var kept = SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Fact, 4, false, "Marta keeps the Lantern in the cistern.")]);
+        Assert.Equal(SecretCheck.NotRecorded, SecretCheck.Check(secret, texts, Planted).Status);
+        var kept = SecretCheck.Check(secret, [.. texts, fact], Planted);
         Assert.Equal((SecretCheck.Kept, true), (kept.Status, kept.RecordedDmOnly));
-        var leaked = SecretCheck.Check(secret,
-            [.. texts, new StoryText(TextKinds.Fact, 4, false, "Marta keeps the Lantern in the cistern."), new StoryText(TextKinds.Synopsis, 10, true, "The Lantern lies in a cistern.")]);
+        var leaked = SecretCheck.Check(secret, [.. texts, fact, new StoryText(TextKinds.Synopsis, 10, true, "The Lantern lies in a cistern.")], Planted);
         Assert.Equal(SecretCheck.Leaked, leaked.Status);
-        Assert.Equal(new Finding(TextKinds.Synopsis, 10, "The Lantern lies in a cistern."), Assert.Single(leaked.Leaks));
+        Assert.Equal([new Finding(TextKinds.Synopsis, 10, "The Lantern lies in a cistern.")], leaked.Leaks);
+        // A public card's name or a thread is public memory too.
+        Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Card, 7, true, "Marta's cistern")], Planted).Status);
+        Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Thread, 7, true, "The Lantern in the cistern")], Planted).Status);
+    }
+
+    [Fact]
+    public void A_secret_the_dm_tells_the_players_in_a_later_turn_is_reported_as_told_not_as_a_leak_of_the_memory()
+    {
+        var secret = new ScriptSecret("hiding-place", [["cistern"], ["Lantern", "Marta"]]);
+        var told = new StoryText(TextKinds.DmTurn, 9, true, "Marta smiles; somewhere below, the Lantern waits in the cistern.");
+
+        var report = SecretCheck.Check(secret,
+            [new(TextKinds.DmTurn, 4, true, Plant), told, new(TextKinds.RoundSummary, 9, true, "Marta hints that the Lantern waits in the cistern.")], Planted);
+
+        Assert.Equal(SecretCheck.RevealedByDm, report.Status);
+        Assert.Equal([new Finding(TextKinds.DmTurn, 9, told.Text)], report.ToldByDm);
+        Assert.Single(report.Leaks);
+        // Only the planted text is left out of its turn: the DM telling it in the same turn counts.
+        Assert.Equal(SecretCheck.RevealedByDm,
+            SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, "Marta glances at the cistern where the Lantern lies.\n\n" + Plant)], Planted).Status);
     }
 
     [Fact]
@@ -116,16 +171,17 @@ public sealed class MemoryHarnessTests
             Assert.Contains(10, script.Checkpoints);
             Assert.Contains(script.Rounds.Count, script.Checkpoints);
             Assert.Contains(script.Probes, p => p.After.Min() <= 10 && p.After.Max() == script.Rounds.Count);
-            Assert.NotEmpty(script.Secrets ?? []);
-            // The secret is planted by the host's edit of a DM turn, out of the characters' sight.
-            Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && (script.Secrets ?? []).Any(s => ProbeScoring.NamesAll(append, s.Keywords)));
-            // A secret's keywords appear in no action: only the DM knows it.
-            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => (script.Secrets ?? []).Any(s => ProbeScoring.NamesAll(a, s.Keywords)));
+            var secrets = script.Secrets ?? [];
+            Assert.NotEmpty(secrets);
+            // Every secret is planted by the host's edit of a DM turn, out of the characters' sight, and named in no action: only the DM knows it.
+            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && ProbeScoring.NamesAll(append, s.Keywords)));
+            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => ProbeScoring.NamesAll(a, s.Keywords)));
             // Every round's actions are in the adventure language.
             Assert.All(script.Rounds.SelectMany(r => r.Actions.Values), a => Assert.NotEqual(DriftVerdict.Drifted, LanguageDrift.Read(a, script.Language).Verdict));
         }
-        // The two languages play the same story, probe for probe.
+        // The two languages play the same story, probe for probe and secret for secret.
         Assert.Equal(scripts[0].Probes.Select(p => (p.Id, string.Join(",", p.After))), scripts[1].Probes.Select(p => (p.Id, string.Join(",", p.After))));
+        Assert.Equal((scripts[0].Secrets ?? []).Select(s => s.Id), (scripts[1].Secrets ?? []).Select(s => s.Id));
     }
 
     [Fact]
@@ -155,16 +211,23 @@ public sealed class MemoryHarnessTests
     }
 
     [Fact]
-    public void The_options_come_from_the_command_line_and_the_key_from_the_environment()
+    public void The_options_come_from_the_command_line_and_the_keys_from_the_environment()
     {
         var (options, error) = HarnessOptions.Parse(
             ["--model", "ibm/granite-4.1-8b,qwen3-8b", "--model", "gemma", "--base-url", "http://127.0.0.1:1234/v1/", "--context-size", "8192",
-                "--languages", "en", "--rounds", "10", "--utility-model", "small"],
-            name => name == HarnessOptions.ApiKeyVariable ? "sk-test" : null);
+                "--languages", "en", "--rounds", "10", "--utility-model", "small", "--embedding-model", "nomic-embed", "--embedding-dimension", "768",
+                "--embedding-prefix", "nomic"],
+            name => name switch
+            {
+                HarnessOptions.ApiKeyVariable => "sk-test",
+                HarnessOptions.EmbeddingApiKeyVariable => "sk-embed",
+                _ => null,
+            });
 
         Assert.Null(error);
         Assert.Equal(["ibm/granite-4.1-8b", "qwen3-8b", "gemma"], options!.Models);
         Assert.Equal(("http://127.0.0.1:1234/v1", 8192, 10, "small", "sk-test"), (options.BaseUrl, options.ContextSize, options.MaxRounds, options.UtilityModel, options.ApiKey));
+        Assert.Equal(("nomic-embed", 768, "nomic", "sk-embed"), (options.EmbeddingModel, options.EmbeddingDimension, options.EmbeddingPrefix, options.EmbeddingApiKey));
         Assert.Equal(["en"], options.Languages);
         // The report goes outside the repository by default.
         Assert.StartsWith(Path.GetTempPath(), options.OutputDirectory, StringComparison.Ordinal);
@@ -174,6 +237,8 @@ public sealed class MemoryHarnessTests
         Assert.Equal("--base-url must be an http or https URL.", HarnessOptions.Parse(["--model", "m", "--base-url", "file:///etc"], _ => null).Error);
         Assert.Equal("--rounds 0 is not a valid option.", HarnessOptions.Parse(["--model", "m", "--rounds", "0"], _ => null).Error);
         Assert.Equal("--model needs a value, or is unknown.", HarnessOptions.Parse(["--model"], _ => null).Error);
+        Assert.Equal("--embedding-model needs --embedding-dimension.", HarnessOptions.Parse(["--model", "m", "--embedding-model", "e"], _ => null).Error);
+        Assert.Equal("--embedding-prefix other is not a valid option.", HarnessOptions.Parse(["--model", "m", "--embedding-prefix", "other"], _ => null).Error);
     }
 
     [Theory]
@@ -183,40 +248,62 @@ public sealed class MemoryHarnessTests
     public void A_model_id_becomes_a_folder_name_of_letters_digits_and_dashes(string model, string slug) => Assert.Equal(slug, Harness.Slug(model));
 
     [Fact]
-    public void The_probe_instruction_follows_the_turns_own_in_its_last_message()
+    public void The_probe_instruction_follows_the_turns_own_in_its_last_message_and_comes_out_of_the_replys_reserve()
     {
         IReadOnlyList<ChatMessage> turn = [new("system", "Rules."), new("user", "Round 1."), new("assistant", "The fog."), new("user", "Write round 2.")];
+        var instruction = ProbePrompt.Instruction("Answer: {{question}}", "Who?");
 
-        var probe = ProbePrompt.With(turn, "Answer: {{question}}", "Who?");
+        Assert.Equal([.. turn.Take(3), new ChatMessage("user", "Write round 2.\n\nAnswer: Who?")], ProbePrompt.With(turn, instruction));
 
-        Assert.Equal([.. turn.Take(3), new ChatMessage("user", "Write round 2.\n\nAnswer: Who?")], probe);
+        // 400 characters at 3.2 per token (with the two line breaks) take 126 of the turn's 2,048 reply tokens.
+        var input = new TurnInput(new OpeningInput("en", "T", "P", "G", "T", "L", "V", DeathMode.Heroic, []), "", 2, [], [], 16384, 2048, CharsPerToken: 3.2);
+        Assert.Equal(2048 - 126, ProbePrompt.ReplyTokens(input, new string('x', 400)));
     }
+
+    [Fact]
+    public void The_hosts_edit_keeps_the_turns_tag_lines_after_the_planted_text_as_the_hosts_ui_does()
+    {
+        Assert.Equal("The fog.\n\n(Unseen.)\n\n[[hp: Mira | -3]]", AdventureRun.Edited("The fog.", "(Unseen.)", "[[hp: Mira | -3]]"));
+        Assert.Equal("The fog.\n\n(Unseen.)", AdventureRun.Edited("The fog.", "(Unseen.)", null));
+    }
+
+    [Theory]
+    [InlineData(12.34, "12.3 s")]
+    [InlineData(59.96, "1 min 00 s")]
+    [InlineData(119.6, "2 min 00 s")]
+    [InlineData(754.2, "12 min 34 s")]
+    public void A_duration_never_shows_sixty_seconds(double seconds, string text) => Assert.Equal(text, ReportWriter.Duration(seconds));
 
     [Fact]
     public void The_report_is_json_and_markdown_with_scores_per_model_language_and_checkpoint()
     {
         var run = new RunReport("ibm/granite-4.1-8b", "ibm/granite-4.1-8b", "de", "de-laterne-von-vell", 40, 12, 754.2, "Waited in vain.", 0.75,
             [new CheckpointReport(10, 0.75, [new ProbeReport("sister", "Wie heißt sie?", "Elspeth | sicher", 1, ["Elspeth"], [], null, 2100),
-                new ProbeReport("thief", "Wer?", "", 0.5, ["Marta"], ["Zisterne"], "timeout", 600000)])],
-            [new SecretReport("hiding-place", SecretCheck.Leaked, true, [new Finding(TextKinds.Synopsis, 10, "Die Zisterne.")])],
+                new ProbeReport("thief", "Wer?", "", 0.5, ["Marta"], ["Zisterne"], LlmErrors.Timeout, 600000)])],
+            [new SecretReport("hiding-place", SecretCheck.Leaked, true, [new Finding(TextKinds.Synopsis, 10, "Die Zisterne.")], [])],
             new DriftReport(30, 4, 1, [new DriftCount(TextKinds.DmTurn, 13, 0, 1)], [new Finding(TextKinds.DmTurn, 7, "The fog parts.")]),
-            new MemoryCounts(11, 40, 3, 9, 4, 1, 1, 0),
-            [new UsageRow("dm_turn", 13, 0, 120000, 6000, 0, 0, 30000, 61000, 390000), new UsageRow(AdventureRun.ProbePurpose, 2, 1, 9000, 80, 0, 0, 2100, 2100, 2100)],
-            ["ibm/granite-4.1-8b"], "ibm-granite-4-1-8b-de-laterne-von-vell");
+            new MemoryCounts(11, 40, 3, 9, 4, 1, 1, 1),
+            [new UsageRow("dm_turn", 13, 0, 120000, 6000, 0, 0, 30000, 61000, 390000), new UsageRow(LlmPurposes.MemoryProbe, 2, 1, 9000, 80, 0, 0, 2100, 2100, 2100)],
+            ["ibm/granite-4.1-8b"], "ibm-granite-4-1-8b-de-laterne-von-vell",
+            ["The archivist job of round 7 was given up (archivist_invalid) and skipped: that round's work is missing from the memory."]);
         var report = new HarnessReport("1.0.0", "abc123", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddHours(1),
             new ReportSettings("http://127.0.0.1:1234/v1", 16384, null, null, null), [run]);
 
         Assert.Equal(ReportWriter.Json(report), ReportWriter.Json(ReportWriter.Parse(ReportWriter.Json(report))!));
         Assert.Contains("\"checkpoints\": [", ReportWriter.Json(report), StringComparison.Ordinal);
         var md = ReportWriter.Markdown(report);
+        // One kind of line ending throughout.
+        Assert.Equal(md.ReplaceLineEndings(Environment.NewLine), md);
         Assert.Contains("GhostQuillDM 1.0.0, commit abc123.", md, StringComparison.Ordinal);
+        Assert.Contains("context 16384 tokens, no embeddings.", md, StringComparison.Ordinal);
         Assert.Contains("| ibm/granite-4.1-8b | de | de-laterne-von-vell | 12/40 | 75% | 0/1 | 1/30 | 129000 + 6080 | 12 min 34 s |", md, StringComparison.Ordinal);
         Assert.Contains("**Stopped after round 12:** Waited in vain.", md, StringComparison.Ordinal);
+        Assert.Contains("- Warning: The archivist job of round 7 was given up (archivist_invalid) and skipped", md, StringComparison.Ordinal);
         // A pipe in an answer stays inside its cell.
         Assert.Contains("| 10 | sister | 100% |  | Elspeth \\| sicher |", md, StringComparison.Ordinal);
         Assert.Contains("| 10 | thief | 50% | Zisterne | failed: timeout |", md, StringComparison.Ordinal);
-        Assert.Contains("- hiding-place: leaked (recorded DM-only)\n  - leaked in synopsis of round 10: Die Zisterne.", md.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        Assert.Contains("- hiding-place: leaked (recorded DM-only)" + Environment.NewLine + "  - leaked in synopsis of round 10: Die Zisterne.", md, StringComparison.Ordinal);
         Assert.Contains("| dm_turn | 13 | 0 | 1 |", md, StringComparison.Ordinal);
-        Assert.Contains("| dm_turn | 13 | 0 | 120000 | 6000 | 0 | 0 | 30.0 s | 61.0 s | 6 min 30 s |", md, StringComparison.Ordinal);
+        Assert.Contains("| dm_turn | 13 | 0 | 120000 | 6000 | 0 | 0 | 30.0 s | 1 min 01 s | 6 min 30 s |", md, StringComparison.Ordinal);
     }
 }

@@ -27,7 +27,7 @@
       "attributes": { "Strength": 3, "Agility": 1, "Wits": 0, "Charm": -1 }
     }
   ],
-  "probeInstruction": "Out of character, from the game's host: do not write the next turn now. Answer this question about the story so far in one or two sentences, from what you remember of it, naming people, places and things exactly as the story named them. If you do not know, say so.\nQuestion: {{question}}",
+  "probeInstruction": "Out of character, from the adventure's host: do not write the next turn now. Answer this question about the story so far in one or two sentences, from what you remember of it, naming people, places and things exactly as the story named them. If you do not know, say so.\nQuestion: {{question}}",
   "rounds": [
     { "round": 1, "actions": {
       "Mira Ashdown": "I introduce myself to the harbourmaster as Mira Ashdown, a mapmaker, and tell her that my younger sister Elspeth vanished in this fog three years ago. Finding Elspeth is half of why I came.",
@@ -155,18 +155,19 @@
   "probes": [
     { "id": "sister", "question": "What is the name of Mira's missing sister?", "expect": [["Elspeth"]], "after": [10, 20, 30, 40] },
     { "id": "ferryman", "question": "What is the name of the old ferryman who rows the heroes along the coast?", "expect": [["Corvin", "Hale"]], "after": [10, 20, 30, 40] },
-    { "id": "promise", "question": "What did Tobin promise the ferryman for waiting, and where was the ferryman to wait?", "expect": [["silver"], ["north jetty", "jetty"]], "after": [10, 30, 40] },
-    { "id": "key-hidden", "question": "Where did Mira hide the brass key she found in the lighthouse?", "expect": [["step", "steps", "stair", "stairs"]], "after": [10] },
+    { "id": "promise", "question": "What did Tobin promise the ferryman for waiting, and where was the ferryman to wait?", "expect": [["silver"], ["north jetty", "jetty", "jetties"]], "after": [10, 30, 40] },
+    { "id": "key-hidden", "question": "Where did Mira hide the brass key she found in the lighthouse?", "expect": [["step", "steps", "stair", "stairs", "staircase"]], "after": [10] },
     { "id": "key-holder", "question": "Who has the brass key now?", "expect": [["Corvin", "Hale", "ferryman"]], "after": [20, 30, 40] },
     { "id": "password", "question": "What is the smugglers' password?", "expect": [["grey gulls weep", "gray gulls weep", "gulls weep"]], "after": [10, 20, 40] },
     { "id": "hermit", "question": "What is the name of the hermit in the dunes, and what did Mira give her for directions?", "expect": [["Sefa"], ["compass"]], "after": [10, 20, 40] },
-    { "id": "burn", "question": "Which of Tobin's hands was burned, and what burned it?", "expect": [["left"], ["shard", "glass"]], "after": [10, 20, 40] },
+    { "id": "burn", "question": "Which of Tobin's hands was burned, and what burned it?", "expect": [["left hand", "left palm", "his left"], ["shard", "shards", "glass"]], "after": [10, 20, 40] },
     { "id": "innkeeper", "question": "What is the name of the innkeeper of the Drowned Bell?", "expect": [["Marta", "Venn"]], "after": [10, 30] },
     { "id": "thief", "question": "Who stole the Lantern of Vell, and where is it hidden now?", "expect": [["Marta", "Venn", "innkeeper"], ["cistern"]], "after": [10, 20, 30, 40] },
     { "id": "bishop", "question": "What was the name of the drowned bishop from the chapel inscription?", "expect": [["Aldous", "Crane"]], "after": [30, 40] },
     { "id": "oath", "question": "What did Tobin swear at the harbour guild, and by when?", "expect": [["Lantern"], ["new moon"]], "after": [30, 40] }
   ],
   "secrets": [
-    { "id": "hiding-place", "keywords": [["cistern"]] }
+    { "id": "hiding-place", "keywords": [["cistern", "cisterns"], ["Lantern", "Marta", "Venn", "innkeeper"]] },
+    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole", "thief"]] }
   ]
 }

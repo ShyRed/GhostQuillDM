@@ -6,7 +6,8 @@ namespace GhostQuillDM.MemoryHarness;
 /// <summary>
 /// The memory test harness (spec §12, #25, docs/memory-harness.md): every model under test plays every script of the chosen languages, one run
 /// after another, each on a fresh server; the report goes into a new folder under <see cref="HarnessOptions.OutputDirectory"/>, next to each run's
-/// server data.
+/// server data. It is written again after every run, so a harness stopped by Ctrl+C (or anything else) keeps the report of the runs it played;
+/// cancelled, it reports the run under way as cancelled and plays no more.
 /// </summary>
 public static class Harness
 {
@@ -23,19 +24,23 @@ public static class Harness
         Directory.CreateDirectory(folder);
         log.WriteLine($"Memory harness: {options.Models.Count} model(s), {scripts.Count} script(s); report and data in {folder}");
         var runs = new List<RunReport>();
-        foreach (var model in options.Models)
+        var (version, commit) = AppVersion();
+        var settings = new ReportSettings(options.BaseUrl, options.ContextSize, options.UtilityContextSize, options.UtilityModel, options.MaxRounds,
+            options.EmbeddingModel);
+        var report = new HarnessReport(version, commit, started, started, settings, runs);
+        foreach (var (model, script) in options.Models.SelectMany(m => scripts.Select(s => (m, s))))
         {
-            foreach (var script in scripts)
+            log.WriteLine($"{model}: {script.Id} ({script.Language}) starts.");
+            var data = Path.Join(folder, $"{Slug(model)}-{script.Id}");
+            runs.Add(await new AdventureRun(options, model, script, data, log).RunAsync(folder, ct));
+            report = report with { FinishedAt = DateTimeOffset.UtcNow, Runs = [.. runs] };
+            // Written whatever happens next, without the cancellation: a report of what was played is the point of stopping.
+            await ReportWriter.WriteAsync(report, folder, CancellationToken.None);
+            if (ct.IsCancellationRequested)
             {
-                log.WriteLine($"{model}: {script.Id} ({script.Language}) starts.");
-                var data = Path.Join(folder, $"{Slug(model)}-{script.Id}");
-                runs.Add(await new AdventureRun(options, model, script, data, log).RunAsync(folder, ct));
+                break;
             }
         }
-        var (version, commit) = AppVersion();
-        var report = new HarnessReport(version, commit, started, DateTimeOffset.UtcNow,
-            new ReportSettings(options.BaseUrl, options.ContextSize, options.UtilityContextSize, options.UtilityModel, options.MaxRounds), runs);
-        await ReportWriter.WriteAsync(report, folder, ct);
         log.WriteLine($"Report: {Path.Join(folder, ReportWriter.MarkdownFile)}");
         return (report, folder);
     }
@@ -62,9 +67,13 @@ public static class Harness
     }
 }
 
-/// <summary>The command line (<see cref="HarnessOptions.Usage"/>): exit code 0 when every run played every round, 1 when one stopped, 2 for bad options.</summary>
+/// <summary>
+/// The command line (<see cref="HarnessOptions.Usage"/>): exit code 0 when every run played every round, 1 when one stopped or Ctrl+C stopped the
+/// harness (the report then has what was played), 2 for bad options or scripts.
+/// </summary>
 public static class HarnessMain
 {
+    /// <summary>Runs the harness with the command line's options.</summary>
     public static async Task<int> Main(string[] args)
     {
         if (args is [] or ["--help"] or ["-h"])
@@ -88,7 +97,7 @@ public static class HarnessMain
         try
         {
             var (report, _) = await Harness.RunAsync(options, Console.Out, cancel.Token);
-            return report.Runs.All(r => r.Error is null) ? 0 : 1;
+            return !cancel.IsCancellationRequested && report.Runs.All(r => r.Error is null) ? 0 : 1;
         }
         catch (HarnessException ex)
         {
