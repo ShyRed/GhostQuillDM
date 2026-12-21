@@ -19,6 +19,9 @@ public static class ErrorCodes
     public const string NotFound = "not_found";
     public const string CannotChangeSelf = "cannot_change_self";
     public const string InvalidProvider = "invalid_provider";
+
+    /// <summary>A provider's embeddings endpoint is invalid (#24): a base URL that is not http(s), a model without a dimension of 1 to 8,192, an unknown prefix scheme.</summary>
+    public const string InvalidEmbeddings = "invalid_embeddings";
     public const string LastAdmin = "last_admin";
     public const string UserHostsAdventures = "user_hosts_adventures";
 

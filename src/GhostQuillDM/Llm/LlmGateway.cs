@@ -164,6 +164,124 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             token => JsonChainAsync(target, call, language, messages, schemas, typeInfo, maxTokens, limit, clock.GetElapsedTime(enqueued), token), ct);
     }
 
+    /// <summary>
+    /// The vectors of <paramref name="inputs"/> from the provider's embeddings endpoint (#24, ADR-0029), as one LLM job in the provider's
+    /// embeddings lane (<see cref="LlmJob.Embeddings"/>), capped at <paramref name="callTimeout"/> once it has left the queue (then <c>timeout</c>).
+    /// The call log records it with purpose <c>embedding</c>, the inputs as its messages (role <c>input</c>) and no reply text; its usage is what
+    /// the server reports (LM Studio: always 0), or an estimate when it reports none.
+    /// The vectors come back L2-normalised. Each must have the target's dimension, and the model that answered must be the one asked for
+    /// (<see cref="LlmModels.Same"/>; LM Studio answers an unknown id with the loaded embedding model): otherwise the call ends with
+    /// <see cref="EmbeddingResult.Problem"/>'s code (<c>embedding_dimension_mismatch</c>, <c>embedding_model_substituted</c>) in the call log,
+    /// and the caller must not use the vectors. A vector that cannot be normalised (not finite, all zeros) fails as <c>malformed_stream</c>.
+    /// Failures are <see cref="LlmException"/>s, or <see cref="HttpRequestException"/> for a server that cannot be reached.
+    /// </summary>
+    /// <remarks><paramref name="capIncludesQueue"/>: the cap counts from the enqueue instead, the wait in the queue included (a DM turn's query).</remarks>
+    public async Task<EmbeddingResult> EmbedAsync(EmbeddingTarget target, LlmJobPriority priority, LlmCallInfo call, IReadOnlyList<string> inputs,
+        TimeSpan callTimeout, CancellationToken ct = default, bool capIncludesQueue = false)
+    {
+        var enqueued = clock.GetTimestamp();
+        return await queue.RunAsync(new LlmJob(target.ProviderId, priority, AdventureId: null, Embeddings: true), token =>
+        {
+            var queued = clock.GetElapsedTime(enqueued);
+            return RecordedEmbedAsync(target, call, inputs, capIncludesQueue ? callTimeout - queued : callTimeout, callTimeout, queued, token);
+        }, ct);
+    }
+
+    /// <summary>
+    /// <see cref="EmbedAsync"/>, with every failure as its code rather than an exception (cancellation of <paramref name="ct"/> excepted): the one
+    /// mapping the embedder, the DM turn's query and the provider test share.
+    /// </summary>
+    public async Task<EmbeddingOutcome> TryEmbedAsync(EmbeddingTarget target, LlmJobPriority priority, LlmCallInfo call, IReadOnlyList<string> inputs,
+        TimeSpan callTimeout, CancellationToken ct = default, bool capIncludesQueue = false)
+    {
+        try
+        {
+            var result = await EmbedAsync(target, priority, call, inputs, callTimeout, ct, capIncludesQueue);
+            return new EmbeddingOutcome(result, result.Problem);
+        }
+        catch (LlmException ex)
+        {
+            return new EmbeddingOutcome(null, ex.Code, ex.Message, ex.Status);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new EmbeddingOutcome(null, LlmErrors.ConnectionFailed, ex.Message);
+        }
+    }
+
+    /// <summary>What makes the vectors unusable (a code of <see cref="EmbeddingErrors"/> and a message), or nothing.</summary>
+    private static (string? Code, string? Message) EmbeddingProblem(EmbeddingTarget target, EmbeddingResult result)
+    {
+        if (result.Vectors.FirstOrDefault(v => v.Length != target.Dimension) is { } wrong)
+        {
+            return (EmbeddingErrors.DimensionMismatch, $"The server answered with vectors of {wrong.Length} dimensions, not {target.Dimension}.");
+        }
+        if (result.Model is { Length: > 0 } answered && !LlmModels.Same(target.Endpoint.Model, answered))
+        {
+            return (EmbeddingErrors.ModelSubstituted, $"The server answered with the model {answered}, not {target.Endpoint.Model}.");
+        }
+        return (null, null);
+    }
+
+    /// <summary>One embeddings call, recorded; <paramref name="left"/> is what is left of its cap of <paramref name="cap"/>.</summary>
+    private async Task<EmbeddingResult> RecordedEmbedAsync(EmbeddingTarget target, LlmCallInfo call, IReadOnlyList<string> inputs, TimeSpan left,
+        TimeSpan cap, TimeSpan queued, CancellationToken ct)
+    {
+        var record = new CallRecorder(clock, new LlmTarget(target.ProviderId, target.Endpoint, target.ProviderName), call,
+            [.. inputs.Select(i => new ChatMessage("input", i))], maxTokens: null, jsonMode: null, queued);
+        try
+        {
+            if (left <= TimeSpan.Zero)
+            {
+                // The wait in the queue took the whole cap: the call is not made.
+                var late = TimedOut(cap);
+                record.Fail(late);
+                throw late;
+            }
+            LlmEmbeddings embeddings;
+            using (var timer = new CancellationTokenSource(left, clock))
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token))
+            {
+                try
+                {
+                    embeddings = await client.EmbedAsync(target.Endpoint, inputs, linked.Token);
+                }
+                catch (OperationCanceledException) when (timer.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    var failure = TimedOut(cap);
+                    record.Fail(failure);
+                    throw failure;
+                }
+                catch (LlmException ex)
+                {
+                    record.Fail(ex);
+                    throw;
+                }
+                catch (HttpRequestException ex)
+                {
+                    record.End(LlmErrors.ConnectionFailed, ex.Message);
+                    throw;
+                }
+            }
+            record.Complete(embeddings);
+            var normalized = embeddings.Vectors.Select(Vectors.Normalized).ToList();
+            if (normalized.Any(v => v is null))
+            {
+                var failure = new LlmException(LlmErrors.MalformedStream, "The provider sent a vector that is not finite or is all zeros.");
+                record.Fail(failure);
+                throw failure;
+            }
+            var result = new EmbeddingResult([.. normalized.Select(v => v!)], embeddings.Model, null);
+            var (problem, message) = EmbeddingProblem(target, result);
+            record.End(problem ?? CallOutcomes.Ok, message);
+            return result with { Problem = problem };
+        }
+        finally
+        {
+            log.Add(record.Finish());
+        }
+    }
+
     /// <summary>The schema the server and the prompt get, and the one a reply is checked against.</summary>
     private sealed record JsonSchemas(JsonSchema Sent, JsonSchema Checked);
 

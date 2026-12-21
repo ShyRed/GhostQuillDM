@@ -87,6 +87,10 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("invalid_chapter_summary")]
     [InlineData("invalid_synopsis")]
     [InlineData("no_synopsis")]
+    [InlineData("invalid_embeddings")]
+    [InlineData("embedding_dimension_mismatch")]
+    [InlineData("embedding_model_substituted")]
+    [InlineData("embeddings_not_configured")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;

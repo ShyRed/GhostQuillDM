@@ -125,6 +125,14 @@ internal sealed class CallRecorder
         _usage = completion.Usage;
     }
 
+    /// <summary>An embeddings reply (#24): no text, the model that answered and what the server reported of its usage (LM Studio: always 0).</summary>
+    public void Complete(LlmEmbeddings embeddings)
+    {
+        FirstToken();
+        _model = embeddings.Model;
+        _usage = embeddings.Usage;
+    }
+
     public void End(string outcome, string? error = null)
     {
         _outcome = outcome;

@@ -416,6 +416,8 @@ public sealed class Archivist(
             if (record is not null)
             {
                 await Finality.CompleteAsync(run, record);
+                // The round's new memories get their vectors in the background, if the provider has an embeddings endpoint (#24).
+                services.GetService<MemoryEmbedder>()?.Kick();
                 return;
             }
         }

@@ -13,13 +13,17 @@ public enum LlmJobPriority
     Interactive = 1,
 }
 
-/// <summary>Where an LLM job queues: its provider, its priority and the adventure it belongs to, if any.</summary>
-public sealed record LlmJob(long ProviderId, LlmJobPriority Priority, long? AdventureId = null);
+/// <summary>
+/// Where an LLM job queues: its provider, its priority and the adventure it belongs to, if any. <see cref="Embeddings"/>: a call to the provider's
+/// embeddings endpoint (#24), which waits in a lane of its own: it is a server of its own (llama.cpp needs a second instance for it), so its calls
+/// and the chat calls never wait for each other.
+/// </summary>
+public sealed record LlmJob(long ProviderId, LlmJobPriority Priority, long? AdventureId = null, bool Embeddings = false);
 
 /// <summary>
 /// The per-provider LLM job queue (spec §7, ADR-0010). All LLM calls go through it.
 /// <list type="bullet">
-/// <item>Each provider runs at most its max parallel calls at once. The queue reads the limit from the provider store when it
+/// <item>Each provider runs at most its max parallel calls at once, chat calls and embeddings calls each (two lanes, <see cref="LlmJob.Embeddings"/>). The queue reads the limit from the provider store when it
 /// first meets a provider; afterwards only <see cref="SetMaxParallel"/> changes it, with effect on queued jobs at once.</item>
 /// <item>The next job to start is the ready one with the highest priority, oldest first.
 /// Priority is strict: background jobs wait as long as interactive jobs keep coming.</item>
@@ -33,23 +37,30 @@ public sealed record LlmJob(long ProviderId, LlmJobPriority Priority, long? Adve
 /// </summary>
 public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> storedMaxParallel)
 {
-    private readonly ConcurrentDictionary<long, ProviderLane> _lanes = new();
+    private readonly ConcurrentDictionary<(long ProviderId, bool Embeddings), ProviderLane> _lanes = new();
 
     /// <summary>Applies a provider's new max parallel calls at once, to queued jobs as well (called when a provider is saved).</summary>
     public void SetMaxParallel(long providerId, int maxParallel)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxParallel, 1);
-        _lanes.GetOrAdd(providerId, static (_, limit) => new ProviderLane(limit), maxParallel).SetMaxParallel(maxParallel);
+        foreach (var embeddings in new[] { false, true })
+        {
+            _lanes.GetOrAdd((providerId, embeddings), static (_, limit) => new ProviderLane(limit), maxParallel).SetMaxParallel(maxParallel);
+        }
     }
 
     /// <summary>
     /// Forgets a deleted provider, so a new provider that gets the same id starts afresh.
     /// Jobs already queued or running for it finish as they would have.
     /// </summary>
-    public void RemoveProvider(long providerId) => _lanes.TryRemove(providerId, out _);
+    public void RemoveProvider(long providerId)
+    {
+        _lanes.TryRemove((providerId, false), out _);
+        _lanes.TryRemove((providerId, true), out _);
+    }
 
     /// <summary>The jobs of a provider waiting for their turn (for tests).</summary>
-    internal int QueuedCount(long providerId) => _lanes.TryGetValue(providerId, out var lane) ? lane.QueuedCount : 0;
+    internal int QueuedCount(long providerId, bool embeddings = false) => _lanes.TryGetValue((providerId, embeddings), out var lane) ? lane.QueuedCount : 0;
 
     /// <summary>Waits for the job's turn, then runs it; the job holds its provider slot until it finishes.</summary>
     public async Task<T> RunAsync<T>(LlmJob job, Func<CancellationToken, Task<T>> work, CancellationToken ct = default)
@@ -77,11 +88,11 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
     private async Task<IDisposable> EnterAsync(LlmJob job, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (!_lanes.TryGetValue(job.ProviderId, out var lane))
+        if (!_lanes.TryGetValue((job.ProviderId, job.Embeddings), out var lane))
         {
             // A limit pushed by SetMaxParallel while this read was under way wins over the value read here.
             var maxParallel = Math.Max(1, await storedMaxParallel(job.ProviderId, ct) ?? 1);
-            lane = _lanes.GetOrAdd(job.ProviderId, static (_, limit) => new ProviderLane(limit), maxParallel);
+            lane = _lanes.GetOrAdd((job.ProviderId, job.Embeddings), static (_, limit) => new ProviderLane(limit), maxParallel);
         }
         return await lane.EnterAsync(job, ct);
     }
