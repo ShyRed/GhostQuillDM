@@ -184,7 +184,7 @@ A shorter version of a long action that the DM reads in place of the original (u
 _Avoid_: Summary (that word is for memory)
 
 **Read limit**:
-About how many characters of an action the DM reads at least in a round: its share of the prompt if every character with a player writes at length. An action longer than it is condensed.
+About how many characters of an action the DM reads at least in a round: its share of the prompt if every character with a player writes at length, worked out without the secret campaign bible and the memory. An action longer than it is condensed.
 _Avoid_: Quota, budget (that is the whole prompt's)
 
 **OOC chat**:
@@ -212,6 +212,22 @@ _Avoid_: History, transcript
 **Core block**:
 The compact memory the DM always sees: rules, campaign bible digest, synopsis, character sheets, open threads and current scene.
 _Avoid_: Main memory, system prompt
+
+**Prompt budget**:
+How much of the provider's context a DM turn's prompt may fill: the context less the reply's reserve, counted in characters by the model's characters per token. Each section of the prompt has a **cap**, a share of the budget; what a section does not need flows on, to the campaign bible and the sheets beyond their caps first, then to the recent rounds verbatim. When a usable prompt cannot be built, the turn fails as "context too small".
+_Avoid_: Quota, token limit
+
+**Verbatim window**:
+The recent rounds a DM turn's prompt shows as they were played. The last full round and the one before are always in it. When it no longer fits, its oldest half is **compacted** at once: replaced by those rounds' round summaries, so the start of the prompt stays the same for several rounds. A round the Archivist has not summarized yet stays in it.
+_Avoid_: History, context window
+
+**Current scene**:
+Where the story stands now, as the DM's notes for a round show it: the summary of the newest round (until chapters bring scene cards).
+_Avoid_: Location, situation
+
+**Calibration**:
+A provider model's measured characters per token in one adventure language, learned from the token counts its server reports for the DM's and the Archivist's calls, and used, less a margin, to size prompts. Until a model is calibrated, cautious estimates per language are used.
+_Avoid_: Tokenizer, token count
 
 **Entity card**:
 The DM's record of one NPC, place, item, faction or quest: its name and the aliases it can be recognised by, its kind, a description, notes, a visibility and whether it is **active** or **retired** (gone from the story for good). The Archivist creates and changes cards; a character turned into an NPC seeds one. Every value a card had stays with its round, so its state as of any round can be read. A **retired** card takes notes only. The Archivist never gives it another card's or a player character's name; a player character may take its name later, and then the character's mentions never bring the card in (an NPC's seeded card may share another card's name too, and the NPC's name finds it first).
@@ -249,7 +265,7 @@ An unresolved plot line or quest the DM should keep in mind. The Archivist opens
 _Avoid_: Quest log, plot hook
 
 **Archivist**:
-The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again. Play never waits for it: it gives way to a DM turn being written, and once the DM reads memory the next DM turn waits for it only up to a short bound, then sets it aside to run after the turn.
+The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again. Play never waits for it long: the DM reads memory, so the next DM turn waits for a pass still under way only up to a short bound, then sets it aside to run after the turn; a turn that does not read memory (switched off) never waits, and a pass gives way to it.
 _Avoid_: Summarizer, memory agent
 
 **Archived round**:
@@ -280,7 +296,7 @@ _Avoid_: Backend, API
 The model a provider uses for DM turns.
 
 **Utility model**:
-The model a provider uses for background work (Archivist, condensing, summaries); defaults to the narration model.
+The model a provider uses for background work (Archivist, condensing, summaries); defaults to the narration model. It may have a context size of its own, which its prompts are sized by.
 
 **LLM job**:
 One call to a provider's model, waiting its turn in that provider's job queue alongside the provider's other calls.
