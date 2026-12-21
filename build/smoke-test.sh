@@ -34,6 +34,10 @@ export GhostQuill__TurnDeadlineMinimum="00:00:02"
 # The background embedding of memories (#24) looks for memories without a vector every second and backfills ten calls a second.
 export GhostQuill__EmbeddingSweepInterval="00:00:01"
 export GhostQuill__EmbeddingBatchInterval="00:00:00.100"
+# A turn-final job may fail now and then (the Archivist's or a chapter close's call to the fake LLM failing for whatever reason; in #63, once
+# with connection_failed, cause unknown). It is tried again after a second, doubling, rather than after 30 s: the waits for the memory below
+# then cover a retry or two.
+export GhostQuill__TurnFinalRetryDelay="00:00:01"
 PID=""
 LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
@@ -325,7 +329,11 @@ grep -q '"round":2,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 2's D
 grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed"
 
 echo "== Codex: a player reads the public memory without anything DM-only, the host edits the dragon's card, pinned (#22, new JSON types under AOT)"
-for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory" | grep_q '"name":"Drache"' && break; sleep 0.2; done
+# The memory is written in the background (turn-final jobs, retried after a failure), so a step that reads it waits for what it reads.
+# A probe in a wait passes its own short bound (memory --max-time "$PROBE_TIME"), so a stalled request fails the wait, not the test at once.
+memory() { curl -fsS -b "$JAR" "$@" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
+memory_has() { memory --max-time "$PROBE_TIME" | grep_q "$1"; }
+wait_for memory_has '"name":"Drache"' || fail "round 0's Archivist did not make the dragon's card"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex" >"$WORK/codex-player.json" || fail "the player could not read the Codex"
 "$PYTHON" - "$WORK/codex-player.json" <<'PY' || fail "the player's Codex is wrong"
 import json, sys
@@ -362,7 +370,8 @@ grep -q '"purpose":"bible"' "$WORK/calls.json" || fail "the campaign bible's cal
 grep -q '"purpose":"opening"' "$WORK/calls.json" || fail "the opening's call is not in the call log"
 grep -q '"purpose":"dm_turn","providerId":[0-9]*,"providerName":"fake","requestedModel":"fake-7b","answeringModel":"fake-7b","modelSubstituted":false,"round":2' "$WORK/calls.json" \
   || fail "round 2's DM turn is not in the call log with its models"
-grep -q '"usage":{"calls":[4-9],"promptTokens":[0-9]*' "$WORK/calls.json" || fail "the adventure's token totals are missing"
+# At least 4 calls: their number depends on the background work done by now (a failed and retried Archivist or chapter close counts too).
+grep -qE '"usage":\{"calls":([4-9]|[1-9][0-9]+),"promptTokens":[0-9]+' "$WORK/calls.json" || fail "the adventure's token totals are missing"
 # The newest DM turn's call (an Archivist pass gives way to the turn, so its call may be newer still, #17).
 CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn"))' "$WORK/calls.json")"
 curl -fsS -b "$JAR" "$URL/api/admin/calls/${CALL_ID}" | tee "$WORK/call.json"
@@ -378,11 +387,11 @@ curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"purpose":"provider_test"' 
 echo "== usage: the host reads the adventure's token totals, admins per adventure and per provider; players cannot (#29, new JSON types under AOT)"
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/usage" | tee "$WORK/usage.json"
 echo
-grep -qE '^\{"calls":[4-9][0-9]*,"promptTokens":[1-9][0-9]*,"completionTokens":[1-9][0-9]*,"reasoningTokens":[0-9]+,"estimatedCalls":[0-9]+,"totalTokens":[1-9][0-9]*\}$' "$WORK/usage.json" \
+grep -qE '^\{"calls":([4-9]|[1-9][0-9]+),"promptTokens":[1-9][0-9]*,"completionTokens":[1-9][0-9]*,"reasoningTokens":[0-9]+,"estimatedCalls":[0-9]+,"totalTokens":[1-9][0-9]*\}$' "$WORK/usage.json" \
   || fail "the host's token totals are missing"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/usage")"
 [[ "$STATUS" == "403" ]] || fail "a player's usage request returned $STATUS instead of 403"
-curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep_q '"usage":{"calls":[4-9][0-9]*,"promptTokens":[1-9]' || fail "the admin's adventure list has no token totals"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep_q -E '"usage":\{"calls":([4-9]|[1-9][0-9]+),"promptTokens":[1-9]' || fail "the admin's adventure list has no token totals"
 curl -fsS -b "$JAR" "$URL/api/admin/usage" | tee "$WORK/provider-usage.json"
 echo
 grep -q '"retentionDays":14,"since":"[^"]*","providers":\[{"providerId":[0-9]*,"providerName":"fake","nameStatus":"current","usage":{"calls":[1-9]' "$WORK/provider-usage.json" \
@@ -635,6 +644,17 @@ grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"}
 PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
   "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null || fail "the provider's context could not be made smaller"
+# Round 10's DM turn reads the memory checked below. It waits for a memory pass under way (round 9's Archivist, which round 10's action starts),
+# but not for a job that failed and waits for its retry: play never waits for one (spec §5, ADR-0027). So before the action, the memory of
+# rounds 0 to 8 is written: their Archivist's and chapters jobs done, chapter 1's close with its synopsis among them (#63).
+memory_settled() { memory --max-time "$PROBE_TIME" | "$PYTHON" -c '
+import json, sys
+memory = json.load(sys.stdin)
+jobs, chapter_jobs = memory["jobs"], memory["chapterJobs"]
+done = all(j["state"] == "done" for j in jobs + chapter_jobs)
+final = {j["round"] for j in jobs} == {j["round"] for j in chapter_jobs} >= set(range(9))
+sys.exit(0 if done and final and any(s["throughRound"] == 1 for s in memory["synopses"]) else 1)'; }
+wait_for memory_settled || { memory >&2; echo >&2; fail "the memory of rounds 0 to 8 (chapter 1's synopsis among it) was not written before round 10"; }
 # The host is the only player left: their action starts round 10's DM turn, which is told about the changes and lists the NPC.
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":10,"text":"Die Wache bleibt allein."}' "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
   || fail "round 10's action was refused"
@@ -730,12 +750,10 @@ curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_
   || fail "the last turn's mechanics did not apply when the adventure finished"
 
 echo "== Archivist: every final turn is archived as memories, threads and entity cards with their history, read back by the admin and rebuilt (#17, #18, JSON chat and new JSON types under AOT)"
-memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
 # Rounds 0 to 10 have DM turns (round 10's came with #14's section); finishing made round 10's final (round 11 never got one): eleven final rounds.
-for _ in $(seq 1 100); do memory | grep_q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
-# Each final round's chapters job runs after its Archivist job (#21).
-chapters_done() { memory | "$PYTHON" -c 'import json, sys; jobs = json.load(sys.stdin)["chapterJobs"]; sys.exit(0 if len(jobs) == 11 and all(j["state"] == "done" for j in jobs) else 1)'; }
-for _ in $(seq 1 100); do chapters_done && break; sleep 0.2; done
+# Each final round's chapters job runs after its Archivist job (#21), so once all eleven are done, so is the Archivist (and the last close).
+chapters_done() { memory --max-time "$PROBE_TIME" | "$PYTHON" -c 'import json, sys; jobs = json.load(sys.stdin)["chapterJobs"]; sys.exit(0 if len(jobs) == 11 and all(j["state"] == "done" for j in jobs) else 1)'; }
+wait_for chapters_done || { memory >&2; echo >&2; fail "the memory of the eleven final rounds was not written in time"; }
 memory | tee "$WORK/memory.json"
 echo
 "$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
@@ -788,8 +806,7 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admi
 [[ "$STATUS" == "403" ]] || fail "a player's memory request returned $STATUS instead of 403"
 curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep_q '"rounds":11' \
   || fail "the rebuild did not queue the adventure's eleven final rounds"
-for _ in $(seq 1 100); do memory | grep_q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
-for _ in $(seq 1 100); do chapters_done && break; sleep 0.2; done
+wait_for chapters_done || { memory >&2; echo >&2; fail "the rebuilt memory was not written in time"; }
 memory >"$WORK/rebuilt.json"
 "$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
 import json, sys
