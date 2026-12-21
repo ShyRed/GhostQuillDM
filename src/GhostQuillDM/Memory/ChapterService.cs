@@ -18,7 +18,8 @@ public sealed class ChapterService(ChapterStore store, AdventureStore adventures
     }
 
     /// <summary>
-    /// The host ends the open chapter: refused in Setup (<c>not_started</c>) and once the adventure is finished (<c>adventure_finished</c>). Answers with
+    /// The host ends the open chapter: refused in Setup (<c>not_started</c>), once the adventure is finished (<c>adventure_finished</c>) and while the open
+    /// chapter has no final round yet (<c>chapter_just_started</c>, so a chapter never ends with a single round by a redundant click). Answers with
     /// the open chapter, which then names the round it ends with.
     /// </summary>
     public Task<Outcome<ChapterStatus>> EndAsync(long userId, long id, CancellationToken ct = default) =>
@@ -35,6 +36,7 @@ public sealed class ChapterService(ChapterStore store, AdventureStore adventures
                 ChapterStore.EndResult.Done => Outcome<ChapterStatus>.Ok(status!),
                 ChapterStore.EndResult.NotStarted => Outcome<ChapterStatus>.Fail(Failure.Conflict, TurnErrors.NotStarted),
                 ChapterStore.EndResult.Finished => Outcome<ChapterStatus>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+                ChapterStore.EndResult.JustStarted => Outcome<ChapterStatus>.Fail(Failure.Conflict, MemoryErrors.ChapterJustStarted),
                 _ => Outcome<ChapterStatus>.NotFound(),
             };
         }, ct);

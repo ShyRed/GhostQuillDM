@@ -52,22 +52,28 @@ public sealed class ChapterUiTests
     private static string Json(object value) => JsonSerializer.Serialize(value, JsonSerializerOptions.Web);
 
     [Theory]
-    [InlineData("en", "Chapter 3 began with round 21: 4 rounds so far.", "after 10 rounds at the latest", "End chapter", "The chapter ends with round 25")]
-    [InlineData("de", "Kapitel 3 begann mit Runde 21: bisher 4 Runden.", "spätestens nach 10 Runden", "Kapitel beenden", "Das Kapitel endet mit Runde 25")]
+    [InlineData("en", "Chapter 3 began with round 21: 4 rounds so far.", "after 10 rounds at the latest", "End chapter", "The chapter ends with round 25",
+        "This chapter has just begun")]
+    [InlineData("de", "Kapitel 3 begann mit Runde 21: bisher 4 Runden.", "spätestens nach 10 Runden", "Kapitel beenden", "Das Kapitel endet mit Runde 25",
+        "Dieses Kapitel hat gerade erst begonnen")]
     public void The_host_sees_the_open_chapter_and_ends_it_or_learns_the_round_it_ends_with(string language, string open, string hint, string end,
-        string ending)
+        string ending, string justStarted)
     {
         var html = Run(language, """
-            const facts = (endsWith) => el('div', {}, ...chapterFacts({ number: 3, fromRound: 21, rounds: 4, endsWith, fallbackRounds: 10 }, () => {})).html();
-            return facts(null) + '\n---\n' + facts(25);
+            const facts = (endsWith, canEnd) => el('div', {}, ...chapterFacts({ number: 3, fromRound: 21, rounds: 4, endsWith, fallbackRounds: 10, canEnd },
+              () => {})).html();
+            return [facts(null, true), facts(25, true), facts(null, false)].join('\n---\n');
             """);
 
-        var (before, after) = (html[..html.IndexOf("\n---\n", StringComparison.Ordinal)], html[html.IndexOf("\n---\n", StringComparison.Ordinal)..]);
-        Assert.Contains(open, before);
-        Assert.Contains(hint, before);
-        Assert.Contains($"<button type=\"button\" class=\"btn\">{end}</button>", before);
-        Assert.DoesNotContain("<button", after);
-        Assert.Contains(ending, after);
+        var parts = html.Split("\n---\n");
+        Assert.Contains(open, parts[0]);
+        Assert.Contains(hint, parts[0]);
+        Assert.Contains($"<button type=\"button\" class=\"btn\">{end}</button>", parts[0]);
+        Assert.DoesNotContain("<button", parts[1]);
+        Assert.Contains(ending, parts[1]);
+        // No round of the chapter is final yet: no button, it says why.
+        Assert.DoesNotContain("<button", parts[2]);
+        Assert.Contains(justStarted, parts[2]);
     }
 
     [Theory]

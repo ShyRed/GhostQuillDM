@@ -1,0 +1,1 @@
+Your synopsis has {{length}} characters, more than the Dungeon Master's notes hold. Write it again in at most {{limit}} characters: keep where the story stands now and what still drives it, and shorten or leave out the oldest events.

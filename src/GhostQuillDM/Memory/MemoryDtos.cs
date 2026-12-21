@@ -68,6 +68,9 @@ public static class MemoryErrors
     /// <summary>The synopsis's reply was empty (#21): the chapters job is tried again.</summary>
     public const string SynopsisInvalid = "synopsis_invalid";
 
+    /// <summary>The host asked to end a chapter that has no final round yet: it would end with a single round (#21).</summary>
+    public const string ChapterJustStarted = "chapter_just_started";
+
     /// <summary>A rebuild named a round below 0, or a round that is not a whole number.</summary>
     public const string InvalidRound = "invalid_round";
 

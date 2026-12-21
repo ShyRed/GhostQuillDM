@@ -409,14 +409,19 @@ function chapterPanel(id) {
   return el('section', { class: 'card chapter-panel' }, el('h2', {}, t('chapter.title')), body, status);
 }
 
-/** The open chapter's lines, and "end chapter" (a second click confirms; `end` runs then), or the round the host ended it with. */
+/**
+ * The open chapter's lines, and "end chapter" (a second click confirms; `end` runs then), or the round the host ended it with, or, while none of its
+ * rounds is final yet, that it has just begun (ending it then would make a chapter of one round).
+ */
 export function chapterFacts(chapter, end) {
   return [
     el('p', {}, t('chapter.open', { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
     el('p', { class: 'muted' }, t('chapter.hint', { fallback: chapter.fallbackRounds })),
-    chapter.endsWith == null
-      ? el('div', { class: 'actions' }, confirmButton(t('chapter.end'), t('chapter.endConfirm'), end, 'btn'))
-      : message('info', t('chapter.ending', { round: chapter.endsWith })),
+    chapter.endsWith != null
+      ? message('info', t('chapter.ending', { round: chapter.endsWith }))
+      : chapter.canEnd
+        ? el('div', { class: 'actions' }, confirmButton(t('chapter.end'), t('chapter.endConfirm'), end, 'btn'))
+        : el('p', { class: 'muted' }, t('chapter.justStarted')),
   ];
 }
 

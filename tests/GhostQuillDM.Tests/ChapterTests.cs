@@ -144,18 +144,20 @@ public sealed class ChapterTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_round_the_archivist_marks_as_ending_a_scene_closes_the_chapter_in_german_with_the_german_templates()
+    public async Task A_round_the_archivist_marks_as_ending_a_scene_closes_a_chapter_of_three_rounds_or_more_in_german_with_the_german_templates()
     {
-        var table = await Playing(language: "de", scenes: [1]);
+        // Rounds 1 and 2 end scenes: round 1's would leave a chapter of two rounds, too short (each close costs calls and the cached prompt).
+        var table = await Playing(language: "de", scenes: [1, 2]);
 
-        await PlayAsync(table, 1, 2);
+        await PlayAsync(table, 1, 3);
         var memory = await WaitForChaptersAsync(table, 1);
 
-        Assert.Equal((0, 1, "scene"), (memory.Chapters![0].FirstRound, memory.Chapters[0].LastRound, memory.Chapters[0].ClosedBy));
+        Assert.Equal([(0, 2, "scene")], memory.Chapters!.Select(c => (c.FirstRound, c.LastRound, c.ClosedBy)));
+        Assert.Equal([0, 1, 2], memory.ChapterJobs!.Select(j => j.Round));
         var request = Assert.Single(table.Llm.ChapterRequests);
         Assert.Contains("Schreibe auf Deutsch", MessagesOf(request)[0].Content);
-        Assert.Contains("Kapitel 1, Runden 0 bis 1, wie der Archivar jede Runde zusammengefasst hat:\nRunde 0: SUMMARY-0 happened.", UserOf(request));
-        Assert.Contains("Kapitel 1 (Runden 0 bis 1): A quiet chapter passed.", UserOf(Assert.Single(table.Llm.SynopsisRequests)));
+        Assert.Contains("Kapitel 1, Runden 0 bis 2, wie der Archivar jede Runde zusammengefasst hat:\nRunde 0: SUMMARY-0 happened.", UserOf(request));
+        Assert.Contains("Kapitel 1 (Runden 0 bis 2): A quiet chapter passed.", UserOf(Assert.Single(table.Llm.SynopsisRequests)));
         Assert.Contains("Schreibe die Synopsis", UserOf(table.Llm.SynopsisRequests[0]));
     }
 
@@ -166,20 +168,24 @@ public sealed class ChapterTests : IAsyncDisposable
         var url = $"/api/adventures/{table.Id}/chapter";
 
         var open = await (await table.Alice.GetAsync(url)).Content.ReadFromJsonAsync<ChapterStatusRow>();
-        Assert.Equal(new ChapterStatusRow(1, 0, 1, null, 10), open);
+        Assert.Equal(new ChapterStatusRow(1, 0, 1, null, 10, false), open);
         // Players see nothing of it, and others not even that it exists.
         Assert.Equal(HttpStatusCode.Forbidden, (await table.Bob.GetAsync(url)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await table.Bob.PostAsync($"{url}/end", null)).StatusCode);
         var (stranger, _) = await _app.ActiveUser(table.Admin, "stranger");
         Assert.Equal(HttpStatusCode.NotFound, (await stranger.PostAsync($"{url}/end", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await table.Admin.PostAsync($"{url}/end", null)).StatusCode);
+        // No round of the chapter is final yet (the opening is in its edit window): ending it now would make a chapter of one round.
+        var early = await table.Alice.PostAsync($"{url}/end", null);
+        Assert.Equal(HttpStatusCode.Conflict, early.StatusCode);
+        Assert.Contains("chapter_just_started", await early.Content.ReadAsStringAsync());
 
         // Round 1's DM turn is written and in its edit window: ending the chapter now ends it with round 1, once round 1 is final.
         await table.ActOk(table.Bob, 1, "Mira closes the door behind her.");
         await table.WaitForPhaseAsync(2, "players");
         var ended = await table.Alice.PostAsync($"{url}/end", null);
         Assert.Equal(HttpStatusCode.OK, ended.StatusCode);
-        Assert.Equal(new ChapterStatusRow(1, 0, 2, 1, 10), await ended.Content.ReadFromJsonAsync<ChapterStatusRow>());
+        Assert.Equal(new ChapterStatusRow(1, 0, 2, 1, 10, true), await ended.Content.ReadFromJsonAsync<ChapterStatusRow>());
         // Asking again changes nothing.
         Assert.Equal(1, (await (await table.Alice.PostAsync($"{url}/end", null)).Content.ReadFromJsonAsync<ChapterStatusRow>())!.EndsWith);
         Assert.Empty((await table.Admin.MemoryOk(table.Id)).Chapters!);
@@ -187,7 +193,11 @@ public sealed class ChapterTests : IAsyncDisposable
         await PlayAsync(table, 2, 2);
         var memory = await WaitForChaptersAsync(table, 1);
         Assert.Equal((0, 1, "host"), (memory.Chapters![0].FirstRound, memory.Chapters[0].LastRound, memory.Chapters[0].ClosedBy));
-        Assert.Equal(new ChapterStatusRow(2, 2, 1, null, 10), await table.Alice.GetFromJsonAsync<ChapterStatusRow>(url));
+        // Right after a chapter closed, the next one has no final round yet: a second "end chapter" is refused rather than ending it with one round.
+        Assert.Equal(new ChapterStatusRow(2, 2, 1, null, 10, false), await table.Alice.GetFromJsonAsync<ChapterStatusRow>(url));
+        var again = await table.Alice.PostAsync($"{url}/end", null);
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        Assert.Contains("chapter_just_started", await again.Content.ReadAsStringAsync());
 
         // Not once the adventure is finished.
         Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
@@ -272,6 +282,48 @@ public sealed class ChapterTests : IAsyncDisposable
         Assert.Equal(2, table.Llm.ChapterRequests.Count);
         Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE adventure_id = $id AND hook = 'chapters' AND round = 1 AND attempts = 2",
             table.Id));
+    }
+
+    [Fact]
+    public async Task A_synopsis_longer_than_the_dm_prompt_holds_is_asked_for_once_more_shorter_with_a_reply_cap_tied_to_its_length()
+    {
+        var table = await Playing(fallback: 2);
+        var tooLong = string.Join(" ", Enumerable.Range(1, 200).Select(n => $"Event {n} happened."));
+        table.Llm.Synopsis = Sequence(Completion($$"""{"story_synopsis":"{{tooLong}}"}"""), Completion("""{"story_synopsis":"SYNOPSIS-SHORT"}"""));
+
+        await PlayAsync(table, 1, 2);
+        var memory = await WaitForChaptersAsync(table, 1);
+
+        Assert.Equal("SYNOPSIS-SHORT", Assert.Single(memory.Synopses!).Text);
+        Assert.Equal(2, table.Llm.SynopsisRequests.Count);
+        // The second asks for it again within the synopsis's room in the DM's prompt (5% of 19,660 characters, less the heading), after the first.
+        var retry = MessagesOf(table.Llm.SynopsisRequests[1]);
+        Assert.Contains("Event 200 happened.", retry[^2].Content);
+        Assert.Matches(@"^Your synopsis has \d{4} characters, more than the Dungeon Master's notes hold\. Write it again in at most 9\d\d characters", retry[^1].Content);
+        // The reply cap follows the length asked for (twice it in tokens, and room to think), below the chapter summary's.
+        var cap = table.Llm.SynopsisRequests[0].Body.GetProperty("max_tokens").GetInt32();
+        Assert.InRange(cap, 2048 + 500, 2048 + 700);
+        Assert.True(cap < table.Llm.ChapterRequests[0].Body.GetProperty("max_tokens").GetInt32());
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM call_log WHERE purpose = 'synopsis' AND retry = 1") == 1, "the retry in the call log");
+    }
+
+    [Fact]
+    public async Task A_synopsis_still_too_long_is_stored_whole_and_the_dm_reads_its_end_from_a_sentences_start()
+    {
+        var table = await Playing(fallback: 2);
+        var tooLong = string.Join(" ", Enumerable.Range(1, 200).Select(n => $"Event {n} happened."));
+        table.Llm.Synopsis = Completion($$"""{"story_synopsis":"{{tooLong}}"}""");
+
+        await PlayAsync(table, 1, 2);
+        Assert.Equal(tooLong, Assert.Single((await WaitForChaptersAsync(table, 1)).Synopses!).Text);
+        await PlayAsync(table, 3, 3);
+
+        var system = table.DmMessages(table.DmRequests.Count - 1)[0].Content;
+        var section = system[system.IndexOf("<synopsis>", StringComparison.Ordinal)..system.IndexOf("</synopsis>", StringComparison.Ordinal)];
+        // Where the story stands now stays; the cut takes the oldest events, at a sentence's start.
+        Assert.Contains("Event 200 happened.\n", section);
+        Assert.DoesNotContain("Event 1 happened.", section);
+        Assert.Matches(@"^<synopsis>\n\[…shortened\] Event \d+ happened\. ", section);
     }
 
     [Fact]
@@ -360,5 +412,5 @@ public sealed class ChapterTests : IAsyncDisposable
     }
 
     /// <summary>The host's view of the open chapter.</summary>
-    private sealed record ChapterStatusRow(int Number, int FromRound, int Rounds, int? EndsWith, int FallbackRounds);
+    private sealed record ChapterStatusRow(int Number, int FromRound, int Rounds, int? EndsWith, int FallbackRounds, bool CanEnd);
 }

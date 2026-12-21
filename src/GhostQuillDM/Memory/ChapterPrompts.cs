@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Turns;
@@ -113,6 +114,29 @@ public static class ChapterPrompts
             new ChatMessage("user", SynopsisUser(language, previous, texts)),
         ];
     }
+
+    /// <summary>
+    /// The synopsis's reply cap, tied to the length it is asked for: twice that in tokens, by the utility model's calibration, and room for a
+    /// reasoning model to think (2,048 tokens), at most <see cref="MaxTokens"/>.
+    /// </summary>
+    public static int SynopsisMaxTokens(ChapterInput input) =>
+        Math.Min(MaxTokens(input.ContextSize), (int)Math.Ceiling(2 * input.SynopsisLength / input.CharsPerToken) + 2048);
+
+    /// <summary>
+    /// The synopsis's request once more, after <paramref name="reply"/> came out <paramref name="length"/> characters long, more than the DM's prompt
+    /// holds: the reply as the model's answer, then the request to write it again within <see cref="ChapterInput.SynopsisLength"/>
+    /// (<c>synopsis-shorter</c>).
+    /// </summary>
+    public static IReadOnlyList<ChatMessage> Shorter(ChapterInput input, IReadOnlyList<ChatMessage> messages, SynopsisReply reply, int length) =>
+    [
+        .. messages,
+        new ChatMessage("assistant", JsonSerializer.Serialize(reply, ChapterJsonContext.Default.SynopsisReply)),
+        new ChatMessage("user", PromptTemplates.Render(input.Language, "synopsis-shorter", new Dictionary<string, string>
+        {
+            ["length"] = length.ToString(CultureInfo.InvariantCulture),
+            ["limit"] = input.SynopsisLength.ToString(CultureInfo.InvariantCulture),
+        })),
+    ];
 
     /// <summary>Model text as it is stored: cleaned as the Archivist's (<see cref="ArchivistRules.Clean"/>) and cut to <paramref name="most"/> code points.</summary>
     public static string Stored(string language, string text, int most) =>

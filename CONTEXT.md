@@ -262,14 +262,14 @@ A single resolved truth about the story, tied to the round it became true (e.g. 
 A few sentences recording what happened in one round.
 
 **Chapter**:
-A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene, when the chapter reached the server's chapter fallback, or when the host **ended the chapter** with it. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window). Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
+A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene (once the chapter has three rounds), when the chapter reached the server's chapter fallback (the opening counts for chapter 1), or when the host **ended the chapter** with it. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window), and only once the open chapter has a final round. Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
 _Avoid_: Scene, act, session
 
 **Chapter summary**:
-A summary of one closed chapter, built from its round summaries, public like them. The DM's prompt shows it in place of its rounds' summaries among the compacted older rounds.
+A summary of one closed chapter, built from its round summaries, public like them. The DM's prompt shows it in place of its rounds' summaries among the compacted older rounds, when each of them has one.
 
 **Synopsis**:
-The whole adventure so far in brief, rebuilt from the chapter summaries each time a chapter closes (the older ones through the synopsis before, when they no longer all fit); every version is kept, the newest is the current one, which the DM always reads. Public.
+The whole adventure so far in brief, rebuilt from the chapter summaries each time a chapter closes (the older ones through the synopsis before, when they no longer all fit); every version is kept, the newest is the current one, which the DM always reads (its end, if it is longer than the prompt holds). Public.
 _Avoid_: Story summary, recap
 
 **Open thread**:

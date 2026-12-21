@@ -144,6 +144,38 @@ public sealed class PromptAssemblyTests
     }
 
     [Fact]
+    public void A_closed_chapter_with_a_round_the_archivist_left_without_a_summary_is_shown_by_its_rounds_and_that_round_verbatim()
+    {
+        // The review's probe: 20 rounds, round 5 without a summary (dropped, or its job skipped), chapter 2 (rounds 4 to 7) built from 4, 6 and 7.
+        var summaries = Summaries(20).Where(s => s.Round != 5).ToList();
+        var chapters = new[] { new ChapterText(1, 0, 3, "CHAPTER-ONE told."), new ChapterText(2, 4, 7, "CHAPTER-TWO told.") };
+
+        var plan = DmPrompts.TryPlan(Turn(History(20), Memory(summaries: summaries, verbatimFrom: 16, chapters: chapters), contextSize: 32768))!;
+
+        var system = plan.Messages[0].Content;
+        Assert.Contains("Chapter 1 (rounds 0 to 3): CHAPTER-ONE told.\nRound 4: SUMMARY-4 happened.\nRound 6: SUMMARY-6 happened.\nRound 7: SUMMARY-7 happened.", system);
+        Assert.DoesNotContain("CHAPTER-TWO", system);
+        // Never a hole: round 5 is in no summary, so it is shown verbatim, before the window.
+        var verbatim = plan.Messages.Where(m => m.Role == "assistant").Select(m => m.Content).ToList();
+        Assert.StartsWith("NARRATION-5 ", verbatim[0]);
+        Assert.StartsWith("NARRATION-16 ", verbatim[1]);
+    }
+
+    [Fact]
+    public void A_synopsis_longer_than_its_cap_keeps_its_end_from_a_sentences_start()
+    {
+        var synopsis = string.Join(" ", Enumerable.Range(1, 300).Select(n => $"Event {n} happened."));
+
+        var plan = DmPrompts.TryPlan(Turn(History(3), Memory(synopsis: synopsis)))!;
+
+        var system = plan.Messages[0].Content;
+        var section = system[system.IndexOf("<synopsis>\n", StringComparison.Ordinal)..(system.IndexOf("</synopsis>", StringComparison.Ordinal) + 11)];
+        Assert.Matches(@"^<synopsis>\n\[…shortened\] Event \d+ happened\. .* Event 300 happened\.\n</synopsis>$", section);
+        Assert.InRange(DmPrompts.Length(section), 1, Budget() * 0.05);
+        AssertFits(plan.Messages);
+    }
+
+    [Fact]
     public void The_same_state_gives_the_same_prompt_byte_for_byte()
     {
         TurnPlan Build() => DmPrompts.TryPlan(Turn(History(12), Memory([Card(10, "Drowned Bell", "place")], Summaries(12),

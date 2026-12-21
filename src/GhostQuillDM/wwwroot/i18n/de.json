@@ -814,5 +814,7 @@
   "calls.purpose.chapter_summary": "Kapitelzusammenfassung",
   "calls.purpose.synopsis": "Synopsis",
   "error.chapter_invalid": "Die Antwort für die Kapitelzusammenfassung war leer.",
-  "error.synopsis_invalid": "Die Antwort für die Synopsis war leer."
+  "error.synopsis_invalid": "Die Antwort für die Synopsis war leer.",
+  "chapter.justStarted": "Dieses Kapitel hat gerade erst begonnen: Du kannst es beenden, sobald eine seiner Runden final ist.",
+  "error.chapter_just_started": "Das Kapitel hat gerade erst begonnen: Beende es, sobald eine seiner Runden final ist."
 }

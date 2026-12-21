@@ -249,7 +249,7 @@ curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round
 # final, and the chapter closes once round 1 is archived (checked with the memory below).
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/chapter/end")"
 [[ "$STATUS" == "403" ]] || fail "a player's end chapter returned $STATUS instead of 403"
-curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/chapter/end" | grep_q '^{"number":1,"fromRound":0,"rounds":2,"endsWith":1,"fallbackRounds":10}$' \
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/chapter/end" | grep_q '^{"number":1,"fromRound":0,"rounds":2,"endsWith":1,"fallbackRounds":10,"canEnd":true}$' \
   || fail "the host could not end the chapter with round 1"
 curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":2}' "$URL/api/adventures/${ADVENTURE_ID}/turn" | grep_q '"phase":"writing"' || fail "the host could not force round 2's DM turn"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":3,"phase":"players"' && break; sleep 0.2; done

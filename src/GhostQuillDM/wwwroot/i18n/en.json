@@ -814,5 +814,7 @@
   "calls.purpose.chapter_summary": "Chapter summary",
   "calls.purpose.synopsis": "Synopsis",
   "error.chapter_invalid": "The chapter summary's reply was empty.",
-  "error.synopsis_invalid": "The synopsis's reply was empty."
+  "error.synopsis_invalid": "The synopsis's reply was empty.",
+  "chapter.justStarted": "This chapter has just begun: you can end it once one of its rounds is final.",
+  "error.chapter_just_started": "The chapter has just begun: end it once one of its rounds is final."
 }

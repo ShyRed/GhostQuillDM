@@ -73,10 +73,25 @@ public sealed class ChapterHook(
         if (decision.RefreshSynopsis && chapters.Count > 0 && (summary.Length > 0 || decision.Close is null))
         {
             await giveWay(cancel);
+            var messages = ChapterPrompts.Synopsis(input, chapters);
             var reply = await llm.ChatJsonAsync(target!, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Synopsis, turn.AdventureId, turn.Round),
-                input.Language, ChapterPrompts.Synopsis(input, chapters), ChapterSchema.Synopsis, ChapterJsonContext.Default.SynopsisReply,
-                ChapterPrompts.MaxTokens(input.ContextSize), options.Value.LlmCallTimeout, cancel);
+                input.Language, messages, ChapterSchema.Synopsis, ChapterJsonContext.Default.SynopsisReply, ChapterPrompts.SynopsisMaxTokens(input),
+                options.Value.LlmCallTimeout, cancel);
             synopsis = ChapterPrompts.Stored(input.Language, reply.Value.StorySynopsis, ChapterPrompts.MaxSynopsis);
+            if (DmPrompts.Length(synopsis) > input.SynopsisLength)
+            {
+                // Longer than the DM's prompt holds: asked once more for a shorter one. One still too long is stored all the same (the Codex reads it
+                // whole); the prompt keeps its end, where the story stands now.
+                await giveWay(cancel);
+                var shorter = await llm.ChatJsonAsync(target!, LlmJobPriority.Background,
+                    new LlmCallInfo(LlmPurposes.Synopsis, turn.AdventureId, turn.Round, Retry: true), input.Language,
+                    ChapterPrompts.Shorter(input, messages, reply.Value, DmPrompts.Length(synopsis)), ChapterSchema.Synopsis,
+                    ChapterJsonContext.Default.SynopsisReply, ChapterPrompts.SynopsisMaxTokens(input), options.Value.LlmCallTimeout, cancel);
+                if (ChapterPrompts.Stored(input.Language, shorter.Value.StorySynopsis, ChapterPrompts.MaxSynopsis) is { Length: > 0 } again)
+                {
+                    synopsis = again;
+                }
+            }
             if (synopsis.Length == 0)
             {
                 return (null, MemoryErrors.SynopsisInvalid);

@@ -482,10 +482,9 @@ public static class DmPrompts
             sfrom = Capped(sfrom, from);
         }
         var earlier = Before(sfrom, from);
-        var covered = earlier.Where(e => e.Chapter).ToList();
         var earlierCost = EarlierCost(language, earlier);
-        var verbatim = older.Where(r => r.Round.Number >= sfrom && r.Round.Number < from && !summaries.ContainsKey(r.Round.Number)
-            && !covered.Exists(e => e.FirstRound <= r.Round.Number && r.Round.Number <= e.LastRound)).Concat(Window(from)).ToList();
+        // A chapter's line stands only for rounds that all have their summary (Earlier), so a round without one is never inside it.
+        var verbatim = older.Where(r => r.Round.Number >= sfrom && r.Round.Number < from && !summaries.ContainsKey(r.Round.Number)).Concat(Window(from)).ToList();
         if (earlierCost > room)
         {
             // Not even the section fits: the newest of its lines that do, this turn only.
@@ -509,7 +508,11 @@ public static class DmPrompts
     /// </summary>
     private static List<EarlierLine> Earlier(string language, DmMemory memory, int start, int stop)
     {
-        var chapters = memory.Chapters.Where(c => c.Text.Length > 0 && c.FirstRound >= start && c.LastRound < stop).ToList();
+        // Only a chapter whose every round has its summary stands for them: one with a round the Archivist left without (dropped or skipped) is not
+        // in its summary either, so it is shown by its rounds' lines and that round verbatim (#19's "never a hole").
+        var rounds = memory.Summaries.Select(s => s.Round).ToHashSet();
+        var chapters = memory.Chapters.Where(c => c.Text.Length > 0 && c.FirstRound >= start && c.LastRound < stop
+            && Enumerable.Range(c.FirstRound, c.LastRound - c.FirstRound + 1).All(rounds.Contains)).ToList();
         return [.. chapters.Select(c => new EarlierLine(c.FirstRound, c.LastRound, ChapterLine(language, c), Chapter: true))
             .Concat(memory.Summaries.Where(s => s.Round >= start && s.Round < stop && !chapters.Exists(c => c.FirstRound <= s.Round && s.Round <= c.LastRound))
                 .Select(s => new EarlierLine(s.Round, s.Round, SummaryLine(language, s), Chapter: false)))
@@ -697,7 +700,10 @@ public static class DmPrompts
             : PromptTemplates.Render(language, "threads-section", new Dictionary<string, string> { ["threads"] = string.Join("\n", lines) });
     }
 
-    /// <summary>The synopsis section cut to fit <paramref name="cap"/> with its heading; empty without a synopsis.</summary>
+    /// <summary>
+    /// The synopsis section within <paramref name="cap"/> with its heading; empty without a synopsis. A synopsis longer than its cap keeps its end, where
+    /// the story stands now (#21), cut from its start at a sentence's start (<see cref="CutStartAtSentence"/>).
+    /// </summary>
     private static string Section(string language, string text, int cap, string marker)
     {
         if (text.Length == 0)
@@ -707,7 +713,7 @@ public static class DmPrompts
         var empty = Length(PromptTemplates.Render(language, "synopsis-section", new Dictionary<string, string> { ["synopsis"] = "" }));
         return cap - empty < MinKeptPerPart
             ? ""
-            : PromptTemplates.Render(language, "synopsis-section", new Dictionary<string, string> { ["synopsis"] = CutEnd(Unfenced(text), cap - empty, marker) });
+            : PromptTemplates.Render(language, "synopsis-section", new Dictionary<string, string> { ["synopsis"] = CutStartAtSentence(Unfenced(text), cap - empty, marker) });
     }
 
     /// <summary>
@@ -1003,6 +1009,29 @@ public static class DmPrompts
             return limit >= Length(marker) ? marker : "";
         }
         return $"{marker} {text[Offset(text, length - keep)..].TrimStart()}";
+    }
+
+    /// <summary>
+    /// <see cref="CutStart"/>, then the kept part starts with the first sentence that begins in it (after a sentence's end and a space, or a line
+    /// break), so the cut never leaves half a sentence at the start; as <see cref="CutStart"/> when the kept part has no such start.
+    /// </summary>
+    internal static string CutStartAtSentence(string text, int limit, string marker)
+    {
+        var cut = CutStart(text, limit, marker);
+        if (cut == text || !cut.StartsWith(marker + " ", StringComparison.Ordinal))
+        {
+            return cut;
+        }
+        var kept = cut[(marker.Length + 1)..];
+        for (var i = 0; i < kept.Length - 1; i++)
+        {
+            if (((kept[i] is '.' or '!' or '?' or '…') && char.IsWhiteSpace(kept[i + 1])) || kept[i] == '\n')
+            {
+                var rest = kept[(i + 1)..].TrimStart();
+                return rest.Length == 0 ? cut : $"{marker} {rest}";
+            }
+        }
+        return cut;
     }
 
     /// <summary>The UTF-16 offset after the first <paramref name="codePoints"/> code points of <paramref name="text"/>.</summary>
