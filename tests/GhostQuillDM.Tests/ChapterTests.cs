@@ -207,6 +207,40 @@ public sealed class ChapterTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_host_end_asked_for_while_a_scene_close_was_still_to_come_is_settled_by_that_close()
+    {
+        var table = await Playing(scenes: [2]);
+        var url = $"/api/adventures/{table.Id}/chapter";
+        // Round 2's Archivist pass is held until the host has pressed "end chapter".
+        var release = new TaskCompletionSource();
+        table.Llm.Archivist = async context =>
+        {
+            if (RoundOf(BodyOf(context).GetProperty("messages")[1].GetProperty("content").GetString() ?? "") == 2)
+            {
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            await Summaries([2])(context);
+        };
+        await PlayAsync(table, 1, 2);
+
+        // Round 3's action makes round 2 final; its scene's close is still to come when the host ends the chapter, which records round 3.
+        await table.ActOk(table.Bob, 3, "Mira leaves the harbour.");
+        var ended = await (await table.Alice.PostAsync($"{url}/end", null)).Content.ReadFromJsonAsync<ChapterStatusRow>();
+        Assert.Equal((3, true), (ended!.EndsWith, ended.CanEnd));
+        release.SetResult();
+        var memory = await WaitForChaptersAsync(table, 1);
+
+        // The scene closed chapter 1 with round 2, which is what the host meant: their end is settled, not left to make round 3 a chapter of its own.
+        Assert.Equal([(0, 2, "scene")], memory.Chapters!.Select(c => (c.FirstRound, c.LastRound, c.ClosedBy)));
+        await table.WaitForPhaseAsync(4, "players");
+        Assert.Equal(new ChapterStatusRow(2, 3, 1, null, 10, false), await table.Alice.GetFromJsonAsync<ChapterStatusRow>(url));
+        await PlayAsync(table, 4, 4);
+        memory = await table.Admin.WaitForMemoryAsync(table.Id, m => m.ChapterJobs!.Count == 4 && m.ChapterJobs.All(j => j.State == "done"), "round 3's job");
+        Assert.Single(memory.Chapters!);
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM chapter_ends WHERE adventure_id = $id", table.Id));
+    }
+
+    [Fact]
     public async Task The_host_cannot_end_a_chapter_before_the_adventure_starts()
     {
         var table = await Table.CreateAsync(_app, Reply("x"));

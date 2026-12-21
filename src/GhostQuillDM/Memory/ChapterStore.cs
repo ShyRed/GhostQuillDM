@@ -225,7 +225,8 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
     }
 
     /// <summary>
-    /// Stores a close in the transaction that marks its job done (ADR-0017), so it happens once: the chapter with its summary
+    /// Stores a close in the transaction that marks its job done (ADR-0017), so it happens once: the chapter with its summary (a scene's or the
+    /// fallback's close also settles a host's end recorded for the round after it meanwhile, which meant this chapter)
     /// (<paramref name="summary"/>, empty when its rounds had none, built from <paramref name="summarized"/> round summaries), then the synopsis, if one
     /// was written (<paramref name="synopsis"/>, covering <paramref name="chapters"/> chapter summaries) and the current one is not pinned meanwhile.
     /// </summary>
@@ -243,6 +244,14 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
                 .With("$id", adventureId).With("$first", close.FirstRound).With("$last", close.LastRound).With("$by", close.ClosedBy).With("$summary", summary)
                 .With("$summarized", summarized).With("$at", at);
             await insert.ExecuteNonQueryAsync(ct);
+            if (close.ClosedBy != ChapterEnds.Host)
+            {
+                // A host's end of the chapter asked for while this close was still to come (between its round becoming final and the close: the
+                // Archivist's pass and this one) meant this chapter: it counts as done by this close, rather than ending the next one with a round.
+                await using var satisfied = connection.Command("DELETE FROM chapter_ends WHERE adventure_id = $id AND round = $next", transaction)
+                    .With("$id", adventureId).With("$next", close.LastRound + 1);
+                await satisfied.ExecuteNonQueryAsync(ct);
+            }
         }
         if (synopsis is null || await CurrentSynopsisAsync(connection, transaction, adventureId, ct) is { Pinned: true })
         {

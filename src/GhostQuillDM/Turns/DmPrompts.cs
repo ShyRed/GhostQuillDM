@@ -273,7 +273,7 @@ public static class DmPrompts
             return null;
         }
         var minimum = PublicActionsRoom(adventure, input.Round, input.Checks ?? [], input.Changes ?? [], perToken, input.ContextSize, input.MaxTokens,
-            synopsis.Length > 0);
+            synopsis.Length > 0, PastActors(history));
         // Whatever the read limit promises, every action keeps at least its floor: the newest rounds give way for that too (down to theirs).
         var floors = input.Actions.Sum(a => Math.Min(Length(Chosen(a)), MinKeptPerPart));
 
@@ -321,15 +321,18 @@ public static class DmPrompts
             var cards = TriggeredCards(memory, input, sceneRounds).Where(c => c.CharacterId is not { } id || !listed.Contains(id));
             left -= notes.AddBlock("cards-block", "cards", cards.Select(c => Card(language, c)), cardsRoom);
         }
-        // The retrieved memories (#20, ADR-0026), whole, within their cap: what they take is measured here, without the round summaries of the
-        // rounds from where the compaction starts (all shown); they are filled once the rest of the prompt is known, within that, as they also leave
-        // out the summaries the scene shows. The bible and the sheets beyond their caps count them at their whole cap, so their cut, in the
-        // system message, never moves with what the retrieval offers.
-        var memoriesCap = memory is null ? 0 : Math.Min(Share(budget, PromptBudget.MemoriesShare), Math.Max(0, left));
+        // The retrieved memories (#20, ADR-0026), whole, within their cap, without the round summaries of the rounds from where the compaction starts
+        // (all shown); they are filled once the rest of the prompt is known, as they also leave out the summaries the scene shows. Their room is what
+        // the compacted rounds leave of the rest at their whole cap, up to the memories' own cap (#21's re-review): the compacted section, the story's
+        // record and cached in the system message, keeps the room it may grow into first. The window, the section and the bible and sheets beyond
+        // their caps count the memories at that room whatever they offer, so nothing in the system message, nor where the window starts, moves
+        // with what the retrieval offers.
         var shownFrom = memory is null ? 0 : Math.Min(memory.SummariesFrom, Math.Min(end, Math.Max(memory.VerbatimFrom, older.Count > 0 ? older[0].Number : end)));
         List<RetrievedMemory> offered = memory is null ? [] : [.. memory.Memories.Where(m => m.Kind != ArchivistSchema.RoundSummary || m.Round < shownFrom)];
-        var memoriesRoom = notes.Measure("memories-block", "memories", offered.Select(m => MemoryLine(language, m)), memoriesCap);
-        left -= memoriesRoom;
+        var rest = Math.Max(0, left) + summariesClaim;
+        var memoriesCap = memory is null ? 0
+            : Math.Min(Share(budget, PromptBudget.MemoriesShare), Math.Max(0, rest - Math.Min(Share(budget, PromptBudget.SummariesShare), rest)));
+        left -= memoriesCap;
 
         // 6. The older rounds verbatim and the summaries share the rest; only then do the bible and the sheets take what is left.
         var olderShown = older.Select(r => new Shown(r, Asked(language, r, pastActions, marker), r.Narration)).ToList();
@@ -361,11 +364,11 @@ public static class DmPrompts
             // Exactly the round summaries the prompt shows, or whose round it shows verbatim, are left out of the memories.
             var shown = verbatim.Concat(kept).Select(v => v.Round.Number).Concat(compacted).Concat(inScene).ToHashSet();
             notes.AddBlock("memories-block", "memories",
-                offered.Where(m => m.Kind != ArchivistSchema.RoundSummary || !shown.Contains(m.Round)).Select(m => MemoryLine(language, m)), memoriesRoom);
+                offered.Where(m => m.Kind != ArchivistSchema.RoundSummary || !shown.Contains(m.Round)).Select(m => MemoryLine(language, m)), memoriesCap);
         }
         // The verbatim rounds own the rest while any older round is not shown verbatim (the window grows into it); only beyond that may the bible
         // and the sheets take more, so their cut never moves with the window between compactions.
-        left = verbatim.Count < older.Count ? 0 : left + summariesClaim - verbatim.Sum(v => v.Cost(overhead)) - Length(earlier) - (memoriesCap - memoriesRoom);
+        left = verbatim.Count < older.Count ? 0 : left + summariesClaim - verbatim.Sum(v => v.Cost(overhead)) - Length(earlier);
         // What the bible and the sheets take beyond their caps is measured as cut, so a space trimmed at a cut never makes it more than is left.
         var bibleCost = Length(OrNone(language, CutEnd(bible, bibleCap, marker)));
         var bibleShown = BibleWithin(bible, bibleCap, Math.Max(0, left), Math.Max(1, Share(budget, PromptBudget.BibleStep)));
@@ -485,12 +488,16 @@ public static class DmPrompts
             }
             return start;
         }
+        // The rounds between the two starts that no line covers (no summary): shown verbatim before the window, so they count when the window grows
+        // (#21's re-review): they make it compact rather than being squeezed out by it.
+        int Gap(int start, int stop) => older.Where(r => r.Round.Number >= start && r.Round.Number < stop && !summaries.ContainsKey(r.Round.Number))
+            .Sum(r => r.Cost(overhead));
         var sfrom = Capped(Math.Min(memory.SummariesFrom, from), from);
-        if (Window(from).Sum(r => r.Cost(overhead)) + EarlierCost(language, Before(sfrom, from)) > room)
+        if (Window(from).Sum(r => r.Cost(overhead)) + EarlierCost(language, Before(sfrom, from)) + Gap(sfrom, from) > room)
         {
             // A round without a summary that the window leaves stays verbatim before it (below), so the window never waits for the Archivist.
             while (Window(from) is { Count: > 0 } window
-                && window.Sum(r => r.Cost(overhead)) > (room - EarlierCost(language, Before(Capped(sfrom, from), from))) / 2)
+                && window.Sum(r => r.Cost(overhead)) > (room - EarlierCost(language, Before(Capped(sfrom, from), from)) - Gap(Capped(sfrom, from), from)) / 2)
             {
                 from = window.Count > 1 ? window[1].Round.Number : end;
             }
@@ -678,10 +685,6 @@ public static class DmPrompts
             return cost;
         }
 
-        /// <summary>What <see cref="AddBlock"/> would cost now, without adding the block.</summary>
-        public int Measure(string template, string placeholder, IEnumerable<string> items, int room) =>
-            Fill(template, placeholder, items, room) is { Shown.Count: > 0 } filled ? filled.Cost : 0;
-
         /// <summary>The block's cost and items: as many as fit <paramref name="room"/> in their order, skipping those that do not.</summary>
         private (int Cost, List<string> Shown) Fill(string template, string placeholder, IEnumerable<string> items, int room)
         {
@@ -753,11 +756,14 @@ public static class DmPrompts
     /// equal share of the public actions room (<see cref="PublicActionsRoom"/>) among <paramref name="actions"/>' acting characters, rounded down to a
     /// hundred. It takes nothing secret: neither the bible nor the memory. 0 when the context is too small for a usable prompt.
     /// <paramref name="checks"/> and <paramref name="changes"/>: the round's check requests and cast changes, public once the round's turn starts.
+    /// <paramref name="pastActors"/>: who acted or held back in the two newest rounds (<see cref="PastActors"/>), whose actions those rounds show
+    /// also when they have left since.
     /// </summary>
     public static int ActionReadLimit(OpeningInput adventure, int round, IReadOnlyList<RevealedAction> actions, int contextSize, int maxTokens,
-        double? charsPerToken = null, IReadOnlyList<CheckOutcome>? checks = null, IReadOnlyList<CastChange>? changes = null, bool synopsis = false) =>
+        double? charsPerToken = null, IReadOnlyList<CheckOutcome>? checks = null, IReadOnlyList<CastChange>? changes = null, bool synopsis = false,
+        IReadOnlyList<string>? pastActors = null) =>
         PublicActionsRoom(adventure, round, checks ?? [], changes ?? [], charsPerToken ?? CharsPerToken(adventure.Language), contextSize, maxTokens,
-            synopsis)
+            synopsis, pastActors ?? [])
         / Math.Max(1, actions.Count(a => !a.HoldingBack)) / 100 * 100;
 
     /// <summary>
@@ -769,7 +775,7 @@ public static class DmPrompts
     /// prompt.
     /// </summary>
     private static int PublicActionsRoom(OpeningInput adventure, int round, IReadOnlyList<CheckOutcome> checks, IReadOnlyList<CastChange> changes,
-        double perToken, int contextSize, int maxTokens, bool synopsis)
+        double perToken, int contextSize, int maxTokens, bool synopsis, IReadOnlyList<string> pastActors)
     {
         var language = adventure.Language;
         var marker = PromptTemplates.Text(language, "cut-marker");
@@ -787,12 +793,21 @@ public static class DmPrompts
         {
             return 0;
         }
+        // The newest rounds show the actions of who acted then, also of characters who have left since (#21's re-review).
+        List<string> actors = [.. names.Concat(pastActors).Distinct(StringComparer.Ordinal)];
         var roundFrame = Math.Max(Length(PromptTemplates.Text(language, "opening-user")),
-            Length(PromptTemplates.Render(language, "round-user", RoundValues(round, ""))) + Frames(language, names));
-        var floor = PromptBudget.VerbatimRounds * (roundFrame + (names.Count * (MinKeptPerPart + Length(marker) + 1))
+            Length(PromptTemplates.Render(language, "round-user", RoundValues(round, ""))) + Frames(language, actors));
+        var floor = PromptBudget.VerbatimRounds * (roundFrame + (actors.Count * (MinKeptPerPart + Length(marker) + 1))
             + MinKeptPerPart + PromptBudget.CutMargin + (2 * overhead));
         return Math.Max(0, (int)(PromptBudget.ActionsShare * (room - floor)));
     }
+
+    /// <summary>
+    /// Who acted or held back in the two newest of <paramref name="history"/>'s rounds, as the read limit counts their floors
+    /// (<see cref="ActionReadLimit"/>): the characters of today and those who have left since.
+    /// </summary>
+    public static IReadOnlyList<string> PastActors(IReadOnlyList<PastRound> history) =>
+        [.. history.TakeLast(PromptBudget.VerbatimRounds).SelectMany(r => r.Actions.Select(a => a.CharacterName)).Distinct(StringComparer.Ordinal)];
 
     /// <summary>The action elements of these characters at their longest: each its empty element or its holding-back line, whichever is longer.</summary>
     private static int Frames(string language, IReadOnlyList<string> names) =>

@@ -69,12 +69,12 @@ The weights are named constants in `MemoryScoring`, and tests pin their effect. 
 The retrieval offers the adventure's memories from earlier rounds, DM-only ones included. They are for the DM's prompt only, and nothing new reaches players (the Codex is #22). It offers them best first: as many as the section could hold if every memory were a 40-code-point line (`LimitFor`), at least 50 and at most 2,000. The section's cap is 8% of the budget, about 1,500 code points at 8k and 33,000 at 128k. The round summaries of the rounds from where the turns before left the compaction are not offered (`ShownFrom`).
 
 Section 10 is filled in two steps:
-1. Before the older rounds get their room, it measures what it takes: the memories whole in score order, skipping one that does not fit, without the round summaries of the rounds from where this turn's compaction starts.
+1. Before the older rounds get their room, it gets its room: since #21 ([ADR-0027](0027-chapters-close-in-a-turn-final-hook-after-the-archivist-and-the-prompt-shows-them-in-the-compacted-rounds.md)) what the compacted rounds' section leaves of the rest at the section's whole cap, up to its own cap, whatever the retrieval offers (it measured what the memories take until then).
 2. Once the rest of the prompt is known, it fills that room from the same memories, now also without the summaries the scene block actually renders.
 
 So exactly what is rendered elsewhere (compacted, in the scene, or of a round shown verbatim) is left out, and a scene longer than its cap leaves its older rounds to section 10. That rule, "leave out exactly what is rendered", carries over to #21's chapters. Facts always stay in: they hold what a round's text does not say, the secrets among them.
 
-The bible and the sheets beyond their caps count section 10 at its whole cap. Their cut, in the system message, never moves with what the retrieval offers. The compaction counts what section 10 actually takes, as it counts the cards.
+The bible and the sheets beyond their caps count section 10 at its whole room. Their cut, in the system message, never moves with what the retrieval offers. Since #21 the compaction counts that room too: what the retrieval offers changes neither the compacted rounds nor where the window starts (#21's review measured the window moving half as often again at de 16k, and the compacted section crowded out below 12k, when it counted what section 10 took).
 
 In the one turn whose compaction drops the oldest summaries, those are neither shown nor retrieved; from the next turn on they are retrieved.
 
@@ -101,7 +101,7 @@ The test fails above 40 and 60 ms, and when ten times the server's memories cost
 - **Normalizing the text into `memories` itself.** That would change what admins see and what the Archivist wrote (whitespace), for the index's sake.
 - **The trigram table only.** It finds prefixes and compound parts alike, but ADR-0011 asks for words with prefix indexes, and word BM25 ranks whole-word matches better than trigram counts do.
 - **Our own IDF over per-term queries without `bm25()`.** Faster, but it drops term frequency and BM25, which spec §6 names.
-- **Section 10 claiming its whole cap for everything after it.** It starved the older rounds at 8k when the retrieval offered little: compaction every turn.
+- **Section 10 claiming its whole cap before the compacted rounds.** It starved the older rounds at 8k when the retrieval offered little: compaction every turn. Since #21 it claims its cap only from what the compacted section leaves at its cap, which keeps the section (and its chapters) and makes the window independent of the offer.
 - **Rendering chronologically after selecting.** Reads like a story, but the block would no longer say which memory matters most. Score order it is, as for the cards.
 - **Excluding facts of the rounds shown verbatim.** They say what the narration does not (the secrets), so they stay.
 - **Ranking terms by their document frequency (`fts5vocab`).** A query more per turn. Length is a good enough proxy for rarity at 16 terms.

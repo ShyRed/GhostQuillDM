@@ -99,7 +99,7 @@ public sealed partial class PromptPropertyTests
             var input = new TurnInput(adventure, bible, rounds == 0 ? 1 : rounds, history, actions, context, maxTokens, checks, changes, perToken, memory);
             var acting = pcs.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
             var limit = DmPrompts.ActionReadLimit(adventure, input.Round, acting, context, maxTokens, perToken, checks, changes,
-                synopsis: memory is { Synopsis.Length: > 0 });
+                synopsis: memory is { Synopsis.Length: > 0 }, pastActors: DmPrompts.PastActors(history));
             var plan = DmPrompts.TryPlan(input);
             var shape = $"case {n}: {language} context {context} reply {maxTokens} pcs {pcs.Count} rounds {rounds} memory {memory is not null} limit {limit}";
             if (plan is null)
@@ -153,8 +153,10 @@ public sealed partial class PromptPropertyTests
     [Theory]
     // At 8k the two newest rounds (DM turns of 800 to 1,800 characters) leave little or, in German, no room for older ones: a round that leaves
     // them is soon or at once summarized. Then only the summaries' end changes, and the system message keeps its start (asserted below).
-    [InlineData("en", 8192, 300, 60)]
-    [InlineData("de", 8192, 500, 110)]
+    // The retrieved memories' room is kept whatever they offer (#21's re-review, R2), so at 8k the window keeps even less: nearly every turn compacts
+    // there, as nearly every one did before (de 110, en 60 of 120 turns).
+    [InlineData("en", 8192, 300, 75)]
+    [InlineData("de", 8192, 500, 119)]
     [InlineData("en", 16384, 400, 25)]
     [InlineData("de", 16384, 600, 25)]
     [InlineData("en", 32768, 400, 10)]
@@ -283,6 +285,94 @@ public sealed partial class PromptPropertyTests
         Assert.True(keptAfterClose >= 3, $"Only {keptAfterClose} turns after a close kept the prefix.");
         Assert.True(kept >= 50, $"Only {kept} turns kept the prefix.");
         Assert.True(chapterShown, "No prompt showed a chapter by its summary.");
+    }
+
+    [Theory]
+    // #21's re-review, R1 and R2: the retrieved memories (#20) are counted at their whole cap and get only what the compacted section leaves within
+    // it, so what they offer never changes the system message (the compacted rounds, chapters included) or where the window and the section start.
+    [InlineData("de", 8192, 1)]
+    [InlineData("en", 8192, 2)]
+    [InlineData("de", 10240, 2)]
+    [InlineData("de", 16384, 3)]
+    [InlineData("en", 32768, 4)]
+    public void What_the_retrieval_offers_never_changes_the_compacted_rounds_or_the_window(string language, int context, int players)
+    {
+        var random = new Random(context + players + 2121);
+        var adventure = new OpeningInput(language, "T", Words(random, 800, language), "G", "T", "", "", DeathMode.Heroic,
+            [.. Enumerable.Range(1, players).Select(i => new PromptCharacter($"Figur{i}", "C", "A", "B", [new AttributeValue("Wits", 1)], 10, 10, [], [], Id: i))]);
+        var bible = Words(random, 3000, language);
+        var history = new List<PastRound>();
+        var summaries = new List<RoundSummary>();
+        var chapters = new List<ChapterText>();
+        var first = 0;
+        var (from, sfrom) = (0, 0);
+        var chapterLines = 0;
+        for (var round = 1; round <= 120; round++)
+        {
+            history.Add(new PastRound(round - 1, round == 1 ? [] : [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, false,
+                Words(random, random.Next(50, 400), language)))], Words(random, random.Next(500, 1400), language)));
+            summaries.Add(new RoundSummary(round - 1, Words(random, 250, language)));
+            if (round - first == 6)
+            {
+                chapters.Add(new ChapterText(chapters.Count + 1, first, round - 1, Words(random, 300, language)));
+                first = round;
+            }
+            List<RetrievedMemory> retrieved = [.. Enumerable.Range(0, random.Next(0, 25))
+                .Select(i => new RetrievedMemory(i, random.Next(0, round), "fact", Words(random, random.Next(40, 400), language), 5, "public"))];
+            TurnPlan Plan(IReadOnlyList<RetrievedMemory> memories) => DmPrompts.TryPlan(new TurnInput(adventure, bible, round, history.TakeLast(60).ToList(),
+                [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, false, Words(random, 300, language)) { ActionId = round * 10 + c.Id!.Value })],
+                context, DmPrompts.ReplyReserve(context, 2048),
+                Memory: new DmMemory("", [], summaries, [.. chapters], [], new AliasMatcher([]), memories, from, sfrom)))!;
+            var state = random.Next();
+            random = new Random(state);
+            var without = Plan([]);
+            random = new Random(state);
+            var with = Plan(retrieved);
+            Assert.Equal(without.Messages[0].Content, with.Messages[0].Content);
+            // The retrieved memories are in the round's notes only.
+            Assert.Equal(without.Messages.Take(without.Messages.Count - 1), with.Messages.Take(with.Messages.Count - 1));
+            Assert.Equal((without.VerbatimFrom, without.SummariesFrom), (with.VerbatimFrom, with.SummariesFrom));
+            chapterLines += Regex.IsMatch(with.Messages[0].Content, language == "de" ? @"^Kapitel \d+ \(Runden" : @"^Chapter \d+ \(rounds", RegexOptions.Multiline) ? 1 : 0;
+            (from, sfrom) = (with.VerbatimFrom!.Value, with.SummariesFrom!.Value);
+        }
+        // The chronological record keeps its room below 12k too: chapters appear among the compacted rounds.
+        Assert.True(chapterLines > 10, $"Only {chapterLines} turns showed a chapter by its summary.");
+    }
+
+    [Theory]
+    // #21's re-review, R3: a round without a summary before the window (the Archivist dropped it, or its job was skipped) counts when the window
+    // grows, so it makes the window compact rather than being squeezed out; it is left out only when not even it fits beside the section.
+    [InlineData("de", 16384)]
+    [InlineData("en", 32768)]
+    [InlineData("de", 32768)]
+    public void A_round_without_a_summary_before_the_window_is_never_squeezed_out_by_the_window_growing(string language, int context)
+    {
+        var random = new Random(context + 33);
+        var adventure = new OpeningInput(language, "T", Words(random, 800, language), "G", "T", "", "", DeathMode.Heroic,
+            [new PromptCharacter("Mira", "Cartographer", "Inky", "Exiled", [new AttributeValue("Wits", 2)], 10, 10, [], [], Id: 1)]);
+        var history = new List<PastRound>();
+        var summaries = new List<RoundSummary>();
+        var (from, sfrom) = (0, 0);
+        var missing = new List<string>();
+        for (var round = 1; round <= 150; round++)
+        {
+            history.Add(new PastRound(round - 1, round == 1 ? [] : [new RevealedAction(1, "Mira", false, Words(random, random.Next(50, 600), language))],
+                $"TURN-{round - 1}-START " + Words(random, random.Next(800, 1800), language)));
+            if ((round - 1) % 12 != 5)
+            {
+                summaries.Add(new RoundSummary(round - 1, Words(random, 400, language)));
+            }
+            var plan = DmPrompts.TryPlan(new TurnInput(adventure, Words(random, 2000, language), round, history.TakeLast(60).ToList(),
+                [new RevealedAction(1, "Mira", false, Words(random, random.Next(20, 1500), language)) { ActionId = round }], context,
+                DmPrompts.ReplyReserve(context, 2048), Memory: new DmMemory("", [], summaries, [], [], new AliasMatcher([]), [], from, sfrom)))!;
+            var all = string.Join("\n", plan.Messages.Select(m => m.Content));
+            // Every round without a summary from where the section starts up to the window is there verbatim.
+            missing.AddRange(Enumerable.Range(plan.SummariesFrom!.Value, Math.Max(0, plan.VerbatimFrom!.Value - plan.SummariesFrom.Value))
+                .Where(n => n % 12 == 5 && n >= history.TakeLast(60).First().Number && !all.Contains($"TURN-{n}-START ", StringComparison.Ordinal))
+                .Select(n => $"turn {round}: round {n}"));
+            (from, sfrom) = (plan.VerbatimFrom!.Value, plan.SummariesFrom!.Value);
+        }
+        Assert.True(missing.Count == 0, string.Join("\n", missing.Take(20)));
     }
 
     /// <summary>A table for the comparison with #9: its characters with sheets of about <paramref name="sheet"/> characters, and a 900-character premise.</summary>

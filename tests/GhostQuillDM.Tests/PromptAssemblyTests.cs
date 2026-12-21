@@ -232,7 +232,8 @@ public sealed class PromptAssemblyTests
         var budget = Budget();
 
         var roomy = DmPrompts.TryPlan(Turn(History(2), Memory(), bible: bible))!;
-        var crowded = DmPrompts.TryPlan(Turn(History(30, narration: 1500), Memory(summaries: Summaries(30)), bible: bible))!;
+        // (The memories' room is kept whatever the retrieval offers, #21's re-review.)
+        var crowded = DmPrompts.TryPlan(Turn(History(30, narration: 1200), Memory(summaries: Summaries(30)), bible: bible))!;
 
         string Shown(TurnPlan plan)
         {
@@ -335,7 +336,7 @@ public sealed class PromptAssemblyTests
     public void Rounds_without_a_summary_stay_verbatim_instead_of_leaving_a_hole()
     {
         // The Archivist stopped after round 3: the later rounds have no summary, so they are never compacted.
-        var plans = Play(16, round => Summaries(Math.Min(round, 4)), narration: 600);
+        var plans = Play(16, round => Summaries(Math.Min(round, 4)), narration: 450);
 
         var last = plans[^1];
         var prompt = All(last.Messages);

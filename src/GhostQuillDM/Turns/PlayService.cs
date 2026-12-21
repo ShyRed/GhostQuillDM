@@ -93,7 +93,8 @@ public sealed class PlayService(
         // Whether the adventure has a synopsis (#21): the turn's prompt reserves the synopsis cap only then, and a limit worked out without it would
         // promise more of each action than the prompt can keep. Once it has one it keeps one (but for a rebuild from its first chapter).
         return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens), perToken,
-            await rounds.CheckOutcomesAsync(adventure.Id, round, ct), CastChanges.For(cast, round), await chapters.HasSynopsisAsync(adventure.Id, ct));
+            await rounds.CheckOutcomesAsync(adventure.Id, round, ct), CastChanges.For(cast, round), await chapters.HasSynopsisAsync(adventure.Id, ct),
+            await rounds.ActorsAsync(adventure.Id, round - PromptBudget.VerbatimRounds, round, ct));
     }
 
     /// <summary>

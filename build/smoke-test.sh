@@ -541,10 +541,9 @@ grep -q '"status":"npc","formerPlayer":{"id":[0-9]*,"username":"late"},"departur
   || fail "the kicked player's character is not an NPC"
 grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"},"departure":"left"' "$WORK/cast.json" || fail "the leaver's character is not written out"
 # Round 10's DM turn runs on a smaller narration context, so its older rounds no longer fit verbatim and are compacted into their round
-# summaries and chapter 1's (#19, #21, checked below), with room left for the retrieved memories (#20; at 4,600 tokens they left the compacted
-# section only its newest round); the utility model keeps 8,192 tokens for the Archivist.
+# summaries and chapter 1's (#19, #21, checked below); the utility model keeps 8,192 tokens for the Archivist.
 PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""
-curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-5400},\"utilityContextSize\":8192}" \
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
   "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null || fail "the provider's context could not be made smaller"
 # The host is the only player left: their action starts round 10's DM turn, which is told about the changes and lists the NPC.
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":10,"text":"Die Wache bleibt allein."}' "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
@@ -691,7 +690,7 @@ assert not any("fake-chapter-summary" in line or "fake-synopsis" in line for lin
 print("memory prompt ok")
 PY
 # Chapter 1 (rounds 0 and 1) stands for its rounds by its summary in the compacted rounds of a later DM turn (#21): in those whose section reaches
-# back to it (on the smaller context the retrieved memories may leave that section less room).
+# back to it.
 for CHAPTER_CALL_ID in $("$PYTHON" -c 'import json, sys; print(" ".join(str(c["id"]) for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn" and (c["round"] or 0) >= 3))' "$WORK/calls-memory.json"); do
   curl -fsS -b "$JAR" "$URL/api/admin/calls/${CHAPTER_CALL_ID}" >"$WORK/chapter-call-${CHAPTER_CALL_ID}.json"
 done
