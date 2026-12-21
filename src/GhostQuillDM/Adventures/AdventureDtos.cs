@@ -117,10 +117,11 @@ public sealed record AdventureResponse(
 }
 
 /// <summary>
-/// An adventure in the user's list. <see cref="YourTurn"/>: the user's character can act in the open player phase and has not yet (#28).
-/// For the host only: <see cref="JoinRequestCount"/>, <see cref="Needs"/> (what waits for them, <see cref="HostNeeds"/>) and
-/// <see cref="EditWindow"/> (the latest DM turn may still be regenerated or edited; shown quietly, it needs nobody). <see cref="Turn"/>: the
-/// newest DM turn the DM wrote, null before the opening.
+/// An adventure in the user's list. For the host and the players (#28): <see cref="YourTurn"/>, the user's character can act in the open
+/// player phase and has not yet, and <see cref="Turn"/>, the newest DM turn the DM wrote (null before the opening). A user who only asked to
+/// join gets neither: the adventure's progress is none of their business yet. For the host only: <see cref="JoinRequestCount"/>,
+/// <see cref="Needs"/> (what waits for them, <see cref="HostNeeds"/>) and <see cref="EditWindow"/> (the latest DM turn may still be regenerated
+/// or edited; shown quietly, it needs nobody).
 /// </summary>
 public sealed record AdventureListItem(
     long Id,
@@ -133,7 +134,7 @@ public sealed record AdventureListItem(
     int MaxPlayers,
     int? JoinRequestCount,
     DateTimeOffset CreatedAt,
-    bool YourTurn,
+    bool? YourTurn,
     List<string>? Needs,
     bool? EditWindow,
     TurnMarker? Turn)
@@ -141,14 +142,15 @@ public sealed record AdventureListItem(
     public static AdventureListItem From(AdventureSummary s)
     {
         var isHost = s.Role == AdventureRole.Host;
+        var plays = isHost || s.Role == AdventureRole.Player;
         var attention = s.Attention;
         return new(
             s.Id, s.Title, s.State.ToDb(), s.Language, s.Role.ToApi(), s.HostName, s.PlayerCount, s.MaxPlayers,
             isHost ? s.JoinRequestCount : null, s.CreatedAt,
-            attention.YourTurn,
+            plays ? attention.YourTurn : null,
             isHost ? HostNeeds.Of(s) : null,
             isHost ? attention.EditWindow : null,
-            attention.Turn);
+            plays ? attention.Turn : null);
     }
 }
 

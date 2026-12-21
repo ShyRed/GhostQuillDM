@@ -115,7 +115,7 @@ async function render() {
   app.current = null;
   renderNav();
   // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
-  if (app.me?.status === 'active' && !app.me.mustChangePassword) startNotifications();
+  if (app.me?.status === 'active' && !app.me.mustChangePassword) startNotifications(app.me.id);
   else stopNotifications();
   const path = route();
   let view;

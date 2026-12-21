@@ -177,7 +177,7 @@ public sealed class AdventureStore(Db db)
                              AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.character_id = c.id)),
                    cur.deadline_passed_at IS NOT NULL AND a.turn_deadline_seconds IS NOT NULL
                      AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.kind = 'action'),
-                   tr.number, td.attempt, tr.final_dm_turn_id IS NULL, cur.id
+                   tr.number, td.attempt, td.id IS NOT NULL AND tr.final_dm_turn_id IS NULL, cur.id
             FROM adventures a JOIN users u ON u.id = a.host_id
             LEFT JOIN rounds cur ON cur.id = (SELECT n.id FROM rounds n WHERE n.adventure_id = a.id ORDER BY n.number DESC LIMIT 1)
             LEFT JOIN dm_turns td ON td.id = (SELECT d.id FROM rounds r JOIN dm_turns d ON d.round_id = r.id
@@ -223,7 +223,7 @@ public sealed class AdventureStore(Db db)
             YourTurn: open && reader.GetBoolean(12),
             RetryNeeded: active && status == "failed",
             DeadlineWaiting: open && reader.GetBoolean(13),
-            EditWindow: state is AdventureState.Active or AdventureState.Paused && !reader.IsDBNull(16) && reader.GetBoolean(16) && !regenerating,
+            EditWindow: state is AdventureState.Active or AdventureState.Paused && reader.GetBoolean(16) && !regenerating,
             Turn: reader.IsDBNull(14) ? null : new TurnMarker(reader.GetInt32(14), reader.GetInt32(15)));
     }
 

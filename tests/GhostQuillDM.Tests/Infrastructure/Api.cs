@@ -88,7 +88,7 @@ public sealed record AdventureView(
     List<UserRef> Players, List<JoinRequestRow>? JoinRequests);
 public sealed record JoinRequestRow(long UserId, string Username);
 public sealed record AdventureListItem(long Id, string Title, string State, string Language, string Role, string HostName, int PlayerCount, int MaxPlayers, int? JoinRequestCount,
-    bool YourTurn = false, List<string>? Needs = null, bool? EditWindow = null, TurnMarkerRow? Turn = null);
+    bool? YourTurn = null, List<string>? Needs = null, bool? EditWindow = null, TurnMarkerRow? Turn = null);
 public sealed record TurnMarkerRow(int Round, int Attempt);
 public sealed record AdminAdventureRow(long Id, string Title, string State, string HostName, int PlayerCount);
 public sealed record JoinResult(long AdventureId, string Title, string Status);

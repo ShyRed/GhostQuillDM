@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Data;
@@ -61,26 +62,29 @@ internal static class SqliteExtensions
 }
 
 /// <summary>
-/// Records the SQL of every command made with <see cref="SqliteExtensions.Command"/> on the current async flow, for tests that count the
-/// queries one piece of work runs (e.g. that the adventure list with its badges is one query, #28). Outside a recording it costs a null check.
+/// A test hook: records the SQL of every command made with <see cref="SqliteExtensions.Command"/> on the async flow of a recording, for tests
+/// that count the queries one piece of work runs (e.g. that the adventure list with its badges is one query, #28). Inactive until a test first
+/// records: until then <see cref="Add"/> is one null check. The recording is a concurrent queue, as background work started inside it would
+/// inherit the async flow.
 /// </summary>
 internal static class SqlTrace
 {
-    private static readonly AsyncLocal<List<string>?> Current = new();
+    private static AsyncLocal<ConcurrentQueue<string>?>? current;
 
     /// <summary>Starts recording into <paramref name="statements"/> until the returned scope is disposed.</summary>
-    public static IDisposable Record(out List<string> statements)
+    public static IDisposable Record(out ConcurrentQueue<string> statements)
     {
-        var scope = new Scope(Current.Value);
-        statements = [];
-        Current.Value = statements;
+        var flow = LazyInitializer.EnsureInitialized(ref current);
+        var scope = new Scope(flow, flow.Value);
+        statements = new ConcurrentQueue<string>();
+        flow.Value = statements;
         return scope;
     }
 
-    public static void Add(string sql) => Current.Value?.Add(sql);
+    public static void Add(string sql) => current?.Value?.Enqueue(sql);
 
-    private sealed class Scope(List<string>? previous) : IDisposable
+    private sealed class Scope(AsyncLocal<ConcurrentQueue<string>?> flow, ConcurrentQueue<string>? previous) : IDisposable
     {
-        public void Dispose() => Current.Value = previous;
+        public void Dispose() => flow.Value = previous;
     }
 }

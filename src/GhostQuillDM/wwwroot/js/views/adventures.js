@@ -3,15 +3,13 @@ import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
-import { notificationState, observe, setNotifications } from '../notify.js';
+import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { charactersPanel, signed } from './characters.js';
 import { failedJobsSection } from './jobs.js';
 import { rebuildButton } from './memory.js';
 import { usageDetails, usageFacts, usageLoader } from './usage.js';
 
 const LANGUAGES = ['de', 'en'];
-// The list asks the server again this often while it is shown, and whenever the user comes back to the tab (#28).
-const LIST_REFRESH_MS = 60000;
 
 function badge(kind, text) {
   return el('span', { class: `badge badge-${kind}` }, text);
@@ -56,19 +54,30 @@ export function adventureList(adventures) {
   }));
 }
 
-/** The opt-in to browser notifications, remembered in this browser; the browser asks for permission only from this toggle (#28). */
-function notificationToggle() {
+/**
+ * The opt-in to browser notifications, remembered in this browser for this user; the browser asks for permission only from this toggle
+ * (#28). It says when the browser blocks notifications, cannot show them, or keeps no site data to remember the choice.
+ */
+export function notificationToggle() {
   const box = el('input', { type: 'checkbox', name: 'notifications' });
   const note = el('div');
+  const NOTES = { denied: 'notify.denied', unsupported: 'notify.unsupported', unsaved: 'notify.unsaved' };
   function show(state) {
     box.checked = state === 'on';
     box.disabled = state === 'unsupported';
-    note.replaceChildren(state === 'denied' || state === 'unsupported' ? message('info', t(`notify.${state}`)) : '');
+    note.replaceChildren(NOTES[state] ? message('info', t(NOTES[state])) : '');
   }
   show(notificationState());
   box.addEventListener('change', async () => {
     box.disabled = true;
-    show(await setNotifications(box.checked));
+    let state;
+    try {
+      state = await setNotifications(box.checked);
+    } catch {
+      // e.g. an older browser whose permission request fails: show where things stand.
+      state = notificationState();
+    }
+    show(state);
   });
   return el('div', { class: 'notify-toggle' },
     el('label', { class: 'check' }, box, el('span', {}, t('notify.toggle'))),
@@ -77,32 +86,33 @@ function notificationToggle() {
 }
 
 /**
- * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list is asked for again when the
- * user comes back to the tab and every minute while it is shown; each copy also goes to the notifications, which tell what changed.
+ * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list comes from the notifications'
+ * copy of it (notify.js), which is asked for every minute while it is shown and when the user comes back to the tab; an older answer
+ * arriving late never replaces a newer one.
  */
 export async function adventureListView(app) {
   const holder = el('div');
-  let fetchedAt = 0;
-  function show(adventures) {
-    fetchedAt = Date.now();
-    holder.replaceChildren(adventureList(adventures));
-    observe(adventures);
+  const unwatch = watchList((adventures) => holder.replaceChildren(adventureList(adventures)));
+  try {
+    await fetchList();
+  } catch (error) {
+    unwatch();
+    throw error;
   }
-  show(await api('GET', '/api/adventures'));
+  let fetchedAt = Date.now();
 
   async function refresh() {
     // Coming back fires both focus and visibilitychange: one request is enough.
     if (document.visibilityState !== 'visible' || Date.now() - fetchedAt < 2000) return;
     fetchedAt = Date.now();
     try {
-      show(await api('GET', '/api/adventures'));
+      await fetchList();
     } catch {
       // Keep showing the last list; the next refresh tries again.
     }
   }
   document.addEventListener('visibilitychange', refresh);
   window.addEventListener('focus', refresh);
-  const timer = setInterval(refresh, LIST_REFRESH_MS);
 
   const view = el('div', { class: 'stack' },
     el('div', { class: 'page-head' },
@@ -115,9 +125,9 @@ export async function adventureListView(app) {
     holder,
     notificationToggle());
   view.cleanup = () => {
+    unwatch();
     document.removeEventListener('visibilitychange', refresh);
     window.removeEventListener('focus', refresh);
-    clearInterval(timer);
   };
   return view;
 }

@@ -200,7 +200,7 @@ What the adventure list says to a host about something only they can resolve: a 
 _Avoid_: Alert, warning
 
 **Browser notification**:
-A notice the user's browser shows while a tab of the app is open, after the user opted in for that browser: it is their turn, the DM wrote a turn, or (for the host) a DM turn failed. Never for the adventure the focused tab shows.
+A notice the user's browser shows while a tab of the app is open, after the user opted in for that browser: it is their turn, the DM wrote a turn, or (for the host) a DM turn failed. Never about what the user is looking at in any tab (the adventure, or the list with its badges), and never twice for the same news.
 _Avoid_: Push notification (that is Web Push, later), alert
 
 **Adventure feed**:

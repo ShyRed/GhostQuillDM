@@ -1,97 +1,178 @@
-// Browser notifications while a tab of the app is open (#28, docs/spec.md §8); Web Push comes later. The user opts in per browser; the
-// browser is never asked for permission on page load. What to tell is worked out from two snapshots of the user's adventure list: the
-// list says, per adventure, whether it is the user's turn, what needs the host, and the newest DM turn the DM wrote. A light poll of the
-// list notices changes in any adventure; an open adventure feed asks for the list at once when a DM turn starts, is written or fails.
+// Browser notifications while a tab of the app is open (#28, docs/spec.md §8, ADR-0024); Web Push comes later. The user opts in per
+// browser and user; the browser is never asked for permission on page load. What to tell is worked out from two copies of the user's
+// adventure list: the list says, per adventure, whether it is the user's turn, what needs the host, and the newest DM turn the DM wrote.
+// This module also keeps the list fresh for the list screen, so one request a minute serves both. Tabs of the app share, through
+// localStorage, what the user is looking at and which notices were already told, so a second tab neither tells what the first one shows
+// nor tells it again.
 import { api } from './api.js';
 import { language, t } from './i18n.js';
 
-/** localStorage key of the opt-in: 'on' or 'off', per browser. */
+/** localStorage key prefix of the opt-in, per user: `gq.notifications.{userId}` is 'on' or 'off'. */
 export const STORAGE_KEY = 'gq.notifications';
-/** How often the list is asked for while notifications are on. */
+// Set once this browser refused to make a notification (Android Chrome only shows them from a service worker): not supported here.
+const UNSUPPORTED_KEY = 'gq.notifications.unsupported';
+// What the focused tab shows ('list' or an adventure id), with the tab and when it last said so.
+const WATCHING_KEY = 'gq.notifications.watching';
+// The newest notices told (or found already on screen), by adventure, turn and kind, in any tab.
+const TOLD_KEY = 'gq.notifications.told';
+const TOLD_CAP = 100;
+/** How often the list is asked for while notifications are on or the list screen is shown. */
 export const POLL_MS = 60000;
+/** How often a focused tab says what it shows, and how long other tabs believe it. */
+export const HEARTBEAT_MS = 3000;
+export const HEARTBEAT_FRESH_MS = 10000;
 // An open feed's events come in bursts (a replay, a turn's events): one list request for each burst.
 const SOON_MS = 500;
 
+const tab = Math.random().toString(36).slice(2);
+const listeners = new Set();
+let user = null;
 let previous = null;
+let requested = 0;
+let applied = 0;
+let failed = false;
+let listening = false;
 let pollTimer = null;
+let beatTimer = null;
 let soonTimer = null;
 
-function stored() {
-  try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
+function read(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
 }
 
-function store(value) {
-  try { localStorage.setItem(STORAGE_KEY, value); } catch { /* storage unavailable: on for this page only */ }
+function write(key, value) {
+  try { localStorage.setItem(key, value); return true; } catch { return false; }
 }
 
-/** 'unsupported' (no Notification API), 'denied' (blocked in the browser's settings), 'on' or 'off'. */
+function forget(key) {
+  try { localStorage.removeItem(key); } catch { /* storage unavailable */ }
+}
+
+function readJson(key) {
+  try { return JSON.parse(read(key)); } catch { return null; }
+}
+
+const optInKey = () => `${STORAGE_KEY}.${user}`;
+
+/** 'unsupported' (no Notification API, or this browser cannot make one), 'denied' (blocked in the browser's settings), 'on' or 'off'. */
 export function notificationState() {
-  if (typeof Notification === 'undefined') return 'unsupported';
+  if (typeof Notification === 'undefined' || failed || read(UNSUPPORTED_KEY) === '1') return 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
-  return Notification.permission === 'granted' && stored() === 'on' ? 'on' : 'off';
+  return user !== null && Notification.permission === 'granted' && read(optInKey()) === 'on' ? 'on' : 'off';
 }
 
 /**
  * The user's toggle. Turning on asks the browser's permission if it has not been given (only from this click, never on load) and remembers
- * the choice in this browser; turning off stops the poll. Returns the new {@link notificationState}.
+ * the choice in this browser for this user. Returns the new {@link notificationState}, or 'unsaved' when the browser keeps no site data, so
+ * the choice cannot be remembered (notifications stay off).
  */
 export async function setNotifications(on) {
   if (!on) {
-    store('off');
-    stopPolling();
+    write(optInKey(), 'off');
+    schedule();
     return notificationState();
   }
-  if (typeof Notification === 'undefined') return 'unsupported';
+  if (notificationState() === 'unsupported') return 'unsupported';
   if (Notification.permission === 'default') await Notification.requestPermission();
   if (Notification.permission !== 'granted') return notificationState();
-  store('on');
-  startNotifications();
+  if (user === null || !write(optInKey(), 'on') || read(optInKey()) !== 'on') return 'unsaved';
+  schedule();
+  if (!previous) poll();
   return 'on';
 }
 
+const plays = (item) => item.role === 'host' || item.role === 'player';
 const sameTurn = (a, b) => (a.turn?.round ?? -1) === (b.turn?.round ?? -1) && (a.turn?.attempt ?? 0) === (b.turn?.attempt ?? 0);
 const newerTurn = (a, b) => a.turn != null
   && (b.turn == null || a.turn.round > b.turn.round || (a.turn.round === b.turn.round && a.turn.attempt > b.turn.attempt));
 const needsRetry = (item) => (item.needs ?? []).includes('retry');
 
 /**
- * What is worth telling between two snapshots of the adventure list (arrays of its items), at most one notice per adventure: the host's
- * DM turn failed (`failed`), the DM wrote a turn and it is now the user's turn (`your_turn`), or the DM wrote a turn (`dm_turn`). An
- * adventure new in the list is only remembered.
+ * What is worth telling between two copies of the adventure list (arrays of its items), at most one notice per adventure: the host's DM
+ * turn failed (`failed`), the DM wrote a turn and it is now the user's turn (`your_turn`), or the DM wrote a turn (`dm_turn`). Only for
+ * Active adventures the user hosts or plays in; an adventure new in the list is only remembered.
  */
 export function notificationsFor(before, after) {
   const known = new Map(before.map((item) => [item.id, item]));
   const notices = [];
   for (const item of after) {
     const old = known.get(item.id);
-    if (!old || item.state !== 'active') continue;
+    if (!old || item.state !== 'active' || !plays(item)) continue;
     let kind = null;
     if (needsRetry(item) && !(needsRetry(old) && sameTurn(item, old))) kind = 'failed';
     else if (newerTurn(item, old)) kind = item.yourTurn ? 'your_turn' : 'dm_turn';
-    if (kind) notices.push({ id: item.id, title: item.title, kind, turn: item.turn });
+    if (kind) notices.push({ id: item.id, title: item.title, kind, turn: item.turn ?? null });
   }
   return notices;
 }
 
-/** The adventure the address shows (its page, feed, characters), or null. */
-function shownAdventure() {
+/**
+ * The copy to compare the next one with. While Paused, a DM turn under way may still be written: a paused adventure keeps the turn it had,
+ * so resuming tells it.
+ */
+function remembered(before, list) {
+  const known = new Map((before ?? []).map((item) => [item.id, item]));
+  return list.map((item) => (item.state === 'paused' && known.has(item.id) ? { ...item, turn: known.get(item.id).turn } : item));
+}
+
+/** What this tab shows while it is focused and visible: 'list', an adventure id (its page, feed or a character), or null. */
+function showing() {
+  if (document.visibilityState !== 'visible' || !document.hasFocus()) return null;
+  if (/^#?\/?$/.test(location.hash)) return 'list';
   const match = /^#\/adventures\/(\d+)(\/|$)/.exec(location.hash);
   return match ? Number(match[1]) : null;
 }
 
-/** A tab that is focused and shows the adventure already says so itself. */
-function suppressed(id) {
-  return document.visibilityState === 'visible' && document.hasFocus() && shownAdventure() === id;
+/** Tells the other tabs what this one shows, or takes back what it said once it is no longer in front. */
+function beat() {
+  const now = showing();
+  if (now !== null) write(WATCHING_KEY, JSON.stringify({ tab, showing: now, at: Date.now() }));
+  else if (readJson(WATCHING_KEY)?.tab === tab) forget(WATCHING_KEY);
 }
 
-function show(notice) {
-  const turn = notice.turn ? `${notice.turn.round}.${notice.turn.attempt}` : '-';
-  // The same tag in two tabs of the app replaces the notification instead of showing it twice.
-  const notification = new Notification(t(`notify.${notice.kind}.title`, { title: notice.title }), {
-    body: t(`notify.${notice.kind}.body`),
-    tag: `gq:${notice.id}:${notice.kind}:${turn}`,
-    lang: language(),
-  });
+/** What the user looks at in this tab or, said within the last seconds, in another. */
+function watched() {
+  const here = showing();
+  if (here !== null) return here;
+  const there = readJson(WATCHING_KEY);
+  return there && Date.now() - there.at < HEARTBEAT_FRESH_MS ? there.showing : null;
+}
+
+/** The list screen shows every badge; an adventure's screens show its own news. */
+function onScreen(id) {
+  const seen = watched();
+  return seen === 'list' || seen === id;
+}
+
+function noticeKey(notice) {
+  return `${notice.id}:${notice.turn ? `${notice.turn.round}.${notice.turn.attempt}` : '-'}:${notice.kind}`;
+}
+
+/** Whether any tab told this notice (or found it on screen) already; otherwise it is recorded as told now. */
+function toldBefore(key) {
+  const told = readJson(TOLD_KEY);
+  const list = Array.isArray(told) ? told : [];
+  if (list.includes(key)) return true;
+  write(TOLD_KEY, JSON.stringify([...list, key].slice(-TOLD_CAP)));
+  return false;
+}
+
+function show(notice, key) {
+  let notification;
+  try {
+    // The same tag in two tabs that tell at the same moment replaces the notification instead of showing it twice.
+    notification = new Notification(t(`notify.${notice.kind}.title`, { title: notice.title }), {
+      body: t(`notify.${notice.kind}.body`),
+      tag: `gq:${key}`,
+      lang: language(),
+    });
+  } catch {
+    // Android Chrome has the API but makes notifications only from a service worker ("Illegal constructor"): not supported here.
+    failed = true;
+    write(UNSUPPORTED_KEY, '1');
+    schedule();
+    return;
+  }
   notification.onclick = () => {
     window.focus();
     location.hash = `#/adventures/${notice.id}/feed`;
@@ -99,48 +180,106 @@ function show(notice) {
   };
 }
 
-/** A fresh copy of the user's adventure list: tells what changed since the last one (if notifications are on), then remembers it. */
-export function observe(list) {
-  const notices = previous ? notificationsFor(previous, list) : [];
-  previous = list;
-  if (notificationState() !== 'on') return;
-  for (const notice of notices) {
-    if (!suppressed(notice.id)) show(notice);
+function tell(notice) {
+  const key = noticeKey(notice);
+  if (toldBefore(key) || onScreen(notice.id)) return;
+  show(notice, key);
+}
+
+/** Takes copy number `seq` of the list, unless a newer one was taken already. Never throws. */
+function apply(list, seq) {
+  if (seq < applied) return;
+  applied = seq;
+  try {
+    const notices = previous ? notificationsFor(previous, list) : [];
+    previous = remembered(previous, list);
+    if (notificationState() === 'on') notices.forEach(tell);
+  } catch {
+    // A notification must never break a screen.
   }
+  for (const listener of listeners) {
+    try { listener(list); } catch { /* one screen's trouble is not another's */ }
+  }
+}
+
+/** A copy of the user's adventure list that did not come from {@link fetchList} (tests). */
+export function observe(list) {
+  apply(list, ++requested);
+}
+
+/** Asks for the list and takes it, unless a later request was answered first; returns the list as the server sent it. */
+export async function fetchList() {
+  const seq = ++requested;
+  const list = await api('GET', '/api/adventures');
+  apply(list, seq);
+  return list;
 }
 
 async function poll() {
   try {
-    observe(await api('GET', '/api/adventures'));
+    await fetchList();
   } catch (error) {
-    // Signed out meanwhile: the app shows the sign-in; anything else is tried again at the next poll.
+    // Signed out meanwhile: stop asking. The app shows the sign-in at the user's next request or navigation.
     if (error.status === 401) stopNotifications();
   }
 }
 
-function stopPolling() {
-  clearInterval(pollTimer);
-  clearTimeout(soonTimer);
-  pollTimer = null;
-  soonTimer = null;
+/** Polls while notifications are on or a screen watches the list; says what this tab shows while notifications are on. */
+function schedule() {
+  const on = notificationState() === 'on';
+  if ((on || listeners.size > 0) && pollTimer === null) pollTimer = setInterval(poll, POLL_MS);
+  if (!on && listeners.size === 0 && pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  if (on && beatTimer === null) {
+    beatTimer = setInterval(beat, HEARTBEAT_MS);
+    beat();
+  }
+  if (!on && beatTimer !== null) {
+    clearInterval(beatTimer);
+    beatTimer = null;
+  }
 }
 
-/** For a signed-in user: polls the list while notifications are on. Never asks for permission. */
-export function startNotifications() {
-  if (pollTimer || notificationState() !== 'on') return;
-  pollTimer = setInterval(poll, POLL_MS);
-  if (!previous) poll();
+/** Calls `listener` with every newer copy of the list until the returned function is called. The list is polled meanwhile. */
+export function watchList(listener) {
+  listeners.add(listener);
+  schedule();
+  return () => {
+    listeners.delete(listener);
+    schedule();
+  };
+}
+
+/** For signed-in user `userId`: polls the list while their notifications are on in this browser. Never asks for permission. */
+export function startNotifications(userId) {
+  if (user !== userId) previous = null;
+  user = userId;
+  if (!listening && typeof window.addEventListener === 'function') {
+    listening = true;
+    for (const type of ['focus', 'blur', 'hashchange']) window.addEventListener(type, () => { if (beatTimer !== null) beat(); });
+    document.addEventListener('visibilitychange', () => { if (beatTimer !== null) beat(); });
+  }
+  schedule();
+  if (notificationState() === 'on' && !previous) poll();
 }
 
 /** At sign-out: stops polling and forgets the list, so the next user starts from their own. */
 export function stopNotifications() {
-  stopPolling();
+  clearInterval(beatTimer);
+  clearTimeout(soonTimer);
+  beatTimer = null;
+  soonTimer = null;
+  if (readJson(WATCHING_KEY)?.tab === tab) forget(WATCHING_KEY);
+  user = null;
   previous = null;
+  schedule();
 }
 
 /** An open adventure feed saw a DM turn start, be written or fail: asks for the list shortly, once for a burst of events. */
 export function checkSoon() {
-  if (soonTimer || notificationState() !== 'on') return;
+  if (soonTimer !== null || notificationState() !== 'on') return;
   soonTimer = setTimeout(() => {
     soonTimer = null;
     poll();

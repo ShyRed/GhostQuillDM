@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using GhostQuillDM.Data;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.Data.Sqlite;
@@ -159,8 +160,76 @@ public sealed class YourTurnBadgeTests : IDisposable
 
         Assert.Equal(["join_requests"], (await ItemAsync(table.Alice, table.Id)).Needs);
         Assert.Null((await ItemAsync(table.Bob, table.Id)).Needs);
-        var requester = await ItemAsync(carol, table.Id);
-        Assert.Equal(("requested", false, null), (requester.Role, requester.YourTurn, requester.Needs));
+        // Someone who only asked to join learns nothing of the adventure's progress: no turn, no "your turn", nothing the host sees.
+        using var requester = JsonDocument.Parse(await RawItemAsync(carol, table.Id));
+        Assert.Equal("requested", requester.RootElement.GetProperty("role").GetString());
+        Assert.All(new[] { "yourTurn", "turn", "needs", "editWindow", "joinRequestCount" },
+            name => Assert.False(requester.RootElement.TryGetProperty(name, out _), name));
+    }
+
+    [Fact]
+    public async Task While_the_opening_is_still_being_written_there_is_no_turn_and_nothing_to_edit()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), async context =>
+        {
+            await release.Task;
+            await Reply("The opening.")(context);
+        }));
+        await table.StartOk();
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count == 2, "the opening's request");
+
+        var host = await ItemAsync(table.Alice, table.Id);
+        Assert.Equal(("active", false, null, false), (host.State, host.EditWindow, host.Turn, host.YourTurn));
+        Assert.Equal([], host.Needs);
+
+        release.SetResult();
+        await table.WaitForPhaseAsync(1, "players");
+        Assert.Equal((true, new TurnMarkerRow(0, 1)), ((await ItemAsync(table.Alice, table.Id)).EditWindow, (await ItemAsync(table.Alice, table.Id)).Turn));
+    }
+
+    /// <summary>
+    /// The list as the browser's notifications read it (#28): bob's item while he has acted in round 1, then once the DM wrote round 1's turn,
+    /// is exactly what the fixtures the browser's tests feed to notify.js hold (Fixtures/adventure-list-*.json), but for the ids and times.
+    /// </summary>
+    [Fact]
+    public async Task The_lists_the_browser_tests_read_are_the_servers_own()
+    {
+        await using var table = await PlayingAsync(hostPlays: true, Reply("Round one."));
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        var acted = await Normalized(table.Bob, table.Id);
+        await table.ActOk(table.Alice, 1, "Corin follows.");
+        await table.WaitForPhaseAsync(2, "players");
+        var written = await Normalized(table.Bob, table.Id);
+
+        Assert.True(JsonNode.DeepEquals(Fixture("adventure-list-acted.json"), acted), acted.ToJsonString());
+        Assert.True(JsonNode.DeepEquals(Fixture("adventure-list-written.json"), written), written.ToJsonString());
+    }
+
+    private static JsonNode Fixture(string name)
+    {
+        var list = JsonNode.Parse(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", name)))!.AsArray();
+        foreach (var item in list)
+        {
+            item!.AsObject().Remove("createdAt");
+        }
+        return list;
+    }
+
+    /// <summary>The user's list with the adventure's id as 1 and without creation times, which differ per run.</summary>
+    private static async Task<JsonNode> Normalized(HttpClient who, long id)
+    {
+        var list = JsonNode.Parse(await who.GetStringAsync("/api/adventures"))!.AsArray();
+        foreach (var item in list)
+        {
+            var fields = item!.AsObject();
+            fields.Remove("createdAt");
+            if (fields["id"]!.GetValue<long>() == id)
+            {
+                fields["id"] = 1;
+            }
+        }
+        return list;
     }
 
     [Fact]
@@ -234,7 +303,7 @@ public sealed class YourTurnBadgeTests : IDisposable
         await table.Alice.CreateAdventureOk("A second tale");
         var store = _app.Services.GetRequiredService<GhostQuillDM.Adventures.AdventureStore>();
 
-        List<string> statements;
+        System.Collections.Concurrent.ConcurrentQueue<string> statements;
         using (SqlTrace.Record(out statements))
         {
             Assert.Equal(2, (await store.ListForUserAsync(table.AliceMe.Id)).Count);
