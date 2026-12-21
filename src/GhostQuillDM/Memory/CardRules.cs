@@ -403,6 +403,29 @@ public static class CardRules
     private static bool ValidAlias(string alias, string language) =>
         alias.EnumerateRunes().Count(Rune.IsLetter) >= AliasMinLetters && !StopWordsOnly(alias, language);
 
+    /// <summary>
+    /// Single words that are names but also common words, which a card may be named by but which never trigger it (<see cref="CommonWord"/>):
+    /// given names and surnames that are ordinary words in English or German.
+    /// </summary>
+    private static readonly HashSet<string> CommonNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "will", "may", "can", "mark", "bill", "pat", "sue", "art", "ray", "rich", "hope", "grace", "faith", "joy", "dawn", "june", "april",
+        "august", "rose", "summer", "chase", "hunter", "baker", "smith", "cook", "miller", "young", "king", "page", "bell", "brown", "white",
+        "green", "black", "wolf", "fox", "hart", "mann", "kann", "muss", "soll", "darf", "mag", "hat", "ist", "war", "wird", "gut", "kurz",
+        "lang", "klein", "gross", "groß", "schmidt", "müller", "meier", "koch", "bauer", "jäger", "fuchs", "graf", "kaiser",
+    };
+
+    /// <summary>
+    /// Whether a term is a single common word in either language: a stop word of English or German, or a name that is an ordinary word
+    /// (<see cref="CommonNames"/>), compared ignoring case. A card may carry such a name, but it never triggers the card (ADR-0023).
+    /// </summary>
+    public static bool CommonWord(string term)
+    {
+        var word = StoryNames.Normalize(term).Trim('.', ',', '\'', '’', '-');
+        return word.Length > 0 && !word.Contains(' ', StringComparison.Ordinal)
+            && (CommonNames.Contains(word) || StopWords.Values.Any(words => words.Contains(word)));
+    }
+
     /// <summary>Words that may be a card's whole name although they are stop words for aliases: names and epithets ("Nobody", "Sir", "Mann").</summary>
     private static readonly HashSet<string> NameWords = new(StringComparer.OrdinalIgnoreCase) { "an", "nobody", "sir", "mann", "von" };
 

@@ -334,6 +334,14 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 fromRound = (int)given;
             }
         }
+        // The rounds that were archived are rebuilt: their passes check the round's player characters only. A final round not archived yet
+        // gets its first pass, live, with today's player characters too.
+        await using (var mark = connection.Command(
+            "INSERT OR IGNORE INTO archivist_rebuilds (round_id) SELECT round_id FROM round_archives WHERE adventure_id = $id AND round >= $from", transaction)
+            .With("$id", adventureId).With("$from", fromRound))
+        {
+            await mark.ExecuteNonQueryAsync(ct);
+        }
         await using (var drop = connection.Command("DELETE FROM round_archives WHERE adventure_id = $id AND round >= $from", transaction)
             .With("$id", adventureId).With("$from", fromRound))
         {
@@ -355,15 +363,6 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             .With("$id", adventureId).With("$hook", hook).With("$from", fromRound).With("$now", AdventureStore.Timestamp(now)))
         {
             queued = await enqueue.ExecuteNonQueryAsync(ct);
-        }
-        await using (var mark = connection.Command(
-            """
-            INSERT OR IGNORE INTO archivist_rebuilds (round_id)
-            SELECT id FROM rounds WHERE adventure_id = $id AND number >= $from AND final_dm_turn_id IS NOT NULL
-            """, transaction)
-            .With("$id", adventureId).With("$from", fromRound))
-        {
-            await mark.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
         return new MemoryRebuildResponse(fromRound, queued);
@@ -411,8 +410,8 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 names.Add(reader.GetString(1));
             }
         }
-        var (cards, folded) = await EntityCardStore.ViewAsync(connection, transaction, adventureId, ct);
-        var byName = EntityCards.ByName(folded);
+        var (cards, folded, players) = await EntityCardStore.ViewAsync(connection, transaction, adventureId, ct);
+        var byName = EntityCards.ByName(folded, players);
         long? Link(string name) => byName.TryGetValue(AliasMatcher.Key(name), out var card) ? card : null;
         var memories = new List<MemoryItem>();
         await using (var find = connection.Command(

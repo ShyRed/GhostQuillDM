@@ -218,7 +218,7 @@ The DM's record of one NPC, place, item, faction or quest: its name and the alia
 _Avoid_: Lorebook entry, story card, world info
 
 **Alias trigger**:
-A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS, nor ẞ against ß): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases. An alias has at least three letters and is never a common word or part of a player character's name; a term that is part of a player character's name never triggers.
+A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS, nor ẞ against ß): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases. An alias has at least three letters and is never a common word or part of a player character's name; a term that is part of a player character's name, or a single common word ("An", "Will"), never triggers.
 _Avoid_: Keyword, lore key
 
 **Card note**:

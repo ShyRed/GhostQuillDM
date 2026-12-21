@@ -86,28 +86,34 @@ public static class EntityCards
 
     /// <summary>
     /// A card's terms that trigger it (#18, ADR-0023): its name and aliases, less those that are, or are a whole word of, a player character's
-    /// name. The Archivist never gives a card such a term, but a player character can take a card's name later (names are never refused for
-    /// cards' sake, which would tell players of secret cards), or a rebuild can keep an older card: the character's own mentions then never
-    /// bring the card in. #19 uses it too.
+    /// name, and less single words that are common in either language (<see cref="CardRules.CommonWord"/>: "An", "Will", "Mann"). The Archivist
+    /// never gives a card a player character's name, but a player character can take a card's name later (names are never refused for cards'
+    /// sake, which would tell players of secret cards), or a rebuild can keep an older card: the character's own mentions then never bring the
+    /// card in. A card may be named by a common word ("Nobody", "Will"), but "she sees an owl" must not bring in "An": such a card is
+    /// triggered by its other aliases only. #19 uses it too.
     /// </summary>
     public static IEnumerable<string> TriggerTerms(EntityCard card, IReadOnlyList<string> players) =>
-        card.Terms.Where(t => !players.Any(p => AliasMatcher.Mentions(p, t)));
+        card.Terms.Where(t => !CardRules.CommonWord(t) && !OfPlayer(t, players));
+
+    /// <summary>Whether a term is, or is a whole word of, a player character's name.</summary>
+    private static bool OfPlayer(string term, IReadOnlyList<string> players) => players.Any(p => AliasMatcher.Mentions(p, term));
 
     /// <summary>Whether one of a card's terms is, or is a whole word of, a player character's name (logged and marked in the admin view).</summary>
-    public static bool SharesPlayerName(EntityCard card, IReadOnlyList<string> players) =>
-        card.Terms.Any(t => players.Any(p => AliasMatcher.Mentions(p, t)));
+    public static bool SharesPlayerName(EntityCard card, IReadOnlyList<string> players) => card.Terms.Any(t => OfPlayer(t, players));
 
     /// <summary>
     /// The card each name stands for, by <see cref="StoryNames.Same"/> with a card's name or alias: how a fact's entity names link to cards
     /// (#18). The Archivist cannot give two cards one name, but an NPC's seeded card may share another card's name: then the active card, then
-    /// one linked to a character (so an NPC's own name finds its card), then the newest, is meant, as when the Archivist names a card.
+    /// one linked to a character (so an NPC's own name finds its card), then the newest, is meant, as when the Archivist names a card. A term
+    /// that is, or is a whole word of, a current player character's name links nothing: a fact about the player character "Kael" is not about
+    /// a card "Kael" (<see cref="TriggerTerms"/>).
     /// </summary>
-    public static Dictionary<string, long> ByName(IEnumerable<EntityCard> cards)
+    public static Dictionary<string, long> ByName(IEnumerable<EntityCard> cards, IReadOnlyList<string> players)
     {
         var byName = new Dictionary<string, long>(StoryNames.Comparer);
         foreach (var card in cards.OrderBy(c => c.Status == Retired).ThenByDescending(c => c.CharacterId is not null).ThenByDescending(c => c.Id))
         {
-            foreach (var term in card.Terms.Select(StoryNames.Normalize).Where(t => t.Length > 0))
+            foreach (var term in card.Terms.Where(t => !OfPlayer(t, players)).Select(StoryNames.Normalize).Where(t => t.Length > 0))
             {
                 byName.TryAdd(term, card.Id);
             }

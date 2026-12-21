@@ -577,6 +577,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         table.Llm.Archivist = ByRound(new Dictionary<int, string>
         {
             [0] = Result("Kael.", newCards: [NewCard("Kael", description: "The smith.", visibility: "dm_only"), NewCard("Old Hesk"), NewCard("Mira")]),
+            [1] = Result("Kael strikes.", facts: [Fact("Kael struck the anvil.", "Kael")]),
         });
         var archived = await ArchiveRoundBeforeAsync(table, 1);
         Assert.Equal(["Kael", "Old Hesk"], archived.Cards!.Select(c => c.Name));
@@ -595,6 +596,8 @@ public sealed class EntityCardTests : IAsyncDisposable
         Assert.NotEmpty(RequestsFor(table, 1));
         Assert.All(RequestsFor(table, 1), request => Assert.DoesNotContain("- Kael (", UserOf(request)));
         Assert.True(CardNamed(memory, "Kael").SharedName);
+        // Nor does a fact about Kael link to the card: today the name is the player character's.
+        Assert.Equal(new long?[] { null }, memory.Memories.Single(m => m.Text == "Kael struck the anvil.").EntityCards!);
         Assert.Contains(_logs.Messages, m => m.Contains("card_name_player", StringComparison.Ordinal));
 
         // Mira's player is kicked and Mira written out. A rebuild checks round 0 against the players of round 0 only: the card "Mira" is
@@ -884,6 +887,51 @@ public sealed class EntityCardTests : IAsyncDisposable
         var facts = memory.Memories.Where(m => m.Kind == "fact").ToList();
         Assert.Equal(npc.Id, facts.Single(f => f.Text == "Mira waved.").EntityCards!.Single());
         Assert.Equal(90, facts.Single(f => f.Text == "Mira's Rest is an inn.").EntityCards!.Single());
+    }
+
+    [Fact]
+    public async Task A_card_named_by_a_common_word_is_never_triggered_by_that_word_only_by_its_other_aliases()
+    {
+        var table = await Playing("en", "She sees an owl. Will you come, she asks.", "Annick meets Will Tanner.", "Quiet.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Cards.", newCards: [NewCard("An", aliases: ["Annick"]), NewCard("Will", aliases: ["Will Tanner"])]),
+        });
+        await ArchiveRoundBeforeAsync(table, 1);
+        await ArchiveRoundBeforeAsync(table, 2);
+
+        var memory = await ArchiveRoundBeforeAsync(table, 3);
+
+        // Both names are accepted, but "an" and "will" in round 1 bring in neither card; their aliases in round 2 bring in both.
+        Assert.Equal(["An", "Will"], memory.Cards!.Select(c => c.Name));
+        var plain = UserOf(Assert.Single(RequestsFor(table, 1)));
+        Assert.DoesNotContain("- An (", plain);
+        Assert.DoesNotContain("- Will (", plain);
+        var aliases = UserOf(Assert.Single(RequestsFor(table, 2)));
+        Assert.Contains("- An (npc, active, public)", aliases);
+        Assert.Contains("- Will (npc, active, public)", aliases);
+    }
+
+    [Fact]
+    public async Task A_rebuild_gives_a_final_round_never_archived_its_first_pass_live_checked_against_todays_player_characters()
+    {
+        var table = await Playing("en", "The smith Kael arrives.", "Quiet.");
+        // The Archivist cannot answer: round 0 becomes final but is not archived.
+        table.Llm.Archivist = HttpError(500, """{"error":{"message":"model not loaded"}}""");
+        await table.ActOk(table.Bob, 1, "Mira greets the smith.");
+        await table.WaitForPhaseAsync(2, "players");
+        var (carol, carolMe) = await _app.ActiveUser(table.Admin, "carol");
+        await carol.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), carolMe);
+        await carol.CreateCharacterOk(table.Id, CharacterApi.Mira("Kael"));
+        table.Llm.Archivist = ByRound(new Dictionary<int, string> { [0] = Result("Kael.", newCards: [NewCard("Kael"), NewCard("Old Hesk")]) });
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
+
+        // Round 0 was never archived, so its pass is its first, live: today's player character Kael keeps the name from the card.
+        var memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        Assert.Equal(["Old Hesk"], memory.Cards!.Select(c => c.Name));
+        Assert.Equal(1, memory.Rounds.Single().Dropped);
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM archivist_rebuilds"));
     }
 
     [Fact]

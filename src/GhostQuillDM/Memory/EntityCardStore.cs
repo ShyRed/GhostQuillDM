@@ -259,10 +259,11 @@ public sealed class EntityCardStore(Db db)
 
     /// <summary>
     /// The adventure's cards as admins see them (each card's state now, its pinned fields, whether it shares a name with another active card or
-    /// a player character, its whole history and its notes), and the cards themselves, which link the memories' entity names.
+    /// a player character, its whole history and its notes), the cards themselves and today's player characters, which link the memories'
+    /// entity names.
     /// </summary>
-    public static async Task<(List<CardView> Views, List<EntityCard> Cards)> ViewAsync(SqliteConnection connection, SqliteTransaction transaction,
-        long adventureId, CancellationToken ct = default)
+    public static async Task<(List<CardView> Views, List<EntityCard> Cards, List<string> Players)> ViewAsync(SqliteConnection connection,
+        SqliteTransaction transaction, long adventureId, CancellationToken ct = default)
     {
         var rows = await RowsAsync(connection, transaction, adventureId, ct);
         var cards = rows.Select(r => r.Fold()!).ToList();
@@ -271,7 +272,7 @@ public sealed class EntityCardStore(Db db)
             card.Status, card.Round, card.Origin, card.CharacterId, [.. EntityCards.Fields.Where(card.IsPinned)], r.Values, r.Notes,
             card.Status == EntityCards.Active && (cards.Exists(o => o.Id != card.Id && SharesName(o, card)) || EntityCards.SharesPlayerName(card, players))))
             .ToList();
-        return (views, cards);
+        return (views, cards, players);
     }
 
     /// <summary>Every card of the adventure with its values and notes, in the order they were made (by round, then id).</summary>
