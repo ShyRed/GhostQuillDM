@@ -163,8 +163,8 @@ public static class MemorySearch
             ? string.Join(" OR ", stems)
             : null;
 
-    /// <summary>The words (runs of word characters) of a normalized text.</summary>
-    private static IEnumerable<string> Words(string normalized)
+    /// <summary>The words (runs of word characters) of a normalized text; also how the memory test harness (#25) splits answers it scores.</summary>
+    internal static IEnumerable<string> Words(string normalized)
     {
         var start = -1;
         for (var at = 0; at < normalized.Length;)

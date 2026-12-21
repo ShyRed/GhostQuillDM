@@ -45,9 +45,12 @@ build/smoke-test.sh artifacts/publish/win-x64/GhostQuillDM.exe
 
 `python build/fake-llm.py` starts a fake LLM on port 5099 for trying out the provider tests without a real model (see the script's header for its markers, e.g. a model named `wrong-model` to see the substitution warning).
 
+`dotnet run --project tools/GhostQuillDM.MemoryHarness -c Release -- --model ibm/granite-4.1-8b` plays the scripted long adventures of the memory test harness against LM Studio (or any OpenAI-compatible provider, `--base-url`) and writes a report of how well the model remembers; see [docs/memory-harness.md](docs/memory-harness.md). It is not part of CI.
+
 `python build/gen-story-name-compositions.py` regenerates `src/GhostQuillDM/StoryNameCompositions.cs`, the letter compositions story names use (ADR-0023), from the running Python's Unicode data; run it when moving to a new Unicode version.
 
 - [Spec](docs/spec.md): what v1 does
 - [Glossary](CONTEXT.md): the project's vocabulary
 - [Architecture decisions](docs/adr/)
+- [Memory test harness](docs/memory-harness.md)
 - Research: [DM memory](docs/research/dm-memory.md), [AOT stack](docs/research/aot-stack.md)

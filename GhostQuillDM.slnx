@@ -2,6 +2,9 @@
   <Folder Name="/src/">
     <Project Path="src/GhostQuillDM/GhostQuillDM.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/GhostQuillDM.MemoryHarness/GhostQuillDM.MemoryHarness.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/GhostQuillDM.Tests/GhostQuillDM.Tests.csproj" />
   </Folder>

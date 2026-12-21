@@ -37,8 +37,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
                 var turn = input with { Actions = await settled };
                 if (readsMemory)
                 {
-                    turn = turn with { Memory = await memory.ReadAsync(job.AdventureId, job.Round, input.Adventure.Language,
-                        [.. input.Adventure.Characters.Select(c => c.Name)], Query(turn), FtsMemoryRetrieval.LimitFor(DmPrompts.MemoriesCap(turn)), cancel) };
+                    turn = await WithMemoryAsync(job.AdventureId, turn, Query(turn), cancel);
                 }
                 if (DmPrompts.TryPlan(turn, out var failure) is { } plan)
                 {
@@ -50,6 +49,17 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
                 return null;
             }, FailAsync, cancel, input.MaxTokens));
     }
+
+    /// <summary>
+    /// The turn with the memory its prompt reads (<see cref="DmMemoryReader"/>), retrieved for <paramref name="sources"/> (what the turn is about,
+    /// <see cref="Query"/>). Also the memory test harness's probes (#25), which add their question to the sources.
+    /// </summary>
+    internal async Task<TurnInput> WithMemoryAsync(long adventureId, TurnInput turn, IReadOnlyList<string> sources, CancellationToken cancel) =>
+        turn with
+        {
+            Memory = await memory.ReadAsync(adventureId, turn.Round, turn.Adventure.Language, [.. turn.Adventure.Characters.Select(c => c.Name)], sources,
+                FtsMemoryRetrieval.LimitFor(DmPrompts.MemoriesCap(turn)), cancel),
+        };
 
     /// <summary>
     /// What the turn is about, for the memory retrieval (#20), one source each: this round's actions as the DM reads them (an action's condensed
