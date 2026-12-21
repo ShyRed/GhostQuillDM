@@ -39,7 +39,16 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
     private TestApp App => _app ??= NewApp();
 
-    private TestApp NewApp(string queryTimeout = "00:00:05", string batchInterval = "00:00:00", string retryDelay = "01:00:00",
+    /// <summary>
+    /// How long a test waits for background work (the embedder, the call log's writer, the DM's turn) before it gives up, and the query cap of the
+    /// tests whose queries must work: generous, as a busy runner may be slow to schedule it. Only a failure takes this long.
+    /// </summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+    /// <summary>Waits until <paramref name="condition"/> holds, at most <see cref="Patience"/>: every wait of this class is on background work.</summary>
+    private static Task WaitUntilAsync(Func<bool> condition, string what) => PlayEvents.WaitUntilAsync(condition, what, Patience);
+
+    private TestApp NewApp(string queryTimeout = "00:00:30", string batchInterval = "00:00:00", string retryDelay = "01:00:00",
         string callTimeout = "00:02:00") => new(dataDirectory: _directory, settings: new Dictionary<string, string>
     {
         ["GhostQuill:TurnFinalRetryDelay"] = "00:00:00.050",
@@ -232,7 +241,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
     private long MemoryCount(long adventureId) => App.Scalar("SELECT COUNT(*) FROM memories WHERE adventure_id = $id", adventureId);
 
     /// <summary>Waits until every memory of the adventure has a vector of the provider's current model, dimension and scheme.</summary>
-    private async Task WaitForVectorsAsync(long adventureId, string what) => await PlayEvents.WaitUntilAsync(() => MemoryCount(adventureId) > 0
+    private async Task WaitForVectorsAsync(long adventureId, string what) => await WaitUntilAsync(() => MemoryCount(adventureId) > 0
         && App.Scalar("""
             SELECT COUNT(*) FROM memories m JOIN adventures a ON a.id = m.adventure_id JOIN providers p ON p.id = a.provider_id
             WHERE m.adventure_id = $id AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id = m.id AND v.provider_id = p.id
@@ -254,9 +263,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
         await PlayRoundAsync(table, 1, "Mira walks along the shore.");
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
-        await PlayEvents.WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 2, "the embedder's call");
+        await WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 2, "the embedder's call");
         var calls = await table.Admin.WaitForCallsAsync(table.Id, 1);
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding'", table.Id) >= 1,
+        await WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding'", table.Id) >= 1,
             "the embedder's call in the call log");
         Assert.Equal("embedding_dimension_mismatch", (await table.Admin.CallsOk(table.Id)).Calls.First(c => c.Purpose == "embedding").Outcome);
         Assert.Equal(0, App.Count("memory_vectors"));
@@ -267,7 +276,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await Save(table, ProviderBody(table.Llm.BaseUrl));
         test = await TestEmbeddingsOk(table.Admin, table.ProviderId);
         Assert.Equal(("embedding_model_substituted", true, "text-embedding-other", (int?)768), (test.Error, test.ModelSubstituted, test.AnsweringModel, test.Dimension));
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND outcome = 'embedding_model_substituted'",
+        await WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND outcome = 'embedding_model_substituted'",
             table.Id) >= 1, "the substituted call in the call log");
         Assert.Equal(0, App.Count("memory_vectors"));
         // Play went on all along.
@@ -298,17 +307,18 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         Assert.Equal(4, Vectors(table.Id));
         Assert.Contains(table.Llm.EmbeddingInputs, inputs => inputs.Contains("MILL-FACT: the old mill burned down long ago."));
         // The call log is written in the background: wait for its row.
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
+        await WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
             table.Id) >= 1, "the embedder's call in the call log");
 
-        // Memories without a vector (here written behind the server's back, as before the endpoint was configured) are embedded 16 to a call.
+        // Memories without a vector (here written behind the server's back, as before the endpoint was configured) are embedded 16 to a call. The
+        // requests so far are counted before the memories are written: the embedder may send the first batch before the next statement runs.
+        var before = table.Llm.EmbeddingRequests.Count;
         App.Scalar($"""
             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
             INSERT INTO memories (adventure_id, round_id, round, kind, text, importance, visibility, created_at)
             SELECT {table.Id}, (SELECT round_id FROM round_archives WHERE adventure_id = {table.Id} AND round = 0), 0, 'fact', 'Old fact number ' || i || '.', 3,
                 'public', 'x' FROM n RETURNING 0
             """);
-        var before = table.Llm.EmbeddingRequests.Count;
         await WaitForVectorsAsync(table.Id, "the backfill");
         var batches = table.Llm.EmbeddingInputs.Skip(before).Select(i => i.Count).ToList();
         Assert.Equal(40, batches.Sum());
@@ -382,15 +392,16 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
     private async Task RegenerateAsync(Table table, int round, int count)
     {
         Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(round)).StatusCode);
-        await PlayEvents.WaitUntilAsync(() => table.DmRequests.Count >= count && table.Llm.Requests.Count >= count
+        await WaitUntilAsync(() => table.DmRequests.Count >= count && table.Llm.Requests.Count >= count
             && App.Scalar($"SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = {round} AND d.status <> 'pending'",
                 table.Id) >= count - 4, "the regenerated turn");
     }
 
     [Fact]
-    public async Task Retrieval_adds_the_cosine_when_vectors_exist_and_is_byte_for_byte_the_full_text_one_without_them_or_when_the_query_fails_or_is_late()
+    public async Task Retrieval_adds_the_cosine_when_vectors_exist_and_is_byte_for_byte_the_full_text_one_without_them_or_when_the_query_fails()
     {
-        _app = NewApp(queryTimeout: "00:00:01");
+        // Every query of this test must reach the fake and come back: the cap is generous (30 s), so a slow runner cannot time one out. The cap
+        // itself is the next test's.
         var table = await PlayingAsync(RoundZero(("WYRM-FACT: the wyrm sleeps beneath the glacier.", 2), ("MILL-FACT: the old mill burned down long ago.", 6),
                 ("HARBOUR-FACT: ships rot in the harbour.", 5)),
             "Gulls cry.", "Rain falls.", "The ice cracks.", "The ice cracks again.", "The ice cracks once more.", "The ice cracks still.",
@@ -408,7 +419,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         // An endpoint, but no vectors yet (its calls fail): no query is embedded, and the prompt is the full-text one, byte for byte.
         table.Llm.Embeddings = Failing("http_500");
         await Save(table, ProviderBody(table.Llm.BaseUrl, prefix: "nomic"));
-        await PlayEvents.WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 1, "the embedder's failed call");
+        await WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 1, "the embedder's failed call");
         await RegenerateAsync(table, 3, ++requests);
         Assert.Equal(fullText, LatestPrompt(table));
         Assert.DoesNotContain(table.Llm.EmbeddingInputs, i => i[0].StartsWith("search_query: ", StringComparison.Ordinal));
@@ -422,22 +433,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await RegenerateAsync(table, 3, ++requests);
         Assert.Equal(fullText, LatestPrompt(table));
         Assert.Equal("The ice cracks once more.", table.TurnText(3));
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND round = 3 AND outcome = 'http_error'",
+        await WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND round = 3 AND outcome = 'http_error'",
             table.Id) == 1, "the failed query in the call log");
         Assert.StartsWith("search_query: Mira looks for the dragon. Rain falls.", table.Llm.EmbeddingInputs[^1][0], StringComparison.Ordinal);
-
-        // The query's call takes longer than its timeout: the turn goes on without it, after no more than the timeout.
-        table.Llm.Embeddings = Route(IsQuery, Embed(delay: TimeSpan.FromSeconds(5)), Embed());
-        await RegenerateAsync(table, 3, ++requests);
-        Assert.Equal(fullText, LatestPrompt(table));
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND round = 3 AND outcome = 'timeout'",
-            table.Id) == 1, "the late query in the call log");
-        var retrieval = App.Services.GetRequiredService<IMemoryRetrieval>();
-        var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon."]);
-        var watch = Stopwatch.StartNew();
-        var late = await retrieval.RetrieveAsync(query);
-        var lateMs = watch.Elapsed.TotalMilliseconds;
-        Assert.InRange(lateMs, 900, 3000);
 
         // The query's vector has another dimension, or comes from another model: compared with nothing, and the prompt is the full-text one.
         table.Llm.Embeddings = Route(IsQuery, Embed(dimension: 512), Embed());
@@ -446,8 +444,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         table.Llm.Embeddings = Route(IsQuery, Embed(model: "text-embedding-other"), Embed());
         await RegenerateAsync(table, 3, ++requests);
         Assert.Equal(fullText, LatestPrompt(table));
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND round = 3 "
-            + "AND outcome IN ('embedding_dimension_mismatch', 'embedding_model_substituted')", table.Id) == 2, "the wrong queries in the call log");
+        // Each phase's query is in the call log with its own outcome (the row is written in the background).
+        await WaitUntilAsync(() => Outcomes(table.Id, 3, "embedding_dimension_mismatch") == 1, "the embedding_dimension_mismatch query in the call log");
+        await WaitUntilAsync(() => Outcomes(table.Id, 3, "embedding_model_substituted") == 1, "the embedding_model_substituted query in the call log");
 
         // The query embedded in time: the wyrm fact, the most like the round, comes first, ahead of more important ones.
         table.Llm.Embeddings = Embed();
@@ -458,17 +457,74 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         // The same memories, only in another order; and no vector of another scheme or model is ever compared (there are none of the current one
         // for another adventure, and those of the old scheme were deleted).
         Assert.Equal(block.Split('\n').Order(StringComparer.Ordinal), semantic.Split('\n').Order(StringComparer.Ordinal));
-        watch.Restart();
+        var retrieval = App.Services.GetRequiredService<IMemoryRetrieval>();
+        var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon."]);
+        var watch = Stopwatch.StartNew();
         var timed = await retrieval.RetrieveAsync(query);
         var semanticMs = watch.Elapsed.TotalMilliseconds;
         watch.Restart();
         var plain = await new FtsMemoryRetrieval(new GhostQuillDM.Data.Db(App.DatabasePath),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FtsMemoryRetrieval>.Instance).RetrieveAsync(query);
         var plainMs = watch.Elapsed.TotalMilliseconds;
-        output.WriteLine($"Retrieval: {plainMs:F1} ms full-text only, {semanticMs:F1} ms with the query embedded, {lateMs:F1} ms with the query past its timeout.");
+        output.WriteLine($"Retrieval: {plainMs:F1} ms full-text only, {semanticMs:F1} ms with the query embedded.");
         Assert.Equal(plain.Select(m => m.Id).Order(), timed.Select(m => m.Id).Order());
-        Assert.Equal(plain, late);
         Assert.Equal("WYRM-FACT: the wyrm sleeps beneath the glacier.", timed[0].Text);
+    }
+
+    /// <summary>The adventure's embedding calls of round <paramref name="round"/> in the call log with <paramref name="outcome"/>.</summary>
+    private long Outcomes(long adventureId, int round, string outcome)
+    {
+        using var connection = new SqliteConnection($"Data Source={App.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND round = $round AND outcome = $outcome";
+        command.Parameters.AddWithValue("$id", adventureId);
+        command.Parameters.AddWithValue("$round", round);
+        command.Parameters.AddWithValue("$outcome", outcome);
+        return (long)command.ExecuteScalar()!;
+    }
+
+    [Fact]
+    public async Task A_query_past_its_cap_is_given_up_at_the_cap_logged_as_timeout_and_the_prompt_is_the_full_text_one_byte_for_byte()
+    {
+        // A short cap; the fake holds the query's answer back until the client gives the request up (at the cap), or the test ends.
+        _app = NewApp(queryTimeout: "00:00:01");
+        var cap = TimeSpan.FromSeconds(1);
+        var heldBack = new TaskCompletionSource();
+        try
+        {
+            var table = await PlayingAsync(RoundZero(("WYRM-FACT: the wyrm sleeps beneath the glacier.", 2), ("MILL-FACT: the old mill burned down long ago.", 6)),
+                "Gulls cry.", "Rain falls.", "The ice cracks.", "The ice cracks again.");
+            await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+            await PlayRoundAsync(table, 2, "Mira waits for the rain to stop.");
+            await PlayRoundAsync(table, 3, "Mira looks for the dragon.");
+            var fullText = LatestPrompt(table);
+            bool IsQuery(JsonElement body) => body.GetProperty("input")[0].GetString()!.StartsWith("search_query: ", StringComparison.Ordinal);
+            table.Llm.Embeddings = Route(IsQuery, Embed(holdUntil: heldBack.Task), Embed());
+            await Save(table, ProviderBody(table.Llm.BaseUrl, prefix: "nomic"));
+            await WaitForVectorsAsync(table.Id, "the vectors");
+
+            // The DM turn goes on without the late query: its prompt is the full-text one, byte for byte, and the call log says why.
+            await RegenerateAsync(table, 3, 6);
+            Assert.Equal(fullText, LatestPrompt(table));
+            await WaitUntilAsync(() => Outcomes(table.Id, 3, "timeout") == 1, "the late query in the call log");
+
+            // The retrieval waits for the query no more than the cap: not before it, and well before the fake's own 60 s hold (the bound allows a slow
+            // runner the quarter-second grace past the cap, the search, and a few seconds more).
+            var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon."]);
+            var watch = Stopwatch.StartNew();
+            var late = await App.Services.GetRequiredService<IMemoryRetrieval>().RetrieveAsync(query);
+            var lateMs = watch.Elapsed.TotalMilliseconds;
+            output.WriteLine($"Retrieval with the query past its cap of {cap.TotalMilliseconds:F0} ms: {lateMs:F1} ms.");
+            Assert.InRange(lateMs, cap.TotalMilliseconds - 100, (cap + TimeSpan.FromSeconds(5)).TotalMilliseconds);
+            var plain = await new FtsMemoryRetrieval(new GhostQuillDM.Data.Db(App.DatabasePath),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<FtsMemoryRetrieval>.Instance).RetrieveAsync(query);
+            Assert.Equal(plain, late);
+        }
+        finally
+        {
+            heldBack.TrySetResult();
+        }
     }
 
     [Fact]
@@ -567,7 +623,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await PlayRoundAsync(table, 1, "Mira walks along the shore.");
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
         // The batch is split until the one input that fails alone is found; it is recorded, the others get their vectors.
-        await PlayEvents.WaitUntilAsync(() => Vectors(table.Id) == MemoryCount(table.Id) - 1 && Failures(table.Id) == 1, "all vectors but one");
+        await WaitUntilAsync(() => Vectors(table.Id) == MemoryCount(table.Id) - 1 && Failures(table.Id) == 1, "all vectors but one");
         Assert.Equal("POISON-FACT: a text this server refuses.", App.Text(
             "SELECT m.text FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id WHERE m.adventure_id = $id", table.Id));
         Assert.Equal("http_error 1", App.Text("SELECT f.error || ' ' || f.attempts FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
@@ -579,15 +635,18 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         // asked for again until it is due.
         await PlayRoundAsync(table, 2, "Mira waits for the rain to stop.");
         await table.Admin.WaitForArchivedAsync(table.Id, 1);
-        await PlayEvents.WaitUntilAsync(() => Vectors(table.Id) == MemoryCount(table.Id) - 1, "the next round's vectors");
-        await Task.Delay(600);
+        await WaitUntilAsync(() => Vectors(table.Id) == MemoryCount(table.Id) - 1, "the next round's vectors");
+        // That batch ran after the failure was recorded, and did not take the refused memory: it is due only in an hour.
         Assert.Equal(tried, PoisonCalls());
+        var due = DateTimeOffset.Parse(App.Text("SELECT f.next_try_at FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id WHERE m.adventure_id = $id",
+            table.Id)!, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(due > DateTimeOffset.UtcNow + TimeSpan.FromMinutes(50), $"due {due:O}");
         Assert.False((await ProviderView(table)).TryGetProperty("embeddingError", out _));
 
         // Saving the provider gives it a fresh chance.
         await Save(table, ProviderBody(table.Llm.BaseUrl));
-        await PlayEvents.WaitUntilAsync(() => PoisonCalls() > tried, "the refused memory tried again");
-        await PlayEvents.WaitUntilAsync(() => App.Text("SELECT f.attempts || ' ' || f.version FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
+        await WaitUntilAsync(() => PoisonCalls() > tried, "the refused memory tried again");
+        await WaitUntilAsync(() => App.Text("SELECT f.attempts || ' ' || f.version FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
             + "WHERE m.adventure_id = $id", table.Id) == "1 2", "the failure recorded for the new version");
         Assert.Equal(MemoryCount(table.Id) - 1, Vectors(table.Id));
     }
@@ -603,7 +662,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
         // A connection failure is about the whole endpoint: no memory is marked, the provider rests, and the providers page says why.
         string? shown = null;
-        await PlayEvents.WaitUntilAsync(() =>
+        await WaitUntilAsync(() =>
         {
             shown = ProviderView(table).GetAwaiter().GetResult().TryGetProperty("embeddingError", out var error) ? error.GetString() : null;
             return shown is not null;
@@ -615,12 +674,15 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         table.Llm.Embeddings = Embed();
         await WaitForVectorsAsync(table.Id, "the vectors after the back-off");
         Assert.False((await ProviderView(table)).TryGetProperty("embeddingError", out _));
-        // One refused call (the HTTP client may send it twice on a pooled connection the server dropped), and the next one only after the back-off.
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
+        // The call log says when each call began. Refused calls, one or more: a test slower than the back-off sees the next one refused too (the HTTP
+        // client may also send a call twice on a pooled connection the server dropped, which is still one call). Then the call that worked. Each
+        // call began a back-off after the one before it.
+        await WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
             table.Id) >= 1, "the successful call in the call log");
         var calls = (await table.Admin.CallsOk(table.Id)).Calls.Where(c => c.Purpose == "embedding").OrderBy(c => c.At).ToList();
-        Assert.Equal(["connection_failed", "ok"], calls.Select(c => c.Outcome));
-        Assert.True(calls[1].At - calls[0].At >= TimeSpan.FromMilliseconds(900), $"{(calls[1].At - calls[0].At).TotalMilliseconds} ms");
+        Assert.True(calls.Count >= 2, string.Join(", ", calls.Select(c => c.Outcome)));
+        Assert.Equal([.. Enumerable.Repeat("connection_failed", calls.Count - 1), "ok"], calls.Select(c => c.Outcome));
+        Assert.All(calls.Zip(calls.Skip(1), (a, b) => b.At - a.At), gap => Assert.True(gap >= TimeSpan.FromMilliseconds(900), $"{gap.TotalMilliseconds} ms"));
     }
 
     /// <summary>Writes an active adventure of the host (user 2) with provider <paramref name="providerId"/>, round 0 archived and its memories.</summary>
@@ -660,15 +722,11 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
     {
         var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6)), "Gulls cry.", "Rain falls.");
         var release = new TaskCompletionSource();
-        table.Llm.Embeddings = async context =>
-        {
-            await Task.WhenAny(release.Task, Task.Delay(TimeSpan.FromSeconds(20), context.RequestAborted)).ContinueWith(_ => { });
-            await Embed()(context);
-        };
+        table.Llm.Embeddings = Embed(holdUntil: release.Task);
         await Save(table, ProviderBody(table.Llm.BaseUrl));
         await PlayRoundAsync(table, 1, "Mira walks along the shore.");
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
-        await PlayEvents.WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 1, "the hanging call");
+        await WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 1, "the hanging call");
 
         // Another provider's adventure gets its vectors while the first endpoint hangs.
         var other = await ServerAsync(Reply("never"));
@@ -678,13 +736,18 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await WaitForVectorsAsync(second, "the other provider's vectors");
         Assert.Equal(0, Vectors(table.Id));
 
-        // The admin turns the first endpoint off while its call hangs: when the call comes back, its vectors are of an old key and are not stored.
-        await Save(table, ProviderBody(table.Llm.BaseUrl, embeddingModel: null, dimension: null));
+        // The admin changes the first endpoint's scheme while its call hangs: when the call comes back, its vectors are of an old key and are not
+        // stored. The embedder starts the provider's next batch only once that one is done (one batch of a provider at a time), so when the next
+        // batch's call arrives, held by the fake, the old batch has made its decision, and nothing of the new one is stored yet.
+        await Save(table, ProviderBody(table.Llm.BaseUrl, prefix: "nomic"));
+        var next = new TaskCompletionSource();
+        table.Llm.Embeddings = Embed(holdUntil: next.Task);
         release.SetResult();
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding'", table.Id) >= 1,
-            "the hanging call's end in the call log");
-        await Task.Delay(300);
+        await WaitUntilAsync(() => table.Llm.EmbeddingInputs.Any(i => i[0].StartsWith("search_document: ", StringComparison.Ordinal)), "the next batch's call");
         Assert.Equal(0, Vectors(table.Id));
+        next.SetResult();
+        await WaitForVectorsAsync(table.Id, "the vectors of the new scheme");
+        Assert.Equal(MemoryCount(table.Id), Vectors(table.Id, "prefix = 'nomic'"));
 
         // A call that fails about the whole endpoint after the provider was saved meanwhile backs nothing off: the new settings get their chance at
         // once (the retry delay is an hour).
@@ -696,12 +759,13 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
             context.Abort();
         };
         await Save(table, ProviderBody(table.Llm.BaseUrl));
-        await PlayEvents.WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count > calls, "the call that will fail");
+        await WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count > calls, "the call that will fail");
         table.Llm.Embeddings = Embed();
         await Save(table, ProviderBody(table.Llm.BaseUrl, prefix: "nomic"));
         aborted.SetResult();
         await WaitForVectorsAsync(table.Id, "the vectors of the settings saved meanwhile");
         Assert.Equal(MemoryCount(table.Id), Vectors(table.Id, "prefix = 'nomic'"));
+        Assert.Equal(0, Vectors(table.Id, "prefix = 'none'"));
     }
 
     [Theory]
@@ -717,7 +781,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await Save(table, ProviderBody(table.Llm.BaseUrl));
         await PlayRoundAsync(table, 1, "Mira walks along the shore.");
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
-        await PlayEvents.WaitUntilAsync(() => (ProviderView(table).GetAwaiter().GetResult().TryGetProperty("embeddingError", out var error)
+        await WaitUntilAsync(() => (ProviderView(table).GetAwaiter().GetResult().TryGetProperty("embeddingError", out var error)
             ? error.GetString() : null) == "http_error", "the outage on the providers page");
         // About the whole endpoint, not its memories: none is marked as failing, so none waits after the outage.
         Assert.Equal(0, Failures(table.Id));
@@ -742,7 +806,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
 
         // Alone in its batch after the first split, the memory is asked for again when due: after 0.2, 0.4, 0.8 s.
-        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COALESCE(MAX(f.attempts), 0) FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
+        await WaitUntilAsync(() => App.Scalar("SELECT COALESCE(MAX(f.attempts), 0) FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
             + "WHERE m.adventure_id = $id", table.Id) >= 4, "the fourth failure");
         var alone = table.Llm.EmbeddingRequests.Where(r => r.Body.GetProperty("input").GetArrayLength() == 1 && Poisoned(r.Body)).Select(r => r.At).ToList();
         var gaps = alone.Zip(alone.Skip(1), (a, b) => (b - a).TotalMilliseconds).ToList();
