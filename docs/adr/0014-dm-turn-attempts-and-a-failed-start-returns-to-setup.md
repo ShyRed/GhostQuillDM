@@ -26,7 +26,7 @@ Then it starts background work with `AdventureCommandQueue.StartBackground` (ADR
 3. Stream the opening.
 4. In a new command, store the finished turn together with its feed event.
 
-Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait. Each call asks for at most `GhostQuill:DmMaxTokens` tokens. It ends as `timeout` after `GhostQuill:LlmCallTimeout`, counted from when it leaves the provider's queue. The wait in the queue depends on other adventures, so it does not count; only finishing or deleting the adventure ends it. A reply cut off by `max_tokens` is kept, and its attempt records the finish reason `length`.
+Both LLM calls are **interactive jobs** of the adventure's provider. The host and the players are waiting for the adventure to begin, and the bible is part of that wait. Each call asks for at most `GhostQuill:DmMaxTokens` tokens (since #19 at most a quarter of the context, too, ADR-0025). It ends as `timeout` after `GhostQuill:LlmCallTimeout`, counted from when it leaves the provider's queue. The wait in the queue depends on other adventures, so it does not count; only finishing or deleting the adventure ends it. A reply cut off by `max_tokens` is kept, and its attempt records the finish reason `length`.
 
 **A transient failure is retried once first** (#11, ADR-0018). A bible call that fails with a transient error is made once more; an opening that does is retried as a new attempt at round 0, under its own live key, after a `dm_turn_retrying` event that ends the failed attempt's live text. Only when the retry fails too, or the failure is not worth retrying, does the start fail.
 

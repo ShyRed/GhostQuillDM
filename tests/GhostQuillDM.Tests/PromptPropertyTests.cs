@@ -244,6 +244,8 @@ public sealed partial class PromptPropertyTests
     [Fact]
     public void Wherever_the_prompt_of_9_was_built_this_one_is_too_and_a_refusal_says_which_check_refused()
     {
+        // #9's code with today's templates (NineOracle): what the templates grew by is not compared here. Against main's compiled code, 2 of about
+        // 16,000 shapes (German, 5k context, a premise of about 2,000 characters) had a prompt and now fail; accepted (ADR-0025).
         var random = new Random(9);
         var failures = new List<string>();
         var compared = 0;

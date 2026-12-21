@@ -8,6 +8,9 @@ namespace GhostQuillDM.Tests.Infrastructure;
 /// <summary>
 /// #9's DM turn prompt as main had it before #19 (origin/main 695557f, <c>DmPrompts.TryTurn</c>), kept as a reference: #19 must build a prompt
 /// wherever it did (review finding R1). Today's templates hold a few more placeholders, which it fills with nothing.
+/// It fills today's templates, not main's, so it cannot see what the templates themselves grew by (the secret mark's rule, the memory's
+/// empty slots): against main's compiled code, #19's final review found 2 of about 16,000 shapes that had a prompt before and now fail
+/// (German, a 5k context, a premise of about 2,000 characters). Accepted, and recorded in ADR-0025.
 /// </summary>
 internal static class NineOracle
 {

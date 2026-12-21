@@ -286,6 +286,23 @@ public sealed class PromptBudgetTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task The_bible_the_opening_and_its_regeneration_ask_for_no_longer_a_reply_than_a_dm_turn_at_most_a_quarter_of_the_context()
+    {
+        var table = await Table.CreateAsync(_app, Sequence(Reply("SECRET-BIBLE"), Reply("The tide turns."), Reply("The tide turns again.")));
+        table.Llm.Archivist = Completion(QuietRound);
+        _tables.Add(table);
+        // N1 of #19's final review: GhostQuill:DmMaxTokens 2,048 on a 4,096-token context. A DM turn asks for 1,024 tokens, and so does every
+        // call of the DM: asking for the whole DmMaxTokens, they could leave the prompt no room (and counted as overflows).
+        await SetProviderAsync(table, 4096);
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        Assert.Equal(HttpStatusCode.OK, (await table.Regenerate(0)).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => table.TurnText(0) == "The tide turns again.", "the regenerated opening");
+
+        Assert.Equal([1024, 1024, 1024], table.DmRequests.Select(r => r.Body.GetProperty("max_tokens").GetInt32()));
+    }
+
+    [Fact]
     public async Task The_utility_model_has_its_own_context_size_which_the_archivist_and_condensing_use()
     {
         var table = await Playing(Completion(QuietRound), utilityModel: "fake-utility", turns: [Reply("Round one.")]);
@@ -418,9 +435,9 @@ public sealed class PromptBudgetTests : IAsyncDisposable
 
     /// <summary>A call log entry as the writer hands it to the calibration: a finished call of the table's adventure on <c>fake-7b</c>.</summary>
     private static CallRecord Call(Table table, string prompt, int promptTokens, string outcome = CallOutcomes.Ok, int? status = null, string? error = null,
-        string response = "", int completionTokens = 0) =>
+        string response = "", int completionTokens = 0, int maxTokens = 2048) =>
         new(DateTimeOffset.UtcNow, table.ProviderId, "fake", new LlmCallInfo(LlmPurposes.DmTurn, table.Id, 1, 1), null, "fake-7b", "fake-7b",
-            [new ChatMessage("user", prompt)], 2048, response, null, "stop", promptTokens, completionTokens, 0, false, 10, 1, 0, outcome, status, error);
+            [new ChatMessage("user", prompt)], maxTokens, response, null, "stop", promptTokens, completionTokens, 0, false, 10, 1, 0, outcome, status, error);
 
     [Fact]
     public async Task A_server_reporting_a_fraction_of_its_tokens_cannot_inflate_the_budgets_and_a_context_overflow_resets_the_estimate()
@@ -495,7 +512,7 @@ public sealed class PromptBudgetTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_server_reporting_three_quarters_of_its_tokens_is_ignored_and_a_prompt_that_fills_the_context_steps_down_like_an_overflow()
+    public async Task A_server_reporting_three_quarters_of_its_tokens_is_ignored_and_a_call_that_fills_the_context_steps_down_like_an_overflow()
     {
         var table = await Playing(Completion(QuietRound));
         var calibration = _app.Services.GetRequiredService<TokenCalibrationStore>();
@@ -508,15 +525,20 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         }
         Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
 
-        // Honest samples raise the estimate; then a call whose prompt and reply cap reach the provider's 8,192 tokens resets it, a second steps down.
+        // Honest samples raise the estimate; then a call whose prompt and reply reach the provider's 8,192 tokens resets it, a second steps down.
         for (var n = 0; n < 5; n++)
         {
             await calibration.ObserveAsync(Call(table, prompt, (4000 / 4) + 8));
         }
         Assert.Equal(3.6, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
-        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2048)));
+        // A call that only asked for a reply that would have filled the context (GhostQuill:DmMaxTokens 7,500 on 8,192) and got a short one
+        // filled nothing: an ordinary sample, no overflow (N1 of #19's final review).
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, (4000 / 4) + 8, completionTokens: 300, maxTokens: 7500)));
+        Assert.Equal(0, (await calibration.ListAsync(table.ProviderId)).Single().Overflows);
+        Assert.Equal(3.6, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2048, completionTokens: 2048)));
         Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
-        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2000)));
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2000, completionTokens: 2000)));
         Assert.Equal(2.85, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
         // A prompt with room to spare is an ordinary sample.
         Assert.True(await calibration.ObserveAsync(Call(table, prompt, (4000 / 3) + 8)));

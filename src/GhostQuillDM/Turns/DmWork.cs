@@ -33,7 +33,7 @@ public sealed record TurnPrompt(IReadOnlyList<ChatMessage> Messages, IReadOnlyLi
 /// and the DM turns of later rounds (<see cref="TurnRunner"/>):
 /// <list type="bullet">
 /// <item>Each LLM call is an interactive job of the adventure's provider (someone is waiting), asks for at most
-/// <c>GhostQuill:DmMaxTokens</c> tokens and ends as <c>timeout</c> after <c>GhostQuill:LlmCallTimeout</c>, counted from when it
+/// <c>GhostQuill:DmMaxTokens</c> tokens, but never more than a quarter of the provider's context (<see cref="DmPrompts.ReplyReserve"/>), and ends as <c>timeout</c> after <c>GhostQuill:LlmCallTimeout</c>, counted from when it
 /// leaves the provider's queue.</item>
 /// <item>A DM turn streams as a live text of the feed (<see cref="LiveTurn"/>), under a fresh live key per attempt, and its finished
 /// text is stored in the event log together with the feed event that ends the live text, by a new command of the adventure.</item>
@@ -126,7 +126,7 @@ public sealed class DmWork(
     /// Streams attempt <paramref name="job"/> at a DM turn to the feed and stores it with a new command. The prompt is built by
     /// <paramref name="prompt"/> inside the guarded part (it may wait, e.g. for the round's condensed actions), so a failure building it is
     /// recorded too; no prompt (null) means the provider's context is too small for one, and the attempt fails with
-    /// <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default <c>GhostQuill:DmMaxTokens</c>). What
+    /// <c>context_too_small</c> without a call. <paramref name="maxTokens"/> caps the reply (default as for <see cref="GenerateAsync"/>). What
     /// the prompt shows of each action is stored with the finished attempt.
     /// <list type="bullet">
     /// <item>Mechanical tags (ADR-0019) never stream (<see cref="LiveTurn"/>); the attempt is stored with its narration and its tags apart.
@@ -273,7 +273,8 @@ public sealed class DmWork(
     /// Runs one chat completion as an interactive job of the provider and collects its reply, passing each piece of text to
     /// <paramref name="onText"/>. <paramref name="call"/> names the adventure and what the call is for (the call log records it).
     /// Failures become error codes; null means the work was cancelled (the adventure was finished or deleted, or the server is
-    /// stopping) and nothing is to be recorded.
+    /// stopping) and nothing is to be recorded. <paramref name="maxTokens"/> caps the reply; by default it is the reply reserve of a DM turn on
+    /// the provider's context (<see cref="DmPrompts.ReplyReserve"/>), so the bible and the opening never ask for more than a quarter of it.
     /// </summary>
     public async Task<DmReply?> GenerateAsync(long providerId, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, Action<string>? onText,
         CancellationToken cancel, int? maxTokens = null)
@@ -288,8 +289,11 @@ public sealed class DmWork(
             {
                 return DmReply.Failed(TurnErrors.NoProvider);
             }
+            var replyTokens = maxTokens ?? (await providers.GetAsync(providerId, cancel) is { } provider
+                ? DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens)
+                : options.Value.DmMaxTokens);
             // The time cap starts when the job leaves the provider's queue (LlmGateway): waiting behind others is no fault of this call.
-            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, call, messages, maxTokens ?? options.Value.DmMaxTokens,
+            await foreach (var item in llm.StreamChatAsync(target, LlmJobPriority.Interactive, call, messages, replyTokens,
                 options.Value.LlmCallTimeout, cancel))
             {
                 switch (item)

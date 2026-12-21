@@ -125,8 +125,8 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
     /// prompt's code points over its prompt tokens less <see cref="TokenEstimates.MessageOverheadTokens"/> per message, and the reply's code points
     /// over its completion tokens less the reasoning tokens (a reasoning model's thinking is not reply text); samples outside
     /// <see cref="TokenEstimates.Bounds"/> are ignored. A call the server refused as too long for its context (<c>context_overflow</c>, or an HTTP
-    /// 400 that says so), or one whose reported prompt tokens and reply cap reach the model's context (the prompt barely fitted, or the server
-    /// cut it silently), resets the key's prompt estimate to the seed and counts the overflow. Returns whether anything was stored.
+    /// 400 that says so), or one whose reported prompt and reply tokens together reach the model's context (the prompt barely fitted, or the
+    /// server cut it silently), resets the key's prompt estimate to the seed and counts the overflow. Returns whether anything was stored.
     /// </summary>
     public async Task<bool> ObserveAsync(CallRecord record, CancellationToken ct = default)
     {
@@ -212,12 +212,14 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
     }
 
     /// <summary>
-    /// Whether a successful call's reported prompt tokens and reply cap reach the context of the model it ran on (the narration model's for the
-    /// DM's calls, the utility model's for the rest): the estimate it was sized by was too high.
+    /// Whether a successful call's reported prompt and reply tokens together reach the context of the model it ran on (the narration model's for
+    /// the DM's calls, the utility model's for the rest): the estimate it was sized by was too high. What the call asked for is no sign: a call
+    /// that asked for a long reply and got a short one did not fill anything.
     /// </summary>
     private async Task<bool> FillsContextAsync(CallRecord record, CancellationToken ct)
     {
-        if (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || record.PromptTokens is not { } prompt || record.MaxTokens is not { } reply)
+        if (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || record.PromptTokens is not { } prompt
+            || record.CompletionTokens is not { } reply)
         {
             return false;
         }
