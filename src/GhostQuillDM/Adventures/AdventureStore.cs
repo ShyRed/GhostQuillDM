@@ -4,6 +4,7 @@ using GhostQuillDM.Accounts;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
+using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Adventures;
@@ -633,12 +634,19 @@ public sealed class AdventureStore(Db db)
         return await command.ExecuteNonQueryAsync(ct) > 0;
     }
 
-    /// <summary>Deletes the adventure with everything in it.</summary>
+    /// <summary>Deletes the adventure with everything in it, its memory index included (#20).</summary>
     public async Task<bool> DeleteAsync(long id, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command("DELETE FROM adventures WHERE id = $id").With("$id", id);
-        return await command.ExecuteNonQueryAsync(ct) > 0;
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        bool deleted;
+        await using (var command = connection.Command("DELETE FROM adventures WHERE id = $id", transaction).With("$id", id))
+        {
+            deleted = await command.ExecuteNonQueryAsync(ct) > 0;
+        }
+        await MemoryIndex.DropUnusedAsync(connection, transaction, ct);
+        await transaction.CommitAsync(ct);
+        return deleted;
     }
 
     private static async Task InsertAttributesAsync(SqliteConnection connection, SqliteTransaction transaction, long id,

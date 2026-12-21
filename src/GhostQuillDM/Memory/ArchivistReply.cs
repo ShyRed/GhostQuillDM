@@ -53,6 +53,10 @@ public static class ArchivistSchema
     public const string Public = "public";
     public const string DmOnly = "dm_only";
 
+    /// <summary>The kinds of memory (<c>memories.kind</c>): a round's summary, or a fact.</summary>
+    public const string RoundSummary = "round_summary";
+    public const string Fact = "fact";
+
     /// <summary>The most new cards one round may give.</summary>
     public const int MaxNewCards = 8;
 

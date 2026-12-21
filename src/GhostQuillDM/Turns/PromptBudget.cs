@@ -30,7 +30,9 @@ public static class PromptBudget
     /// <summary>The triggered entity cards, whole cards, most relevant first.</summary>
     public const double CardsShare = 0.12;
 
-    /// <summary>The retrieved memories (#20; none until then), whole memories in the order retrieval ranks them.</summary>
+    /// <summary>
+    /// The retrieved memories (#20, ADR-0026), whole memories in the order retrieval ranks them, less the round summaries the prompt shows elsewhere.
+    /// </summary>
     public const double MemoriesShare = 0.08;
 
     /// <summary>

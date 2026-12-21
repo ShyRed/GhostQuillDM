@@ -1,5 +1,7 @@
 using GhostQuillDM.Adventures;
+using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
+using GhostQuillDM.Memory;
 using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
@@ -23,6 +25,7 @@ public sealed class LifecycleService(
     IRoundStarter rounds,
     FeedHub hub,
     AdventureCommandQueue queue,
+    Db db,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options)
 {
@@ -182,6 +185,8 @@ public sealed class LifecycleService(
                     {
                         work.Cancel(id);
                         condenser.CancelAdventure(id);
+                        // No DM turn reads its memory any more: its index goes (#20, ADR-0028); a later retrieval would build it again.
+                        await MemoryIndex.DropAsync(db, id);
                     }
                     if (final is not null)
                     {

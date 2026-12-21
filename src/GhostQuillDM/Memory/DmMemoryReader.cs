@@ -12,10 +12,12 @@ public sealed class DmMemoryReader(Db db, CardIndex cards, IMemoryRetrieval retr
 {
     /// <summary>
     /// The memory for the DM turn of round <paramref name="round"/>. <paramref name="players"/>: today's player characters, whose names trigger no
-    /// card; <paramref name="query"/>: what the turn is about, for the retrieval.
+    /// card; <paramref name="sources"/>: what the turn is about (each of this round's actions as the DM reads them, and the newest DM turn), which
+    /// the retrieval reads with the current scene's summaries after them (<see cref="SceneText"/>); <paramref name="limit"/>: the most memories it
+    /// offers (<see cref="FtsMemoryRetrieval.LimitFor"/>).
     /// </summary>
-    public async Task<DmMemory> ReadAsync(long adventureId, int round, string language, IReadOnlyList<string> players, string query,
-        CancellationToken ct = default)
+    public async Task<DmMemory> ReadAsync(long adventureId, int round, string language, IReadOnlyList<string> players, IReadOnlyList<string> sources,
+        int limit = FtsMemoryRetrieval.DefaultLimit, CancellationToken ct = default)
     {
         List<OpenThread> threads;
         var summaries = new List<RoundSummary>();
@@ -60,9 +62,21 @@ public sealed class DmMemoryReader(Db db, CardIndex cards, IMemoryRetrieval retr
             }
         }
         var (all, matcher) = await cards.GetAsync(adventureId, players, ct);
-        var memories = await retrieval.RetrieveAsync(new MemoryQuery(adventureId, round, language, query), ct);
         // One summary per round (the newest, should a round ever have two).
         var perRound = summaries.GroupBy(s => s.Round).Select(g => g.Last()).ToList();
+        // Every round from where the turns before left the compaction is shown, compacted or verbatim: their summaries are not retrieved.
+        var memories = await retrieval.RetrieveAsync(new MemoryQuery(adventureId, round, language, [.. sources, SceneText(perRound, sceneEnds, round)], all,
+            matcher, players, Math.Min(from, summariesFrom), limit), ct);
         return new DmMemory("", threads, perRound, sceneEnds, all, matcher, memories, from, summariesFrom);
+    }
+
+    /// <summary>
+    /// The current scene as the retrieval reads it (#20): the summaries of the rounds since the newest round the Archivist marked as ending a scene
+    /// (that round excluded), oldest first.
+    /// </summary>
+    internal static string SceneText(IReadOnlyList<RoundSummary> summaries, IReadOnlySet<int> sceneEnds, int round)
+    {
+        var start = sceneEnds.Where(r => r < round).DefaultIfEmpty(-1).Max();
+        return string.Join("\n", summaries.Where(s => s.Round > start && s.Round < round).Select(s => s.Text));
     }
 }
