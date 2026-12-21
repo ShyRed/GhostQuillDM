@@ -35,11 +35,12 @@ public sealed class NoMemoryRetrieval : IMemoryRetrieval
 /// <summary>
 /// The memory a DM turn's prompt reads (#19, spec §6, ADR-0025), read once the turn has waited for the Archivist:
 /// <list type="bullet">
-/// <item><see cref="Synopsis"/>: the synopsis of the story so far (#21; empty until then).</item>
+/// <item><see cref="Synopsis"/>: the synopsis of the story so far (#21; empty before the first chapter closed).</item>
 /// <item><see cref="Threads"/>: the open threads, oldest first.</item>
 /// <item><see cref="Summaries"/>: the summary of every archived round before this one that has one, oldest first (a round the Archivist has not
-/// reached, that an admin skipped, or whose summary it dropped as invalid has none, and stays verbatim); <see cref="SceneEnds"/>: the rounds the
-/// Archivist marked as ending a scene (the current scene is the summaries since the newest of them).</item>
+/// reached, that an admin skipped, or whose summary it dropped as invalid has none, and stays verbatim); <see cref="Chapters"/>: the closed chapters
+/// (#21), oldest first, with their summaries (empty when none of its rounds had one): the compacted rounds show a closed chapter by its summary, and
+/// the current scene is the open chapter, the rounds after the newest of them.</item>
 /// <item><see cref="Cards"/>: the adventure's entity cards as of now, retired ones included, DM-only fields and notes included, and
 /// <see cref="Matcher"/>, the alias trigger over their trigger terms (<see cref="EntityCards.TriggerTerms"/>).</item>
 /// <item><see cref="Memories"/>: what the retrieval offers (#20).</item>
@@ -51,7 +52,7 @@ public sealed record DmMemory(
     string Synopsis,
     IReadOnlyList<OpenThread> Threads,
     IReadOnlyList<RoundSummary> Summaries,
-    IReadOnlySet<int> SceneEnds,
+    IReadOnlyList<ChapterText> Chapters,
     IReadOnlyList<EntityCard> Cards,
     AliasMatcher Matcher,
     IReadOnlyList<RetrievedMemory> Memories,
@@ -59,5 +60,5 @@ public sealed record DmMemory(
     int SummariesFrom = 0)
 {
     /// <summary>No memory at all (a fresh adventure): every section empty.</summary>
-    public static DmMemory Empty { get; } = new("", [], [], new HashSet<int>(), [], new AliasMatcher([]), [], 0);
+    public static DmMemory Empty { get; } = new("", [], [], [], [], new AliasMatcher([]), [], 0);
 }

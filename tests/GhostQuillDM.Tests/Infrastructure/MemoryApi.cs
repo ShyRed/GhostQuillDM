@@ -15,8 +15,11 @@ public sealed record CardRow(long Id, string Name, string Kind, List<string> Ali
 public sealed record ThreadEntryRow(int Round, string Change, string Status, string Note);
 public sealed record ThreadRow(long Id, string Title, int Round, string Status, List<ThreadEntryRow> Entries);
 public sealed record ArchivistJobRow(int Round, string State, int Attempts, string? Error);
+public sealed record ChapterRow(int Number, int FirstRound, int LastRound, string ClosedBy, string Summary, int RoundsSummarized, bool Pinned);
+public sealed record SynopsisRow(int ThroughRound, int Chapters, string Text, bool Pinned);
 public sealed record MemoryViewRow(long AdventureId, string Title, List<ArchivedRoundRow> Rounds, List<MemoryRow> Memories, List<ThreadRow> Threads,
-    List<ArchivistJobRow> Jobs, List<CardRow>? Cards = null);
+    List<ArchivistJobRow> Jobs, List<CardRow>? Cards = null, List<ChapterRow>? Chapters = null, List<SynopsisRow>? Synopses = null,
+    List<ArchivistJobRow>? ChapterJobs = null);
 
 /// <summary>The admins' view of an adventure's memory (#17) and the Archivist's requests to the fake LLM.</summary>
 public static class MemoryApi

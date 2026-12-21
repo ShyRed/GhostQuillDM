@@ -367,8 +367,10 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         {
             queued = await enqueue.ExecuteNonQueryAsync(ct);
         }
+        // The chapters built on the dropped rounds go too, and close again once their rounds are archived again (#21, ADR-0027).
+        var chaptersFrom = await ChapterStore.DropDerivedAsync(connection, transaction, adventureId, fromRound, ChapterHook.HookName, now, ct);
         await transaction.CommitAsync(ct);
-        return new MemoryRebuildResponse(fromRound, queued);
+        return new MemoryRebuildResponse(fromRound, queued, chaptersFrom);
     }
 
     /// <summary>The adventure's memory as admins see it (DM-only facts included), and its Archivist jobs; null when the adventure does not exist.</summary>
@@ -452,19 +454,26 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         }
         var threads = (await ThreadStatesAsync(connection, transaction, adventureId, ct))
             .Select(t => new ThreadView(t.Id, t.Title, t.Round, t.Status, history.GetValueOrDefault(t.Id) ?? [])).ToList();
+        var (chapters, synopses) = await ChapterStore.ViewAsync(connection, transaction, adventureId, ct);
+        return new AdventureMemoryResponse(adventureId, title, rounds, memories, threads, await JobsAsync(connection, transaction, adventureId, hook, ct), cards,
+            chapters, synopses, await JobsAsync(connection, transaction, adventureId, ChapterHook.HookName, ct));
+    }
+
+    /// <summary>The jobs of <paramref name="hook"/> for the adventure's final rounds, by round.</summary>
+    private static async Task<List<ArchivistJobView>> JobsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string hook,
+        CancellationToken ct)
+    {
         var jobs = new List<ArchivistJobView>();
-        await using (var find = connection.Command(
+        await using var find = connection.Command(
             "SELECT round, state, attempts, last_error, next_attempt_at FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook ORDER BY round",
             transaction)
-            .With("$id", adventureId).With("$hook", hook))
-        await using (var reader = await find.ExecuteReaderAsync(ct))
+            .With("$id", adventureId).With("$hook", hook);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
         {
-            while (await reader.ReadAsync(ct))
-            {
-                jobs.Add(new ArchivistJobView(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.GetNullableString(3),
-                    reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));
-            }
+            jobs.Add(new ArchivistJobView(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.GetNullableString(3),
+                reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));
         }
-        return new AdventureMemoryResponse(adventureId, title, rounds, memories, threads, jobs, cards);
+        return jobs;
     }
 }

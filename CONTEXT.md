@@ -173,7 +173,7 @@ An optional duration per player phase (5 minutes to 14 days) after which the DM 
 _Avoid_: Timer, timeout, time limit
 
 **Final**:
-A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist), run in round order and retried until it succeeds or is given up. A **given-up** job holds back that hook's later rounds until an admin retries it (a fresh budget of tries) or **skips** it: then the later rounds go ahead, and the skipped round's effect never happens (its mechanics are never applied; it has no memory until a rebuild).
+A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist, the chapters), run in round order and retried until it succeeds or is given up. A **given-up** job holds back that hook's later rounds until an admin retries it (a fresh budget of tries) or **skips** it: then the later rounds go ahead, and the skipped round's effect never happens (its mechanics are never applied; it has no memory until a rebuild; its chapter close never happens).
 
 **Edit window**:
 The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action or roll of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.
@@ -234,7 +234,7 @@ The recent rounds a DM turn's prompt shows as they were played. The last full ro
 _Avoid_: History, context window
 
 **Current scene**:
-Where the story stands now, as the DM's notes for a round show it (until chapters bring scene cards): the summaries of the rounds since the Archivist last marked a scene as ended, those the prompt does not already show; often nothing.
+Where the story stands now, as the DM's notes for a round show it: the summaries of the open chapter's rounds, those the prompt does not already show; often nothing.
 _Avoid_: Location, situation
 
 **Calibration**:
@@ -262,14 +262,14 @@ A single resolved truth about the story, tied to the round it became true (e.g. 
 A few sentences recording what happened in one round.
 
 **Chapter**:
-A stretch of rounds forming one scene or episode, closed by the DM sensing a scene change, a round limit, or the host.
+A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene, when the chapter reached the server's chapter fallback, or when the host **ended the chapter** with it. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window). Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
 _Avoid_: Scene, act, session
 
 **Chapter summary**:
-A summary of one chapter, built from its round summaries.
+A summary of one closed chapter, built from its round summaries, public like them. The DM's prompt shows it in place of its rounds' summaries among the compacted older rounds.
 
 **Synopsis**:
-The whole adventure so far in brief, rebuilt from chapter summaries.
+The whole adventure so far in brief, rebuilt from the chapter summaries each time a chapter closes (the older ones through the synopsis before, when they no longer all fit); every version is kept, the newest is the current one, which the DM always reads. Public.
 _Avoid_: Story summary, recap
 
 **Open thread**:
@@ -277,14 +277,14 @@ An unresolved plot line or quest the DM should keep in mind. The Archivist opens
 _Avoid_: Quest log, plot hook
 
 **Archivist**:
-The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again. Play never waits for it long: the DM reads memory, so the next DM turn waits for a pass still under way only up to a short bound, then sets it aside to run after the turn; a turn that does not read memory (switched off) never waits, and a pass gives way to it.
+The background role that, after each final DM turn, turns the round into memories, entity card changes and thread changes, and says whether the round ended a scene; when a chapter closes, it also writes the chapter summary and the synopsis. It reads every action in full, never condensed. The server checks each of its changes and drops the invalid ones; a round with nothing valid is tried again. Play never waits for it long: the DM reads memory, so the next DM turn waits for a pass still under way only up to a short bound, then sets it aside to run after the turn; a turn that does not read memory (switched off) never waits, and a pass gives way to it.
 _Avoid_: Summarizer, memory agent
 
 **Archived round**:
 A final round the Archivist has recorded: its memories, thread changes and card changes are stored, with whether it ended a scene.
 
 **Rebuild**:
-An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log, each against the cards and player characters of its round. Cards linked to an NPC or holding pinned values stay, and are derived again from the round that made them.
+An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log, each against the cards and player characters of its round. Cards linked to an NPC or holding pinned values stay, and are derived again from the round that made them. The chapter containing that round and every later one are dropped with the synopses built on them, and closed again in order; pinned ones stay.
 _Avoid_: Reindex, refresh
 
 **Visibility**:
@@ -295,7 +295,7 @@ The player-facing record of an adventure's public memory: characters, places, qu
 _Avoid_: Wiki, journal, lore book
 
 **Pinned**:
-A value of an entity card's field that the host has set by hand; the Archivist treats it as canon and never changes that field, but may still add notes to the card. A rebuild keeps it.
+A value of an entity card's field that the host has set by hand; the Archivist treats it as canon and never changes that field, but may still add notes to the card. A rebuild keeps it. A chapter summary or the synopsis may be pinned too: a rebuild keeps a pinned chapter with its rounds, and a pinned synopsis stays the current one, which no refresh replaces.
 _Avoid_: Locked, frozen
 
 ### LLM configuration

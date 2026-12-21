@@ -1,6 +1,6 @@
 // The admins' view of an adventure's memory (#17, ADR-0021; entity cards #18, ADR-0023): what the Archivist derived from each final round
-// (summaries, facts with importance, visibility and entities, threads with their history, entity cards with their history and notes) and its
-// jobs, with the rebuild. DM-only facts, cards and notes are shown, marked: only admins see this page (the players' Codex is #22). Every text
+// (summaries, facts with importance, visibility and entities, threads with their history, entity cards with their history and notes), the
+// chapters and the synopsis with its history (#21), and its jobs, with the rebuild. DM-only facts, cards and notes are shown, marked: only admins see this page (the players' Codex is #22). Every text
 // is model or player text, so it is set as text, never as Markdown or HTML.
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
@@ -26,16 +26,51 @@ export function rebuildButton(adventureId, status, done) {
   }, 'btn btn-small');
 }
 
+/** A hook's jobs that are not done: their state, round, tries and last error. */
+function openJobs(jobs) {
+  const open = jobs.filter((j) => j.state !== 'done');
+  return open.length === 0 ? null : el('ul', { class: 'memory-list' }, open.map((j) => el('li', {},
+    el('span', { class: `badge ${j.state === 'failed' ? 'badge-locked' : 'badge-pending'}` }, label('memory.job', j.state)), ' ',
+    t('memory.jobLine', { round: j.round, attempts: j.attempts }),
+    j.error ? el('span', { class: 'muted', title: j.error }, ` · ${label('error', j.error)}`) : null)));
+}
+
 function jobsCard(memory) {
   const done = memory.jobs.filter((j) => j.state === 'done').length;
-  const open = memory.jobs.filter((j) => j.state !== 'done');
   return el('section', { class: 'card memory-jobs' },
     el('h2', {}, t('memory.jobs')),
     el('p', {}, t('memory.archivedCount', { done, total: memory.jobs.length })),
-    open.length === 0 ? null : el('ul', { class: 'memory-list' }, open.map((j) => el('li', {},
-      el('span', { class: `badge ${j.state === 'failed' ? 'badge-locked' : 'badge-pending'}` }, label('memory.job', j.state)), ' ',
-      t('memory.jobLine', { round: j.round, attempts: j.attempts }),
-      j.error ? el('span', { class: 'muted', title: j.error }, ` · ${label('error', j.error)}`) : null))));
+    openJobs(memory.jobs));
+}
+
+function pinnedBadge(pinned) {
+  return pinned ? el('span', { class: 'badge badge-warning' }, t('memory.pinned')) : null;
+}
+
+/**
+ * The chapters and the synopsis (#21, ADR-0027): the current synopsis and the chapters it covers, its earlier versions (folded), the chapters jobs
+ * not done, and every closed chapter, newest first, with its rounds, why it closed and its summary.
+ */
+function chaptersCard(memory, opened) {
+  const [synopsis, ...older] = memory.synopses;
+  const covers = (s) => t('memory.synopsisCovers', { chapters: s.chapters, round: s.throughRound });
+  return el('section', { class: 'card memory-chapters' },
+    el('h2', {}, t('memory.chapters')),
+    el('h3', {}, t('memory.synopsis')),
+    synopsis
+      ? el('div', { class: 'memory-synopsis' }, el('p', {}, synopsis.text), el('p', { class: 'muted' }, covers(synopsis), ' ', pinnedBadge(synopsis.pinned)))
+      : el('p', { class: 'muted' }, t('memory.noSynopsis')),
+    older.length === 0 ? null : folding(opened, 'synopses', t('memory.synopsisHistory', { count: older.length }),
+      el('ol', { class: 'memory-history' }, older.map((s) => el('li', {}, el('span', { class: 'muted' }, `${covers(s)}: `), s.text, ' ', pinnedBadge(s.pinned))))),
+    openJobs(memory.chapterJobs),
+    memory.chapters.length === 0 ? el('p', { class: 'muted' }, t('memory.noChapters')) : el('ul', { class: 'memory-list' },
+      [...memory.chapters].reverse().map((c) => el('li', { class: 'memory-chapter' },
+        el('div', { class: 'memory-head' },
+          el('strong', {}, t('memory.chapter', { number: c.number })),
+          el('span', { class: 'muted' }, t('memory.chapterRounds', { first: c.firstRound, last: c.lastRound })),
+          el('span', { class: 'badge badge-state' }, label('memory.closedBy', c.closedBy)),
+          pinnedBadge(c.pinned)),
+        c.summary ? el('p', {}, c.summary) : el('p', { class: 'muted' }, t('memory.chapterNoSummary'))))));
 }
 
 function threadsCard(memory) {
@@ -171,6 +206,7 @@ export async function memoryView(app, adventureId) {
     const cards = new Map(memory.cards.map((card) => [card.id, card]));
     body.replaceChildren(
       jobsCard(memory),
+      chaptersCard(memory, opened),
       threadsCard(memory),
       cardsCard(memory, opened),
       el('h2', {}, t('memory.rounds')),
@@ -179,7 +215,8 @@ export async function memoryView(app, adventureId) {
         : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round), cards))));
     // Look again soon while the Archivist works or a job is due within moments; slowly while jobs only wait for a later try; not at all
     // when nothing is left to do.
-    const delay = nextLook(memory.jobs);
+    const looks = [nextLook(memory.jobs), nextLook(memory.chapterJobs)].filter((d) => d !== null);
+    const delay = looks.length === 0 ? null : Math.min(...looks);
     if (!stopped && delay !== null) {
       timer = setTimeout(() => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))), delay);
     }

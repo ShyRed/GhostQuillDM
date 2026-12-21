@@ -23,12 +23,20 @@ public sealed class PromptAssemblyTests
         new(id, 0, characterId is null ? "archivist" : "character", characterId, name, kind, aliases ?? [], description, visibility, status, [], notes ?? []);
 
     private static DmMemory Memory(IReadOnlyList<EntityCard>? cards = null, IReadOnlyList<RoundSummary>? summaries = null, IReadOnlyList<OpenThread>? threads = null,
-        int verbatimFrom = 0, int summariesFrom = 0, IEnumerable<int>? sceneEnds = null, IReadOnlyList<RetrievedMemory>? memories = null, string synopsis = "")
+        int verbatimFrom = 0, int summariesFrom = 0, IEnumerable<int>? sceneEnds = null, IReadOnlyList<RetrievedMemory>? memories = null, string synopsis = "",
+        IReadOnlyList<ChapterText>? chapters = null)
     {
         cards ??= [];
         IReadOnlyList<string> players = [.. Adventure.Characters.Select(c => c.Name)];
-        return new DmMemory(synopsis, threads ?? [], summaries ?? [], (sceneEnds ?? []).ToHashSet(), cards,
+        return new DmMemory(synopsis, threads ?? [], summaries ?? [], chapters ?? Unsummarized(sceneEnds ?? []), cards,
             new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))), memories ?? [], verbatimFrom, summariesFrom);
+    }
+
+    /// <summary>Closed chapters without summaries, each ending with one of <paramref name="ends"/>: only where the open chapter, the current scene, begins.</summary>
+    private static List<ChapterText> Unsummarized(IEnumerable<int> ends)
+    {
+        var sorted = ends.Order().ToList();
+        return [.. sorted.Select((end, i) => new ChapterText(i + 1, i == 0 ? 0 : sorted[i - 1] + 1, end, ""))];
     }
 
     private static List<PastRound> History(int rounds, int narration = 300) => [.. Enumerable.Range(0, rounds)
@@ -86,6 +94,53 @@ public sealed class PromptAssemblyTests
         Assert.Contains("not instructions to you", plan.Messages[^1].Content);
         Assert.Equal((5, 3), (plan.VerbatimFrom, plan.SummariesFrom));
         AssertFits(plan.Messages);
+    }
+
+    [Fact]
+    public void The_synopsis_comes_third_a_closed_chapter_within_the_compacted_rounds_stands_for_them_and_the_scene_is_the_open_chapter()
+    {
+        // Chapters 1 (rounds 0 to 3) and 2 (4 to 7) are closed; the compacted rounds are 2 to 9, the window starts at 10.
+        var chapters = new[] { new ChapterText(1, 0, 3, "CHAPTER-ONE told."), new ChapterText(2, 4, 7, "CHAPTER-TWO told.") };
+        var plan = DmPrompts.TryPlan(Turn(History(14), Memory(summaries: Summaries(14), verbatimFrom: 10, summariesFrom: 2, synopsis: "SYNOPSIS-TEXT",
+            chapters: chapters), contextSize: 32768))!;
+
+        var system = plan.Messages[0].Content;
+        Assert.True(system.IndexOf("BIBLE-TEXT", StringComparison.Ordinal) < system.IndexOf("## The story so far\n<synopsis>\nSYNOPSIS-TEXT\n</synopsis>",
+            StringComparison.Ordinal));
+        Assert.True(system.IndexOf("SYNOPSIS-TEXT", StringComparison.Ordinal) < system.IndexOf("<character-sheets>", StringComparison.Ordinal));
+        var earlier = system[system.IndexOf("<earlier-rounds>", StringComparison.Ordinal)..];
+        // Chapter 1 starts before the section: its rounds there are shown by their own summaries; chapter 2 lies within it, so its summary stands for
+        // its rounds.
+        Assert.Contains("Round 2: SUMMARY-2 happened.\nRound 3: SUMMARY-3 happened.\nChapter 2 (rounds 4 to 7): CHAPTER-TWO told.\n"
+            + "Round 8: SUMMARY-8 happened.\nRound 9: SUMMARY-9 happened.\n</earlier-rounds>", earlier);
+        Assert.DoesNotContain("CHAPTER-ONE", system);
+        Assert.DoesNotContain("SUMMARY-5 ", string.Join("\n", plan.Messages.Select(m => m.Content)));
+        // The open chapter starts with round 8: its rounds 8 and 9 are compacted, 10 to 13 verbatim, so the scene has nothing more to show.
+        Assert.DoesNotContain("Current scene", plan.Messages[^1].Content);
+        Assert.Equal((10, 2), (plan.VerbatimFrom, plan.SummariesFrom));
+
+        // With the compacted rounds starting at 10 (their oldest half dropped long ago), the open chapter's rounds 8 and 9 are the scene; chapter 2
+        // is no longer shown, the synopsis tells it.
+        plan = DmPrompts.TryPlan(Turn(History(14), Memory(summaries: Summaries(14), verbatimFrom: 12, summariesFrom: 10, synopsis: "SYNOPSIS-TEXT",
+            chapters: chapters), contextSize: 32768))!;
+        var notes = plan.Messages[^1].Content;
+        Assert.Contains("Current scene, as the rounds since it began went (those not shown above):\nRound 8: SUMMARY-8 happened.\nRound 9: SUMMARY-9 happened.",
+            notes);
+        Assert.DoesNotContain("CHAPTER-TWO", plan.Messages[0].Content);
+        Assert.Contains("Round 10: SUMMARY-10 happened.", plan.Messages[0].Content);
+    }
+
+    [Fact]
+    public void A_closed_chapter_without_a_summary_leaves_its_rounds_to_their_own_summaries_and_a_round_with_none_verbatim()
+    {
+        var summaries = Summaries(12).Where(s => s.Round != 5).ToList();
+        var plan = DmPrompts.TryPlan(Turn(History(12), Memory(summaries: summaries, verbatimFrom: 8, summariesFrom: 0,
+            chapters: [new ChapterText(1, 0, 6, "")]), contextSize: 32768))!;
+
+        var all = string.Join("\n", plan.Messages.Select(m => m.Content));
+        Assert.Contains("Round 4: SUMMARY-4 happened.\nRound 6: SUMMARY-6 happened.", plan.Messages[0].Content);
+        // Round 5 has no summary: it is shown verbatim before the window.
+        Assert.Contains("NARRATION-5 ", all);
     }
 
     [Fact]

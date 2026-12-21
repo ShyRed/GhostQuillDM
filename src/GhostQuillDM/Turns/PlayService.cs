@@ -3,6 +3,7 @@ using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Memory;
 using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
@@ -37,6 +38,7 @@ public sealed class PlayService(
     ProviderStore providers,
     TokenCalibrationStore calibration,
     SettingsStore settings,
+    ChapterStore chapters,
     TurnRunner runner,
     ActionCondenser condenser,
     TurnFinality finality,
@@ -79,7 +81,7 @@ public sealed class PlayService(
     /// About how many characters of an action the DM reads at least in round <paramref name="round"/>
     /// (<see cref="DmPrompts.ActionReadLimit"/>): what <see cref="RoundResponse.ActionReadLimit"/> reports, and the limit beyond
     /// which an action is condensed. Players may read it, so it is worked out without the secret campaign bible and memory, but with the round's
-    /// check requests and cast changes, which the turn's prompt holds too (no synopsis exists until #21, below). 0 when the
+    /// check requests and cast changes, which the turn's prompt holds too, and whether the adventure has a synopsis (#21, below). 0 when the
     /// context is too small for a usable prompt.
     /// </summary>
     private async Task<int> ReadLimitAsync(Adventure adventure, int round, CancellationToken ct = default)
@@ -88,10 +90,10 @@ public sealed class PlayService(
         var input = OpeningInput.From(adventure, cast);
         var acting = input.Characters.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
         var (contextSize, perToken) = await NarrationAsync(adventure.Settings.ProviderId, adventure.Language, ct);
-        // No synopsis exists before #21. Once one can, this call must pass synopsis: whether the adventure has one: the turn's prompt reserves
-        // the synopsis cap only then, and a limit worked out without it would promise more of each action than the prompt can keep.
+        // Whether the adventure has a synopsis (#21): the turn's prompt reserves the synopsis cap only then, and a limit worked out without it would
+        // promise more of each action than the prompt can keep. Once it has one it keeps one (but for a rebuild from its first chapter).
         return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens), perToken,
-            await rounds.CheckOutcomesAsync(adventure.Id, round, ct), CastChanges.For(cast, round));
+            await rounds.CheckOutcomesAsync(adventure.Id, round, ct), CastChanges.For(cast, round), await chapters.HasSynopsisAsync(adventure.Id, ct));
     }
 
     /// <summary>
@@ -122,7 +124,7 @@ public sealed class PlayService(
         var limit = provider is null
             ? 0
             : DmPrompts.ActionReadLimit(input, 1, [.. input.Characters.Select(c => new RevealedAction(null, c.Name, false, ""))], provider.ContextSize,
-                DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens), perToken);
+                DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens), perToken, synopsis: await chapters.HasSynopsisAsync(adventure.Id, ct));
         return Outcome<DmContextCheck>.Ok(new DmContextCheck(DmPrompts.AdventureMinimumContext(input, options.Value.DmMaxTokens, perToken),
             provider?.ContextSize, limit));
     }

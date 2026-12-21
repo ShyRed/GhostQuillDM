@@ -178,6 +178,8 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         var table = await Playing(ByRound(Enumerable.Range(0, Rounds).ToDictionary(n => n, Summary)),
             turns: [.. Enumerable.Range(1, Rounds).Select(n => Reply($"NARRATION-{n} " + new string('x', 1500)))]);
         await SetProviderAsync(table, 8192);
+        // No chapter closes here: this is about the rounds' own summaries (a close changes the prefix once, ChapterTests).
+        (await table.Admin.PutAsJsonAsync("/api/admin/settings", new { chapterFallbackRounds = 100 })).EnsureSuccessStatusCode();
 
         for (var round = 1; round <= Rounds; round++)
         {

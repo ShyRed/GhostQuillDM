@@ -90,7 +90,7 @@ public sealed partial class PromptPropertyTests
                 var summaries = Enumerable.Range(0, rounds).Where(_ => random.Next(6) > 0).Select(r => new RoundSummary(r, Words(random, random.Next(50, 2000), language))).ToList();
                 memory = new DmMemory(random.Next(3) == 0 ? Words(random, random.Next(100, 8000), language) : "",
                     [.. Enumerable.Range(0, random.Next(0, 40)).Select(i => new OpenThread(i, Words(random, 40, language), Words(random, random.Next(10, 400), language)))],
-                    summaries, Enumerable.Range(0, rounds).Where(_ => random.Next(8) == 0).ToHashSet(), cards,
+                    summaries, RandomChapters(random, rounds, language), cards,
                     new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, [.. pcs.Select(p => p.Name)])))),
                     [.. Enumerable.Range(0, random.Next(0, 30)).Select(i => new RetrievedMemory(i, 1, "fact", Words(random, random.Next(10, 600), language), 5, "public"))],
                     rounds == 0 ? 0 : random.Next(0, rounds), rounds == 0 ? 0 : random.Next(0, rounds));
@@ -180,7 +180,7 @@ public sealed partial class PromptPropertyTests
             history.Add(new PastRound(round - 1, round == 1 ? [] : [new RevealedAction(1, "Mira", false, Words(random, random.Next(50, 600), language))],
                 Words(random, random.Next(800, 1800), language)));
             summaries.Add(new RoundSummary(round - 1, Words(random, summaryLength, language)));
-            var memory = new DmMemory("", [], summaries, new HashSet<int>(), cards, matcher, [], from, sfrom);
+            var memory = new DmMemory("", [], summaries, [], cards, matcher, [], from, sfrom);
             var action = Words(random, random.Next(20, 1500), language) + (random.Next(2) == 0 ? $" Card{random.Next(1, 31)}" : "");
             var plan = DmPrompts.TryPlan(new TurnInput(adventure, bible, round, history.TakeLast(60).ToList(),
                 [new RevealedAction(1, "Mira", false, action) { ActionId = round }], context, DmPrompts.ReplyReserve(context, 2048), Memory: memory));
@@ -212,6 +212,77 @@ public sealed partial class PromptPropertyTests
         Assert.True(compactions <= mostCompactions, $"{compactions} compactions in 120 turns.");
         Assert.True(kept >= 119 - mostCompactions, $"Only {kept} turns kept the prefix.");
         Assert.True(compactions > 0, "The game never compacted.");
+    }
+
+    [Theory]
+    // #21: every seventh round closes a chapter, whose summary then stands for its rounds in the compacted section, and the synopsis changes.
+    [InlineData("en", 16384, 400)]
+    [InlineData("de", 16384, 600)]
+    [InlineData("en", 32768, 400)]
+    [InlineData("de", 32768, 600)]
+    public void A_chapter_close_changes_the_prompts_prefix_once_and_then_it_stays_the_same_again(string language, int context, int summaryLength)
+    {
+        var random = new Random(context + summaryLength + 21);
+        var adventure = new OpeningInput(language, "T", Words(random, 800, language), "G", "T", "", "", DeathMode.Heroic,
+            [new PromptCharacter("Mira", "Cartographer", "Inky", "Exiled", [new AttributeValue("Wits", 2)], 10, 10, [], [], Id: 1)]);
+        var bible = Words(random, 3000, language);
+        var history = new List<PastRound>();
+        var summaries = new List<RoundSummary>();
+        var chapters = new List<ChapterText>();
+        var synopsis = "";
+        var first = 0;
+        var (from, sfrom) = (0, 0);
+        TurnPlan? before = null;
+        var (closes, kept, keptAfterClose, chapterShown) = (0, 0, 0, false);
+        var afterClose = false;
+        for (var round = 1; round <= 90; round++)
+        {
+            history.Add(new PastRound(round - 1, round == 1 ? [] : [new RevealedAction(1, "Mira", false, Words(random, random.Next(50, 600), language))],
+                Words(random, random.Next(800, 1800), language)));
+            summaries.Add(new RoundSummary(round - 1, Words(random, summaryLength, language)));
+            // The turn waited for the Archivist's pass of the round before, and for the chapter close it led to, with the new synopsis.
+            var closing = round - first == 7;
+            if (closing)
+            {
+                chapters.Add(new ChapterText(chapters.Count + 1, first, round - 1, Words(random, 500, language)));
+                synopsis = Words(random, 700, language);
+                first = round;
+            }
+            var memory = new DmMemory(synopsis, [], summaries, [.. chapters], [], new AliasMatcher([]), [], from, sfrom);
+            var plan = DmPrompts.TryPlan(new TurnInput(adventure, bible, round, history.TakeLast(60).ToList(),
+                [new RevealedAction(1, "Mira", false, Words(random, random.Next(20, 1500), language)) { ActionId = round }], context,
+                DmPrompts.ReplyReserve(context, 2048), Memory: memory));
+            Assert.NotNull(plan);
+            chapterShown |= Regex.IsMatch(plan.Messages[0].Content, language == "de" ? @"^Kapitel \d+ \(Runden \d+ bis \d+\): " : @"^Chapter \d+ \(rounds \d+ to \d+\): ",
+                RegexOptions.Multiline);
+            if (before is not null && (plan.VerbatimFrom, plan.SummariesFrom) == (from, sfrom))
+            {
+                // The verbatim rounds stay as they were, also across a close: it changes the system message only.
+                Assert.Equal(before.Messages.Skip(1).Take(before.Messages.Count - 2), plan.Messages.Skip(1).Take(before.Messages.Count - 2));
+                if (closing)
+                {
+                    closes++;
+                    afterClose = true;
+                }
+                else
+                {
+                    // Between a close (or a compaction) and the next, the prefix stays byte for byte.
+                    Assert.Equal(before.Messages.Take(before.Messages.Count - 1), plan.Messages.Take(before.Messages.Count - 1));
+                    kept++;
+                    keptAfterClose += afterClose ? 1 : 0;
+                    afterClose = false;
+                }
+            }
+            else
+            {
+                afterClose = false;
+            }
+            (before, from, sfrom) = (plan, plan.VerbatimFrom!.Value, plan.SummariesFrom!.Value);
+        }
+        Assert.True(closes >= 3, $"Only {closes} closes between compactions.");
+        Assert.True(keptAfterClose >= 3, $"Only {keptAfterClose} turns after a close kept the prefix.");
+        Assert.True(kept >= 50, $"Only {kept} turns kept the prefix.");
+        Assert.True(chapterShown, "No prompt showed a chapter by its summary.");
     }
 
     /// <summary>A table for the comparison with #9: its characters with sheets of about <paramref name="sheet"/> characters, and a 900-character premise.</summary>
@@ -267,7 +338,7 @@ public sealed partial class PromptPropertyTests
             var summaries = history.Select(r => new RoundSummary(r.Number, Words(random, 400, language))).ToList();
             var memory = random.Next(2) == 0
                 ? null
-                : new DmMemory("", [new OpenThread(1, Words(random, 40, language), Words(random, 200, language))], summaries, new HashSet<int>(), [],
+                : new DmMemory("", [new OpenThread(1, Words(random, 40, language), Words(random, 200, language))], summaries, [], [],
                     new AliasMatcher([]), [], 0);
             var input = new TurnInput(adventure, Words(random, bibleLength, language), 6, history,
                 [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, random.Next(6) == 0, Words(random, action, language)) { ActionId = c.Id })],
@@ -290,5 +361,21 @@ public sealed partial class PromptPropertyTests
         }
         Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
         Assert.True(compared > 500, $"Only {compared} shapes had a prompt before #19.");
+    }
+
+    /// <summary>Closed chapters over rounds 0 to <paramref name="rounds"/> − 1 (#21): each closes with a round by chance, about one in eight, and most have a summary.</summary>
+    private static List<ChapterText> RandomChapters(Random random, int rounds, string language)
+    {
+        var chapters = new List<ChapterText>();
+        var first = 0;
+        for (var round = 0; round < rounds - 1; round++)
+        {
+            if (random.Next(8) == 0)
+            {
+                chapters.Add(new ChapterText(chapters.Count + 1, first, round, random.Next(4) == 0 ? "" : Words(random, random.Next(50, 2500), language)));
+                first = round + 1;
+            }
+        }
+        return chapters;
     }
 }

@@ -1,0 +1,6 @@
+<chapter>
+Kapitel {{number}}, Runden {{first}} bis {{last}}, wie der Archivar jede Runde zusammengefasst hat:
+{{rounds}}
+</chapter>
+
+Schreibe die Zusammenfassung von Kapitel {{number}}.

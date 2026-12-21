@@ -91,6 +91,10 @@ builder.Services.AddSingleton<IMemoryRetrieval, NoMemoryRetrieval>();
 builder.Services.AddSingleton<DmMemoryReader>();
 builder.Services.AddSingleton<Archivist>();
 builder.Services.AddSingleton<ITurnFinalHook>(sp => sp.GetRequiredService<Archivist>());
+// #21's chapters: a chapter closes after the Archivist's job of its last round, and its summary and the synopsis are written then (ADR-0027).
+builder.Services.AddSingleton<ChapterStore>();
+builder.Services.AddSingleton<ChapterService>();
+builder.Services.AddSingleton<ITurnFinalHook, ChapterHook>();
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
 builder.Services.AddSingleton<PlayService>();
