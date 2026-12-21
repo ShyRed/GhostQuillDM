@@ -63,7 +63,7 @@ public sealed class MemoryHarnessRunTests : IDisposable
 
         var run = Assert.Single(report.Runs);
         Assert.True(run.Error is null, run.Error + "\n" + log);
-        Assert.Empty(run.Warnings);
+        Assert.True(run.Warnings.Count == 0, string.Join("\n", run.Warnings) + "\n" + log);
         Assert.Equal(("fake-7b", "fake-7b", "en", "en-tiny", 3, 3), (run.Model, run.UtilityModel, run.Language, run.Script, run.RoundsPlanned, run.RoundsPlayed));
         // The probe asked after round 3 named the planted fact.
         var checkpoint = Assert.Single(run.Checkpoints);
@@ -183,14 +183,15 @@ public sealed class MemoryHarnessRunTests : IDisposable
     {
         await using var llm = await FakeLlmServer.StartAsync(Dm());
         llm.Archivist = FakeLlmServer.Completion(Archived);
-        var options = Options(llm) with { EmbeddingModel = "fake-embed", EmbeddingDimension = 768 };
+        // Room for a slow runner: the embedder works in the background, beside the Archivist.
+        var options = Options(llm) with { EmbeddingModel = "fake-embed", EmbeddingDimension = 768, SettleTimeout = TimeSpan.FromMinutes(3) };
         using var log = new StringWriter();
 
         var (report, folder) = await Harness.RunAsync(options, log);
 
         var run = Assert.Single(report.Runs);
         Assert.True(run.Error is null, run.Error + "\n" + log);
-        Assert.Empty(run.Warnings);
+        Assert.True(run.Warnings.Count == 0, string.Join("\n", run.Warnings) + "\n" + log);
         Assert.Contains(run.Usage, u => u.Purpose == LlmPurposes.Embedding);
         Assert.Equal("fake-embed", report.Settings.EmbeddingModel);
         // Every memory had its vector by the end.

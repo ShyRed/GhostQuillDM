@@ -75,7 +75,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         long adventureId = 0;
         var played = 0;
         string? error = null;
-        var host = new HarnessHost(dataDirectory, options.TurnTimeout);
+        var host = new HarnessHost(dataDirectory, options.TurnTimeout, log);
         await using (host)
         {
             try
@@ -360,6 +360,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
     {
         var clock = Stopwatch.StartNew();
         var skipped = new HashSet<long>();
+        var unsettled = (Jobs: 0L, Vectors: 0L);
         while (clock.Elapsed < options.SettleTimeout)
         {
             var jobs = await users.Host.GetAsync("/api/admin/turn-final-jobs", ct);
@@ -372,13 +373,19 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
                     Warn(Invariant($"The {job["hook"]?.GetValue<string>()} job of round {job["round"]?.GetValue<int>()} was given up ({job["error"]?.GetValue<string>()}) and skipped: that round's work is missing from the memory."));
                 }
             }
-            if (await UnsettledAsync(host, users.AdventureId, await EmbeddingsWorkAsync(users, ct), ct) == 0)
+            unsettled = await UnsettledAsync(host, users.AdventureId, await EmbeddingsWorkAsync(users, ct), ct);
+            if (unsettled is (0, 0))
             {
                 return;
             }
+            if (unsettled.Vectors > 0)
+            {
+                // The embedder looks again now rather than at its next sweep, whatever woke it last: the run waits on nothing but the work itself.
+                host.Services.GetRequiredService<Memory.MemoryEmbedder>().Kick();
+            }
             await Task.Delay(PollInterval, ct);
         }
-        Warn(Invariant($"The memory work had not settled after {options.SettleTimeout.TotalMinutes:0.#} minutes before {what}; the run went on."));
+        Warn(Invariant($"The memory work had not settled after {options.SettleTimeout.TotalMinutes:0.#} minutes before {what} ({unsettled.Jobs} turn-final jobs pending or running, {unsettled.Vectors} memories without a vector); the run went on."));
     }
 
     /// <summary>
@@ -406,21 +413,22 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         return false;
     }
 
-    /// <summary>The adventure's turn-final jobs pending or running, and with <paramref name="vectors"/>, its memories with neither a vector nor a failure yet.</summary>
-    private static async Task<long> UnsettledAsync(HarnessHost host, long adventureId, bool vectors, CancellationToken ct)
+    /// <summary>
+    /// The adventure's turn-final jobs pending or running, and with <paramref name="vectors"/>, its memories with neither a vector nor a failure yet
+    /// (none without).
+    /// </summary>
+    private static async Task<(long Jobs, long Vectors)> UnsettledAsync(HarnessHost host, long adventureId, bool vectors, CancellationToken ct)
     {
         await using var connection = await host.Services.GetRequiredService<Db>().OpenAsync(ct);
-        var sql = "SELECT COUNT(*) FROM turn_final_jobs WHERE adventure_id = $id AND state IN ('pending', 'running')";
-        if (vectors)
-        {
-            sql += """
-                 + (SELECT COUNT(*) FROM memories m WHERE m.adventure_id = $id
-                    AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id = m.id)
-                    AND NOT EXISTS (SELECT 1 FROM memory_vector_failures f WHERE f.memory_id = m.id))
-                """;
-        }
-        await using var command = connection.Command(sql).With("$id", adventureId);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+        await using var command = connection.Command("""
+            SELECT (SELECT COUNT(*) FROM turn_final_jobs WHERE adventure_id = $id AND state IN ('pending', 'running')),
+                   CASE WHEN $vectors THEN (SELECT COUNT(*) FROM memories m WHERE m.adventure_id = $id
+                       AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM memory_vector_failures f WHERE f.memory_id = m.id)) ELSE 0 END
+            """).With("$id", adventureId).With("$vectors", vectors);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return (reader.GetInt64(0), reader.GetInt64(1));
     }
 
     private void Warn(string warning)

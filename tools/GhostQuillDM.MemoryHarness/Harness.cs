@@ -14,6 +14,8 @@ public static class Harness
     /// <summary>Plays every run and writes the report; returns it with the folder it is in.</summary>
     public static async Task<(HarnessReport Report, string Folder)> RunAsync(HarnessOptions options, TextWriter log, CancellationToken ct = default)
     {
+        // The server's log lines come from its own threads (HarnessHost).
+        log = TextWriter.Synchronized(log);
         var scripts = AdventureScript.LoadAll(options.ScriptsDirectory).Where(s => options.Languages.Contains(s.Language)).ToList();
         if (scripts.Count == 0)
         {

@@ -75,6 +75,7 @@ The harness changes the server's settings only for what a scripted run needs, al
 - No rate limits get in the way, and password hashes are cheap.
 - A DM turn waits for the Archivist up to `--turn-timeout`, not 60 s. Otherwise a slow model would skip memory.
 - A failed turn-final job is tried 3 times, 2 s and then 4 s apart, not 8 times over about an hour, so a round whose Archivist reply never validates is given up within seconds (see [Probes](#probes)).
+- With embeddings, the embedder looks for memories without a vector every 5 s, not every minute, so a round archived while a batch was out does not keep the probes waiting.
 - Its environment is `Harness`, and it logs only warnings and errors (but not the fresh server's notice that it has no users yet).
 
 The provider gets one parallel call.
