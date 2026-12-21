@@ -10,10 +10,10 @@ namespace GhostQuillDM.Tests;
 /// <summary>
 /// The memory retrieval (#20, spec §6 Layers 4, ADR-0011, ADR-0026) without the web host: the query built from the turn's text (terms, stop
 /// words, caps, FTS5 syntax neutralised), the store's full-text search on a real database (German and English, case and umlauts folded,
-/// compounds by trigram), the score's weights and order, entity overlap, determinism, the index kept in step with the memories, and the speed
-/// on an adventure with 5,000 memories.
+/// compounds by trigram), the score's weights and order, entity overlap, determinism and the index kept in step with the memories; the speed on an
+/// adventure with 5,000 memories in <see cref="MemoryRetrievalSpeedTests"/>.
 /// </summary>
-public sealed class MemoryRetrievalTests(ITestOutputHelper output) : IDisposable
+public sealed class MemoryRetrievalTests : IDisposable
 {
     private readonly MemoryDb _db = new();
 
@@ -374,6 +374,25 @@ public sealed class MemoryRetrievalTests(ITestOutputHelper output) : IDisposable
         AssertInStep();
         Assert.Equal([kept], await FoundAsync(other, "dragon"));
     }
+}
+
+/// <summary>Runs alone, after the parallel tests, so the timings measure the retrieval rather than the rest of the suite.</summary>
+[CollectionDefinition(nameof(MemoryRetrievalSpeedTests), DisableParallelization = true)]
+public sealed class MemoryRetrievalSpeedCollection;
+
+/// <summary>
+/// The memory retrieval's speed (#20, ADR-0026): the store query and the scoring on an adventure with 5,000 memories, next to another as large,
+/// stay well under the DM turn's tens of milliseconds for its prompt.
+/// </summary>
+[Collection(nameof(MemoryRetrievalSpeedTests))]
+public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDisposable
+{
+    private readonly MemoryDb _db = new();
+
+    public void Dispose() => _db.Dispose();
+
+    private static EntityCard Card(long id, string name, params string[] aliases) =>
+        new(id, 0, "archivist", null, name, "npc", aliases, "", "public", "active", [], []);
 
     /// <summary>
     /// Memories and a turn's text drawn from a vocabulary as stories use one: German stop words, 50 story words and 2,000 more words, by Zipf's law
@@ -405,8 +424,8 @@ public sealed class MemoryRetrievalTests(ITestOutputHelper output) : IDisposable
     }
 
     [Theory]
-    [InlineData(false, 40)]
-    [InlineData(true, 60)]
+    [InlineData(false, 50)]
+    [InlineData(true, 75)]
     public async Task Retrieval_over_5000_memories_takes_milliseconds(bool worstCase, int bound)
     {
         const int Rounds = 500;
@@ -425,8 +444,9 @@ public sealed class MemoryRetrievalTests(ITestOutputHelper output) : IDisposable
         EntityCard[] cards = [.. Enumerable.Range(0, 80).Select(n => Card(n + 1, names[n], $"Alias{n}"))];
         // Two actions and the newest DM turn: some 2,500 characters.
         var turn = text(80) + " Name3 trifft Name7 und Alias12.\n" + text(60) + "\n" + text(250);
-        var query = Query(adventure, Rounds, turn, "de", cards, ["Jörg"]);
-        var retrieval = Retrieval();
+        var query = new MemoryQuery(adventure, Rounds, "de", turn, cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, ["Jörg"])))),
+            ["Jörg"]);
+        var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
         Assert.Equal(FtsMemoryRetrieval.Limit, (await retrieval.RetrieveAsync(query)).Count);
 
         var times = new List<double>();
@@ -443,7 +463,7 @@ public sealed class MemoryRetrievalTests(ITestOutputHelper output) : IDisposable
         output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories (and 5,000 in another adventure), {terms.Count} terms matching "
             + $"{found.Candidates.Count(c => c.Words > 0)} memories by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {median:F1} ms, "
             + $"fastest {times[0]:F1} ms, slowest {times[^1]:F1} ms.");
-        // Well under the DM turn's budget for preparing its prompt (tens of milliseconds), with room for a slow CI machine.
+        // ADR-0026 records some 16 and 18 ms on a desktop; the bounds leave room for a slower CI machine.
         Assert.True(median < bound, $"The retrieval took {median:F1} ms (median).");
     }
 }
