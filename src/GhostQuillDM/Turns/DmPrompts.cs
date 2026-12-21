@@ -726,8 +726,8 @@ public static class DmPrompts
     /// The room this round's actions always get together (ADR-0025): <see cref="PromptBudget.ActionsShare"/> of what the budget leaves after the
     /// fixed text at its longest (every character's action element or holding-back line, whichever is longer; each check at its longest result),
     /// the sheets as their players wrote them (within their cap), the full caps of the bible, the threads and the scene (and of the synopsis when
-    /// the adventure has one: whether it has is no secret, and until #21 none has), and the two newest rounds at their floors. Public inputs only,
-    /// so it says nothing about the bible or the memory, and the prompt always keeps it. 0 when that is less than the minimum room of a usable
+    /// the adventure has one: whether it has is no secret; one has once its first chapter closed, #21), and the two newest rounds at their floors.
+    /// Public inputs only, so it says nothing about the bible or the memory, and the prompt always keeps it. 0 when that is less than the minimum room of a usable
     /// prompt.
     /// </summary>
     private static int PublicActionsRoom(OpeningInput adventure, int round, IReadOnlyList<CheckOutcome> checks, IReadOnlyList<CastChange> changes,
