@@ -40,7 +40,7 @@ public sealed record HostTerm(long CardId, string Term);
 /// to a second card.
 /// </summary>
 public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> Characters, int Round, string Language,
-    IReadOnlyList<HostTerm>? HostTerms = null);
+    IReadOnlyList<HostTerm> HostTerms);
 
 /// <summary>A card as the host writes it (#22): every field, or for a new card every field but its status (active).</summary>
 public sealed record HostCardInput(string Name, string Kind, IReadOnlyList<string> Aliases, string Description, string Visibility, string Status);
@@ -406,8 +406,7 @@ public static class CardRules
         {
             return ArchivistDrops.CardCharacter;
         }
-        var hostTerms = context.HostTerms ?? [];
-        return names.Exists(n => state.Exists(c => c != self && c.Answers(n)) || hostTerms.Any(h => h.CardId != self?.Target.Id && StoryNames.Same(h.Term, n)))
+        return names.Exists(n => state.Exists(c => c != self && c.Answers(n)) || context.HostTerms.Any(h => h.CardId != self?.Target.Id && StoryNames.Same(h.Term, n)))
             ? ArchivistDrops.CardExists
             : null;
     }
@@ -435,6 +434,7 @@ public static class CardRules
         {
             return ArchivistDrops.CardVisibility;
         }
+        // The Archivist never sets a status by an update, so its codes have none for it: card_field stands for a status that is neither.
         if (input.Status is not (EntityCards.Active or EntityCards.Retired))
         {
             return ArchivistDrops.CardField;

@@ -18,8 +18,8 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 /// </summary>
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
     IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,
-    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players, double? CharsPerToken = null,
-    IReadOnlyList<HostTerm>? HostTerms = null);
+    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players, double? CharsPerToken,
+    IReadOnlyList<HostTerm> HostTerms);
 
 /// <summary>
 /// Builds the Archivist's prompt from the templates of the adventure language (<c>archivist-system</c>, <c>archivist-user</c>,

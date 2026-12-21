@@ -203,4 +203,60 @@ public sealed class CodexUiTests
         // A new card is active: no status to pick.
         Assert.DoesNotContain(retired, parts[1]);
     }
+
+    [Fact]
+    public void The_hosts_tools_send_the_edit_and_the_unpin_to_the_entry_they_belong_to()
+    {
+        using var engine = new Engine(options => options.EnableModules(BrowserModules.WwwRoot()));
+        engine.Execute(StoryPanelTests.FakeDom);
+        var i18n = Path.Join(BrowserModules.WwwRoot(), "i18n");
+        engine.SetValue("english", File.ReadAllText(Path.Join(i18n, "en.json")));
+        engine.SetValue("codexReply", Json(Codex(host: true, secrets: false)));
+        engine.Execute("""
+            globalThis.document.documentElement = {};
+            globalThis.requests = [];
+            globalThis.fetch = async (url, init) => {
+              if (url.startsWith('i18n/')) return { ok: true, json: async () => JSON.parse(english) };
+              requests.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`);
+              const body = url.includes('/codex/') ? '{}' : codexReply;
+              return { status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => JSON.parse(body) };
+            };
+            globalThis.settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+            globalThis.buttons = (node, label, found = []) => {
+              if (node.tag === 'button' && node.textContent === label) found.push(node);
+              for (const c of node.childNodes ?? []) buttons(c, label, found);
+              return found;
+            };
+            globalThis.named = (node, name) => find(node, (n) => n.attributes?.name === name);
+            """);
+        engine.Modules.Add("harness", """
+            import { setLanguage } from './js/i18n.js';
+            import { codexView } from './js/views/codex.js';
+            export const done = setLanguage('en').then(async () => {
+              const view = await codexView({}, 7);
+              // Chapter 1 is pinned: its "Give back" is the first; it is named by its first round, not its number.
+              buttons(view, 'Give back to the Archivist')[0].dispatch('click');
+              await settle();
+              // Jörg's card: the third "Edit" (after the synopsis's and the chapter's); the whole card is sent.
+              buttons(view, 'Edit')[2].dispatch('click');
+              named(view, 'name').value = 'Jörg Ashford';
+              named(view, 'kind').value = 'npc';
+              named(view, 'aliases').value = 'Jörg\n  the innkeeper  \n';
+              named(view, 'description').value = 'The host says so.';
+              named(view, 'visibility').value = 'public';
+              named(view, 'status').value = 'retired';
+              find(view, (n) => n.tag === 'form').dispatch('submit');
+              await settle();
+              return requests.join('\n');
+            });
+            """);
+        var sent = engine.Modules.Import("harness").Get("done").UnwrapIfPromise().AsString().Split('\n');
+
+        Assert.Equal("GET /api/adventures/7/codex ", sent[0]);
+        Assert.Equal("POST /api/adventures/7/codex/chapters/0/unpin ", sent[1]);
+        Assert.Equal("GET /api/adventures/7/codex ", sent[2]);
+        Assert.Equal("""PUT /api/adventures/7/codex/cards/1 {"name":"Jörg Ashford","kind":"npc","aliases":["Jörg","the innkeeper"],"description":"The host says so.","visibility":"public","status":"retired"}""",
+            sent[3]);
+        Assert.Equal("GET /api/adventures/7/codex ", sent[4]);
+    }
 }

@@ -888,7 +888,7 @@
   "codex.noteFor": "A note on {name}",
   "codex.noteAdded": "Note added.",
   "codex.unpin": "Give back to the Archivist",
-  "codex.unpinHint": "Unpins it: the Archivist may change it again from the next round.",
+  "codex.unpinHint": "Unpins it: the Archivist may change it again from the newest final round on.",
   "codex.unpinned": "Given back to the Archivist.",
   "story.codexCard": "The host updated {name} in the Codex.",
   "story.codexChapter": "The host rewrote chapter {number} in the Codex.",

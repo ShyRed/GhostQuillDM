@@ -32,8 +32,8 @@ const secretBadge = () => badge('badge-secret', t('codex.dmOnly'));
 const pinnedBadge = () => badge('badge-pinned', t('codex.pinned'), t('codex.pinnedHint'));
 
 /**
- * What the host can do here: `edit(kind, item)` opens an editor, `unpin(kind, item)` gives the entry back to the Archivist, `note(card)` opens
- * the note form. Null for players and once the adventure is finished.
+ * What the host can do here: `edit(kind, item)` opens an editor, `unpin(kind, item, button)` gives the entry back to the Archivist, `note(card)`
+ * opens the note form. Null for players and once the adventure is finished. A chapter is named by its first round (a rebuild shifts the numbers).
  */
 function hostTools(codex, handlers, kind, item) {
   if (!codex.canEdit || !handlers) return null;
@@ -41,8 +41,9 @@ function hostTools(codex, handlers, kind, item) {
     el('button', { type: 'button', class: 'btn btn-small', onclick: () => handlers.edit(kind, item) }, t('common.edit')),
     kind === 'card' ? el('button', { type: 'button', class: 'btn btn-small', onclick: () => handlers.note(item) }, t('codex.note.add')) : null,
     item.pinned === true || item.pinned?.length > 0
-      ? el('button', { type: 'button', class: 'btn btn-small', 'aria-description': t('codex.unpinHint'), onclick: () => handlers.unpin(kind, item) },
-        t('codex.unpin'))
+      ? el('button', {
+        type: 'button', class: 'btn btn-small', 'aria-description': t('codex.unpinHint'), onclick: (event) => handlers.unpin(kind, item, event.currentTarget),
+      }, t('codex.unpin'))
       : null);
 }
 
@@ -54,7 +55,7 @@ function synopsisSection(codex, query, handlers) {
     synopsis
       ? [el('div', { class: 'memory-head' },
         el('span', { class: 'muted' }, t('codex.synopsisCovers', { chapters: synopsis.chapters, round: synopsis.throughRound })),
-        codex.canEdit && synopsis.pinned ? pinnedBadge() : null),
+        codex.host && synopsis.pinned ? pinnedBadge() : null),
       el('p', { class: 'codex-text' }, synopsis.text), hostTools(codex, handlers, 'synopsis', synopsis)]
       : el('p', { class: 'muted' }, t('codex.noSynopsis')));
 }
@@ -68,7 +69,7 @@ function chaptersSection(codex, query, handlers) {
       el('div', { class: 'memory-head' },
         el('h3', {}, t('codex.chapter', { number: c.number })),
         el('span', { class: 'muted' }, t('codex.chapterRounds', { first: c.firstRound, last: c.lastRound })),
-        codex.canEdit && c.pinned ? pinnedBadge() : null),
+        codex.host && c.pinned ? pinnedBadge() : null),
       c.summary ? el('p', { class: 'codex-text' }, c.summary) : el('p', { class: 'muted' }, t('codex.chapterNoSummary')),
       hostTools(codex, handlers, 'chapter', c)))));
 }
@@ -96,12 +97,12 @@ function charactersSection(codex, query) {
 
 function cardEntry(codex, card, handlers) {
   const retired = card.status === 'retired';
-  return el('li', { class: `codex-entry${retired ? ' memory-retired' : ''}`, id: `codex-card-${card.id}` },
+  return el('li', { class: `codex-entry${retired ? ' memory-retired' : ''}` },
     el('div', { class: 'memory-head' },
       el('h3', { class: 'codex-name' }, card.name),
       retired ? badge('badge-locked', t('codex.retired')) : null,
       card.visibility === 'dm_only' ? secretBadge() : null,
-      codex.canEdit && card.pinned.length > 0 ? pinnedBadge() : null),
+      codex.host && card.pinned.length > 0 ? pinnedBadge() : null),
     card.aliases.length > 0 ? el('p', { class: 'muted' }, t('codex.aliases', { names: card.aliases.join(', ') })) : null,
     card.description ? el('p', { class: 'codex-text' }, card.description) : null,
     card.characterId != null
@@ -247,8 +248,10 @@ export async function codexView(app, id) {
     filterSelect.replaceChildren(...filters(codex.secrets).map((f) => el('option', { value: f, selected: f === filter }, t(`codex.filter.${f}`))));
   }
 
-  async function load(note) {
-    codex = await api('GET', `/api/adventures/${id}/codex${secrets ? '?secrets=true' : ''}`);
+  /** Loads the Codex again, in the host's view of secrets when `withSecrets`; the view switches only once that load succeeded. */
+  async function load(note, withSecrets = secrets) {
+    codex = await api('GET', `/api/adventures/${id}/codex${withSecrets ? '?secrets=true' : ''}`);
+    secrets = withSecrets;
     render();
     if (note) status.replaceChildren(message('success', note));
   }
@@ -269,14 +272,16 @@ export async function codexView(app, id) {
   }
 
   const base = `/api/adventures/${id}/codex`;
+  // A card edit answers with the card as this view shows it: no DM-only note while the host stays surprised.
+  const view = () => (secrets ? '?secrets=true' : '');
   const handlers = {
     edit(kind, item) {
       const close = () => editor.replaceChildren();
       const save = (path, method = 'PUT') => (data, button) => run(() => api(method, `${base}${path}`, data), t('codex.saved'), button);
       if (kind === 'card') editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.editCard', { name: item.name })),
-        cardForm(item, save(`/cards/${item.id}`), close)));
+        cardForm(item, save(`/cards/${item.id}${view()}`), close)));
       else if (kind === 'chapter') editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.chapter', { number: item.number })),
-        textForm(t('codex.summary'), item.summary, SUMMARY_MAX, save(`/chapters/${item.number}`), close)));
+        textForm(t('codex.summary'), item.summary, SUMMARY_MAX, save(`/chapters/${item.firstRound}`), close)));
       else editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.section.synopsis')),
         textForm(t('codex.section.synopsis'), item.text, SYNOPSIS_MAX, save('/synopsis'), close)));
       editor.querySelector?.('input, textarea')?.focus();
@@ -284,14 +289,14 @@ export async function codexView(app, id) {
     },
     note(card) {
       editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.noteFor', { name: card.name })),
-        noteForm((data, button) => run(() => api('POST', `${base}/cards/${card.id}/notes`, data), t('codex.noteAdded'), button),
+        noteForm((data, button) => run(() => api('POST', `${base}/cards/${card.id}/notes${view()}`, data), t('codex.noteAdded'), button),
           () => editor.replaceChildren())));
       editor.querySelector?.('input')?.focus();
       editor.scrollIntoView?.({ block: 'nearest' });
     },
-    unpin(kind, item) {
-      const path = kind === 'card' ? `/cards/${item.id}/unpin` : kind === 'chapter' ? `/chapters/${item.number}/unpin` : '/synopsis/unpin';
-      run(() => api('POST', `${base}${path}`), t('codex.unpinned'));
+    unpin(kind, item, button) {
+      const path = kind === 'card' ? `/cards/${item.id}/unpin${view()}` : kind === 'chapter' ? `/chapters/${item.firstRound}/unpin` : '/synopsis/unpin';
+      run(() => api('POST', `${base}${path}`), t('codex.unpinned'), button);
     },
   };
 
@@ -302,15 +307,16 @@ export async function codexView(app, id) {
     if (codex.canEdit) {
       tools.append(el('button', { type: 'button', class: 'btn', onclick: () => {
         editor.replaceChildren(el('section', { class: 'card' }, el('h2', {}, t('codex.newCard')),
-          cardForm(null, (data, button) => run(() => api('POST', `${base}/cards`, data), t('codex.saved'), button), () => editor.replaceChildren())));
+          cardForm(null, (data, button) => run(() => api('POST', `${base}/cards${view()}`, data), t('codex.saved'), button), () => editor.replaceChildren())));
         editor.querySelector?.('input')?.focus();
       } }, t('codex.newCard')));
     }
     if (codex.host) {
       tools.append(el('button', { type: 'button', class: 'btn', onclick: () => {
-        secrets = !secrets;
         status.replaceChildren();
-        load().catch((error) => status.replaceChildren(message('error', errorText(error.code))));
+        // An open editor belongs to the view it was opened in (it may hold a DM-only card).
+        editor.replaceChildren();
+        load(null, !secrets).catch((error) => status.replaceChildren(message('error', errorText(error.code))));
       } }, t(secrets ? 'codex.secrets.hide' : 'codex.secrets.show')));
     }
     // replaceChildren would print null as text, so only what is shown is passed.

@@ -402,13 +402,15 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
     }
 
     /// <summary>
-    /// The host's edit of chapter <paramref name="number"/>'s summary (#22, ADR-0030), in the caller's transaction (a command of the adventure): the
-    /// summary is replaced and the chapter pinned, so a rebuild keeps it, with its rounds. Null when the adventure has no such chapter.
+    /// The host's edit of the summary of the chapter that begins with round <paramref name="firstRound"/> (#22, ADR-0030), in the caller's
+    /// transaction (a command of the adventure): the summary is replaced and the chapter pinned, so a rebuild keeps it, with its rounds. Null when the
+    /// adventure has no such chapter. A chapter is named by its first round, not its number: a rebuild drops unpinned chapters and keeps pinned
+    /// ones, so numbers shift while the chapters close again, and an edit by number could land on another chapter.
     /// </summary>
-    public static async Task<ChapterView?> SetSummaryAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int number,
+    public static async Task<ChapterView?> SetSummaryAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int firstRound,
         string summary, CancellationToken ct = default)
     {
-        if ((await ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.Number == number) is not { } chapter)
+        if ((await ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.FirstRound == firstRound) is not { } chapter)
         {
             return null;
         }
@@ -419,27 +421,28 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
     }
 
     /// <summary>
-    /// The host gives chapter <paramref name="number"/> back to the Archivist (#22, ADR-0030), in the caller's transaction: it is no longer pinned,
-    /// so the next rebuild that reaches it drops it and closes it again from its rounds; until then it stays as it is. Null when there is no such
-    /// chapter.
+    /// The host gives the chapter that begins with round <paramref name="firstRound"/> back to the Archivist (#22, ADR-0030), in the caller's
+    /// transaction: it is no longer pinned, so the next rebuild that reaches it drops it and closes it again from its rounds; until then it stays as
+    /// it is. Null when there is no such chapter; <see cref="ChapterView.Pinned"/> of the answer says whether it was pinned before.
     /// </summary>
-    public static async Task<ChapterView?> UnpinChapterAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int number,
+    public static async Task<ChapterView?> UnpinChapterAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int firstRound,
         CancellationToken ct = default)
     {
-        if ((await ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.Number == number) is not { } chapter)
+        if ((await ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.FirstRound == firstRound) is not { } chapter)
         {
             return null;
         }
         await using var update = connection.Command("UPDATE chapters SET pinned = 0 WHERE adventure_id = $id AND first_round = $first", transaction)
             .With("$id", adventureId).With("$first", chapter.FirstRound);
         await update.ExecuteNonQueryAsync(ct);
-        return chapter with { Pinned = false };
+        return chapter;
     }
 
     /// <summary>
     /// The host's synopsis (#22, ADR-0030), in the caller's transaction: a new, pinned version covering what the current one covers, so it is the
-    /// current one until the host unpins it (no refresh replaces it, a rebuild keeps it). Null while the adventure has no synopsis yet (it gets its
-    /// first when its first chapter closes).
+    /// current one until the host unpins it (no refresh replaces it, a rebuild keeps it). Only the newest synopsis is ever pinned: the versions before
+    /// it lose their pin, or a rebuild after an unpin would bring back an older host version as the current one, pinned. Null while the adventure has
+    /// no synopsis yet (it gets its first when its first chapter closes).
     /// </summary>
     public static async Task<SynopsisView?> SetSynopsisAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string text,
         DateTimeOffset now, CancellationToken ct = default)
@@ -447,6 +450,11 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
         if (await CurrentSynopsisAsync(connection, transaction, adventureId, ct) is not { } current)
         {
             return null;
+        }
+        await using (var unpin = connection.Command("UPDATE synopses SET pinned = 0 WHERE adventure_id = $id AND pinned = 1", transaction)
+            .With("$id", adventureId))
+        {
+            await unpin.ExecuteNonQueryAsync(ct);
         }
         await using (var insert = connection.Command(
             "INSERT INTO synopses (adventure_id, through_round, chapters, text, pinned, created_at) VALUES ($id, $through, $chapters, $text, 1, $at)",
@@ -460,18 +468,20 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
     }
 
     /// <summary>
-    /// The host gives the synopsis back to the Archivist (#22, ADR-0030), in the caller's transaction: the current one is no longer pinned, so the
-    /// next chapter close refreshes it and a rebuild may drop it. Null while there is none.
+    /// The host gives the synopsis back to the Archivist (#22, ADR-0030), in the caller's transaction: no synopsis of the adventure is pinned any more
+    /// (older ones neither, so a rebuild brings back none), so the next chapter close refreshes it and a rebuild may drop it. Null while there is none;
+    /// otherwise the current one and whether any synopsis was pinned before.
     /// </summary>
-    public static async Task<SynopsisView?> UnpinSynopsisAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
-        CancellationToken ct = default)
+    public static async Task<(SynopsisView? Current, bool WasPinned)> UnpinSynopsisAsync(SqliteConnection connection, SqliteTransaction transaction,
+        long adventureId, CancellationToken ct = default)
     {
-        await using (var update = connection.Command(
-            "UPDATE synopses SET pinned = 0 WHERE id = (SELECT MAX(id) FROM synopses WHERE adventure_id = $id)", transaction).With("$id", adventureId))
+        int unpinned;
+        await using (var update = connection.Command("UPDATE synopses SET pinned = 0 WHERE adventure_id = $id AND pinned = 1", transaction)
+            .With("$id", adventureId))
         {
-            await update.ExecuteNonQueryAsync(ct);
+            unpinned = await update.ExecuteNonQueryAsync(ct);
         }
-        return await CurrentSynopsisAsync(connection, transaction, adventureId, ct);
+        return (await CurrentSynopsisAsync(connection, transaction, adventureId, ct), unpinned > 0);
     }
 
     /// <summary>

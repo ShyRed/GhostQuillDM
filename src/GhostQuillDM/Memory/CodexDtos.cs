@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace GhostQuillDM.Memory;
 
 /// <summary>
@@ -8,16 +10,26 @@ public sealed record CodexCharacter(long Id, string Name, string Concept, string
 
 /// <summary>
 /// An entity card as the Codex shows it (#22): its state now, the fields the host pinned, where it came from (<c>archivist</c>, <c>character</c>,
-/// <c>host</c>), the character it stands for (an NPC's card) and its notes. A player sees public cards only, with their public notes.
+/// <c>host</c>), the character it stands for (an NPC's card) and its notes. A player sees public cards only, with their public notes, and no
+/// <see cref="Id"/>: card ids count every card, so the gaps between public ones would tell how many secret ones there are (ADR-0030).
 /// </summary>
-public sealed record CodexCard(long Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
+public sealed record CodexCard(long? Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
     string Origin, long? CharacterId, List<string> Pinned, List<CardNote> Notes);
 
-/// <summary>A closed chapter in the Codex: its number, rounds, summary (empty when its rounds had none) and whether the host pinned it.</summary>
-public sealed record CodexChapter(int Number, int FirstRound, int LastRound, string Summary, bool Pinned);
+/// <summary>
+/// A closed chapter in the Codex: its number, rounds, summary (empty when its rounds had none) and whether the host pinned it. The host's edits name
+/// it by <see cref="FirstRound"/>, which a rebuild never changes for a chapter it keeps, while numbers shift.
+/// </summary>
+public sealed record CodexChapter(int Number, int FirstRound, int LastRound, string Summary, bool Pinned)
+{
+    public static CodexChapter From(ChapterView chapter) => new(chapter.Number, chapter.FirstRound, chapter.LastRound, chapter.Summary, chapter.Pinned);
+}
 
 /// <summary>The current synopsis in the Codex: the chapters it covers (through <see cref="ThroughRound"/>), its text, and whether the host pinned it.</summary>
-public sealed record CodexSynopsis(int ThroughRound, int Chapters, string Text, bool Pinned);
+public sealed record CodexSynopsis(int ThroughRound, int Chapters, string Text, bool Pinned)
+{
+    public static CodexSynopsis From(SynopsisView synopsis) => new(synopsis.ThroughRound, synopsis.Chapters, synopsis.Text, synopsis.Pinned);
+}
 
 /// <summary>A plot thread, for the host's view of secrets only (#22, ADR-0030): its title, the round that opened it, its status and its newest note.</summary>
 public sealed record CodexThread(long Id, string Title, int Round, string Status, string Note);
@@ -107,16 +119,18 @@ public static class CodexErrors
     /// <summary>The body lacks a field the edit needs.</summary>
     public const string InvalidRequest = "invalid_request";
 
-    /// <summary>The API code for each code of <see cref="CardRules.HostCard"/>.</summary>
+    /// <summary>The API code for each code of <see cref="CardRules.HostCard"/>; any other is a bug.</summary>
     public static string ForCard(string code) => code switch
     {
         ArchivistDrops.CardName => InvalidCardName,
         ArchivistDrops.CardKind => InvalidCardKind,
         ArchivistDrops.CardVisibility => InvalidVisibility,
+        // HostCard's only use of card_field: a status that is neither active nor retired.
         ArchivistDrops.CardField => InvalidCardStatus,
         ArchivistDrops.CardDescription => DescriptionTooLong,
         ArchivistDrops.CardAlias => InvalidCardAlias,
         ArchivistDrops.CardCharacter => CardNameOfCharacter,
-        _ => CardNameTaken,
+        ArchivistDrops.CardExists => CardNameTaken,
+        _ => throw new UnreachableException($"CardRules.HostCard gave the code {code}, which the Codex does not answer with."),
     };
 }

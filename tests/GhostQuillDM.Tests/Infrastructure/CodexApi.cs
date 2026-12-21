@@ -4,7 +4,7 @@ using System.Net.Http.Json;
 namespace GhostQuillDM.Tests.Infrastructure;
 
 public sealed record CodexCharacterRow(long Id, string Name, string Concept, string Appearance, string Status, bool Down, bool Dead, string? Player);
-public sealed record CodexCardRow(long Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
+public sealed record CodexCardRow(long? Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
     string Origin, long? CharacterId, List<string> Pinned, List<CardNoteRow> Notes);
 public sealed record CodexChapterRow(int Number, int FirstRound, int LastRound, string Summary, bool Pinned);
 public sealed record CodexSynopsisRow(int ThroughRound, int Chapters, string Text, bool Pinned);
@@ -52,17 +52,19 @@ public static class CodexApi
         return (await response.Content.ReadFromJsonAsync<CodexCardRow>())!;
     }
 
-    public static Task<HttpResponseMessage> AddNote(this HttpClient who, long adventureId, long cardId, string text, string visibility = "public") =>
-        who.PostAsJsonAsync($"/api/adventures/{adventureId}/codex/cards/{cardId}/notes", new { text, visibility });
+    public static Task<HttpResponseMessage> AddNote(this HttpClient who, long adventureId, long cardId, string text, string visibility = "public",
+        bool secrets = false) =>
+        who.PostAsJsonAsync($"/api/adventures/{adventureId}/codex/cards/{cardId}/notes{(secrets ? "?secrets=true" : "")}", new { text, visibility });
 
     public static Task<HttpResponseMessage> UnpinCard(this HttpClient who, long adventureId, long cardId) =>
         who.PostAsync($"/api/adventures/{adventureId}/codex/cards/{cardId}/unpin", null);
 
-    public static Task<HttpResponseMessage> SetChapter(this HttpClient who, long adventureId, int number, string text) =>
-        who.PutAsJsonAsync($"/api/adventures/{adventureId}/codex/chapters/{number}", new { text });
+    /// <summary>The host's summary of the chapter that begins with round <paramref name="firstRound"/>.</summary>
+    public static Task<HttpResponseMessage> SetChapter(this HttpClient who, long adventureId, int firstRound, string text) =>
+        who.PutAsJsonAsync($"/api/adventures/{adventureId}/codex/chapters/{firstRound}", new { text });
 
-    public static Task<HttpResponseMessage> UnpinChapter(this HttpClient who, long adventureId, int number) =>
-        who.PostAsync($"/api/adventures/{adventureId}/codex/chapters/{number}/unpin", null);
+    public static Task<HttpResponseMessage> UnpinChapter(this HttpClient who, long adventureId, int firstRound) =>
+        who.PostAsync($"/api/adventures/{adventureId}/codex/chapters/{firstRound}/unpin", null);
 
     public static Task<HttpResponseMessage> SetSynopsis(this HttpClient who, long adventureId, string text) =>
         who.PutAsJsonAsync($"/api/adventures/{adventureId}/codex/synopsis", new { text });

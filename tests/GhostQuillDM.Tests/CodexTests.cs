@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using GhostQuillDM.Memory;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
@@ -157,6 +158,8 @@ public sealed class CodexTests : IAsyncDisposable
         Assert.False(codex.Secrets);
         Assert.False(codex.Host || codex.CanEdit);
         Assert.Equal(["Jörg", "Eldmoor", "Find the Crown"], codex.Cards.Select(c => c.Name));
+        // No card ids for players: their gaps would count the secret cards.
+        Assert.All(codex.Cards, c => Assert.Null(c.Id));
         var joerg = codex.Cards[0];
         Assert.Equal(("npc", "public", "active", "archivist"), (joerg.Kind, joerg.Visibility, joerg.Status, joerg.Origin));
         Assert.Equal(["the innkeeper"], joerg.Aliases);
@@ -178,14 +181,14 @@ public sealed class CodexTests : IAsyncDisposable
         var anonymous = _app.CreateClient();
         foreach (var (who, name) in new[] { (table.Bob, "player"), (carol, "requester"), (dave, "outsider"), (anonymous, "anonymous") })
         {
-            var cardId = joerg.Id;
+            var cardId = (await table.Alice.CodexOk(table.Id)).Cards[0].Id!.Value;
             var expected = name switch { "player" => HttpStatusCode.Forbidden, "anonymous" => HttpStatusCode.Unauthorized, _ => HttpStatusCode.NotFound };
             HttpResponseMessage[] responses =
             [
                 await who.Codex(table.Id), await who.Codex(table.Id, secrets: true),
                 await who.CreateCard(table.Id, Card("Bell Tower", "place")), await who.UpdateCard(table.Id, cardId, Card("Jörg")),
                 await who.CreateCard(table.Id, new { kind = "place" }), await who.AddNote(table.Id, cardId, "A note."), await who.UnpinCard(table.Id, cardId),
-                await who.SetChapter(table.Id, 1, "Mine."), await who.UnpinChapter(table.Id, 1), await who.SetSynopsis(table.Id, "Mine."),
+                await who.SetChapter(table.Id, 0, "Mine."), await who.UnpinChapter(table.Id, 0), await who.SetSynopsis(table.Id, "Mine."),
                 await who.UnpinSynopsis(table.Id),
             ];
             foreach (var (response, index) in responses.Select((r, i) => (r, i)))
@@ -268,9 +271,9 @@ public sealed class CodexTests : IAsyncDisposable
 
         await PlayAsync(table, 2, 2);
         await SettledAsync(table, 1);
-        Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetChapter(table.Id, 1, "The host's chapter.")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetChapter(table.Id, 0, "The host's chapter.")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetSynopsis(table.Id, "The host's synopsis.")).StatusCode);
-        return (table, joerg, tower.Id);
+        return (table, joerg, tower.Id!.Value);
     }
 
     [Fact]
@@ -350,13 +353,13 @@ public sealed class CodexTests : IAsyncDisposable
         var memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
 
         // Both the create and the card with the host's name as an alias were refused when stored.
-        Assert.Equal([made.Id], memory.Cards!.Select(c => c.Id));
+        Assert.Equal([made.Id!.Value], memory.Cards!.Select(c => c.Id));
         Assert.Equal(2, memory.Rounds.Single(r => r.Round == 0).Dropped);
 
         // A rebuild of round 0 refuses them too, although the cards as of round 0 do not hold the host's card.
         (await table.Admin.Rebuild(table.Id)).EnsureSuccessStatusCode();
         memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
-        Assert.Equal([made.Id], memory.Cards!.Select(c => c.Id));
+        Assert.Equal([made.Id!.Value], memory.Cards!.Select(c => c.Id));
         Assert.Equal(2, memory.Rounds.Single(r => r.Round == 0).Dropped);
     }
 
@@ -382,9 +385,9 @@ public sealed class CodexTests : IAsyncDisposable
         Assert.Equal(0, memory.Rounds.Single(r => r.Round == 1).Dropped);
 
         // A chapter and the synopsis the host wrote and gave back are derived again by a rebuild.
-        await table.Alice.SetChapter(table.Id, 1, "The host's chapter.");
+        await table.Alice.SetChapter(table.Id, 0, "The host's chapter.");
         await table.Alice.SetSynopsis(table.Id, "The host's synopsis.");
-        var chapter = await (await table.Alice.UnpinChapter(table.Id, 1)).Content.ReadFromJsonAsync<CodexChapterRow>();
+        var chapter = await (await table.Alice.UnpinChapter(table.Id, 0)).Content.ReadFromJsonAsync<CodexChapterRow>();
         Assert.Equal(("The host's chapter.", false), (chapter!.Summary, chapter.Pinned));
         var synopsis = await (await table.Alice.UnpinSynopsis(table.Id)).Content.ReadFromJsonAsync<CodexSynopsisRow>();
         Assert.Equal(("The host's synopsis.", false), (synopsis!.Text, synopsis.Pinned));
@@ -412,7 +415,7 @@ public sealed class CodexTests : IAsyncDisposable
         Assert.Equal("THE LAST CHAPTER.", Assert.Single(codex.Chapters).Summary);
         Assert.Single(table.Llm.ChapterRequests);
         // A finished adventure's Codex is read-only, for the host too.
-        Assert.Equal("adventure_finished", await (await table.Alice.SetChapter(table.Id, 1, "Mine.")).ErrorCode());
+        Assert.Equal("adventure_finished", await (await table.Alice.SetChapter(table.Id, 0, "Mine.")).ErrorCode());
     }
 
     [Fact]
@@ -451,7 +454,7 @@ public sealed class CodexTests : IAsyncDisposable
         await table.Alice.UpdateCardOk(table.Id, cult, Card($"Cult {Marker}", "faction", description: $"{Marker} plans", visibility: "dm_only"));
         await table.Alice.AddNote(table.Id, joerg, $"{Marker} note.", "dm_only");
         await table.Alice.UpdateCardOk(table.Id, joerg, Card("Jörg", description: $"{Marker} now.", visibility: "dm_only"));
-        await table.Alice.SetChapter(table.Id, 1, "The host's chapter.");
+        await table.Alice.SetChapter(table.Id, 0, "The host's chapter.");
         await table.Alice.SetSynopsis(table.Id, "The host's synopsis.");
 
         var events = new List<SseEvent>();
@@ -496,10 +499,10 @@ public sealed class CodexTests : IAsyncDisposable
         await Refused(await table.Alice.AddNote(table.Id, joerg, "  "), "invalid_note");
         await Refused(await table.Alice.AddNote(table.Id, joerg, new string('x', 401)), "invalid_note");
         await Refused(await table.Alice.AddNote(table.Id, joerg, "A note.", "secret"), "invalid_visibility");
-        await Refused(await table.Alice.SetChapter(table.Id, 1, ""), "invalid_chapter_summary");
+        await Refused(await table.Alice.SetChapter(table.Id, 0, ""), "invalid_chapter_summary");
         await Refused(await table.Alice.SetSynopsis(table.Id, new string('x', 6001)), "invalid_synopsis");
         await Refused(await table.Alice.SetSynopsis(table.Id, "Mine."), "no_synopsis", HttpStatusCode.Conflict);
-        Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.SetChapter(table.Id, 1, "Mine.")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.SetChapter(table.Id, 0, "Mine.")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.UpdateCard(table.Id, joerg + 100, Card("Jörg"))).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.UnpinCard(table.Id, joerg + 100)).StatusCode);
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM card_values WHERE source = 'host'"));
@@ -537,6 +540,10 @@ public sealed class CodexTests : IAsyncDisposable
         Assert.False((await table.Alice.CodexOk(table.Id)).CanEdit);
         var refused = await table.Alice.CreateCard(table.Id, Card("Tower"));
         Assert.Equal((HttpStatusCode.Conflict, "not_started"), (refused.StatusCode, await refused.ErrorCode()));
+        // The state comes before the body; a player still learns only that they are not the host.
+        refused = await table.Alice.CreateCard(table.Id, new { kind = "place" });
+        Assert.Equal((HttpStatusCode.Conflict, "not_started"), (refused.StatusCode, await refused.ErrorCode()));
+        Assert.Equal("not_host", await (await table.Bob.CreateCard(table.Id, new { kind = "place" })).ErrorCode());
     }
 
     [Fact]
@@ -551,5 +558,121 @@ public sealed class CodexTests : IAsyncDisposable
         Assert.DoesNotContain("[[", card.Description);
         Assert.DoesNotContain("\n", card.Description);
         Assert.StartsWith("Line one line two", card.Description);
+    }
+
+    [Fact]
+    public void Each_archivist_update_of_a_host_pinned_card_is_refused_as_pinned_while_its_note_is_valid()
+    {
+        var card = new EntityCard(1, 0, "archivist", null, "Jörg Ashford", "npc", ["Jörg"], "The host's innkeeper.", "public", "active",
+            ["name", "kind", "aliases", "description", "visibility", "status"], []);
+        var request = new CardRequest([],
+        [
+            new ArchivistCardUpdate("Jörg", "name", "Jörgen"), new ArchivistCardUpdate("Jörg", "kind", "item"),
+            new ArchivistCardUpdate("Jörg", "description", "The Archivist's innkeeper."), new ArchivistCardUpdate("Jörg", "visibility", "dm_only"),
+            new ArchivistCardUpdate("Jörg", "add_alias", "Ashford"), new ArchivistCardUpdate("Jörg", "remove_alias", "Jörg"),
+        ], [new ArchivistCardNote("Jörg", "He pours wine.", "public")], [new ArchivistCardNote("Jörg", "He drowns.", "public")]);
+
+        var changes = CardRules.Validate(request, new CardContext([card], ["Mira"], 1, "en", []));
+
+        Assert.Equal(Enumerable.Repeat("card_pinned", 7), changes.Dropped);
+        var note = Assert.Single(changes.Valid);
+        Assert.Equal(("note", "He pours wine."), (note.Op, note.Note));
+    }
+
+    [Fact]
+    public async Task An_unpinned_synopsis_is_not_brought_back_pinned_by_a_rebuild_as_an_older_host_version()
+    {
+        var table = await Playing(fallback: 2);
+        await PlayAsync(table, 1, 2);
+        await SettledAsync(table, 1);
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetSynopsis(table.Id, "HOST-A")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetSynopsis(table.Id, "HOST-B")).StatusCode);
+        // Only the newest is pinned.
+        Assert.Equal([("HOST-B", true), ("HOST-A", false), ("The story so far, in brief.", false)],
+            (await table.Admin.MemoryOk(table.Id)).Synopses!.Select(s => (s.Text, s.Pinned)));
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.UnpinSynopsis(table.Id)).StatusCode);
+        (await table.Admin.Rebuild(table.Id)).EnsureSuccessStatusCode();
+        var memory = await SettledAsync(table, 1);
+
+        Assert.Equal([("The story so far, in brief.", false)], memory.Synopses!.Select(s => (s.Text, s.Pinned)));
+        Assert.Equal(("The story so far, in brief.", false), ((await table.Bob.CodexOk(table.Id)).Synopsis!.Text, (await table.Bob.CodexOk(table.Id)).Synopsis!.Pinned));
+    }
+
+    [Fact]
+    public async Task A_chapter_is_edited_by_its_first_round_so_a_rebuild_that_shifts_the_numbers_never_sends_an_edit_to_another_chapter()
+    {
+        var table = await Playing(fallback: 2);
+        await PlayAsync(table, 1, 4);
+        await SettledAsync(table, 3);
+        Assert.Equal([(1, 0), (2, 2)], (await table.Alice.CodexOk(table.Id)).Chapters.Select(c => (c.Number, c.FirstRound)));
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.SetChapter(table.Id, 2, "The host's second chapter.")).StatusCode);
+
+        // A rebuild drops chapter 1 and keeps the pinned one, which is chapter 1 until rounds 0 and 1 close again.
+        var gate = new TaskCompletionSource();
+        table.Llm.Archivist = async context =>
+        {
+            await gate.Task;
+            await Completion(QuietRound)(context);
+        };
+        (await table.Admin.Rebuild(table.Id)).EnsureSuccessStatusCode();
+        var shifted = await table.Alice.CodexOk(table.Id);
+        Assert.Equal([(1, 2, "The host's second chapter.")], shifted.Chapters.Select(c => (c.Number, c.FirstRound, c.Summary)));
+
+        // An edit meant for the chapter of rounds 0 and 1 finds none; the pinned chapter keeps its text.
+        Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.SetChapter(table.Id, 0, "Meant for rounds 0 and 1.")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await table.Alice.UnpinChapter(table.Id, 0)).StatusCode);
+        gate.SetResult();
+        var memory = await SettledAsync(table, 3);
+        Assert.Equal([(0, 1, "A quiet chapter passed.", false), (2, 3, "The host's second chapter.", true)],
+            memory.Chapters!.Select(c => (c.FirstRound, c.LastRound, c.Summary, c.Pinned)));
+    }
+
+    [Fact]
+    public async Task An_unpin_of_what_is_not_pinned_changes_nothing_and_tells_the_table_nothing()
+    {
+        var table = await Playing(new Dictionary<int, string> { [0] = Result("Mira arrives.", newCards: [NewCard("Jörg")]) }, fallback: 2);
+        await PlayAsync(table, 1, 2);
+        var joerg = CardNamed(await SettledAsync(table, 1), "Jörg").Id;
+        long Events() => _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND type = 'codex_changed'", table.Id);
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.UnpinCard(table.Id, joerg)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.UnpinChapter(table.Id, 0)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.UnpinSynopsis(table.Id)).StatusCode);
+
+        Assert.Equal(0, Events());
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM card_values WHERE source = 'host'"));
+        // A second click on an unpin that did something says nothing more either.
+        await table.Alice.UpdateCardOk(table.Id, joerg, Card("Jörg"));
+        await table.Alice.UnpinCard(table.Id, joerg);
+        await table.Alice.UnpinCard(table.Id, joerg);
+        Assert.Equal(2, Events());
+    }
+
+    [Fact]
+    public async Task An_edit_answers_with_the_card_as_the_hosts_view_shows_it_so_a_host_who_stays_surprised_is_sent_no_secret()
+    {
+        var table = await Playing(new Dictionary<int, string>
+        {
+            [0] = Result("Mira arrives.", newCards: [NewCard("Jörg")], notes: [Note("Jörg", $"{Marker}: he poisons the wine.", "dm_only")]),
+        });
+        await PlayAsync(table, 1, 1);
+        var joerg = CardNamed(await table.Admin.WaitForArchivedAsync(table.Id, 0), "Jörg").Id;
+
+        var surprised = await table.Alice.AddNote(table.Id, joerg, "He waves.");
+        Assert.DoesNotContain(Marker, await surprised.Content.ReadAsStringAsync());
+        Assert.DoesNotContain(Marker, await (await table.Alice.UpdateCard(table.Id, joerg, Card("Jörg"))).Content.ReadAsStringAsync());
+        var told = await (await table.Alice.AddNote(table.Id, joerg, "He bows.", secrets: true)).Content.ReadFromJsonAsync<CodexCardRow>();
+        Assert.Equal([$"{Marker}: he poisons the wine.", "He waves.", "He bows."], told!.Notes.Select(n => n.Text));
+    }
+
+    [Fact]
+    public async Task Outside_a_running_adventure_an_edit_is_refused_for_the_state_before_its_body()
+    {
+        var table = await Playing();
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
+        var refused = await table.Alice.SetSynopsis(table.Id, new string('x', 6001));
+        Assert.Equal((HttpStatusCode.Conflict, "adventure_finished"), (refused.StatusCode, await refused.ErrorCode()));
+        Assert.Equal("adventure_finished", await (await table.Alice.AddNote(table.Id, 1, "")).ErrorCode());
     }
 }

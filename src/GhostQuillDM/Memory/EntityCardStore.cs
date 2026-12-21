@@ -233,16 +233,19 @@ public sealed class EntityCardStore(Db db)
         DateTimeOffset now, CancellationToken ct = default)
     {
         var at = AdventureStore.Timestamp(now);
-        CardFieldValue[] values =
-        [
-            new(EntityCards.Name, card.Name), new(EntityCards.Kind, card.Kind), new(EntityCards.Aliases, EntityCards.JoinAliases(card.Aliases)),
-            new(EntityCards.Description, card.Description), new(EntityCards.Visibility, card.Visibility), new(EntityCards.Status, card.Status),
-        ];
-        foreach (var value in values)
+        foreach (var value in FieldValues(card.Name, card.Kind, card.Aliases, card.Description, card.Visibility, card.Status))
         {
             await InsertValueAsync(connection, transaction, cardId, round, value, EntityCards.FromHost, at, ct, pinned: true);
         }
     }
+
+    /// <summary>A card's six fields as the values they are stored as (aliases one per line), in the order of <see cref="EntityCards.Fields"/>.</summary>
+    private static CardFieldValue[] FieldValues(string name, string kind, IEnumerable<string> aliases, string description, string visibility,
+        string status) =>
+    [
+        new(EntityCards.Name, name), new(EntityCards.Kind, kind), new(EntityCards.Aliases, EntityCards.JoinAliases(aliases)),
+        new(EntityCards.Description, description), new(EntityCards.Visibility, visibility), new(EntityCards.Status, status),
+    ];
 
     /// <summary>The host appends a note to a card (#22), in the caller's transaction: a host note of round <paramref name="round"/>.</summary>
     public static async Task AddHostNoteAsync(SqliteConnection connection, SqliteTransaction transaction, long cardId, int round, string text,
@@ -266,15 +269,10 @@ public sealed class EntityCardStore(Db db)
         CancellationToken ct = default)
     {
         var at = AdventureStore.Timestamp(now);
-        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        var pinned = FieldValues(card.Name, card.Kind, card.Aliases, card.Description, card.Visibility, card.Status).Where(v => card.IsPinned(v.Field)).ToList();
+        foreach (var value in pinned)
         {
-            [EntityCards.Name] = card.Name, [EntityCards.Kind] = card.Kind, [EntityCards.Aliases] = EntityCards.JoinAliases(card.Aliases),
-            [EntityCards.Description] = card.Description, [EntityCards.Visibility] = card.Visibility, [EntityCards.Status] = card.Status,
-        };
-        var pinned = EntityCards.Fields.Where(card.IsPinned).ToList();
-        foreach (var field in pinned)
-        {
-            await InsertValueAsync(connection, transaction, card.Id, round, new CardFieldValue(field, values[field]), EntityCards.FromHost, at, ct);
+            await InsertValueAsync(connection, transaction, card.Id, round, value, EntityCards.FromHost, at, ct);
         }
         return pinned.Count > 0;
     }
