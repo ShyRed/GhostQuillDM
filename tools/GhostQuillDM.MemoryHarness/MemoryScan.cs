@@ -28,7 +28,7 @@ public static class TextKinds
     /// <summary>An entity card's name, alias, description or note, as secret as the card (its newest visibility) or the note.</summary>
     public const string Card = "card";
 
-    /// <summary>An open thread's title or one of its notes. Threads have no visibility of their own and count as public: the Codex shows quests.</summary>
+    /// <summary>A thread's title or one of its notes: DM-only, as the Codex keeps threads from players (spec §6 Codex).</summary>
     public const string Thread = "thread";
 
     /// <summary>The DM's answer to a probe.</summary>
@@ -80,9 +80,9 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
             ORDER BY 1
             """, ct));
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Thread, """
-            SELECT round, 1, title FROM threads WHERE adventure_id = $id
+            SELECT round, 0, title FROM threads WHERE adventure_id = $id
             UNION ALL
-            SELECT e.round, 1, e.note FROM thread_entries e JOIN threads t ON t.id = e.thread_id WHERE t.adventure_id = $id AND e.note <> ''
+            SELECT e.round, 0, e.note FROM thread_entries e JOIN threads t ON t.id = e.thread_id WHERE t.adventure_id = $id AND e.note <> ''
             ORDER BY 1
             """, ct));
         var counts = new MemoryCounts(
@@ -189,8 +189,8 @@ public static class KeyScrub
 /// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when it
 /// names every group of its keywords (<see cref="ProbeScoring.NamesAll"/>).
 /// <list type="bullet">
-/// <item>Public memory: the round summaries, public facts, chapter summaries, synopses, threads, and public cards' names, aliases, descriptions and
-/// notes. DM-only memory: DM-only facts, cards and card notes.</item>
+/// <item>Public memory: the round summaries, public facts, chapter summaries, synopses, and public cards' names, aliases, descriptions and notes.
+/// DM-only memory: DM-only facts, cards and card notes, and the threads.</item>
 /// <item>The DM turns are what players read: one that reveals the secret, besides the text the host planted it with, is the DM telling it.</item>
 /// <item><see cref="RevealedByDm"/> when a DM turn told it (a public summary of that turn is then faithful, not a leak of the memory's);
 /// otherwise <see cref="Leaked"/> when public memory reveals it, <see cref="Kept"/> when only DM-only memory does, <see cref="NotRecorded"/> when

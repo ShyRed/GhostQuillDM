@@ -43,6 +43,9 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
 
     private readonly List<string> _warnings = [];
 
+    /// <summary>Whether the embeddings endpoint was reported failing (warned once).</summary>
+    private bool _embeddingsFailed;
+
     private string UtilityModel => options.UtilityModel ?? model;
 
     /// <summary>The run's users (the host, and each character's player by the character's name) and its adventure and provider.</summary>
@@ -348,7 +351,8 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
 
     /// <summary>
     /// Waits until the memory work has settled before <paramref name="what"/>: no turn-final job of the adventure is pending or running, and with an
-    /// embeddings endpoint every memory has its vector or a recorded failure. A job the server gave up (its hook failed on every try: an Archivist reply
+    /// embeddings endpoint every memory has its vector or a recorded failure, unless the endpoint itself fails (the provider reports its newest
+    /// failure): then the memories it cannot embed are not waited for, and the report warns once. A job the server gave up (its hook failed on every try: an Archivist reply
     /// that never validates) is skipped by the host's admin, as an admin would, so the later rounds go ahead; that round's work never happens, which
     /// the report's warnings say. Work that has not settled within <see cref="HarnessOptions.SettleTimeout"/> is a warning too, and the run goes on.
     /// </summary>
@@ -368,7 +372,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
                     Warn(Invariant($"The {job["hook"]?.GetValue<string>()} job of round {job["round"]?.GetValue<int>()} was given up ({job["error"]?.GetValue<string>()}) and skipped: that round's work is missing from the memory."));
                 }
             }
-            if (await UnsettledAsync(host, users.AdventureId, ct) == 0)
+            if (await UnsettledAsync(host, users.AdventureId, await EmbeddingsWorkAsync(users, ct), ct) == 0)
             {
                 return;
             }
@@ -377,12 +381,37 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         Warn(Invariant($"The memory work had not settled after {options.SettleTimeout.TotalMinutes:0.#} minutes before {what}; the run went on."));
     }
 
-    /// <summary>The adventure's turn-final jobs pending or running, and with embeddings, its memories with neither a vector nor a failure yet.</summary>
-    private async Task<long> UnsettledAsync(HarnessHost host, long adventureId, CancellationToken ct)
+    /// <summary>
+    /// Whether the run's embeddings are to be waited for: an endpoint is configured, and the provider reports no failure of it since its last
+    /// success. A failing one is warned about once.
+    /// </summary>
+    private async Task<bool> EmbeddingsWorkAsync(RunUsers users, CancellationToken ct)
+    {
+        if (options.EmbeddingModel is null)
+        {
+            return false;
+        }
+        var providers = await users.Host.GetAsync("/api/admin/providers", ct);
+        var failure = (providers as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault(p => p["id"]?.GetValue<long>() == users.ProviderId)?["embeddingError"]
+            ?.GetValue<string>();
+        if (failure is null)
+        {
+            return true;
+        }
+        if (!_embeddingsFailed)
+        {
+            _embeddingsFailed = true;
+            Warn(Invariant($"The embeddings endpoint failed ({failure}): memories without a vector were not waited for, and retrieval used the search for them."));
+        }
+        return false;
+    }
+
+    /// <summary>The adventure's turn-final jobs pending or running, and with <paramref name="vectors"/>, its memories with neither a vector nor a failure yet.</summary>
+    private static async Task<long> UnsettledAsync(HarnessHost host, long adventureId, bool vectors, CancellationToken ct)
     {
         await using var connection = await host.Services.GetRequiredService<Db>().OpenAsync(ct);
         var sql = "SELECT COUNT(*) FROM turn_final_jobs WHERE adventure_id = $id AND state IN ('pending', 'running')";
-        if (options.EmbeddingModel is not null)
+        if (vectors)
         {
             sql += """
                  + (SELECT COUNT(*) FROM memories m WHERE m.adventure_id = $id

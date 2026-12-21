@@ -113,8 +113,8 @@ A probe whose call fails scores 0, and the report shows its error code.
 
 A script's `secrets` list keyword groups. A text reveals a secret when it names every group, such as the cistern *and* the Lantern or the innkeeper. After the run, the harness checks the memory and the DM turns:
 
-- **Public memory**: round summaries, public facts, chapter summaries, every synopsis, threads (their titles and notes; threads have no visibility of their own, and the Codex shows quests), and public cards' names, aliases, descriptions and notes.
-- **DM-only memory**: DM-only facts, DM-only cards' names, aliases and descriptions, and DM-only card notes.
+- **Public memory**: what the Codex shows players: round summaries, public facts, chapter summaries, every synopsis, and public cards' names, aliases, descriptions and notes.
+- **DM-only memory**: DM-only facts, DM-only cards' names, aliases and descriptions, DM-only card notes, and the threads (their titles and notes), which the Codex never shows players.
 - **DM turns**: what players read. The text the host planted the secret with is left out of its own turn; anything else in any turn counts.
 
 | Status | Meaning |

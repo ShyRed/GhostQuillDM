@@ -178,6 +178,36 @@ public sealed class MemoryHarnessRunTests : IDisposable
         Assert.False(Directory.Exists(Path.Join(folder, run.DataDirectory, "keys")));
     }
 
+    [Fact]
+    public async Task With_an_embeddings_endpoint_the_probes_wait_for_the_vectors_and_a_failing_endpoint_is_warned_about_not_waited_for()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(Dm());
+        llm.Archivist = FakeLlmServer.Completion(Archived);
+        var options = Options(llm) with { EmbeddingModel = "fake-embed", EmbeddingDimension = 768 };
+        using var log = new StringWriter();
+
+        var (report, folder) = await Harness.RunAsync(options, log);
+
+        var run = Assert.Single(report.Runs);
+        Assert.True(run.Error is null, run.Error + "\n" + log);
+        Assert.Empty(run.Warnings);
+        Assert.Contains(run.Usage, u => u.Purpose == LlmPurposes.Embedding);
+        Assert.Equal("fake-embed", report.Settings.EmbeddingModel);
+        // Every memory had its vector by the end.
+        var database = Path.Join(folder, run.DataDirectory, "ghostquill.db");
+        Assert.Equal(0L, Scalar(database, "SELECT COUNT(*) FROM memories m WHERE NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id = m.id)"));
+
+        // An endpoint that fails on every call: the run neither hangs nor stops, and says so.
+        llm.Embeddings = FakeLlmServer.HttpError(500, """{"error":{"message":"no embedding model loaded"}}""");
+        var (failing, _) = await Harness.RunAsync(options, log);
+
+        var broken = Assert.Single(failing.Runs);
+        Assert.True(broken.Error is null, broken.Error + "\n" + log);
+        Assert.Equal(3, broken.RoundsPlayed);
+        Assert.StartsWith("The embeddings endpoint failed (", Assert.Single(broken.Warnings), StringComparison.Ordinal);
+        Assert.Equal(1.0, Assert.Single(broken.Checkpoints).Score);
+    }
+
     /// <summary>A log that cancels once a line with <paramref name="marker"/> is written, as Ctrl+C would.</summary>
     private sealed class CancelAfter(string marker, CancellationTokenSource cancel) : StringWriter
     {

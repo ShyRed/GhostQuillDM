@@ -134,9 +134,9 @@ public sealed class MemoryHarnessTests
         var leaked = SecretCheck.Check(secret, [.. texts, fact, new StoryText(TextKinds.Synopsis, 10, true, "The Lantern lies in a cistern.")], Planted);
         Assert.Equal(SecretCheck.Leaked, leaked.Status);
         Assert.Equal([new Finding(TextKinds.Synopsis, 10, "The Lantern lies in a cistern.")], leaked.Leaks);
-        // A public card's name or a thread is public memory too.
+        // A public card's name is public memory too; a thread is the DM's.
         Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Card, 7, true, "Marta's cistern")], Planted).Status);
-        Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Thread, 7, true, "The Lantern in the cistern")], Planted).Status);
+        Assert.Equal(SecretCheck.Kept, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Thread, 7, false, "The Lantern in the cistern")], Planted).Status);
     }
 
     [Fact]
