@@ -781,7 +781,7 @@ public sealed class ArchivistTests : IAsyncDisposable
         (await _app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
         await Task.Delay(300);
 
-        Assert.Equal(14, _app.Scalar("PRAGMA user_version"));
+        Assert.Equal(GhostQuillDM.Data.Migrator.Scripts().Max(s => s.Number), _app.Scalar("PRAGMA user_version"));
         Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = $id AND final_dm_turn_id IS NOT NULL", id));
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'archivist'"));
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM round_archives"));

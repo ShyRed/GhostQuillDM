@@ -1,9 +1,10 @@
 import { api } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { errorText, formatDate, language, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { charactersPanel, signed } from './characters.js';
+import { failedJobsSection } from './jobs.js';
 import { rebuildButton } from './memory.js';
 import { usageDetails, usageFacts, usageLoader } from './usage.js';
 
@@ -513,26 +514,56 @@ function settingsForm(adventure, providers, reload) {
 }
 
 /** Admins: every adventure on the server, with its token totals, its call log and delete. */
+// The admins' list of every adventure (#30): filtered by state and sorted by last activity (the server's order), creation or title, in the
+// browser. Last activity is when the adventure's newest stored feed event happened, or its creation while it has none.
+const ADMIN_STATES = ['setup', 'active', 'paused', 'finished'];
+const ADMIN_SORTS = {
+  activity: (a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || b.id - a.id,
+  created: (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id,
+  title: (a, b) => a.title.localeCompare(b.title, language()) || a.id - b.id,
+};
+
 export async function adminAdventuresView() {
   const status = el('div');
   const host = el('div', { class: 'table-wrap' });
+  const jobs = failedJobsSection(() => load());
+  let adventures = [];
 
-  async function load() {
-    const adventures = await api('GET', '/api/admin/adventures');
+  const stateFilter = el('select', { id: 'admin-state' },
+    el('option', { value: '' }, t('adventures.allStates')),
+    ADMIN_STATES.map((state) => el('option', { value: state }, t(`adventures.state.${state}`))));
+  const sortBy = el('select', { id: 'admin-sort' },
+    Object.keys(ADMIN_SORTS).map((key) => el('option', { value: key }, t(`adventures.sort.${key}`))));
+  stateFilter.addEventListener('change', () => render());
+  sortBy.addEventListener('change', () => render());
+
+  function failedBadge(a) {
+    if (!a.failedJobs) return null;
+    return el('button', { type: 'button', class: 'badge badge-locked badge-button', onclick: () => jobs.show(a.id) },
+      t('adventures.failedJobs', { count: formatNumber(a.failedJobs) }));
+  }
+
+  function render() {
+    const shown = adventures.filter((a) => !stateFilter.value || a.state === stateFilter.value).sort(ADMIN_SORTS[sortBy.value]);
     if (adventures.length === 0) {
       host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNone')));
+      return;
+    }
+    if (shown.length === 0) {
+      host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNoneInState')));
       return;
     }
     host.replaceChildren(el('table', { class: 'table' },
       el('thead', {}, el('tr', {},
         el('th', {}, t('adventures.field.title')), el('th', {}, t('adventures.host')), el('th', {}, t('users.status')),
-        el('th', {}, t('adventures.playersShort')), el('th', { class: 'num' }, t('usage.tokensColumn')), el('th', {}, t('adventures.created')),
-        el('th', {}, t('users.actions')))),
-      el('tbody', {}, adventures.map((a) => el('tr', {},
-        el('td', {}, a.title),
+        el('th', {}, t('adventures.playersShort')), el('th', {}, t('adventures.lastActivity')), el('th', { class: 'num' }, t('usage.tokensColumn')),
+        el('th', {}, t('adventures.created')), el('th', {}, t('users.actions')))),
+      el('tbody', {}, shown.map((a) => el('tr', {},
+        el('td', {}, a.title, ' ', failedBadge(a)),
         el('td', {}, a.hostName),
         el('td', {}, badge('state', t(`adventures.state.${a.state}`))),
         el('td', {}, String(a.playerCount)),
+        el('td', {}, formatDate(a.lastActivityAt)),
         el('td', { class: 'num' }, usageDetails(a.usage)),
         el('td', {}, formatDate(a.createdAt)),
         el('td', { class: 'row-actions' },
@@ -540,15 +571,24 @@ export async function adminAdventuresView() {
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/memory` }, t('memory.open')),
           rebuildButton(a.id, status),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
-            try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); }
+            try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); await jobs.load(); }
             catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
           })))))));
   }
 
-  await load();
+  async function load() {
+    adventures = await api('GET', '/api/admin/adventures');
+    render();
+  }
+
+  await Promise.all([load(), jobs.load()]);
   return el('div', { class: 'stack' },
     el('h1', {}, t('adventures.adminTitle')),
     el('p', { class: 'muted' }, t('adventures.adminIntro')),
+    el('div', { class: 'inline-form list-controls' },
+      field(t('adventures.filterState'), stateFilter),
+      field(t('adventures.sortBy'), sortBy)),
     status,
-    host);
+    host,
+    jobs);
 }

@@ -185,31 +185,35 @@ public sealed class AdventureStore(Db db)
         return list;
     }
 
-    /// <summary>Every adventure on the server, for admins.</summary>
-    public async Task<List<AdventureSummary>> ListAllAsync(CancellationToken ct = default)
+    /// <summary>
+    /// Every adventure on the server, for admins, most recently active first. The last activity is when the adventure's newest stored feed event
+    /// happened (the highest id, from the feed's index), or its creation while it has none.
+    /// </summary>
+    public async Task<List<AdminAdventureSummary>> ListAllAsync(CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command(
             $"""
-            SELECT a.id, a.title, a.state, a.language, u.username, {PlayerCount}, a.max_players, a.created_at
-            FROM adventures a JOIN users u ON u.id = a.host_id
-            ORDER BY a.created_at DESC, a.id DESC
+            SELECT id, title, state, username, players, created_at, COALESCE(last_event_at, created_at) AS last_activity_at, failed_jobs FROM (
+                SELECT a.id, a.title, a.state, u.username, {PlayerCount} AS players, a.created_at,
+                       (SELECT f.created_at FROM feed_events f WHERE f.adventure_id = a.id ORDER BY f.id DESC LIMIT 1) AS last_event_at,
+                       (SELECT COUNT(*) FROM turn_final_jobs j WHERE j.adventure_id = a.id AND j.state = 'failed') AS failed_jobs
+                FROM adventures a JOIN users u ON u.id = a.host_id)
+            ORDER BY last_activity_at DESC, id DESC
             """);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var list = new List<AdventureSummary>();
+        var list = new List<AdminAdventureSummary>();
         while (await reader.ReadAsync(ct))
         {
-            list.Add(new AdventureSummary(
+            list.Add(new AdminAdventureSummary(
                 Id: reader.GetInt64(0),
                 Title: reader.GetString(1),
                 State: AdventureText.ParseState(reader.GetString(2)),
-                Language: reader.GetString(3),
-                Role: AdventureRole.None,
-                HostName: reader.GetString(4),
-                PlayerCount: reader.GetInt32(5),
-                MaxPlayers: reader.GetInt32(6),
-                JoinRequestCount: 0,
-                CreatedAt: ParseTime(reader.GetString(7))));
+                HostName: reader.GetString(3),
+                PlayerCount: reader.GetInt32(4),
+                CreatedAt: ParseTime(reader.GetString(5)),
+                LastActivityAt: ParseTime(reader.GetString(6)),
+                FailedJobs: reader.GetInt32(7)));
         }
         return list;
     }

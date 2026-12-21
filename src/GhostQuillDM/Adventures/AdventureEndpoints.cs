@@ -102,13 +102,13 @@ public static class AdventureEndpoints
         long id, long userId, HttpContext http, AdventureService service, CancellationToken ct) =>
         ToNoContent(await service.DecideJoinRequestAsync(UserId(http), id, userId, approve: false, ct));
 
-    /// <summary>Every adventure, with its token totals (#29).</summary>
+    /// <summary>Every adventure, most recently active first, with its token totals (#29), last activity and given-up turn final jobs (#30).</summary>
     private static async Task<Ok<List<AdminAdventureItem>>> AdminList(AdventureService service, CallLogStore callLog, CancellationToken ct)
     {
         var usage = await callLog.AllAdventureUsageAsync(ct);
         return TypedResults.Ok((await service.ListAllAsync(ct))
-            .Select(a => new AdminAdventureItem(a.Id, a.Title, a.State.ToDb(), a.HostName, a.PlayerCount, a.CreatedAt,
-                usage.GetValueOrDefault(a.Id, UsageTotals.None)))
+            .Select(a => new AdminAdventureItem(a.Id, a.Title, a.State.ToDb(), a.HostName, a.PlayerCount, a.CreatedAt, a.LastActivityAt,
+                a.FailedJobs, usage.GetValueOrDefault(a.Id, UsageTotals.None)))
             .ToList());
     }
 

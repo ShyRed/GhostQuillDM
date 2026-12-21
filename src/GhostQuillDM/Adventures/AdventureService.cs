@@ -220,7 +220,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             return await DeleteCommandAsync(id) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
         }, ct);
 
-    public Task<List<AdventureSummary>> ListAllAsync(CancellationToken ct = default) => store.ListAllAsync(ct);
+    public Task<List<AdminAdventureSummary>> ListAllAsync(CancellationToken ct = default) => store.ListAllAsync(ct);
 
     /// <summary>An admin deletes any adventure, whether or not they play in it.</summary>
     public Task<bool> AdminDeleteAsync(long id, CancellationToken ct = default) => queue.RunAsync(id, () => DeleteCommandAsync(id), ct);

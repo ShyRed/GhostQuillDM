@@ -321,6 +321,55 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Migration_0017_keeps_every_turn_final_job_and_its_id_and_lets_a_job_be_skipped()
+    {
+        // A database from just before #30: a done and a given-up job, and a later one deleted (a rebuild deletes jobs), so ids went past the rows.
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number < 17))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'One', 'en', 6, 'CODE0001', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z'), (2, 1, 1, '2026-12-01T00:00:00Z'),
+                    (3, 1, 2, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (1, 1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 1, final_at = '2026-12-01T00:00:00Z' WHERE id = 1;
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (2, 2, 1, 'done', 'Round one.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 2, final_at = '2026-12-01T00:00:00Z' WHERE id = 2;
+                INSERT INTO turn_final_jobs (id, adventure_id, round_id, round, hook, state, attempts, last_error, created_at, finished_at) VALUES
+                    (4, 1, 1, 0, 'mechanics', 'done', 1, NULL, '2026-12-01T00:00:00Z', '2026-12-01T00:00:01Z'),
+                    (5, 1, 1, 0, 'archivist', 'failed', 8, 'archivist_invalid', '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z'),
+                    (9, 1, 2, 1, 'archivist', 'pending', 0, NULL, '2026-12-01T00:00:00Z', NULL);
+                DELETE FROM turn_final_jobs WHERE id = 9;
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
+        Assert.Equal("4 mechanics done 1 | 5 archivist failed 8 archivist_invalid",
+            app.Text("SELECT group_concat(id || ' ' || hook || ' ' || state || ' ' || attempts || COALESCE(' ' || last_error, ''), ' | ') FROM turn_final_jobs"));
+        app.Scalar("UPDATE turn_final_jobs SET state = 'skipped' WHERE id = 5 RETURNING id");
+        Assert.Equal(10, app.Scalar("INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES (1, 2, 1, 'archivist', 'now') RETURNING id"));
+        // A job still belongs to a final round, and its state to the known ones.
+        Assert.Contains("final DM turn", Assert.Throws<SqliteException>(() =>
+            app.Scalar("INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES (1, 3, 2, 'archivist', 'now') RETURNING id")).Message);
+        Assert.Throws<SqliteException>(() => app.Scalar("UPDATE turn_final_jobs SET state = 'forgotten' WHERE id = 4 RETURNING id"));
+        Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'turn_final_jobs_open'"));
+    }
+
+    [Fact]
     public void The_embedded_scripts_are_numbered_from_1_without_gaps()
     {
         var numbers = Migrator.Scripts().Select(s => s.Number).ToList();

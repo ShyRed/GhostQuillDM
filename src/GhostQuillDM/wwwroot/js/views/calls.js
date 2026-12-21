@@ -1,7 +1,7 @@
 // The admins' call log inspector (docs/spec.md §7, ADR-0020): every LLM call of an adventure, newest first, and each call with its
 // prompt and reply. Prompts and replies are shown as plain text only: they are model and player text, never Markdown or HTML here.
 import { api } from '../api.js';
-import { el, field, message } from '../dom.js';
+import { el, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { usageFacts } from './usage.js';
 
@@ -143,37 +143,11 @@ export async function callDetailView(app, id) {
 /** The call log section of the System page: what is stored, the retention setting, and the provider tests' calls. */
 export async function callLogSection() {
   const settings = await api('GET', '/api/admin/settings');
-  const status = el('div');
-  const notice = el('div', {}, storedNotice(settings.callLogRetentionDays));
-  const days = el('input', { type: 'number', min: 1, max: 365, value: settings.callLogRetentionDays, class: 'input-short' });
-  const form = el('form', { novalidate: true },
-    el('div', { class: 'inline-form' },
-      field(t('calls.retention'), days),
-      el('button', { type: 'submit', class: 'btn' }, t('common.save'))),
-    el('small', { class: 'hint' }, t('calls.retentionHint')));
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    status.replaceChildren();
-    const value = Number(days.value);
-    // A fraction or an empty field would not even reach the server's range check; say what is allowed instead.
-    if (days.value === '' || !Number.isInteger(value) || value < 1 || value > 365) {
-      status.replaceChildren(message('error', errorText('invalid_call_log_retention')));
-      return;
-    }
-    try {
-      const saved = await api('PUT', '/api/admin/settings', { callLogRetentionDays: value });
-      notice.replaceChildren(storedNotice(saved.callLogRetentionDays));
-      status.replaceChildren(message('success', t('users.settingsSaved')));
-    } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
-    }
-  });
   return el('section', { class: 'stack' },
     el('h2', {}, t('calls.sectionTitle')),
     el('div', { class: 'card' },
       el('p', {}, t('calls.sectionIntro')),
-      notice,
-      form,
-      status,
+      storedNotice(settings.callLogRetentionDays),
+      el('p', {}, t('calls.retentionOnSettings'), ' ', el('a', { href: '#/admin/settings' }, t('settings.title'))),
       el('p', {}, el('a', { href: '#/admin/calls' }, t('calls.otherLink')))));
 }

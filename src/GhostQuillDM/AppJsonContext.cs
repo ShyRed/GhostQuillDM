@@ -47,6 +47,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(InviteCodeResponse))]
 [JsonSerializable(typeof(List<ProviderChoice>))]
 [JsonSerializable(typeof(List<AdminAdventureItem>))]
+[JsonSerializable(typeof(List<GivenUpJob>))]
 [JsonSerializable(typeof(OocMessage))]
 [JsonSerializable(typeof(OocMessageRequest))]
 [JsonSerializable(typeof(OocPostResponse))]

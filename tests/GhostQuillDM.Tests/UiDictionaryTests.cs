@@ -63,6 +63,9 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("reply_cut_off")]
     [InlineData("invalid_call_log_retention")]
     [InlineData("invalid_schema")]
+    [InlineData("invalid_chapter_fallback_rounds")]
+    [InlineData("job_not_failed")]
+    [InlineData("invalid_max_players_ceiling")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;

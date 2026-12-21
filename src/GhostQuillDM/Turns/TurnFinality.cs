@@ -40,6 +40,12 @@ public readonly record struct TurnFinalResult(TurnFinalOutcome Outcome, string? 
 public readonly record struct TurnFinalRun(long JobId, int Attempt);
 
 /// <summary>
+/// A turn final job that was given up (state <c>failed</c>), as admins see it (#30): its adventure, round and hook, its last error code, how
+/// many tries it had and when it was given up. It holds back that hook's later rounds of the adventure until an admin retries or skips it.
+/// </summary>
+public sealed record GivenUpJob(long Id, long AdventureId, string AdventureTitle, int Round, string Hook, string? Error, int Attempts, DateTimeOffset FailedAt);
+
+/// <summary>
 /// One run of a hook's job, as the dispatcher hands it over: the run (for <see cref="TurnFinality.CompleteAsync"/>) and the open
 /// transaction in which the job will be marked, for the hook's own database work.
 /// </summary>
@@ -266,6 +272,77 @@ public sealed class TurnFinality(
         }, ct);
     }
 
+    /// <summary>What an admin's retry or skip of a given-up job did.</summary>
+    public enum AdminChange { Done, NotFound, NotFailed }
+
+    /// <summary>
+    /// An admin's retry of a job that was given up (#30): back to pending with no tries counted and no backoff, so it runs again at once and
+    /// gets all its tries again; that hook's later rounds of the adventure run after it as usual. A command of the adventure.
+    /// <see cref="AdminChange.NotFailed"/> when the job is not given up (any more).
+    /// </summary>
+    public Task<AdminChange> RetryAsync(long jobId, CancellationToken ct = default) => ChangeGivenUpAsync(jobId,
+        """
+        UPDATE turn_final_jobs SET state = 'pending', attempts = 0, next_attempt_at = NULL, running_since = NULL, finished_at = NULL
+        WHERE id = $id AND state = 'failed'
+        """, "retried", ct);
+
+    /// <summary>
+    /// An admin's skip of a job that was given up (#30): marked skipped, settled for good like a done job, so that hook's later rounds of the
+    /// adventure run without it. Its effect never happens: the mechanics never apply that round's tags; the Archivist leaves that round
+    /// without memory until a rebuild queues it again. A command of the adventure. <see cref="AdminChange.NotFailed"/> when the job is not given
+    /// up (any more).
+    /// </summary>
+    public Task<AdminChange> SkipAsync(long jobId, CancellationToken ct = default) => ChangeGivenUpAsync(jobId,
+        """
+        UPDATE turn_final_jobs SET state = 'skipped', next_attempt_at = NULL, running_since = NULL, finished_at = $now
+        WHERE id = $id AND state = 'failed'
+        """, "skipped", ct);
+
+    /// <summary>Runs <paramref name="sql"/> (which changes the job only while it is given up) as a command of its adventure, then wakes the dispatcher.</summary>
+    private async Task<AdminChange> ChangeGivenUpAsync(long jobId, string sql, string what, CancellationToken ct)
+    {
+        if (await AdventureOfAsync(jobId, ct) is not { } adventureId)
+        {
+            return AdminChange.NotFound;
+        }
+        var changed = await queue.RunAsync(adventureId, async () =>
+        {
+            await using var connection = await db.OpenAsync(ct);
+            await using var update = connection.Command(sql).With("$id", jobId).With("$now", AdventureStore.Timestamp(clock.GetUtcNow()));
+            return await update.ExecuteNonQueryAsync(ct) > 0;
+        }, ct);
+        if (!changed)
+        {
+            // Gone meanwhile (its adventure was deleted, or a rebuild replaced it), or not given up.
+            return await AdventureOfAsync(jobId, ct) is null ? AdminChange.NotFound : AdminChange.NotFailed;
+        }
+        logger.LogInformation("An admin {What} turn final job {Job} of adventure {Adventure}.", what, jobId, adventureId);
+        // The job, or the later rounds it held back, may run now: in a pass of its own, so the admin's request never waits for a hook.
+        Schedule(adventureId, clock.GetUtcNow());
+        return AdminChange.Done;
+    }
+
+    /// <summary>Every job that was given up, server-wide, by adventure, hook and round, for admins (#30).</summary>
+    public async Task<List<GivenUpJob>> GivenUpAsync(CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command(
+            """
+            SELECT j.id, j.adventure_id, a.title, j.round, j.hook, j.last_error, j.attempts, COALESCE(j.finished_at, j.created_at)
+            FROM turn_final_jobs j JOIN adventures a ON a.id = j.adventure_id
+            WHERE j.state = 'failed'
+            ORDER BY j.adventure_id, j.hook, j.round
+            """);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        var jobs = new List<GivenUpJob>();
+        while (await reader.ReadAsync(ct))
+        {
+            jobs.Add(new GivenUpJob(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetInt32(3), reader.GetString(4),
+                reader.GetNullableString(5), reader.GetInt32(6), AdventureStore.ParseTime(reader.GetString(7))));
+        }
+        return jobs;
+    }
+
     /// <summary>
     /// At startup, before requests are served: jobs whose background work died with the last process run again, jobs of hooks no
     /// longer registered are logged (they wait), and every adventure with open jobs gets a dispatcher pass in the background. Runs no
@@ -373,8 +450,9 @@ public sealed class TurnFinality(
     private sealed record Candidate(TurnFinalRun Run, long AdventureId, long RoundId, string Hook, DateTimeOffset? DueAt);
 
     /// <summary>
-    /// The adventure's pending jobs that may run once due: of a registered hook, and with every earlier round of the same hook done (round
-    /// order per hook), in round order. Jobs of hooks no longer registered, and jobs held back by an earlier round, are not candidates.
+    /// The adventure's pending jobs that may run once due: of a registered hook, and with every earlier round of the same hook done or skipped by
+    /// an admin (round order per hook), in round order. Jobs of hooks no longer registered, and jobs held back by an earlier round, are not
+    /// candidates.
     /// </summary>
     private async Task<List<Candidate>> CandidatesAsync(long adventureId, CancellationToken ct)
     {
@@ -384,7 +462,8 @@ public sealed class TurnFinality(
             SELECT j.id, j.attempts, j.round_id, j.hook, j.next_attempt_at FROM turn_final_jobs j
             WHERE j.adventure_id = $id AND j.state = 'pending'
               AND NOT EXISTS (SELECT 1 FROM turn_final_jobs e
-                              WHERE e.adventure_id = j.adventure_id AND e.hook = j.hook AND e.round < j.round AND e.state <> 'done')
+                              WHERE e.adventure_id = j.adventure_id AND e.hook = j.hook AND e.round < j.round
+                                AND e.state NOT IN ('done', 'skipped'))
             ORDER BY j.round, j.id
             """).With("$id", adventureId);
         await using var reader = await find.ExecuteReaderAsync(ct);
