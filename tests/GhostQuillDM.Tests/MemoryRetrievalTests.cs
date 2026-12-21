@@ -202,10 +202,10 @@ public sealed class MemoryRetrievalTests : IDisposable
             ], 8192, 2048);
 
         Assert.Equal(["CONDENSED-TEXT", "KAEL-TEXT", "NEWEST-TURN"], Turns.TurnRunner.Query(turn));
-        // The current scene: the summaries since the newest round that ended a scene, before the round being written.
+        // The current scene: the open chapter's summaries (#21: the rounds after the newest closed chapter), before the round being written.
         RoundSummary[] summaries = [new(1, "S1"), new(2, "S2"), new(3, "S3"), new(4, "S4"), new(5, "S5")];
-        Assert.Equal("S3\nS4", DmMemoryReader.SceneText(summaries, new HashSet<int> { 0, 2, 5 }, 5));
-        Assert.Equal("S1\nS2\nS3\nS4", DmMemoryReader.SceneText(summaries, new HashSet<int>(), 5));
+        Assert.Equal("S3\nS4", DmMemoryReader.SceneText(summaries, [new ChapterText(1, 0, 0, ""), new ChapterText(2, 1, 2, "C2")], 5));
+        Assert.Equal("S1\nS2\nS3\nS4", DmMemoryReader.SceneText(summaries, [], 5));
     }
 
     [Fact]
@@ -695,10 +695,18 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         return adventure;
     }
 
+    /// <summary>
+    /// The absolute bound of the speed tests, in milliseconds: generous headroom over what a desktop measures (15–25 ms), because shared CI
+    /// runners are several times slower and noisy (one took 51 ms against an earlier bound of 40). It only catches an order-of-magnitude
+    /// regression, such as SQLite running the search once per memory (13 s); the relative assertions next to it, which a slow runner slows on
+    /// both sides alike, pin the scaling. They run everywhere, CI included.
+    /// </summary>
+    private const double SlowRunnerBound = 150;
+
     [Theory]
-    [InlineData(false, 40)]
-    [InlineData(true, 60)]
-    public async Task Retrieval_over_5000_memories_takes_milliseconds_whatever_else_the_server_holds(bool worstCase, int bound)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retrieval_over_5000_memories_takes_milliseconds_whatever_else_the_server_holds(bool worstCase)
     {
         var random = new Random(20);
         var text = Vocabulary(random, worstCase);
@@ -724,9 +732,9 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, 500, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
         output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories, {terms.Count} terms matching {found.Candidates.Count(c => c.Words > 0)} "
             + $"by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {alone:F1} ms alone, {crowded:F1} ms among 50,000 memories.");
-        // ADR-0026 records some 15 ms on a desktop; the bound leaves room for a slower CI machine. Ten times the server's memories cost the
+        // ADR-0026 records some 15 ms on a desktop; the bound leaves room for a slow CI runner. Ten times the server's memories cost the
         // adventure no more than about the same.
-        Assert.True(alone < bound, $"The retrieval took {alone:F1} ms (median).");
+        Assert.True(alone < SlowRunnerBound, $"The retrieval took {alone:F1} ms (median).");
         Assert.True(crowded < (2 * alone) + 5, $"The retrieval took {alone:F1} ms alone, {crowded:F1} ms among ten adventures.");
     }
 
@@ -793,7 +801,9 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
             memoryQuery);
         output.WriteLine($"5,000 x 768: {inMemory:F2} ms in memory, {fromBlobs:F1} ms read from the BLOBs (median); retrieval {plain:F1} ms without, "
             + $"{withCosine:F1} ms with the cosine (check {sum:F1}).");
-        Assert.True(fromBlobs < 60, $"The cosine over the stored vectors took {fromBlobs:F1} ms (median).");
-        Assert.True(withCosine < plain + 60, $"The retrieval took {plain:F1} ms without the cosine, {withCosine:F1} ms with it.");
+        // As above: an absolute bound with room for a slow CI runner, and the cosine's cost relative to the retrieval without it (about 1.5 to 2
+        // times on a desktop, the cosine overlapping the search), which a slow runner slows alike.
+        Assert.True(fromBlobs < SlowRunnerBound, $"The cosine over the stored vectors took {fromBlobs:F1} ms (median).");
+        Assert.True(withCosine < (3 * plain) + 10, $"The retrieval took {plain:F1} ms without the cosine, {withCosine:F1} ms with it.");
     }
 }

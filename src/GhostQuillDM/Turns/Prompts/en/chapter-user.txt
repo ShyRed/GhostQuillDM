@@ -1,0 +1,6 @@
+<chapter>
+Chapter {{number}}, rounds {{first}} to {{last}}, as the Archivist summarized each round:
+{{rounds}}
+</chapter>
+
+Write the summary of chapter {{number}}.

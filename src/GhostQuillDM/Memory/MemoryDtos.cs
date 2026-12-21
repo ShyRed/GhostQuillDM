@@ -32,9 +32,14 @@ public sealed record ThreadView(long Id, string Title, int Round, string Status,
 /// </summary>
 public sealed record ArchivistJobView(int Round, string State, int Attempts, string? Error, DateTimeOffset? NextAttemptAt = null);
 
-/// <summary>An adventure's memory as admins see it (<c>GET /api/admin/adventures/{id}/memory</c>), DM-only facts and cards included.</summary>
+/// <summary>
+/// An adventure's memory as admins see it (<c>GET /api/admin/adventures/{id}/memory</c>), DM-only facts and cards included.
+/// <see cref="Chapters"/> are its closed chapters (#21), <see cref="Synopses"/> the synopsis's history (newest first, the first the current one) and
+/// <see cref="ChapterJobs"/> the chapters hook's jobs.
+/// </summary>
 public sealed record AdventureMemoryResponse(long AdventureId, string Title, List<ArchivedRoundView> Rounds, List<MemoryItem> Memories,
-    List<ThreadView> Threads, List<ArchivistJobView> Jobs, List<CardView> Cards);
+    List<ThreadView> Threads, List<ArchivistJobView> Jobs, List<CardView> Cards, List<ChapterView> Chapters, List<SynopsisView> Synopses,
+    List<ArchivistJobView> ChapterJobs);
 
 /// <summary>
 /// An admin's request to rebuild an adventure's memory (<c>POST /api/admin/adventures/{id}/memory/rebuild</c>): from round
@@ -44,9 +49,9 @@ public sealed record MemoryRebuildRequest(int? FromRound);
 
 /// <summary>
 /// Where the rebuild started (the round asked for, or an earlier one whose job had been given up) and how many final rounds it queued for the
-/// Archivist.
+/// Archivist, and the round the chapters close again from (#21: the first round of the chapter containing <see cref="FromRound"/>).
 /// </summary>
-public sealed record MemoryRebuildResponse(int FromRound, int Rounds);
+public sealed record MemoryRebuildResponse(int FromRound, int Rounds, int ChaptersFrom = 0);
 
 /// <summary>Error codes of the Archivist (stored as a job's last error, never provider or player text) and of the rebuild.</summary>
 public static class MemoryErrors
@@ -56,6 +61,15 @@ public static class MemoryErrors
 
     /// <summary>A DM turn waited for the running Archivist as long as it may and stopped it; the job is set aside (not failed) and runs again after the turn.</summary>
     public const string ArchivistPreempted = "archivist_preempted";
+
+    /// <summary>The chapter summary's reply was empty (#21): the chapters job is tried again.</summary>
+    public const string ChapterInvalid = "chapter_invalid";
+
+    /// <summary>The synopsis's reply was empty (#21): the chapters job is tried again.</summary>
+    public const string SynopsisInvalid = "synopsis_invalid";
+
+    /// <summary>The host asked to end a chapter that has no final round yet: it would end with a single round (#21).</summary>
+    public const string ChapterJustStarted = "chapter_just_started";
 
     /// <summary>A rebuild named a round below 0, or a round that is not a whole number.</summary>
     public const string InvalidRound = "invalid_round";

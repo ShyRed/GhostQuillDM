@@ -69,7 +69,7 @@ Measured by `MemoryRetrievalSpeedTests` on a desktop (debug build; release in br
 - The whole retrieval: 13 ms without the cosine and 24–25 ms with it (11 and 16.5 ms), the cosine overlapping the search.
 - The query's call: about 6 ms warm on LM Studio (research §3). A query past its timeout costs the turn the timeout: 315 ms measured at a 300 ms cap.
 
-The test fails above 60 ms for the cosine, or 60 ms more than the retrieval without it.
+Like ADR-0026's test, it runs everywhere, CI included. It fails when the cosine over the BLOBs takes over 150 ms (headroom for slow shared runners), or the retrieval with it takes more than three times as long as without it, plus 10 ms.
 
 ## Considered options
 

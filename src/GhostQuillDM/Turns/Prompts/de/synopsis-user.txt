@@ -1,0 +1,6 @@
+<story>
+{{previous}}Die Kapitel der Geschichte, wie der Archivar jedes zusammengefasst hat:
+{{chapters}}
+</story>
+
+Schreibe die Synopsis der bisherigen Geschichte.

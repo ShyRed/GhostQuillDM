@@ -104,6 +104,13 @@ public interface ITurnFinalHook
     /// <summary>The hook's stable, unique name, stored with its jobs.</summary>
     string Name { get; }
 
+    /// <summary>
+    /// The name of a hook this one runs after (#21, ADR-0027), or null: then a job of round <i>n</i> waits, besides this hook's earlier rounds,
+    /// until that hook's jobs of the adventure up to round <i>n</i> are done or skipped (a given-up one holds it back too). The chapters wait for the
+    /// Archivist so: a chapter closes only once its rounds are archived.
+    /// </summary>
+    string? After => null;
+
     Task<TurnFinalResult> RunAsync(TurnFinal turn, TurnFinalJob job, CancellationToken ct);
 }
 
@@ -475,16 +482,28 @@ public sealed class TurnFinality(
     private sealed record Candidate(TurnFinalRun Run, long AdventureId, long RoundId, string Hook, DateTimeOffset? DueAt);
 
     /// <summary>
-    /// The adventure's pending jobs that may run once due: of a registered hook, and with every earlier round of the same hook done or skipped by
-    /// an admin (round order per hook), in round order. Jobs of hooks no longer registered, and jobs held back by an earlier round, are not
-    /// candidates.
+    /// The adventure's pending jobs that may run once due: of a registered hook, with every earlier round of the same hook done or skipped by
+    /// an admin (round order per hook), and, for a hook that runs after another (<see cref="ITurnFinalHook.After"/>), with that hook's jobs up to
+    /// the same round done or skipped; in round order. Jobs of hooks no longer registered, and jobs held back, are not candidates.
     /// </summary>
     private async Task<List<Candidate>> CandidatesAsync(long adventureId, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);
+        // Each hook's oldest round still open (neither done nor skipped), for the hooks that run after another.
+        var oldestOpen = new Dictionary<string, int>(StringComparer.Ordinal);
+        await using (var open = connection.Command(
+            "SELECT hook, MIN(round) FROM turn_final_jobs WHERE adventure_id = $id AND state NOT IN ('done', 'skipped') GROUP BY hook")
+            .With("$id", adventureId))
+        await using (var rows = await open.ExecuteReaderAsync(ct))
+        {
+            while (await rows.ReadAsync(ct))
+            {
+                oldestOpen[rows.GetString(0)] = rows.GetInt32(1);
+            }
+        }
         await using var find = connection.Command(
             """
-            SELECT j.id, j.attempts, j.round_id, j.hook, j.next_attempt_at FROM turn_final_jobs j
+            SELECT j.id, j.attempts, j.round_id, j.hook, j.next_attempt_at, j.round FROM turn_final_jobs j
             WHERE j.adventure_id = $id AND j.state = 'pending'
               AND NOT EXISTS (SELECT 1 FROM turn_final_jobs e
                               WHERE e.adventure_id = j.adventure_id AND e.hook = j.hook AND e.round < j.round
@@ -496,7 +515,8 @@ public sealed class TurnFinality(
         while (await reader.ReadAsync(ct))
         {
             var hook = reader.GetString(3);
-            if (hooks.ByName.ContainsKey(hook))
+            if (hooks.ByName.TryGetValue(hook, out var registered)
+                && (registered.After is not { } after || !oldestOpen.TryGetValue(after, out var waiting) || waiting > reader.GetInt32(5)))
             {
                 candidates.Add(new Candidate(new TurnFinalRun(reader.GetInt64(0), reader.GetInt32(1) + 1), adventureId, reader.GetInt64(2), hook,
                     reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));

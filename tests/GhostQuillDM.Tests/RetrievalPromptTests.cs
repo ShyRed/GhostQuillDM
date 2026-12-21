@@ -49,7 +49,14 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
 
     private static DmMemory Memory(IReadOnlyList<RetrievedMemory> memories, IReadOnlyList<RoundSummary>? summaries = null, int verbatimFrom = 0,
         int summariesFrom = 0, IEnumerable<int>? sceneEnds = null) =>
-        new("", [], summaries ?? [], (sceneEnds ?? []).ToHashSet(), [], new AliasMatcher([]), memories, verbatimFrom, summariesFrom);
+        new("", [], summaries ?? [], Chapters(sceneEnds ?? []), [], new AliasMatcher([]), memories, verbatimFrom, summariesFrom);
+
+    /// <summary>Closed chapters without summaries, each ending with one of <paramref name="ends"/> (#21): only where the open chapter, the scene, begins.</summary>
+    private static List<ChapterText> Chapters(IEnumerable<int> ends)
+    {
+        var sorted = ends.Order().ToList();
+        return [.. sorted.Select((end, i) => new ChapterText(i + 1, i == 0 ? 0 : sorted[i - 1] + 1, end, ""))];
+    }
 
     private static List<PastRound> History(int rounds) => [.. Enumerable.Range(0, rounds)
         .Select(n => new PastRound(n, n == 0 ? [] : [new RevealedAction(1, "Mira", false, $"ACTION-{n}")], $"NARRATION-{n} " + new string('x', 300)))];
@@ -314,7 +321,9 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = EmbeddingTests.UndoMigration0021 + " DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; "
+            // 0020's tables (#21) and 0021's (#24) go too, so the migrations after 18 can run again.
+            command.CommandText = EmbeddingTests.UndoMigration0021 + " DROP TABLE chapter_ends; DROP TABLE synopses; DROP TABLE chapters; "
+                + "DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; "
                 + $"DROP TABLE memory_indexes; DROP TABLE IF EXISTS {MemoryIndex.WordsTable(id)}; DROP TABLE IF EXISTS {MemoryIndex.TrigramsTable(id)}; "
                 + "PRAGMA user_version = 18;";
             command.ExecuteNonQuery();

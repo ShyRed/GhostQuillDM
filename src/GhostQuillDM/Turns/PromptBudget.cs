@@ -12,7 +12,7 @@ public static class PromptBudget
     /// <summary>The campaign bible, before it may take leftover room (cut from its end with the marker).</summary>
     public const double BibleShare = 0.20;
 
-    /// <summary>The synopsis of the story so far (#21; empty until then).</summary>
+    /// <summary>The synopsis of the story so far (#21; none before the first chapter closes), cut from its end with the marker.</summary>
     public const double SynopsisShare = 0.05;
 
     /// <summary>The character sheets and the NPC sheets together, shared equally, before they may take leftover room.</summary>

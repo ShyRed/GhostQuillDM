@@ -1,0 +1,1 @@
+Deine Synopsis hat {{length}} Zeichen, mehr als die Notizen des Spielleiters fassen. Schreibe sie noch einmal in höchstens {{limit}} Zeichen: Behalte, wo die Geschichte jetzt steht und was sie noch antreibt, und kürze die ältesten Ereignisse oder lass sie weg.

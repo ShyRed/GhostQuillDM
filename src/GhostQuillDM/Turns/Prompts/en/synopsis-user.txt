@@ -1,0 +1,6 @@
+<story>
+{{previous}}The chapters of the story, as the Archivist summarized each:
+{{chapters}}
+</story>
+
+Write the synopsis of the story so far.

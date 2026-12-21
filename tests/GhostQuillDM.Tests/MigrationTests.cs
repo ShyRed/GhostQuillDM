@@ -449,6 +449,78 @@ public sealed class MigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Migration_0020_adds_the_chapter_tables_to_a_populated_database_and_closes_no_chapter_of_the_rounds_played_before()
+    {
+        // A database from just before #21: an adventure with rounds 0 to 2 final and archived, round 1 marked as ending a scene, its jobs done.
+        Directory.CreateDirectory(_directory);
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            foreach (var (number, resource) in Migrator.Scripts().Where(s => s.Number < 20))
+            {
+                using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                Execute(connection, reader.ReadToEnd());
+                Execute(connection, $"PRAGMA user_version = {number};");
+            }
+            Execute(connection, """
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'host', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'One', 'en', 6, 'CODE0001', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z'), (2, 1, 1, '2026-12-01T00:00:00Z'),
+                    (3, 1, 2, '2026-12-01T00:00:00Z'), (4, 1, 3, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (1, 1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 1, final_at = '2026-12-01T00:00:00Z' WHERE id = 1;
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (2, 2, 1, 'done', 'Round one.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 2, final_at = '2026-12-01T00:00:00Z' WHERE id = 2;
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (3, 3, 1, 'done', 'Round two.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 3, final_at = '2026-12-01T00:00:00Z' WHERE id = 3;
+                INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, archived_at) VALUES
+                    (1, 1, 0, 1, 0, '2026-12-01T00:00:00Z'), (2, 1, 1, 2, 1, '2026-12-01T00:00:00Z'), (3, 1, 2, 3, 0, '2026-12-01T00:00:00Z');
+                INSERT INTO memories (adventure_id, round_id, round, kind, text, importance, visibility, created_at) VALUES
+                    (1, 1, 0, 'round_summary', 'The tide turned.', 3, 'public', '2026-12-01T00:00:00Z'),
+                    (1, 2, 1, 'round_summary', 'Mira left the harbour.', 4, 'public', '2026-12-01T00:00:00Z');
+                INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, state, attempts, created_at, finished_at) VALUES
+                    (1, 1, 0, 'archivist', 'done', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:01Z'),
+                    (1, 2, 1, 'archivist', 'done', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:01Z'),
+                    (1, 3, 2, 'archivist', 'done', 1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:01Z');
+                """);
+        }
+
+        using var app = new TestApp(dataDirectory: _directory);
+        (await app.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
+
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
+        // The memory is kept as it was; the rounds played before get no chapter and no chapters job (a rebuild closes their chapters).
+        Assert.Equal(3, app.Scalar("SELECT COUNT(*) FROM round_archives"));
+        Assert.Equal(2, app.Scalar("SELECT COUNT(*) FROM memories"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM chapters") + app.Scalar("SELECT COUNT(*) FROM synopses") + app.Scalar("SELECT COUNT(*) FROM chapter_ends"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'chapters'"));
+        // A chapter ends with a final round, never overlaps another and keeps its rounds; a synopsis keeps its text.
+        Assert.Equal(1, app.Scalar("""
+            INSERT INTO chapters (adventure_id, first_round, last_round, closed_by, summary, rounds_summarized, closed_at)
+            VALUES (1, 0, 1, 'scene', 'A chapter.', 2, 'now') RETURNING id
+            """));
+        Assert.Contains("final round", Assert.Throws<SqliteException>(() => app.Scalar("""
+            INSERT INTO chapters (adventure_id, first_round, last_round, closed_by, summary, rounds_summarized, closed_at)
+            VALUES (1, 2, 3, 'fallback', '', 0, 'now') RETURNING id
+            """)).Message);
+        Assert.Contains("overlap", Assert.Throws<SqliteException>(() => app.Scalar("""
+            INSERT INTO chapters (adventure_id, first_round, last_round, closed_by, summary, rounds_summarized, closed_at)
+            VALUES (1, 1, 2, 'fallback', '', 0, 'now') RETURNING id
+            """)).Message);
+        Assert.Contains("keeps its rounds", Assert.Throws<SqliteException>(() => app.Scalar("UPDATE chapters SET last_round = 2 RETURNING id")).Message);
+        Assert.Throws<SqliteException>(() => app.Scalar("UPDATE chapters SET closed_by = 'forgotten' RETURNING id"));
+        Assert.Equal(1, app.Scalar("INSERT INTO synopses (adventure_id, through_round, chapters, text, created_at) VALUES (1, 1, 1, 'So far.', 'now') RETURNING id"));
+        Assert.Contains("history", Assert.Throws<SqliteException>(() => app.Scalar("UPDATE synopses SET text = 'Other.' RETURNING id")).Message);
+        Assert.Equal(1, app.Scalar("UPDATE synopses SET pinned = 1 RETURNING id"));
+        // They go with their adventure.
+        Assert.Equal(1, app.Scalar("PRAGMA foreign_keys = ON; DELETE FROM adventures WHERE id = 1 RETURNING id"));
+        Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM chapters") + app.Scalar("SELECT COUNT(*) FROM synopses"));
+    }
+
+    [Fact]
     public void The_embedded_scripts_are_numbered_from_1_without_gaps()
     {
         var numbers = Migrator.Scripts().Select(s => s.Number).ToList();

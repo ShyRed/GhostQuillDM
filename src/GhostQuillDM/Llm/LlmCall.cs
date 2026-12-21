@@ -33,6 +33,12 @@ public static class LlmPurposes
     /// <summary>The Archivist turning a final round into memories and thread changes (#17, ADR-0021): a JSON chat on the utility model.</summary>
     public const string Archivist = "archivist";
 
+    /// <summary>Closing a chapter: its summary from its rounds' summaries (#21, ADR-0027), a JSON chat on the utility model.</summary>
+    public const string ChapterSummary = "chapter_summary";
+
+    /// <summary>Refreshing the synopsis from the chapter summaries after a chapter closed (#21, ADR-0027), a JSON chat on the utility model.</summary>
+    public const string Synopsis = "synopsis";
+
     /// <summary>An admin's provider test (streamed, or the structured-output test).</summary>
     public const string ProviderTest = "provider_test";
 

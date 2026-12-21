@@ -2,9 +2,18 @@ using System.Security.Cryptography;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Turns;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Memory;
+
+/// <summary>
+/// The work of one memory pass (<see cref="Archivist.StartPass"/>): it calls <c>giveWay</c> before its first LLM call, and returns the database
+/// work that records its result (run in the transaction that marks its job done) or the error code it failed with. A provider's failure may be
+/// thrown (<see cref="LlmException"/>): it is reported by its code.
+/// </summary>
+internal delegate Task<(Func<SqliteConnection, SqliteTransaction, Task>? Record, string? Error)> MemoryPass(Func<CancellationToken, Task> giveWay,
+    CancellationToken cancel);
 
 /// <summary>
 /// The "archivist" turn-final hook (#17, spec §6, ADR-0002, ADR-0003, ADR-0017, ADR-0021): when a round's DM turn becomes final, its job starts
@@ -39,6 +48,9 @@ public sealed class Archivist(
 {
     public const string HookName = "archivist";
 
+    /// <summary>The Archivist's own pass, as the log names it (a chapter close is another pass, <see cref="ChapterHook"/>).</summary>
+    private const string ArchivistPass = "Archivist";
+
     private readonly Lock _lock = new();
 
     /// <summary>The passes under way, by job; a pass removes itself when it has reported.</summary>
@@ -63,11 +75,14 @@ public sealed class Archivist(
     private static readonly TimeSpan YieldPoll = TimeSpan.FromSeconds(1);
 
     /// <summary>A pass under way: its adventure and round, its cancellation, why it was cancelled, and a task that completes once it has reported.</summary>
-    private sealed class Running(long adventureId, int round, CancellationToken stopping)
+    private sealed class Running(long adventureId, int round, bool chapter, CancellationToken stopping)
     {
         public long AdventureId { get; } = adventureId;
 
         public int Round { get; } = round;
+
+        /// <summary>A chapter close (#21), not the Archivist's own pass.</summary>
+        public bool Chapter { get; } = chapter;
 
         public CancellationTokenSource Cancel { get; } = CancellationTokenSource.CreateLinkedTokenSource(stopping);
 
@@ -86,9 +101,19 @@ public sealed class Archivist(
     private TurnFinality Finality => services.GetRequiredService<TurnFinality>();
 
     /// <summary>Starts the pass in the background and leaves the job running until it reports (ADR-0017's slow work).</summary>
-    public Task<TurnFinalResult> RunAsync(TurnFinal turn, TurnFinalJob job, CancellationToken ct)
+    public Task<TurnFinalResult> RunAsync(TurnFinal turn, TurnFinalJob job, CancellationToken ct) => StartPass(turn, job, ArchivistPass, ProduceAsync(turn));
+
+    /// <summary>
+    /// Starts a memory pass for <paramref name="job"/> in the background and returns <see cref="TurnFinalResult.Started"/>: the Archivist's own, or
+    /// a chapter close (#21, <see cref="ChapterHook"/>). Every pass is handled alike: it gives way to DM turns before its first LLM call
+    /// (<paramref name="produce"/> calls the given function for that), a DM turn reading memory waits for it (<see cref="WaitAsync"/>), one that
+    /// does not stops it once it calls (<see cref="StopCalling"/>), a stopped pass is set aside rather than failed, a rebuild stops passes of the
+    /// rounds it drops, and whatever happens the pass reports to the outbox: the database work it produced, with the job's done mark, or its
+    /// error. <paramref name="pass"/> names it in the log.
+    /// </summary>
+    internal Task<TurnFinalResult> StartPass(TurnFinal turn, TurnFinalJob job, string pass, MemoryPass produce)
     {
-        var running = new Running(turn.AdventureId, turn.Round, lifetime.ApplicationStopping);
+        var running = new Running(turn.AdventureId, turn.Round, pass != ArchivistPass, lifetime.ApplicationStopping);
         Running? previous;
         lock (_lock)
         {
@@ -101,7 +126,7 @@ public sealed class Archivist(
             Stop(previous);
         }
         var run = job.Run;
-        Observe(turn.AdventureId, queue.StartBackground(() => PassAsync(turn, run, running)));
+        Observe(turn.AdventureId, queue.StartBackground(() => PassAsync(turn, run, running, pass, produce)));
         return Task.FromResult(TurnFinalResult.Started);
     }
 
@@ -221,18 +246,15 @@ public sealed class Archivist(
 
     /// <summary>
     /// Part of a DM turn's work, before its prompt is built, once the prompt reads memory (ADR-0003; <c>GhostQuill:DmTurnReadsMemory</c>, #19):
-    /// if an Archivist pass of the adventure is still under way, waits for it, at most <c>GhostQuill:ArchivistWaitTimeout</c>, lifting its LLM job
-    /// ahead of other background work meanwhile (an interactive no-op job of the adventure on <paramref name="providerId"/>, spec §7); a pass that
-    /// was giving way to this turn goes ahead. A pass still under way then is stopped, so the turn's own call is not queued behind it; its job is
-    /// set aside (<see cref="MemoryErrors.ArchivistPreempted"/>, not counted as a try) and runs again after the turn. Returns at once if none runs.
+    /// if a memory pass of the adventure is still under way, waits for it, and for the passes it leads to (a chapter close the Archivist's pass made
+    /// due, #21), at most <c>GhostQuill:ArchivistWaitTimeout</c> in all, lifting their LLM jobs ahead of other background work meanwhile (an
+    /// interactive no-op job of the adventure on <paramref name="providerId"/>, spec §7); a pass that was giving way to this turn goes ahead. A pass
+    /// still under way then is stopped, so the turn's own call is not queued behind it; its job is set aside
+    /// (<see cref="MemoryErrors.ArchivistPreempted"/>, not counted as a try) and runs again after the turn. Returns at once if none runs.
     /// </summary>
     public async Task WaitAsync(long adventureId, long providerId, CancellationToken cancel)
     {
-        Running[] running;
-        lock (_lock)
-        {
-            running = [.. _running.Values.Where(r => r.AdventureId == adventureId)];
-        }
+        var running = RunningOf(adventureId);
         if (running.Length == 0)
         {
             return;
@@ -240,7 +262,12 @@ public sealed class Archivist(
         Change(adventureId, writing: 0, waiting: 1);
         try
         {
-            await WaitForAsync(adventureId, providerId, running, cancel);
+            var until = clock.GetUtcNow() + options.Value.ArchivistWaitTimeout;
+            // A pass that ends may have made another due (the Archivist's pass, a chapter close): it is waited for too, within the same bound.
+            while (running.Length > 0 && await WaitForAsync(adventureId, providerId, running, until - clock.GetUtcNow(), cancel))
+            {
+                running = RunningOf(adventureId);
+            }
         }
         finally
         {
@@ -254,15 +281,32 @@ public sealed class Archivist(
         }
     }
 
-    /// <summary>Waits until the passes have reported or the wait's bound has passed, with the barrier job that lifts them in the lane.</summary>
-    private async Task WaitForAsync(long adventureId, long providerId, Running[] running, CancellationToken cancel)
+    /// <summary>The adventure's passes under way.</summary>
+    private Running[] RunningOf(long adventureId)
     {
+        lock (_lock)
+        {
+            return [.. _running.Values.Where(r => r.AdventureId == adventureId)];
+        }
+    }
+
+    /// <summary>
+    /// Waits until the passes have reported or <paramref name="timeout"/> has passed, with the barrier job that lifts them in the lane; true when they
+    /// all reported.
+    /// </summary>
+    private async Task<bool> WaitForAsync(long adventureId, long providerId, Running[] running, TimeSpan timeout, CancellationToken cancel)
+    {
+        var ended = Task.WhenAll(running.Select(r => r.Ended.Task));
+        if (timeout <= TimeSpan.Zero)
+        {
+            return ended.IsCompleted;
+        }
         using (var wait = CancellationTokenSource.CreateLinkedTokenSource(cancel))
         {
             var barrier = jobs.RunAsync(new LlmJob(providerId, LlmJobPriority.Interactive, adventureId), _ => Task.FromResult(true), wait.Token);
             try
             {
-                await Task.WhenAny(Task.WhenAll(running.Select(r => r.Ended.Task)), Task.Delay(options.Value.ArchivistWaitTimeout, clock, wait.Token));
+                await Task.WhenAny(ended, Task.Delay(timeout, clock, wait.Token));
                 cancel.ThrowIfCancellationRequested();
             }
             finally
@@ -278,6 +322,7 @@ public sealed class Archivist(
                 }
             }
         }
+        return ended.IsCompleted;
     }
 
     /// <summary>
@@ -296,7 +341,8 @@ public sealed class Archivist(
             List<Running> dropped;
             lock (_lock)
             {
-                dropped = [.. _running.Values.Where(r => r.AdventureId == adventureId && r.Round >= rebuilt.FromRound)];
+                // The Archivist's passes from the round the rebuild starts at, and the chapter closes from the chapter containing it.
+                dropped = [.. _running.Values.Where(r => r.AdventureId == adventureId && r.Round >= (r.Chapter ? rebuilt.ChaptersFrom : rebuilt.FromRound))];
             }
             foreach (var running in dropped)
             {
@@ -310,36 +356,51 @@ public sealed class Archivist(
         }, ct);
 
     /// <summary>One pass; whatever happens it reports to the outbox (unless the server is stopping: then the next start runs the job again).</summary>
-    private async Task PassAsync(TurnFinal turn, TurnFinalRun run, Running running)
+    private async Task PassAsync(TurnFinal turn, TurnFinalRun run, Running running, string pass, MemoryPass produce)
     {
         try
         {
             string? error;
-            ArchivistResult? result = null;
+            Func<SqliteConnection, SqliteTransaction, Task>? record = null;
             try
             {
-                (result, error) = await ProduceAsync(turn, running);
+                (record, error) = await produce(cancel => GiveWayAsync(running, cancel), running.Cancel.Token);
             }
             catch (OperationCanceledException) when (running.Cancel.IsCancellationRequested)
             {
                 error = running.Preempted ? MemoryErrors.ArchivistPreempted : TurnErrors.Interrupted;
             }
+            catch (LlmException ex)
+            {
+                // Only the code: the provider's message is remote text and stays out of the log.
+                logger.LogWarning("The {Pass} of round {Round} of adventure {Adventure} failed: {Code}", pass, turn.Round, turn.AdventureId, ex.Code);
+                error = ex.Code;
+            }
+            catch (HttpRequestException)
+            {
+                logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached for the {Pass}.", turn.AdventureId, pass);
+                error = TurnErrors.ConnectionFailed;
+            }
+            catch (CryptographicException)
+            {
+                error = TurnErrors.ApiKeyUnreadable;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogError("The Archivist of round {Round} of adventure {Adventure} threw {Exception}.", turn.Round, turn.AdventureId, ex.GetType().Name);
+                logger.LogError("The {Pass} of round {Round} of adventure {Adventure} threw {Exception}.", pass, turn.Round, turn.AdventureId, ex.GetType().Name);
                 error = TurnErrors.ServerError;
             }
             if (lifetime.ApplicationStopping.IsCancellationRequested)
             {
                 return;
             }
-            if (running.Preempted && result is null)
+            if (running.Preempted && record is null)
             {
                 // Stopped by a DM turn that waited for it: not a failure, and not a try (I-1 of #17's review).
                 await Finality.ReleaseAsync(run, MemoryErrors.ArchivistPreempted);
                 return;
             }
-            await ReportAsync(turn, run, result, error);
+            await ReportAsync(turn, run, pass, record, error);
         }
         finally
         {
@@ -348,14 +409,13 @@ public sealed class Archivist(
     }
 
     /// <summary>Records the pass's result, or its failure; a failure to record the result is recorded as a failure, so the job is tried again.</summary>
-    private async Task ReportAsync(TurnFinal turn, TurnFinalRun run, ArchivistResult? result, string? error)
+    private async Task ReportAsync(TurnFinal turn, TurnFinalRun run, string pass, Func<SqliteConnection, SqliteTransaction, Task>? record, string? error)
     {
         try
         {
-            if (result is not null)
+            if (record is not null)
             {
-                await Finality.CompleteAsync(run, (connection, transaction) => MemoryStore.ApplyAsync(connection, transaction, turn, result, clock.GetUtcNow(),
-                    logger));
+                await Finality.CompleteAsync(run, record);
                 // The round's new memories get their vectors in the background, if the provider has an embeddings endpoint (#24).
                 services.GetService<MemoryEmbedder>()?.Kick();
                 return;
@@ -363,17 +423,16 @@ public sealed class Archivist(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogError("Storing the Archivist's result for round {Round} of adventure {Adventure} threw {Exception}.", turn.Round, turn.AdventureId,
+            logger.LogError("Storing the {Pass}'s result for round {Round} of adventure {Adventure} threw {Exception}.", pass, turn.Round, turn.AdventureId,
                 ex.GetType().Name);
             error = TurnErrors.ServerError;
         }
         await Finality.FailAsync(run, error ?? TurnErrors.ServerError);
     }
 
-    /// <summary>The validated result of the round, or the error code the pass failed with.</summary>
-    private async Task<(ArchivistResult? Result, string? Error)> ProduceAsync(TurnFinal turn, Running running)
+    /// <summary>The Archivist's pass over the final turn <paramref name="turn"/>: the database work that stores its validated result, or the error code it failed with.</summary>
+    private MemoryPass ProduceAsync(TurnFinal turn) => async (giveWay, cancel) =>
     {
-        var cancel = running.Cancel.Token;
         if (await store.ReadInputAsync(turn, cancel) is not { } input)
         {
             return (null, ErrorCodes.NotFound);
@@ -384,43 +443,29 @@ public sealed class Archivist(
             logger.LogInformation("card_name_player: the card(s) {Cards} of adventure {Adventure} share a name with a player character.",
                 string.Join(", ", shared), turn.AdventureId);
         }
-        try
+        if (input.ProviderId is not { } providerId || await providers.GetUtilityTargetAsync(providerId, cancel) is not { } target)
         {
-            if (input.ProviderId is not { } providerId || await providers.GetUtilityTargetAsync(providerId, cancel) is not { } target)
-            {
-                return (null, TurnErrors.NoProvider);
-            }
-            await GiveWayAsync(running, cancel);
-            // The strict schema goes to the server (grammar mode enforces its bounds); the reply is checked against its shape only, so one
-            // operation out of bounds is dropped by ArchivistRules instead of costing the whole reply.
-            var reply = await llm.ChatJsonAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Archivist, turn.AdventureId, turn.Round),
-                input.Language, ArchivistPrompts.Messages(input), ArchivistSchema.Schema, MemoryJsonContext.Default.ArchivistReply,
-                ArchivistPrompts.MaxTokens(input.ContextSize), options.Value.LlmCallTimeout, cancel, ArchivistSchema.Shape);
-            var result = ArchivistRules.Validate(reply.Value, input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language));
-            if (result.Dropped.Count > 0)
-            {
-                // Codes only: the operations are model text.
-                logger.LogWarning("The Archivist's result for round {Round} of adventure {Adventure} had {Count} invalid operation(s): {Codes}", turn.Round,
-                    turn.AdventureId, result.Dropped.Count, string.Join(", ", result.Dropped));
-            }
-            return result.IsEmpty ? (null, MemoryErrors.ArchivistInvalid) : (result, null);
+            return (null, TurnErrors.NoProvider);
         }
-        catch (LlmException ex)
+        await giveWay(cancel);
+        // The strict schema goes to the server (grammar mode enforces its bounds); the reply is checked against its shape only, so one
+        // operation out of bounds is dropped by ArchivistRules instead of costing the whole reply.
+        var reply = await llm.ChatJsonAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Archivist, turn.AdventureId, turn.Round),
+            input.Language, ArchivistPrompts.Messages(input), ArchivistSchema.Schema, MemoryJsonContext.Default.ArchivistReply,
+            ArchivistPrompts.MaxTokens(input.ContextSize), options.Value.LlmCallTimeout, cancel, ArchivistSchema.Shape);
+        var result = ArchivistRules.Validate(reply.Value, input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language));
+        if (result.Dropped.Count > 0)
         {
-            // Only the code: the provider's message is remote text and stays out of the log.
-            logger.LogWarning("The Archivist of round {Round} of adventure {Adventure} failed: {Code}", turn.Round, turn.AdventureId, ex.Code);
-            return (null, ex.Code);
+            // Codes only: the operations are model text.
+            logger.LogWarning("The Archivist's result for round {Round} of adventure {Adventure} had {Count} invalid operation(s): {Codes}", turn.Round,
+                turn.AdventureId, result.Dropped.Count, string.Join(", ", result.Dropped));
         }
-        catch (HttpRequestException)
+        if (result.IsEmpty)
         {
-            logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached for the Archivist.", turn.AdventureId);
-            return (null, TurnErrors.ConnectionFailed);
+            return (null, MemoryErrors.ArchivistInvalid);
         }
-        catch (CryptographicException)
-        {
-            return (null, TurnErrors.ApiKeyUnreadable);
-        }
-    }
+        return ((connection, transaction) => MemoryStore.ApplyAsync(connection, transaction, turn, result, clock.GetUtcNow(), logger), null);
+    };
 
     /// <summary>Cancels a pass, tolerating one that has just ended.</summary>
     private static void Stop(Running running)

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Adventures;
 using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace GhostQuillDM.Memory;
@@ -15,6 +16,18 @@ public static class MemoryEndpoints
         var admin = app.MapGroup("/api/admin/adventures").RequireAuthorization(Policies.Admin);
         admin.MapGet("/{id:long}/memory", View);
         admin.MapPost("/{id:long}/memory/rebuild", Rebuild);
+        // The host's chapter control (#21, ADR-0027): the open chapter, and "end chapter". Host only (players get not_host).
+        var adventures = app.MapGroup("/api/adventures").RequireAuthorization(Policies.Active);
+        adventures.MapGet("/{id:long}/chapter", (long id, HttpContext http, ChapterService service, CancellationToken ct) =>
+            Chapter(service.GetAsync(AdventureEndpoints.UserId(http), id, ct)));
+        adventures.MapPost("/{id:long}/chapter/end", (long id, HttpContext http, ChapterService service, CancellationToken ct) =>
+            Chapter(service.EndAsync(AdventureEndpoints.UserId(http), id, ct)));
+    }
+
+    private static async Task<Results<Ok<ChapterStatus>, JsonHttpResult<ApiError>>> Chapter(Task<Outcome<ChapterStatus>> outcome)
+    {
+        var result = await outcome;
+        return result.Value is { } status ? TypedResults.Ok(status) : AdventureEndpoints.Problem(result);
     }
 
     private static async Task<Results<Ok<AdventureMemoryResponse>, NotFound<ApiError>>> View(long id, MemoryStore store, CancellationToken ct) =>

@@ -23,12 +23,20 @@ public sealed class PromptAssemblyTests
         new(id, 0, characterId is null ? "archivist" : "character", characterId, name, kind, aliases ?? [], description, visibility, status, [], notes ?? []);
 
     private static DmMemory Memory(IReadOnlyList<EntityCard>? cards = null, IReadOnlyList<RoundSummary>? summaries = null, IReadOnlyList<OpenThread>? threads = null,
-        int verbatimFrom = 0, int summariesFrom = 0, IEnumerable<int>? sceneEnds = null, IReadOnlyList<RetrievedMemory>? memories = null, string synopsis = "")
+        int verbatimFrom = 0, int summariesFrom = 0, IEnumerable<int>? sceneEnds = null, IReadOnlyList<RetrievedMemory>? memories = null, string synopsis = "",
+        IReadOnlyList<ChapterText>? chapters = null)
     {
         cards ??= [];
         IReadOnlyList<string> players = [.. Adventure.Characters.Select(c => c.Name)];
-        return new DmMemory(synopsis, threads ?? [], summaries ?? [], (sceneEnds ?? []).ToHashSet(), cards,
+        return new DmMemory(synopsis, threads ?? [], summaries ?? [], chapters ?? Unsummarized(sceneEnds ?? []), cards,
             new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))), memories ?? [], verbatimFrom, summariesFrom);
+    }
+
+    /// <summary>Closed chapters without summaries, each ending with one of <paramref name="ends"/>: only where the open chapter, the current scene, begins.</summary>
+    private static List<ChapterText> Unsummarized(IEnumerable<int> ends)
+    {
+        var sorted = ends.Order().ToList();
+        return [.. sorted.Select((end, i) => new ChapterText(i + 1, i == 0 ? 0 : sorted[i - 1] + 1, end, ""))];
     }
 
     private static List<PastRound> History(int rounds, int narration = 300) => [.. Enumerable.Range(0, rounds)
@@ -89,6 +97,88 @@ public sealed class PromptAssemblyTests
     }
 
     [Fact]
+    public void The_synopsis_comes_third_a_closed_chapter_within_the_compacted_rounds_stands_for_them_and_the_scene_is_the_open_chapter()
+    {
+        // Chapters 1 (rounds 0 to 3) and 2 (4 to 7) are closed; the compacted rounds are 2 to 9, the window starts at 10.
+        var chapters = new[] { new ChapterText(1, 0, 3, "CHAPTER-ONE told."), new ChapterText(2, 4, 7, "CHAPTER-TWO told.") };
+        // The retrieval (#20) offers a fact and the summary of round 5, which chapter 2's summary stands for: that one is shown, so it is left out.
+        RetrievedMemory[] retrieved = [new(1, 5, "round_summary", "SUMMARY-5 happened.", 5, "public"), new(2, 5, "fact", "FACT-OF-ROUND-5.", 5, "public")];
+        var plan = DmPrompts.TryPlan(Turn(History(14), Memory(summaries: Summaries(14), verbatimFrom: 10, summariesFrom: 2, synopsis: "SYNOPSIS-TEXT",
+            chapters: chapters, memories: retrieved), contextSize: 32768))!;
+        Assert.Contains("FACT-OF-ROUND-5.", plan.Messages[^1].Content);
+
+        var system = plan.Messages[0].Content;
+        Assert.True(system.IndexOf("BIBLE-TEXT", StringComparison.Ordinal) < system.IndexOf("## The story so far\n<synopsis>\nSYNOPSIS-TEXT\n</synopsis>",
+            StringComparison.Ordinal));
+        Assert.True(system.IndexOf("SYNOPSIS-TEXT", StringComparison.Ordinal) < system.IndexOf("<character-sheets>", StringComparison.Ordinal));
+        var earlier = system[system.IndexOf("<earlier-rounds>", StringComparison.Ordinal)..];
+        // Chapter 1 starts before the section: its rounds there are shown by their own summaries; chapter 2 lies within it, so its summary stands for
+        // its rounds.
+        Assert.Contains("Round 2: SUMMARY-2 happened.\nRound 3: SUMMARY-3 happened.\nChapter 2 (rounds 4 to 7): CHAPTER-TWO told.\n"
+            + "Round 8: SUMMARY-8 happened.\nRound 9: SUMMARY-9 happened.\n</earlier-rounds>", earlier);
+        Assert.DoesNotContain("CHAPTER-ONE", system);
+        Assert.DoesNotContain("SUMMARY-5 ", string.Join("\n", plan.Messages.Select(m => m.Content)));
+        // The open chapter starts with round 8: its rounds 8 and 9 are compacted, 10 to 13 verbatim, so the scene has nothing more to show.
+        Assert.DoesNotContain("Current scene", plan.Messages[^1].Content);
+        Assert.Equal((10, 2), (plan.VerbatimFrom, plan.SummariesFrom));
+
+        // With the compacted rounds starting at 10 (their oldest half dropped long ago), the open chapter's rounds 8 and 9 are the scene; chapter 2
+        // is no longer shown, the synopsis tells it.
+        plan = DmPrompts.TryPlan(Turn(History(14), Memory(summaries: Summaries(14), verbatimFrom: 12, summariesFrom: 10, synopsis: "SYNOPSIS-TEXT",
+            chapters: chapters), contextSize: 32768))!;
+        var notes = plan.Messages[^1].Content;
+        Assert.Contains("Current scene, as the rounds since it began went (those not shown above):\nRound 8: SUMMARY-8 happened.\nRound 9: SUMMARY-9 happened.",
+            notes);
+        Assert.DoesNotContain("CHAPTER-TWO", plan.Messages[0].Content);
+        Assert.Contains("Round 10: SUMMARY-10 happened.", plan.Messages[0].Content);
+    }
+
+    [Fact]
+    public void A_closed_chapter_without_a_summary_leaves_its_rounds_to_their_own_summaries_and_a_round_with_none_verbatim()
+    {
+        var summaries = Summaries(12).Where(s => s.Round != 5).ToList();
+        var plan = DmPrompts.TryPlan(Turn(History(12), Memory(summaries: summaries, verbatimFrom: 8, summariesFrom: 0,
+            chapters: [new ChapterText(1, 0, 6, "")]), contextSize: 32768))!;
+
+        var all = string.Join("\n", plan.Messages.Select(m => m.Content));
+        Assert.Contains("Round 4: SUMMARY-4 happened.\nRound 6: SUMMARY-6 happened.", plan.Messages[0].Content);
+        // Round 5 has no summary: it is shown verbatim before the window.
+        Assert.Contains("NARRATION-5 ", all);
+    }
+
+    [Fact]
+    public void A_closed_chapter_with_a_round_the_archivist_left_without_a_summary_is_shown_by_its_rounds_and_that_round_verbatim()
+    {
+        // The review's probe: 20 rounds, round 5 without a summary (dropped, or its job skipped), chapter 2 (rounds 4 to 7) built from 4, 6 and 7.
+        var summaries = Summaries(20).Where(s => s.Round != 5).ToList();
+        var chapters = new[] { new ChapterText(1, 0, 3, "CHAPTER-ONE told."), new ChapterText(2, 4, 7, "CHAPTER-TWO told.") };
+
+        var plan = DmPrompts.TryPlan(Turn(History(20), Memory(summaries: summaries, verbatimFrom: 16, chapters: chapters), contextSize: 32768))!;
+
+        var system = plan.Messages[0].Content;
+        Assert.Contains("Chapter 1 (rounds 0 to 3): CHAPTER-ONE told.\nRound 4: SUMMARY-4 happened.\nRound 6: SUMMARY-6 happened.\nRound 7: SUMMARY-7 happened.", system);
+        Assert.DoesNotContain("CHAPTER-TWO", system);
+        // Never a hole: round 5 is in no summary, so it is shown verbatim, before the window.
+        var verbatim = plan.Messages.Where(m => m.Role == "assistant").Select(m => m.Content).ToList();
+        Assert.StartsWith("NARRATION-5 ", verbatim[0]);
+        Assert.StartsWith("NARRATION-16 ", verbatim[1]);
+    }
+
+    [Fact]
+    public void A_synopsis_longer_than_its_cap_keeps_its_end_from_a_sentences_start()
+    {
+        var synopsis = string.Join(" ", Enumerable.Range(1, 300).Select(n => $"Event {n} happened."));
+
+        var plan = DmPrompts.TryPlan(Turn(History(3), Memory(synopsis: synopsis)))!;
+
+        var system = plan.Messages[0].Content;
+        var section = system[system.IndexOf("<synopsis>\n", StringComparison.Ordinal)..(system.IndexOf("</synopsis>", StringComparison.Ordinal) + 11)];
+        Assert.Matches(@"^<synopsis>\n\[…shortened\] Event \d+ happened\. .* Event 300 happened\.\n</synopsis>$", section);
+        Assert.InRange(DmPrompts.Length(section), 1, Budget() * 0.05);
+        AssertFits(plan.Messages);
+    }
+
+    [Fact]
     public void The_same_state_gives_the_same_prompt_byte_for_byte()
     {
         TurnPlan Build() => DmPrompts.TryPlan(Turn(History(12), Memory([Card(10, "Drowned Bell", "place")], Summaries(12),
@@ -142,7 +232,8 @@ public sealed class PromptAssemblyTests
         var budget = Budget();
 
         var roomy = DmPrompts.TryPlan(Turn(History(2), Memory(), bible: bible))!;
-        var crowded = DmPrompts.TryPlan(Turn(History(30, narration: 1500), Memory(summaries: Summaries(30)), bible: bible))!;
+        // (The memories' room is kept whatever the retrieval offers, #21's re-review.)
+        var crowded = DmPrompts.TryPlan(Turn(History(30, narration: 1200), Memory(summaries: Summaries(30)), bible: bible))!;
 
         string Shown(TurnPlan plan)
         {
@@ -245,7 +336,7 @@ public sealed class PromptAssemblyTests
     public void Rounds_without_a_summary_stay_verbatim_instead_of_leaving_a_hole()
     {
         // The Archivist stopped after round 3: the later rounds have no summary, so they are never compacted.
-        var plans = Play(16, round => Summaries(Math.Min(round, 4)), narration: 600);
+        var plans = Play(16, round => Summaries(Math.Min(round, 4)), narration: 450);
 
         var last = plans[^1];
         var prompt = All(last.Messages);

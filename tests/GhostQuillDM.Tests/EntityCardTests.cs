@@ -949,8 +949,9 @@ public sealed class EntityCardTests : IAsyncDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            // Later migrations are undone too (0018's columns and table, 0019's index), so they can run again after 0016.
-            command.CommandText = EmbeddingTests.UndoMigration0021 + " DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; DROP TABLE memory_indexes; "
+            // Later migrations are undone too (0018's columns and table, 0019's index, 0020's tables, 0021's), so they can run again after 0016.
+            command.CommandText = EmbeddingTests.UndoMigration0021 + " DROP TABLE chapter_ends; DROP TABLE synopses; DROP TABLE chapters; "
+                + "DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; DROP TABLE memory_indexes; "
                 + "DROP TABLE archivist_rebuilds; DROP TABLE card_notes; DROP TABLE card_values; DROP TABLE entity_cards; "
                 + "DROP TABLE token_calibrations; DROP TABLE card_versions; ALTER TABLE providers DROP COLUMN utility_context_size; "
                 + "ALTER TABLE dm_turns DROP COLUMN verbatim_from; ALTER TABLE dm_turns DROP COLUMN summaries_from; "
