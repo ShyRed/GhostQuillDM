@@ -54,10 +54,10 @@ public sealed class CodexUiTests
     private static string Json(object value) => JsonSerializer.Serialize(value, JsonSerializerOptions.Web);
 
     private static object CardOf(long id, string name, string kind, string visibility = "public", string status = "active", string[]? pinned = null,
-        object[]? notes = null) => new
+        object[]? notes = null, long? characterId = null) => new
     {
         id, name, kind, aliases = new[] { $"alias {Xss}" }, description = $"About {name} {Xss}", visibility, status, round = 0, origin = "archivist",
-        characterId = (long?)null, pinned = pinned ?? [], notes = notes ?? [],
+        characterId, pinned = pinned ?? [], notes = notes ?? [],
     };
 
     private static object Codex(bool host, bool secrets) => new
