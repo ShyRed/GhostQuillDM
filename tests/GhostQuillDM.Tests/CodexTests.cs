@@ -689,12 +689,13 @@ public sealed class CodexTests : IAsyncDisposable
         await table.Admin.WaitForArchivedAsync(table.Id, 0);
         // The host stays surprised and opens Jörg's card: public, at this version.
         var loaded = Assert.Single((await table.Alice.CodexOk(table.Id)).Cards);
+        var cardId = loaded.Id ?? throw new InvalidOperationException("The host's Codex gives no card id.");
         long Events() => _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND type = 'codex_changed'", table.Id);
 
         // Meanwhile round 1 becomes final and its Archivist makes the card DM-only.
         await PlayAsync(table, 2, 2);
         await table.Admin.WaitForArchivedAsync(table.Id, 1);
-        var stale = await table.Alice.UpdateCard(table.Id, loaded.Id!.Value,
+        var stale = await table.Alice.UpdateCard(table.Id, cardId,
             new { name = "Jörg", kind = "npc", aliases = Array.Empty<string>(), description = "The innkeeper, typo fixed.", visibility = "public", status = "active", version = loaded.Version });
 
         Assert.Equal((HttpStatusCode.Conflict, "card_changed"), (stale.StatusCode, await stale.ErrorCode()));
@@ -704,12 +705,12 @@ public sealed class CodexTests : IAsyncDisposable
         Assert.Equal(0, Events());
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM card_values WHERE source = 'host'"));
         // An edit without a version is refused; one made from the card as it is now is saved.
-        var unversioned = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/codex/cards/{loaded.Id}",
+        var unversioned = await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/codex/cards/{cardId}",
             new { name = "Jörg", kind = "npc", aliases = Array.Empty<string>(), description = "X.", visibility = "dm_only", status = "active" });
         Assert.Equal("invalid_request", await unversioned.ErrorCode());
         var current = (await table.Alice.CodexOk(table.Id, secrets: true)).Cards.Single().Version;
         Assert.NotEqual(loaded.Version, current);
-        var saved = await table.Alice.UpdateCardOk(table.Id, loaded.Id.Value, new
+        var saved = await table.Alice.UpdateCardOk(table.Id, cardId, new
         {
             name = "Jörg", kind = "npc", aliases = Array.Empty<string>(), description = "The innkeeper, typo fixed.", visibility = "dm_only",
             status = "active", version = current,
