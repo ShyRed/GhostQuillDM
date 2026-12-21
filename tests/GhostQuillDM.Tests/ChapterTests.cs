@@ -393,6 +393,9 @@ public sealed class ChapterTests : IAsyncDisposable
         Assert.True(system.IndexOf("SYNOPSIS-OF-THE-STORY", StringComparison.Ordinal) < system.IndexOf("<character-sheets>", StringComparison.Ordinal));
         // Rounds 1 and 2 are the two newest, verbatim; round 2 is in the open chapter, so the scene has nothing else to show.
         Assert.DoesNotContain("Current scene", messages[^1].Content);
+        // Neither the synopsis nor the chapter summary is a memory: the retrieval (#20) never offers them in the round's notes.
+        Assert.DoesNotContain("SYNOPSIS-OF-THE-STORY", messages[^1].Content);
+        Assert.DoesNotContain("A quiet chapter passed.", string.Join("\n", messages.Select(m => m.Content)));
     }
 
     [Fact]

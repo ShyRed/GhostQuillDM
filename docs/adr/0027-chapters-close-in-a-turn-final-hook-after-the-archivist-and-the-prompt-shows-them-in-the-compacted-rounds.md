@@ -36,5 +36,6 @@ Both are public, like the round summaries they come from: the templates (`chapte
 - The outbox's hooks may depend on each other (`After`): the open jobs of the hook named hold the dependent one back, also when that hook is no longer registered.
 - The admin's memory view shows the chapters (newest first, with rounds, reason, summary and pin), the synopsis with its earlier versions, and the chapters jobs not done; #30's list shows a given-up close by its hook, `chapters`.
 - A DM turn that reads memory may wait for a chapter close after the Archivist's pass, within the same bound.
+- The retrieved memories (#20, [ADR-0026](0026-memory-retrieval-by-fts5-and-a-scored-greedy-fill.md)) index the memories only, so a chapter summary or the synopsis is never retrieved; the rounds a chapter's summary stands for in section 6 count as shown, so their round summaries are not retrieved either, and the retrieval's scene text is the open chapter's.
 - Finishing an adventure closes no chapter by itself; its last chapter stays open (the Codex, #22, may want it closed).
 - The fake LLMs answer the chapter summary and the synopsis apart from other calls, recognised by `chapter_summary` and `story_synopsis` in their schemas.

@@ -101,8 +101,11 @@ public sealed class PromptAssemblyTests
     {
         // Chapters 1 (rounds 0 to 3) and 2 (4 to 7) are closed; the compacted rounds are 2 to 9, the window starts at 10.
         var chapters = new[] { new ChapterText(1, 0, 3, "CHAPTER-ONE told."), new ChapterText(2, 4, 7, "CHAPTER-TWO told.") };
+        // The retrieval (#20) offers a fact and the summary of round 5, which chapter 2's summary stands for: that one is shown, so it is left out.
+        RetrievedMemory[] retrieved = [new(1, 5, "round_summary", "SUMMARY-5 happened.", 5, "public"), new(2, 5, "fact", "FACT-OF-ROUND-5.", 5, "public")];
         var plan = DmPrompts.TryPlan(Turn(History(14), Memory(summaries: Summaries(14), verbatimFrom: 10, summariesFrom: 2, synopsis: "SYNOPSIS-TEXT",
-            chapters: chapters), contextSize: 32768))!;
+            chapters: chapters, memories: retrieved), contextSize: 32768))!;
+        Assert.Contains("FACT-OF-ROUND-5.", plan.Messages[^1].Content);
 
         var system = plan.Messages[0].Content;
         Assert.True(system.IndexOf("BIBLE-TEXT", StringComparison.Ordinal) < system.IndexOf("## The story so far\n<synopsis>\nSYNOPSIS-TEXT\n</synopsis>",

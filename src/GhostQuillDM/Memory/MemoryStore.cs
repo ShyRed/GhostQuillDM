@@ -248,11 +248,11 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         }
         if (result.Summary is { } summary)
         {
-            await InsertMemoryAsync(connection, transaction, turn, "round_summary", summary, result.SummaryImportance, ArchivistSchema.Public, [], at, ct);
+            await InsertMemoryAsync(connection, transaction, turn, ArchivistSchema.RoundSummary, summary, result.SummaryImportance, ArchivistSchema.Public, [], at, ct);
         }
         foreach (var fact in result.Facts)
         {
-            await InsertMemoryAsync(connection, transaction, turn, "fact", fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
+            await InsertMemoryAsync(connection, transaction, turn, ArchivistSchema.Fact, fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
         }
         await EntityCardStore.ApplyAsync(connection, transaction, turn, cards.Valid, now, ct);
         await EntityCardStore.SeedNpcsAsync(connection, transaction, turn.AdventureId, turn.Round, now, logger, ct);
@@ -351,6 +351,8 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
             await drop.ExecuteNonQueryAsync(ct);
         }
         await EntityCardStore.DropDerivedAsync(connection, transaction, adventureId, fromRound, ct);
+        // The dropped memories leave the index at once; the rounds' new ones are indexed before the next retrieval (#20). No index is made here.
+        await MemoryIndex.SyncAsync(connection, transaction, adventureId, create: false, ct);
         await using (var drop = connection.Command("DELETE FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook AND round >= $from", transaction)
             .With("$id", adventureId).With("$hook", hook).With("$from", fromRound))
         {

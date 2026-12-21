@@ -20,7 +20,7 @@ public sealed record SystemReport(
 /// <summary>
 /// Checks the platform assumptions the design depends on (docs/spec.md §15):
 /// FTS5 with diacritics folding and trigram, and German case-insensitive matching in invariant globalization mode (also by the entity cards'
-/// alias trigger).
+/// alias trigger); and the memory index of #20 as migration 0019 creates it, searched as the retrieval searches it.
 /// </summary>
 public static class SystemChecks
 {
@@ -36,6 +36,7 @@ public static class SystemChecks
         {
             Fts5Unicode61(connection),
             Fts5Trigram(connection),
+            MemorySearchIndex(connection),
         };
         checks.AddRange(GermanCasing());
 
@@ -80,6 +81,46 @@ public static class SystemChecks
             var upper = Count(connection, "SELECT COUNT(*) FROM fts_trigram WHERE fts_trigram MATCH 'HÖHLE'");
             var passed = lower == 1 && upper == 1;
             return new CheckResult(name, passed, passed ? null : $"Substring search: 'höhle' {lower}, 'HÖHLE' {upper}.");
+        }
+        catch (SqliteException ex)
+        {
+            return new CheckResult(name, false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The memory index (#20, ADR-0026) on this native SQLite: an adventure's two tables as the server creates them (<see cref="MemoryIndex.Create"/>:
+    /// prefix indexes, the trigram tokenizer with remove_diacritics), a decomposed German sentence indexed as the server indexes it (composed), and
+    /// the retrieval's own queries (<see cref="MemorySearch"/>) with <c>bm25()</c>: a word without its umlaut by prefix, a compound's part without
+    /// its umlaut by trigram, and FTS5 syntax in the text kept as text.
+    /// </summary>
+    private static CheckResult MemorySearchIndex(SqliteConnection connection)
+    {
+        const string name = "fts5_memory_search";
+        try
+        {
+            MemoryIndex.Create(connection, null, 1);
+            var words = MemoryIndex.WordsTable(1);
+            var trigrams = MemoryIndex.TrigramsTable(1);
+            foreach (var table in new[] { words, trigrams })
+            {
+                using var insert = connection.CreateCommand();
+                insert.CommandText = $"INSERT INTO {table} (rowid, text) VALUES (1, $first), (2, 'Die Brücke brach.')";
+                insert.Parameters.AddWithValue("$first", StoryNames.Normalize("Jo\u0308rg fand die Drachenho\u0308hle no\u0308rdlich von Eldmoor."));
+                insert.ExecuteNonQuery();
+            }
+            long Found(string table, string? query)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = $"SELECT COUNT(*) FROM {table} WHERE {table} MATCH $query AND bm25({table}) < 0";
+                command.Parameters.AddWithValue("$query", query ?? "");
+                return query is null ? -1 : (long)command.ExecuteScalar()!;
+            }
+            var word = Found(words, MemorySearch.WordQuery(MemorySearch.Terms("NORDLICHE \"jorg\" NEAR(", "de")));
+            var compound = Found(trigrams, MemorySearch.TrigramQuery(MemorySearch.Terms("hohle -text:x", "de")));
+            var composed = Found(words, MemorySearch.Quoted("jörg"));
+            var passed = word == 1 && compound == 1 && composed == 1;
+            return new CheckResult(name, passed, passed ? null : $"Memory search: words {word}, compound part {compound}, composed {composed}.");
         }
         catch (SqliteException ex)
         {

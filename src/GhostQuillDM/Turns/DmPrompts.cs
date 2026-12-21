@@ -204,7 +204,9 @@ public static class DmPrompts
     /// are cut from their start, the older first, then their actions, never below their floors.</item>
     /// <item>This round's actions get what they need, by the reading rule of ADR-0016, cut to equal shares with the marker when they do not fit;
     /// never less than the read limit each.</item>
-    /// <item>The cards and memories within their caps, whole, in order; an NPC's card memory with its sheet out of the cards' room.</item>
+    /// <item>The cards within their cap, whole, in order; an NPC's card memory with its sheet out of the cards' room. The retrieved memories claim
+    /// their whole cap (or what is left), so nothing after depends on what the retrieval offers; they are filled, whole and in its order, once the
+    /// rest is known, less the round summaries the prompt shows (compacted, in the scene, or of a round shown verbatim).</item>
     /// <item>The older rounds verbatim and the compacted rounds' summaries share the rest (<see cref="Compacted"/>); only what they leave goes to
     /// the bible and the sheets beyond their caps (the bible in steps of <see cref="PromptBudget.BibleStep"/>).</item>
     /// </list>
@@ -299,8 +301,8 @@ public static class DmPrompts
 
         // 5. The compacted rounds' summaries the turns before showed are set aside first (within their cap), so the section never has to shrink
         // for this turn's cards; a compaction this turn frees far more of the verbatim rounds' room than its summaries take. Then the triggered
-        // cards and the retrieved memories, whole, within their caps; the NPCs' card memory goes with their sheets, out of the cards' room (its
-        // cards may be secret, so the read limit never counts on it).
+        // cards, whole, within their cap; the NPCs' card memory goes with their sheets, out of the cards' room (its cards may be secret, so the
+        // read limit never counts on it).
         var summariesClaim = memory is null ? 0 : Math.Clamp(EarlierCost(language, Earlier(language, memory, memory.SummariesFrom, Math.Min(end, memory.VerbatimFrom))),
             0, Math.Min(Share(budget, PromptBudget.SummariesShare), Math.Max(0, left)));
         left -= summariesClaim;
@@ -318,9 +320,16 @@ public static class DmPrompts
             var listed = (adventure.Npcs ?? []).Where(n => n.Id is not null).Select(n => n.Id!.Value).ToHashSet();
             var cards = TriggeredCards(memory, input, sceneRounds).Where(c => c.CharacterId is not { } id || !listed.Contains(id));
             left -= notes.AddBlock("cards-block", "cards", cards.Select(c => Card(language, c)), cardsRoom);
-            left -= notes.AddBlock("memories-block", "memories", memory.Memories.Select(m => MemoryLine(language, m)),
-                Math.Min(Share(budget, PromptBudget.MemoriesShare), Math.Max(0, left)));
         }
+        // The retrieved memories (#20, ADR-0026), whole, within their cap: what they take is measured here, without the round summaries of the
+        // rounds from where the compaction starts (all shown); they are filled once the rest of the prompt is known, within that, as they also leave
+        // out the summaries the scene shows. The bible and the sheets beyond their caps count them at their whole cap, so their cut, in the
+        // system message, never moves with what the retrieval offers.
+        var memoriesCap = memory is null ? 0 : Math.Min(Share(budget, PromptBudget.MemoriesShare), Math.Max(0, left));
+        var shownFrom = memory is null ? 0 : Math.Min(memory.SummariesFrom, Math.Min(end, Math.Max(memory.VerbatimFrom, older.Count > 0 ? older[0].Number : end)));
+        List<RetrievedMemory> offered = memory is null ? [] : [.. memory.Memories.Where(m => m.Kind != ArchivistSchema.RoundSummary || m.Round < shownFrom)];
+        var memoriesRoom = notes.Measure("memories-block", "memories", offered.Select(m => MemoryLine(language, m)), memoriesCap);
+        left -= memoriesRoom;
 
         // 6. The older rounds verbatim and the summaries share the rest; only then do the bible and the sheets take what is left.
         var olderShown = older.Select(r => new Shown(r, Asked(language, r, pastActions, marker), r.Narration)).ToList();
@@ -342,16 +351,21 @@ public static class DmPrompts
         }
         else
         {
-            (verbatim, earlier, var from, var sfrom) = Compacted(language, memory, olderShown, end, Math.Max(0, left) + summariesClaim, overhead,
-                Share(budget, PromptBudget.SummariesShare));
+            (verbatim, earlier, var from, var sfrom, var compacted) = Compacted(language, memory, olderShown, end, Math.Max(0, left) + summariesClaim,
+                overhead, Share(budget, PromptBudget.SummariesShare));
             (verbatimFrom, summariesFrom) = (from, sfrom);
             var hidden = verbatim.Select(v => v.Round.Number).Concat(memory.Summaries.Where(s => s.Round >= sfrom && s.Round < from).Select(s => s.Round))
                 .ToHashSet();
-            notes.Scene(Scene(language, [.. sceneRounds.Where(s => !hidden.Contains(s.Round))], sceneClaim - notes.Wrapper));
+            var (scene, inScene) = Scene(language, [.. sceneRounds.Where(s => !hidden.Contains(s.Round))], sceneClaim - notes.Wrapper);
+            notes.Scene(scene);
+            // Exactly the round summaries the prompt shows, or whose round it shows verbatim, are left out of the memories.
+            var shown = verbatim.Concat(kept).Select(v => v.Round.Number).Concat(compacted).Concat(inScene).ToHashSet();
+            notes.AddBlock("memories-block", "memories",
+                offered.Where(m => m.Kind != ArchivistSchema.RoundSummary || !shown.Contains(m.Round)).Select(m => MemoryLine(language, m)), memoriesRoom);
         }
         // The verbatim rounds own the rest while any older round is not shown verbatim (the window grows into it); only beyond that may the bible
         // and the sheets take more, so their cut never moves with the window between compactions.
-        left = verbatim.Count < older.Count ? 0 : left + summariesClaim - verbatim.Sum(v => v.Cost(overhead)) - Length(earlier);
+        left = verbatim.Count < older.Count ? 0 : left + summariesClaim - verbatim.Sum(v => v.Cost(overhead)) - Length(earlier) - (memoriesCap - memoriesRoom);
         // What the bible and the sheets take beyond their caps is measured as cut, so a space trimmed at a cut never makes it more than is left.
         var bibleCost = Length(OrNone(language, CutEnd(bible, bibleCap, marker)));
         var bibleShown = BibleWithin(bible, bibleCap, Math.Max(0, left), Math.Max(1, Share(budget, PromptBudget.BibleStep)));
@@ -436,8 +450,9 @@ public static class DmPrompts
         + (round.Actions.Count * (MinKeptPerPart + Length(PromptTemplates.Text(language, "cut-marker")) + 1));
 
     /// <summary>
-    /// The compaction of the older rounds (spec §6, ADR-0025), with memory: the rounds shown verbatim, the compacted rounds' section and where the
-    /// window and the section now start. Both starts are recorded with the attempt and only move on:
+    /// The compaction of the older rounds (spec §6, ADR-0025), with memory: the rounds shown verbatim, the compacted rounds' section, where the
+    /// window and the section now start, and the rounds the section shows (a chapter's included, #21), which the retrieved memories leave out (#20).
+    /// Both starts are recorded with the attempt and only move on:
     /// <list type="bullet">
     /// <item>The verbatim window starts where the turns before left it (or at the oldest round loaded). When it and the section do not fit
     /// <paramref name="room"/>, its oldest rounds leave it at once, until it fills at most half of what the section leaves, so it then grows for
@@ -451,8 +466,8 @@ public static class DmPrompts
     /// last resort, the window's oldest rounds. The window does not wait for them (nor move back once they are summarized).</item>
     /// </list>
     /// </summary>
-    private static (List<Shown> Verbatim, string Earlier, int From, int SummariesFrom) Compacted(string language, DmMemory memory, List<Shown> older,
-        int end, int room, int overhead, int cap)
+    private static (List<Shown> Verbatim, string Earlier, int From, int SummariesFrom, List<int> Compacted) Compacted(string language, DmMemory memory,
+        List<Shown> older, int end, int room, int overhead, int cap)
     {
         var summaries = memory.Summaries.ToDictionary(s => s.Round);
         // The section's cap, or less when not even that is left: then its oldest half goes at once too, and stays gone.
@@ -496,7 +511,9 @@ public static class DmPrompts
             verbatim.RemoveAt(0);
         }
         return (verbatim, earlier.Count == 0 ? "" : PromptTemplates.Render(language, "earlier-section",
-            new Dictionary<string, string> { ["summaries"] = string.Join("\n", earlier.Select(e => e.Line)) }), from, sfrom);
+            new Dictionary<string, string> { ["summaries"] = string.Join("\n", earlier.Select(e => e.Line)) }), from, sfrom,
+            // The rounds the section shows: by their own summaries, or by their chapter's, which stands for them (#21).
+            [.. earlier.SelectMany(e => Enumerable.Range(e.FirstRound, e.LastRound - e.FirstRound + 1))]);
     }
 
     /// <summary>One line of the compacted rounds' section: a closed chapter's summary standing for its rounds, or one round's summary.</summary>
@@ -556,8 +573,11 @@ public static class DmPrompts
         Length(PromptTemplates.Render(language, "scene-block", new Dictionary<string, string> { ["scene"] = "" }))
         + rounds.Sum(s => Length(SummaryLine(language, s)) + 1);
 
-    /// <summary>The scene block: the newest of its rounds' summaries that fit <paramref name="room"/>, oldest first; empty without any.</summary>
-    private static string Scene(string language, List<RoundSummary> rounds, int room)
+    /// <summary>
+    /// The scene block: the newest of its rounds' summaries that fit <paramref name="room"/>, oldest first; empty without any. With the rounds it
+    /// shows.
+    /// </summary>
+    private static (string Block, List<int> Rounds) Scene(string language, List<RoundSummary> rounds, int room)
     {
         var shown = new List<RoundSummary>();
         foreach (var summary in rounds.AsEnumerable().Reverse())
@@ -568,9 +588,10 @@ public static class DmPrompts
             }
             shown.Insert(0, summary);
         }
-        return shown.Count == 0
+        return (shown.Count == 0
             ? ""
-            : PromptTemplates.Render(language, "scene-block", new Dictionary<string, string> { ["scene"] = string.Join("\n", shown.Select(s => SummaryLine(language, s))) });
+            : PromptTemplates.Render(language, "scene-block", new Dictionary<string, string> { ["scene"] = string.Join("\n", shown.Select(s => SummaryLine(language, s))) }),
+            [.. shown.Select(s => s.Round)]);
     }
 
     /// <summary>
@@ -647,6 +668,23 @@ public static class DmPrompts
         /// <summary>Adds a block of whole items, as many as fit <paramref name="room"/> in their order (skipping those that do not); returns its cost.</summary>
         public int AddBlock(string template, string placeholder, IEnumerable<string> items, int room)
         {
+            var (cost, shown) = Fill(template, placeholder, items, room);
+            if (shown.Count == 0)
+            {
+                return 0;
+            }
+            _paid = true;
+            _blocks.Add(PromptTemplates.Render(language, template, new Dictionary<string, string> { [placeholder] = string.Join("\n", shown) }));
+            return cost;
+        }
+
+        /// <summary>What <see cref="AddBlock"/> would cost now, without adding the block.</summary>
+        public int Measure(string template, string placeholder, IEnumerable<string> items, int room) =>
+            Fill(template, placeholder, items, room) is { Shown.Count: > 0 } filled ? filled.Cost : 0;
+
+        /// <summary>The block's cost and items: as many as fit <paramref name="room"/> in their order, skipping those that do not.</summary>
+        private (int Cost, List<string> Shown) Fill(string template, string placeholder, IEnumerable<string> items, int room)
+        {
             var cost = (_paid ? 2 : Wrapper) + DmPrompts.Length(PromptTemplates.Render(language, template, new Dictionary<string, string> { [placeholder] = "" }));
             var shown = new List<string>();
             foreach (var item in items)
@@ -658,13 +696,7 @@ public static class DmPrompts
                     shown.Add(item);
                 }
             }
-            if (shown.Count == 0)
-            {
-                return 0;
-            }
-            _paid = true;
-            _blocks.Add(PromptTemplates.Render(language, template, new Dictionary<string, string> { [placeholder] = string.Join("\n", shown) }));
-            return cost;
+            return (cost, shown);
         }
 
         /// <summary>The notes as the start of the last user message, or nothing.</summary>
@@ -810,6 +842,10 @@ public static class DmPrompts
         }
         return low;
     }
+
+    /// <summary>The memories section's cap in code points for the turn (#20): what the retrieval offers enough memories to fill.</summary>
+    public static int MemoriesCap(TurnInput input) =>
+        Share(Budget(input.CharsPerToken ?? CharsPerToken(input.Adventure.Language), input.ContextSize, input.MaxTokens), PromptBudget.MemoriesShare);
 
     /// <summary>The prompt budget in characters: the context size less the reply's tokens, by <paramref name="charsPerToken"/>.</summary>
     private static int Budget(double charsPerToken, int contextSize, int maxTokens) =>
