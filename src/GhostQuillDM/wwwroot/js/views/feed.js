@@ -3,6 +3,7 @@ import { deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
+import { checkSoon } from '../notify.js';
 
 /** A roll's modifier with its sign, a zero included (+0), and a real minus sign. */
 const modifier = (n) => (n < 0 ? `−${-n}` : `+${n}`);
@@ -28,6 +29,8 @@ const PHASE_REFRESH_MS = 150;
 // While the user's own action is being condensed, the round is fetched again this often (the feed says nothing about it: it is private).
 const CONDENSE_POLL_MS = 1500;
 const LIVE = ['dm_turn_snapshot', 'dm_turn_delta'];
+// Events after which the notifications ask for the adventure list at once (#28): a DM turn starting, written or failing here.
+const NOTIFY_CHANGES = new Set(['adventure_state', 'dm_turn', 'dm_turn_started', 'dm_turn_failed']);
 
 /**
  * The adventure feed (docs/spec.md §8): the story, the round's player phase with the action box, and the OOC chat panel, live over
@@ -72,6 +75,7 @@ export async function feedView(app, id) {
       }
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
       if (SHEET_CHANGES.has(type)) party.refreshSoon();
+      if (NOTIFY_CHANGES.has(type)) checkSoon();
     },
     failed(text) {
       errors.replaceChildren(message('error', text));

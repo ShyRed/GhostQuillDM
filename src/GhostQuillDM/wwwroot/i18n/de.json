@@ -722,5 +722,19 @@
   "error.lease_expired": "Die Arbeit hat sich nicht rechtzeitig zurückgemeldet; sie wird erneut versucht.",
   "error.hook_failed": "Die Arbeit ist unerwartet gescheitert; sie wird erneut versucht.",
   "error.invalid_request": "Die Anfrage wurde nicht verstanden.",
-  "memory.rebuiltFrom": "Der Archivar geht {rounds} finale Runden noch einmal durch, ab Runde {from}, eine nach der anderen."
+  "memory.rebuiltFrom": "Der Archivar geht {rounds} finale Runden noch einmal durch, ab Runde {from}, eine nach der anderen.",
+  "adventures.yourTurn": "Du bist dran",
+  "adventures.needs.retry": "Braucht dich: DM-Zug fehlgeschlagen, erneut versuchen",
+  "adventures.needs.deadline_waiting": "Braucht dich: Zugfrist abgelaufen, niemand hat gehandelt",
+  "adventures.editWindow": "Letzter DM-Zug noch bearbeitbar",
+  "notify.toggle": "Benachrichtigungen in diesem Browser",
+  "notify.hint": "Solange ein Tab von GhostQuillDM offen ist, sagt dir dieser Browser, wenn du dran bist, wenn der DM geschrieben hat und als Host, wenn ein DM-Zug fehlgeschlagen ist.",
+  "notify.denied": "Dieser Browser blockiert Benachrichtigungen für diese Seite. Erlaube sie in den Website-Einstellungen des Browsers und schalte sie dann hier ein.",
+  "notify.unsupported": "Dieser Browser kann keine Benachrichtigungen anzeigen.",
+  "notify.your_turn.title": "Du bist dran: {title}",
+  "notify.your_turn.body": "Der DM hat geschrieben. Was tust du?",
+  "notify.dm_turn.title": "Neuer DM-Zug: {title}",
+  "notify.dm_turn.body": "Der DM hat den nächsten Zug geschrieben.",
+  "notify.failed.title": "In Gedanken versunken: {title}",
+  "notify.failed.body": "Der DM-Zug ist fehlgeschlagen. Öffne das Abenteuer, um ihn erneut zu versuchen."
 }

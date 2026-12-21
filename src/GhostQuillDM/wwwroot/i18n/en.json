@@ -722,5 +722,19 @@
   "error.lease_expired": "The work did not report in time; it is tried again.",
   "error.hook_failed": "The work failed unexpectedly; it is tried again.",
   "error.invalid_request": "The request was not understood.",
-  "memory.rebuiltFrom": "The Archivist goes through {rounds} final rounds again, from round {from}, one after another."
+  "memory.rebuiltFrom": "The Archivist goes through {rounds} final rounds again, from round {from}, one after another.",
+  "adventures.yourTurn": "Your turn",
+  "adventures.needs.retry": "Needs you: the DM turn failed, retry it",
+  "adventures.needs.deadline_waiting": "Needs you: the turn deadline passed with nobody acting",
+  "adventures.editWindow": "Latest DM turn still editable",
+  "notify.toggle": "Notify me in this browser",
+  "notify.hint": "While a tab of GhostQuillDM is open, this browser tells you when it is your turn, when the DM has written, and as host when a DM turn failed.",
+  "notify.denied": "This browser blocks notifications for this site. Allow them in the browser's site settings, then turn them on here.",
+  "notify.unsupported": "This browser cannot show notifications.",
+  "notify.your_turn.title": "Your turn: {title}",
+  "notify.your_turn.body": "The DM has written. What do you do?",
+  "notify.dm_turn.title": "New DM turn: {title}",
+  "notify.dm_turn.body": "The DM has written the next turn.",
+  "notify.failed.title": "Lost in thought: {title}",
+  "notify.failed.body": "The DM turn failed. Open the adventure to retry it."
 }

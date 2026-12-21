@@ -43,6 +43,7 @@ internal static class SqliteExtensions
 {
     public static SqliteCommand Command(this SqliteConnection connection, string sql, SqliteTransaction? transaction = null)
     {
+        SqlTrace.Add(sql);
         var command = connection.CreateCommand();
         command.CommandText = sql;
         command.Transaction = transaction;
@@ -57,4 +58,29 @@ internal static class SqliteExtensions
 
     public static string? GetNullableString(this SqliteDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+}
+
+/// <summary>
+/// Records the SQL of every command made with <see cref="SqliteExtensions.Command"/> on the current async flow, for tests that count the
+/// queries one piece of work runs (e.g. that the adventure list with its badges is one query, #28). Outside a recording it costs a null check.
+/// </summary>
+internal static class SqlTrace
+{
+    private static readonly AsyncLocal<List<string>?> Current = new();
+
+    /// <summary>Starts recording into <paramref name="statements"/> until the returned scope is disposed.</summary>
+    public static IDisposable Record(out List<string> statements)
+    {
+        var scope = new Scope(Current.Value);
+        statements = [];
+        Current.Value = statements;
+        return scope;
+    }
+
+    public static void Add(string sql) => Current.Value?.Add(sql);
+
+    private sealed class Scope(List<string>? previous) : IDisposable
+    {
+        public void Dispose() => Current.Value = previous;
+    }
 }

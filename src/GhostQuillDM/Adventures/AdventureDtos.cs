@@ -117,6 +117,12 @@ public sealed record AdventureResponse(
     }
 }
 
+/// <summary>
+/// An adventure in the user's list. <see cref="YourTurn"/>: the user's character can act in the open player phase and has not yet (#28).
+/// For the host only: <see cref="JoinRequestCount"/>, <see cref="Needs"/> (what waits for them, <see cref="HostNeeds"/>) and
+/// <see cref="EditWindow"/> (the latest DM turn may still be regenerated or edited; shown quietly, it needs nobody). <see cref="Turn"/>: the
+/// newest DM turn the DM wrote, null before the opening.
+/// </summary>
 public sealed record AdventureListItem(
     long Id,
     string Title,
@@ -127,11 +133,55 @@ public sealed record AdventureListItem(
     int PlayerCount,
     int MaxPlayers,
     int? JoinRequestCount,
-    DateTimeOffset CreatedAt)
+    DateTimeOffset CreatedAt,
+    bool YourTurn,
+    List<string>? Needs,
+    bool? EditWindow,
+    TurnMarker? Turn)
 {
-    public static AdventureListItem From(AdventureSummary s) => new(
-        s.Id, s.Title, s.State.ToDb(), s.Language, s.Role.ToApi(), s.HostName, s.PlayerCount, s.MaxPlayers,
-        s.Role == AdventureRole.Host ? s.JoinRequestCount : null, s.CreatedAt);
+    public static AdventureListItem From(AdventureSummary s)
+    {
+        var isHost = s.Role == AdventureRole.Host;
+        var attention = s.Attention;
+        return new(
+            s.Id, s.Title, s.State.ToDb(), s.Language, s.Role.ToApi(), s.HostName, s.PlayerCount, s.MaxPlayers,
+            isHost ? s.JoinRequestCount : null, s.CreatedAt,
+            attention?.YourTurn == true,
+            isHost ? HostNeeds.Of(s) : null,
+            isHost ? attention?.EditWindow == true : null,
+            attention?.Turn);
+    }
+}
+
+/// <summary>What waits for an adventure's host (<see cref="AdventureListItem.Needs"/>, #28), in this order.</summary>
+public static class HostNeeds
+{
+    /// <summary>The newest DM turn failed: the host's Retry starts it again.</summary>
+    public const string Retry = "retry";
+
+    /// <summary>Users ask to join.</summary>
+    public const string JoinRequests = "join_requests";
+
+    /// <summary>The turn deadline passed with nobody acting: no DM turn starts until the first action, or the host starts it.</summary>
+    public const string DeadlineWaiting = "deadline_waiting";
+
+    public static List<string> Of(AdventureSummary s)
+    {
+        var needs = new List<string>();
+        if (s.Attention?.RetryNeeded == true)
+        {
+            needs.Add(Retry);
+        }
+        if (s.JoinRequestCount > 0)
+        {
+            needs.Add(JoinRequests);
+        }
+        if (s.Attention?.DeadlineWaiting == true)
+        {
+            needs.Add(DeadlineWaiting);
+        }
+        return needs;
+    }
 }
 
 public sealed record JoinByCodeRequest(string? Code);

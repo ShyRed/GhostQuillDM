@@ -60,7 +60,20 @@ public sealed record AdventureSummary(
     int PlayerCount,
     int MaxPlayers,
     int JoinRequestCount,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    AdventureAttention? Attention = null);
+
+/// <summary>
+/// What one user's adventure list says about an adventure's newest round (#28): whether the user's character can act now and has not
+/// (<see cref="YourTurn"/>: Active, the player phase open, the character with a player, not Down or dead); for the host, whether its DM turn
+/// failed and waits for Retry (<see cref="RetryNeeded"/>), whether its turn deadline passed with nobody acting (<see cref="DeadlineWaiting"/>), and
+/// whether the latest DM turn is still in its edit window (<see cref="EditWindow"/>). <see cref="Turn"/>: the newest DM turn the DM wrote (not
+/// the host's edit), from which a browser tells that a new one was written. Players learn nothing here about the others' actions.
+/// </summary>
+public sealed record AdventureAttention(bool YourTurn, bool RetryNeeded, bool DeadlineWaiting, bool EditWindow, TurnMarker? Turn);
+
+/// <summary>A DM turn by its round and attempt (<see cref="AdventureAttention.Turn"/>).</summary>
+public sealed record TurnMarker(int Round, int Attempt);
 
 public static class AdventureText
 {

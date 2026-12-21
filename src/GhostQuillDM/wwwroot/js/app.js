@@ -11,6 +11,7 @@ import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
 import { callDetailView, callLogView } from './views/calls.js';
 import { memoryView } from './views/memory.js';
+import { startNotifications, stopNotifications } from './notify.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -111,6 +112,9 @@ async function render() {
   if (app.current?.cleanup) app.current.cleanup();
   app.current = null;
   renderNav();
+  // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
+  if (app.me?.status === 'active' && !app.me.mustChangePassword) startNotifications();
+  else stopNotifications();
   const path = route();
   let view;
   try {
