@@ -69,12 +69,9 @@ public static class MemoryApi
     public static string Json(object reply)
     {
         var json = JsonSerializer.SerializeToNode(reply)!.AsObject();
-        foreach (var name in new[] { "new_cards", "card_updates", "card_notes", "retired_cards" })
+        foreach (var name in new[] { "new_cards", "card_updates", "card_notes", "retired_cards" }.Where(n => !json.ContainsKey(n)))
         {
-            if (!json.ContainsKey(name))
-            {
-                json[name] = new JsonArray();
-            }
+            json[name] = new JsonArray();
         }
         return json.ToJsonString();
     }
