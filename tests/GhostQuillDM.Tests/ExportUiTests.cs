@@ -128,9 +128,8 @@ public sealed class ExportUiTests
         Assert.True(plain < active.IndexOf("danger-zone", StringComparison.Ordinal), active);
         Assert.DoesNotContain("export-finished", active);
         // Players get no export, in any state.
-        foreach (var state in new[] { "active", "paused", "finished" })
+        foreach (var player in new[] { "active", "paused", "finished" }.Select(state => Page(state, "player")))
         {
-            var player = Page(state, "player");
             Assert.DoesNotContain("export-panel", player);
             Assert.DoesNotContain("/export/", player);
         }

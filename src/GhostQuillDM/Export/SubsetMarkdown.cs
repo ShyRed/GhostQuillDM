@@ -293,21 +293,31 @@ public static partial class SubsetMarkdown
     /// punctuation and the <c>.</c> or <c>)</c> after a number (an ordered list), and the parts of GitHub's autolinks (<c>://</c>, <c>www.</c>);
     /// with <paramref name="hash"/> every <c>#</c> too (a heading's closing marks).
     /// </summary>
+    /// <summary>Whether the character at <paramref name="i"/> could start markup other than the subset's, and so gets a backslash.</summary>
+    private static bool NeedsEscape(string text, int i, bool lineStart, bool hash)
+    {
+        var c = text[i];
+        if (AlwaysEscaped.Contains(c, StringComparison.Ordinal) || (hash && c == '#'))
+        {
+            return true;
+        }
+        if (c == '&')
+        {
+            return Entity().IsMatch(text.AsSpan(i));
+        }
+        return lineStart && i == 0 && AsciiPunctuation.Contains(c, StringComparison.Ordinal);
+    }
+
     private static string EscapeText(string text, bool lineStart, bool hash)
     {
         var escaped = new StringBuilder(text.Length + 8);
         for (var i = 0; i < text.Length; i++)
         {
-            var c = text[i];
-            var escape = AlwaysEscaped.Contains(c, StringComparison.Ordinal)
-                || (c == '&' && Entity().IsMatch(text.AsSpan(i)))
-                || (hash && c == '#')
-                || (lineStart && i == 0 && AsciiPunctuation.Contains(c, StringComparison.Ordinal));
-            if (escape)
+            if (NeedsEscape(text, i, lineStart, hash))
             {
                 escaped.Append('\\');
             }
-            escaped.Append(c);
+            escaped.Append(text[i]);
         }
         var result = escaped.ToString();
         if (lineStart && LeadingNumber().Match(result) is { Success: true } number)

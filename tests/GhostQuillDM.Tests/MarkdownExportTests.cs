@@ -80,13 +80,12 @@ public sealed partial class MarkdownExportTests
     [InlineData("&lt;script&gt; &#60;img&#62;")]
     public void Raw_html_never_starts_in_narration_actions_titles_names_or_the_premise(string text)
     {
-        foreach (var story in new[]
+        foreach (var html in new[]
         {
             Story(narration: $"Before {text} after."), Story(action: $"Mira says {text} loudly."), Story(title: $"Crown {text}"),
             Story(character: $"Mira {text}"), Story(premise: $"Rises {text}."), Story(narration: text), Story(action: text),
-        })
+        }.Select(Rendered))
         {
-            var html = Rendered(story);
             Assert.DoesNotContain("<img", html);
             Assert.DoesNotContain("<script", html);
             Assert.DoesNotContain("<b>", html);
@@ -112,9 +111,8 @@ public sealed partial class MarkdownExportTests
     [InlineData("bob@evil.example")]
     public void Images_and_links_stay_text(string text)
     {
-        foreach (var story in new[] { Story(narration: text), Story(action: text), Story(title: text), Story(character: text) })
+        foreach (var html in new[] { Story(narration: text), Story(action: text), Story(title: text), Story(character: text) }.Select(Rendered))
         {
-            var html = Rendered(story);
             Assert.DoesNotContain("<a", html);
             Assert.DoesNotContain("<img", html);
         }
@@ -135,9 +133,8 @@ public sealed partial class MarkdownExportTests
     [InlineData("~~struck~~")]
     public void Headings_rules_tables_and_code_blocks_never_form(string text)
     {
-        foreach (var story in new[] { Story(narration: text), Story(action: text), Story(opening: text), Story(premise: text) })
+        foreach (var html in new[] { Story(narration: text), Story(action: text), Story(opening: text), Story(premise: text) }.Select(Rendered))
         {
-            var html = Rendered(story);
             Assert.DoesNotContain("<hr", html);
             Assert.DoesNotContain("<table", html);
             Assert.DoesNotContain("<pre", html);
