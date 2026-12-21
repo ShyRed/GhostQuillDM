@@ -322,7 +322,7 @@ public sealed class PromptAssemblyTests
     }
 
     /// <summary>Searching every term in turn, as #18 did: the reference the automaton must agree with.</summary>
-    private static IReadOnlyList<long> Naive(IReadOnlyList<(long Id, string[] Terms)> entries, string text) =>
+    private static IReadOnlyList<long> Naive(IReadOnlyList<(long Id, IEnumerable<string> Terms)> entries, string text) =>
         [.. entries.Select((e, order) => (e.Id, order, At: e.Terms.Select(t => FirstMention(StoryNames.Normalize(text), StoryNames.Normalize(t)))
                 .Where(at => at >= 0).DefaultIfEmpty(-1).Min()))
             .Where(e => e.At >= 0).OrderBy(e => e.At).ThenBy(e => e.order).Select(e => e.Id)];
@@ -347,12 +347,12 @@ public sealed class PromptAssemblyTests
     [Fact]
     public void The_alias_automaton_finds_exactly_what_searching_each_term_would()
     {
-        (long, string[])[] entries =
+        (long Id, IEnumerable<string> Terms)[] entries =
         [
             (1, ["Jörg", "der Schmied"]), (2, ["Höhle"]), (3, ["Straße"]), (4, ["Eldmoor"]), (5, ["Mara"]), (6, ["ıdris", "Ödön"]), (7, ["Ἀθηνᾶ", "Πέτρος"]),
             (8, ["Jo\u0308rg der Zweite"]), (9, ["ab", "abc", "bc"]), (10, ["SS"]), (11, ["Добрыня"]), (12, ["Ann-Marie"]),
         ];
-        var matcher = new AliasMatcher(entries.Select(e => (e.Item1, (IEnumerable<string>)e.Item2)));
+        var matcher = new AliasMatcher(entries);
         string[] texts =
         [
             "JÖRG geht in die Drachenhöhle, nicht in die HÖHLE.", "Die STRASSE und die straße.", "Eldmoor-Brücke, Tamara, mara!", "IDRIS und ıdris, ödön",
@@ -370,20 +370,20 @@ public sealed class PromptAssemblyTests
     {
         var random = new Random(19);
         string Word() => string.Concat(Enumerable.Range(0, random.Next(4, 9)).Select(_ => (char)('a' + random.Next(26))));
-        var cards = Enumerable.Range(1, 1000).Select(n => ((long)n, (IEnumerable<string>)[.. Enumerable.Range(0, 9).Select(_ => $"{Word()} {Word()}")])).ToList();
+        var cards = Enumerable.Range(1, 1000).Select(n => (Id: (long)n, Terms: Enumerable.Range(0, 9).Select(_ => $"{Word()} {Word()}").ToList())).ToList();
         var words = new List<string>();
         while (words.Sum(w => w.Length + 1) < 60_000)
         {
             words.Add(Word());
         }
-        foreach (var term in cards.Take(50).Select(c => c.Item2.First()))
+        foreach (var term in cards.Take(50).Select(c => c.Terms[0]))
         {
             words.Insert(random.Next(words.Count), term);
         }
         var text = string.Join(' ', words);
 
         var build = Stopwatch.StartNew();
-        var matcher = new AliasMatcher(cards);
+        var matcher = new AliasMatcher(cards.Select(c => (c.Id, c.Terms.AsEnumerable())));
         build.Stop();
         matcher.Find("warm up");
         var find = Stopwatch.StartNew();
