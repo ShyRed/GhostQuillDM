@@ -561,6 +561,31 @@ public sealed class ArchivistTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Until_the_prompt_reads_memory_a_starting_turn_stops_a_pass_already_calling_the_model_which_archives_after_the_turn()
+    {
+        var release = new TaskCompletionSource();
+        var aborted = new TaskCompletionSource();
+        var table = await Playing("en", true, Reply("Round one."));
+        table.Llm.Archivist = HeldNoticingAbort(release.Task, aborted);
+        // Bob acts first: the opening becomes final and its pass calls the model while Corin still writes.
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        await PlayEvents.WaitUntilAsync(() => table.Llm.ArchivistRequests.Count == 1, "the pass calling the model");
+        var acted = DateTime.UtcNow;
+
+        // Corin's action starts the turn: it does not wait behind the pass's call (held for 10 s), it stops it.
+        await table.ActOk(table.Alice, 1, "Corin keeps watch.");
+        await table.WaitForPhaseAsync(2, "players");
+
+        Assert.InRange(table.DmRequests[2].At - acted, TimeSpan.Zero, TimeSpan.FromSeconds(5));
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        release.SetResult();
+        var memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        Assert.Equal(("done", 1), (memory.Jobs.Single().State, memory.Jobs.Single().Attempts));
+        Assert.True(RequestsFor(table, 0)[^1].At >= table.DmRequests[2].At, "the set-aside pass ran again after the turn's call");
+        Assert.Contains(_logs.Messages, m => m.Contains("set aside (archivist_preempted)", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Being_set_aside_by_waiting_turns_more_often_than_the_job_may_be_tried_never_gives_the_archivist_up()
     {
         UseApp(NewApp(readsMemory: true, waitTimeout: "00:00:00.300", maxAttempts: 2));
@@ -632,7 +657,7 @@ public sealed class ArchivistTests : IAsyncDisposable
         var facts = Enumerable.Range(1, 13).Select(n => (object)new
         {
             text = $"Fact number {n}.",
-            importance = n == 2 ? 11 : 5,
+            importance = n switch { 2 => 11L, 4 => 99_999_999_999L, _ => 5L },
             visibility = n == 3 ? "secret" : "public",
             entities = Array.Empty<string>(),
         }).ToArray();
@@ -646,9 +671,9 @@ public sealed class ArchivistTests : IAsyncDisposable
         await table.ActOk(table.Bob, 1, "Mira looks.");
 
         var memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
-        Assert.Equal(4, memory.Rounds.Single().Dropped);
-        Assert.Equal(10, memory.Memories.Count(m => m.Kind == "fact"));
-        Assert.DoesNotContain(memory.Memories, m => m.Text is "Fact number 2." or "Fact number 3." or "Fact number 13.");
+        Assert.Equal(5, memory.Rounds.Single().Dropped);
+        Assert.Equal(9, memory.Memories.Count(m => m.Kind == "fact"));
+        Assert.DoesNotContain(memory.Memories, m => m.Text is "Fact number 2." or "Fact number 3." or "Fact number 4." or "Fact number 13.");
         Assert.Equal("The gate", Assert.Single(memory.Threads).Title);
         var logged = Assert.Single(_logs.Messages, m => m.Contains("invalid operation", StringComparison.Ordinal));
         foreach (var code in new[] { "fact_importance", "fact_visibility", "too_many", "thread_op" })

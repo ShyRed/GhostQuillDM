@@ -17,10 +17,11 @@ namespace GhostQuillDM.Memory;
 /// stored once; dropped operations are logged by code. A result with nothing valid, or a failed call, ends in
 /// <see cref="TurnFinality.FailAsync"/>: the outbox retries it with backoff, in round order, and resumes it after a restart.</item>
 /// <item>Play never waits for it. A pass never queues its LLM call while a DM turn of its adventure is being written that is not waiting for it
-/// (<see cref="TurnWritten"/>): it goes ahead once the turn is stored, so the turn's call never queues behind it in the adventure's LLM lane.
-/// Once the DM prompt reads memory (#19, <c>GhostQuill:DmTurnReadsMemory</c>), a DM turn starting while a pass still runs waits for it, at most
-/// <c>GhostQuill:ArchivistWaitTimeout</c> (<see cref="WaitAsync"/>); then the pass is stopped and set aside without counting as a try
-/// (<see cref="TurnFinality.ReleaseAsync"/>), and it runs again after the turn.</item>
+/// (<see cref="TurnWritten"/>): it goes ahead once the turn is stored. A pass whose call was already queued or running when such a turn started is
+/// stopped by the turn (<see cref="StopCalling"/>) and set aside without counting as a try (<see cref="TurnFinality.ReleaseAsync"/>), so the
+/// turn's call never waits behind it in the adventure's LLM lane; it runs again after the turn.
+/// Once the DM prompt reads memory (#19, <c>GhostQuill:DmTurnReadsMemory</c>), a DM turn starting while a pass still runs waits for it instead, at
+/// most <c>GhostQuill:ArchivistWaitTimeout</c> (<see cref="WaitAsync"/>); then the pass is stopped and set aside the same way.</item>
 /// <item>A rebuild (<see cref="RebuildAsync"/>) drops what the Archivist derived from a round on and queues those rounds again.</item>
 /// </list>
 /// </summary>
@@ -70,8 +71,11 @@ public sealed class Archivist(
 
         public CancellationTokenSource Cancel { get; } = CancellationTokenSource.CreateLinkedTokenSource(stopping);
 
-        /// <summary>A DM turn stopped it after waiting: its job is set aside (<see cref="MemoryErrors.ArchivistPreempted"/>), not failed.</summary>
+        /// <summary>A DM turn stopped it: its job is set aside (<see cref="MemoryErrors.ArchivistPreempted"/>), not failed.</summary>
         public bool Preempted { get; set; }
+
+        /// <summary>It is past giving way: its LLM call is queued or running (set under the lock).</summary>
+        public bool Calling { get; set; }
 
         public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -152,10 +156,13 @@ public sealed class Archivist(
     /// <summary>
     /// Before a pass queues its LLM call: while a DM turn of the adventure is being written (its work under way, or an attempt pending in the
     /// database, which also covers the moment between the command that started it and its work) and no turn waits for the Archivist, waits until
-    /// that changes, so the turn's call is never queued behind the pass in the adventure's lane.
+    /// that changes, so the turn's call is never queued behind the pass in the adventure's lane. Then marks the pass as calling, under the lock and
+    /// only if no turn has been counted meanwhile: a turn counted before that makes it give way, one counted after it stops it
+    /// (<see cref="StopCalling"/>).
     /// </summary>
-    private async Task GiveWayAsync(long adventureId, CancellationToken cancel)
+    private async Task GiveWayAsync(Running running, CancellationToken cancel)
     {
+        var adventureId = running.AdventureId;
         while (true)
         {
             Task changed;
@@ -168,12 +175,47 @@ public sealed class Archivist(
                 writing = state.Writing > 0;
                 waited = state.Waiting > 0;
             }
-            if (waited || (!writing && !await store.DmTurnBeingWrittenAsync(adventureId, cancel)))
+            if (waited || (!writing && !await store.DmTurnBeingWrittenAsync(adventureId,
+                clock.GetUtcNow() - options.Value.LlmCallTimeout - options.Value.CondenseWaitTimeout, cancel)))
             {
-                return;
+                lock (_lock)
+                {
+                    var state = TurnsOf(adventureId);
+                    if (state.Waiting > 0 || state.Writing == 0)
+                    {
+                        running.Calling = true;
+                        return;
+                    }
+                }
+                continue;
             }
             await Task.WhenAny(changed, Task.Delay(YieldPoll, clock, cancel));
             cancel.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>
+    /// A DM turn starts while the DM prompt does not read memory (<c>GhostQuill:DmTurnReadsMemory</c> off, #19): it does not wait for the Archivist,
+    /// so a pass of the adventure whose LLM call is already queued or running would hold the turn's call behind it in the adventure's lane. Such a
+    /// pass is stopped and set aside (<see cref="MemoryErrors.ArchivistPreempted"/>, not counted as a try); it runs again, giving way, after the
+    /// turn. Call it after <see cref="TurnWritten"/>, so a pass not yet calling gives way instead.
+    /// </summary>
+    public void StopCalling(long adventureId)
+    {
+        List<Running> calling;
+        lock (_lock)
+        {
+            calling = [.. _running.Values.Where(r => r.AdventureId == adventureId && r.Calling && !r.Preempted)];
+            foreach (var running in calling)
+            {
+                running.Preempted = true;
+            }
+        }
+        foreach (var running in calling)
+        {
+            logger.LogInformation("A DM turn of adventure {Adventure} stopped the Archivist of round {Round}, whose call would have held it up.", adventureId,
+                running.Round);
+            Stop(running);
         }
     }
 
@@ -276,7 +318,7 @@ public sealed class Archivist(
             ArchivistResult? result = null;
             try
             {
-                (result, error) = await ProduceAsync(turn, running.Cancel.Token);
+                (result, error) = await ProduceAsync(turn, running);
             }
             catch (OperationCanceledException) when (running.Cancel.IsCancellationRequested)
             {
@@ -326,8 +368,9 @@ public sealed class Archivist(
     }
 
     /// <summary>The validated result of the round, or the error code the pass failed with.</summary>
-    private async Task<(ArchivistResult? Result, string? Error)> ProduceAsync(TurnFinal turn, CancellationToken cancel)
+    private async Task<(ArchivistResult? Result, string? Error)> ProduceAsync(TurnFinal turn, Running running)
     {
+        var cancel = running.Cancel.Token;
         if (await store.ReadInputAsync(turn, cancel) is not { } input)
         {
             return (null, ErrorCodes.NotFound);
@@ -338,7 +381,7 @@ public sealed class Archivist(
             {
                 return (null, TurnErrors.NoProvider);
             }
-            await GiveWayAsync(turn.AdventureId, cancel);
+            await GiveWayAsync(running, cancel);
             // The strict schema goes to the server (grammar mode enforces its bounds); the reply is checked against its shape only, so one
             // operation out of bounds is dropped by ArchivistRules instead of costing the whole reply.
             var reply = await llm.ChatJsonAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Archivist, turn.AdventureId, turn.Round),

@@ -76,7 +76,7 @@ public static class ArchivistRules
     {
         var dropped = new List<string>();
         var summary = Clean(reply.RoundSummary, multiline: true);
-        var summaryImportance = reply.SummaryImportance;
+        var summaryImportance = (int)Math.Clamp(reply.SummaryImportance, 0, 11);
         if (summary.Length == 0)
         {
             dropped.Add(ArchivistDrops.SummaryEmpty);
@@ -111,7 +111,7 @@ public static class ArchivistRules
                 dropped.Add(error);
                 continue;
             }
-            valid.Add(new ValidFact(Clean(fact.Text, multiline: false), fact.Importance, fact.Visibility, Entities(fact.Entities)));
+            valid.Add(new ValidFact(Clean(fact.Text, multiline: false), (int)fact.Importance, fact.Visibility, Entities(fact.Entities)));
         }
         return valid;
     }

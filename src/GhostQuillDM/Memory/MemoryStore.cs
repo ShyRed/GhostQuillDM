@@ -74,13 +74,18 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open);
     }
 
-    /// <summary>Whether a DM turn of the adventure is being written: an attempt is pending (an Archivist pass gives way to it).</summary>
-    public async Task<bool> DmTurnBeingWrittenAsync(long adventureId, CancellationToken ct = default)
+    /// <summary>
+    /// Whether a DM turn of the adventure is being written: an attempt started after <paramref name="since"/> is pending (an Archivist pass gives
+    /// way to it). An older pending attempt is one whose failure could not be recorded; it must not hold the Archivist up for ever.
+    /// </summary>
+    public async Task<bool> DmTurnBeingWrittenAsync(long adventureId, DateTimeOffset since, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var find = connection.Command(
-            "SELECT EXISTS (SELECT 1 FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND d.status = 'pending')")
-            .With("$id", adventureId);
+            """
+            SELECT EXISTS (SELECT 1 FROM dm_turns d JOIN rounds r ON r.id = d.round_id
+                           WHERE r.adventure_id = $id AND d.status = 'pending' AND d.created_at > $since)
+            """).With("$id", adventureId).With("$since", AdventureStore.Timestamp(since));
         return await find.ExecuteScalarAsync(ct) is long found && found != 0;
     }
 

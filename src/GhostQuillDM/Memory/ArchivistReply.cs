@@ -3,8 +3,11 @@ using GhostQuillDM.Llm;
 
 namespace GhostQuillDM.Memory;
 
-/// <summary>One fact as the Archivist writes it: its text, importance (1–10), visibility and the names of the entities it concerns.</summary>
-public sealed record ArchivistFact(string Text, int Importance, string Visibility, List<string> Entities);
+/// <summary>
+/// One fact as the Archivist writes it: its text, importance (1–10; read as a long, so a far too large number is dropped as one fact, not the whole
+/// reply), visibility and the names of the entities it concerns.
+/// </summary>
+public sealed record ArchivistFact(string Text, long Importance, string Visibility, List<string> Entities);
 
 /// <summary>
 /// One change to an open thread as the Archivist writes it: <see cref="Op"/> is <c>open</c>, <c>update</c> or <c>resolve</c>;
@@ -13,7 +16,7 @@ public sealed record ArchivistFact(string Text, int Importance, string Visibilit
 public sealed record ArchivistThreadChange(string Op, string Thread, string Note);
 
 /// <summary>The Archivist's reply to one round (ADR-0021), as the JSON chat reads it; the server validates it before anything is stored.</summary>
-public sealed record ArchivistReply(string RoundSummary, int SummaryImportance, List<ArchivistFact> Facts, List<ArchivistThreadChange> ThreadChanges,
+public sealed record ArchivistReply(string RoundSummary, long SummaryImportance, List<ArchivistFact> Facts, List<ArchivistThreadChange> ThreadChanges,
     bool SceneEnded);
 
 /// <summary>The Archivist's reply schema and its field names (snake_case, as the prompt describes them).</summary>

@@ -49,11 +49,17 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
 
     /// <summary>
     /// Starts the DM's work for the adventure, counted as a DM turn being written from now until it ends (<see cref="Archivist.TurnWritten"/>),
-    /// so Archivist passes give way to it. Before it is counted, the turn's pending attempt in the database already makes them give way.
+    /// so Archivist passes give way to it. Before it is counted, the turn's pending attempt in the database already makes them give way. Until the
+    /// DM prompt reads memory, a pass whose call is already queued or running is stopped and set aside (<see cref="Archivist.StopCalling"/>).
     /// </summary>
     private void BeginWritten(long adventureId, Func<CancellationToken, Task> turn)
     {
         var writing = archivist.TurnWritten(adventureId);
+        if (!options.Value.DmTurnReadsMemory)
+        {
+            // The turn does not wait for the Archivist: a pass whose call is already in the lane must not hold the turn's call behind it.
+            archivist.StopCalling(adventureId);
+        }
         try
         {
             work.Begin(adventureId, async cancel =>
