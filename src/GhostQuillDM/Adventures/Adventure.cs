@@ -61,7 +61,7 @@ public sealed record AdventureSummary(
     int MaxPlayers,
     int JoinRequestCount,
     DateTimeOffset CreatedAt,
-    AdventureAttention? Attention = null);
+    AdventureAttention Attention);
 
 /// <summary>
 /// What one user's adventure list says about an adventure's newest round (#28): whether the user's character can act now and has not

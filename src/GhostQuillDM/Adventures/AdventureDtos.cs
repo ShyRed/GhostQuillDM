@@ -145,10 +145,10 @@ public sealed record AdventureListItem(
         return new(
             s.Id, s.Title, s.State.ToDb(), s.Language, s.Role.ToApi(), s.HostName, s.PlayerCount, s.MaxPlayers,
             isHost ? s.JoinRequestCount : null, s.CreatedAt,
-            attention?.YourTurn == true,
+            attention.YourTurn,
             isHost ? HostNeeds.Of(s) : null,
-            isHost ? attention?.EditWindow == true : null,
-            attention?.Turn);
+            isHost ? attention.EditWindow : null,
+            attention.Turn);
     }
 }
 
@@ -167,7 +167,7 @@ public static class HostNeeds
     public static List<string> Of(AdventureSummary s)
     {
         var needs = new List<string>();
-        if (s.Attention?.RetryNeeded == true)
+        if (s.Attention.RetryNeeded)
         {
             needs.Add(Retry);
         }
@@ -175,7 +175,7 @@ public static class HostNeeds
         {
             needs.Add(JoinRequests);
         }
-        if (s.Attention?.DeadlineWaiting == true)
+        if (s.Attention.DeadlineWaiting)
         {
             needs.Add(DeadlineWaiting);
         }

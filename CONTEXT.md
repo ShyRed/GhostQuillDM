@@ -191,6 +191,18 @@ _Avoid_: Quota, budget (that is the whole prompt's)
 Out-of-character talk between the host and players that the DM never sees. It is part of the adventure feed, never of the event log.
 _Avoid_: Table talk, chat log
 
+**Your turn**:
+What the adventure list says to a player whose character can act in the open player phase and has not acted yet; a browser that opted in also notifies them when a new DM turn makes it their turn.
+_Avoid_: Pending action, to-do
+
+**Needs you**:
+What the adventure list says to a host about something only they can resolve: a failed DM turn waiting for their Retry, join requests, or a turn deadline that passed with nobody acting. A DM turn in its edit window is noted quietly but does not need them.
+_Avoid_: Alert, warning
+
+**Browser notification**:
+A notice the user's browser shows while a tab of the app is open, after the user opted in for that browser: it is their turn, the DM wrote a turn, or (for the host) a DM turn failed. Never for the adventure the focused tab shows.
+_Avoid_: Push notification (that is Web Push, later), alert
+
 **Adventure feed**:
 Everything the host and players see happen in an adventure, in order (OOC chat messages, who has acted, the actions revealed when a DM turn starts, DM turns and phase changes), which a browser that lost its connection catches up on.
 _Avoid_: Event log (that is the DM's source of truth), timeline, chat log
