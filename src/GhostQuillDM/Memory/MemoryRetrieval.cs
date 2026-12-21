@@ -18,39 +18,49 @@ public interface ISemanticRelevance
 /// <summary>
 /// The memory retrieval of the DM turn's prompt (#20, spec §6 Layers 4, ADR-0011, ADR-0026): the adventure's memories from rounds before the one
 /// being written, DM-only ones included (they are for the DM's prompt only; nothing here reaches players), scored by recency, importance, FTS5
-/// relevance and entity overlap (<see cref="MemoryScoring"/>), best first, at most <see cref="Limit"/>; the prompt fills its section from them.
+/// relevance and entity overlap (<see cref="MemoryScoring"/>), best first, at most <see cref="MemoryQuery.Limit"/>; the prompt fills its section
+/// from them.
 /// The store query (<see cref="SearchAsync"/>) reads the memories' rounds, importance and entity names while the two full-text searches
 /// (<see cref="MemorySearch"/>) run; then the texts of the best are read. An FTS5 error never fails the turn: the search counts as having found
 /// nothing (its code is logged, never the query).
 /// </summary>
 public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger, ISemanticRelevance? semantic = null) : IMemoryRetrieval
 {
+    /// <summary>The most memories a turn is offered when its query does not say (<see cref="MemoryQuery.Limit"/>; tests).</summary>
+    public const int DefaultLimit = 200;
+
+    /// <summary>The fewest code points a memory takes in the prompt: its line's frame and a short fact.</summary>
+    public const int ShortestLine = 40;
+
     /// <summary>
-    /// The most memories a turn is offered: more than the memories section holds at any context size the server is meant for (8% of the budget, a
-    /// memory being up to 400 code points), with room for the round summaries the prompt shows elsewhere and leaves out.
+    /// How many memories a turn is offered for a memories section of <paramref name="room"/> code points: as many as it could hold if every one
+    /// were a short line (<see cref="ShortestLine"/>), at least 50, at most 2,000.
     /// </summary>
-    public const int Limit = 200;
+    public static int LimitFor(int room) => Math.Clamp(room / ShortestLine, 50, 2000);
 
     public async Task<IReadOnlyList<RetrievedMemory>> RetrieveAsync(MemoryQuery query, CancellationToken ct = default)
     {
-        var terms = MemorySearch.Terms(query.Text, query.Language, query.Players);
+        var terms = MemorySearch.Terms(query.Sources, query.Language, query.Players);
         var found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
         if (found.Failed is { } code)
         {
-            logger.LogWarning("The memory search of adventure {Adventure} failed ({Code}); round {Round} is scored without relevance", query.AdventureId,
-                code, query.Round);
+            logger.LogWarning("The full-text search of the memory retrieval of adventure {Adventure} failed ({Code}); round {Round} is scored without relevance",
+                query.AdventureId, code, query.Round);
         }
-        if (found.Candidates.Count == 0)
+        // The round summaries the prompt shows anyway are neither offered nor ranked against (their match with the newest rounds is the best).
+        var eligible = found.Candidates.Where(c => c.Kind != ArchivistSchema.RoundSummary || query.ShownFrom is not { } from || c.Round < from).ToList();
+        if (eligible.Count == 0)
         {
             return [];
         }
-        var similar = semantic is null ? null : await semantic.RelevanceAsync(query.AdventureId, query.Text, ct);
-        var sharing = MemoryScoring.SharingEntity(found.Entities, query.Cards ?? [], query.Matcher ?? new AliasMatcher([]), query.Players ?? [], query.Text);
-        var ranked = MemoryScoring.Rank([.. found.Candidates.Select(c => c with
+        var text = query.Text;
+        var similar = semantic is null ? null : await semantic.RelevanceAsync(query.AdventureId, text, ct);
+        var sharing = MemoryScoring.SharingEntity(found.Entities, query.Cards ?? [], query.Matcher ?? new AliasMatcher([]), query.Players ?? [], text);
+        var ranked = MemoryScoring.Rank([.. eligible.Select(c => c with
         {
             SharesEntity = sharing.Contains(c.Id),
             Semantic = similar is not null && similar.TryGetValue(c.Id, out var cosine) ? cosine : null,
-        })], query.Round).Take(Limit).ToList();
+        })], query.Round).Take(query.Limit).ToList();
         var texts = await TextsAsync(db, ranked.Select(r => r.Memory.Id), ct);
         return [.. ranked.Where(r => texts.ContainsKey(r.Memory.Id))
             .Select(r => new RetrievedMemory(r.Memory.Id, r.Memory.Round, r.Memory.Kind, texts[r.Memory.Id], r.Memory.Importance, r.Memory.Visibility))];
@@ -60,7 +70,8 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     public sealed record Found(IReadOnlyList<MemoryCandidate> Candidates, IReadOnlyList<(long MemoryId, string Name)> Entities, int? Failed = null);
 
     /// <summary>
-    /// The store query: the adventure's memories from rounds before <paramref name="round"/> as candidates (without their text), each with the
+    /// The store query: first the adventure's index is brought up to its memories (<see cref="MemoryIndex.SyncAsync(Db, long, CancellationToken)"/>);
+    /// then the adventure's memories from rounds before <paramref name="round"/> as candidates (without their text), each with the
     /// negated BM25 of its match in the words table (<paramref name="words"/>) and in the trigram table (<paramref name="trigrams"/>), 0 where it
     /// did not match or there is no query, and their entity names. Both queries are parameters, built by <see cref="MemorySearch"/>. The two
     /// searches, which cost the most, run at the same time as the rest, each on its own connection (ADR-0026): a memory a rebuild drops meanwhile
@@ -68,8 +79,9 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     /// </summary>
     public static async Task<Found> SearchAsync(Db db, long adventureId, int round, string? words, string? trigrams, CancellationToken ct = default)
     {
-        var wordSearch = Task.Run(() => MatchAsync(db, WordMatches, words, adventureId, round, ct), ct);
-        var trigramSearch = Task.Run(() => MatchAsync(db, TrigramMatches, trigrams, adventureId, round, ct), ct);
+        await MemoryIndex.SyncAsync(db, adventureId, ct);
+        var wordSearch = Task.Run(() => MatchAsync(db, Matches(MemoryIndex.WordsTable(adventureId)), words, adventureId, round, ct), ct);
+        var trigramSearch = Task.Run(() => MatchAsync(db, Matches(MemoryIndex.TrigramsTable(adventureId)), trigrams, adventureId, round, ct), ct);
         var read = ReadAsync(db, adventureId, round, ct);
         await Task.WhenAll(wordSearch, trigramSearch, read);
         var ((wordScores, wordFailed), (trigramScores, trigramFailed), (candidates, entities)) = (wordSearch.Result, trigramSearch.Result, read.Result);
@@ -114,19 +126,13 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     }
 
     /// <summary>
-    /// The words table's matches among the adventure's memories before the round, with their negated BM25 (higher is better). The CROSS JOIN keeps
-    /// the full-text search the outer loop: SQLite would otherwise read the adventure's memories by their index and run the search once for each,
-    /// a thousand times slower at 5,000 memories.
+    /// One search's matches (<paramref name="table"/>, the adventure's words or trigram table) among the memories before the round, with their negated
+    /// BM25 (higher is better). The CROSS JOIN keeps the full-text search the outer loop: SQLite would otherwise read the adventure's memories by
+    /// their index and run the search once for each, a thousand times slower at 5,000 memories.
     /// </summary>
-    private const string WordMatches = """
-        SELECT f.rowid, -bm25(memories_fts) FROM memories_fts f CROSS JOIN memories m ON m.id = f.rowid
-        WHERE memories_fts MATCH $match AND m.adventure_id = $id AND m.round < $round
-        """;
-
-    /// <summary>The trigram table's matches, as <see cref="WordMatches"/>.</summary>
-    private const string TrigramMatches = """
-        SELECT f.rowid, -bm25(memories_trigram) FROM memories_trigram f CROSS JOIN memories m ON m.id = f.rowid
-        WHERE memories_trigram MATCH $match AND m.adventure_id = $id AND m.round < $round
+    private static string Matches(string table) => $"""
+        SELECT f.rowid, -bm25({table}) FROM {table} f CROSS JOIN memories m ON m.id = f.rowid
+        WHERE {table} MATCH $match AND m.adventure_id = $id AND m.round < $round
         """;
 
     /// <summary>

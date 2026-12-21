@@ -4,18 +4,23 @@ using System.Text;
 namespace GhostQuillDM.Memory;
 
 /// <summary>
-/// The full-text queries of the memory retrieval (#20, ADR-0011, ADR-0026), built from what a DM turn is about. Pure: no database.
+/// The full-text queries of the memory retrieval (#20, ADR-0011, ADR-0026), built from what a DM turn is about. Pure: no database. (The search is
+/// the part of the retrieval that matches the round's words; CONTEXT.md, "Retrieval".)
 /// <list type="bullet">
-/// <item>The text is normalized as story names are (<see cref="StoryNames.Normalize"/>), as the index is (migration 0019), and read up to
-/// <see cref="MaxQueryLength"/> code points: this round's actions first, so they count most.</item>
-/// <item>Its words are runs of letters, digits and combining marks; anything else separates them. A word is a term when it has
-/// <see cref="MinTermLength"/> to <see cref="MaxTermLength"/> code points and is no stop word of the adventure language (#18's lists,
-/// <see cref="CardRules.StopWord"/>) nor a word of a player character's name (the player characters are in every round and most memories, so
-/// their names tell nothing about what a round is about); each term once, ignoring case, at most <see cref="MaxTerms"/>, in the order they first
-/// appear.</item>
+/// <item>The turn's sources are each of this round's actions, the newest DM turn and the current scene, each normalized as story names are
+/// (<see cref="StoryNames.Normalize"/>), as the index is, and read up to <see cref="MaxQueryLength"/> code points.</item>
+/// <item>A source's words are runs of letters, digits and combining marks; anything else separates them. A word is a term when it has
+/// <see cref="MinTermLength"/> to <see cref="MaxTermLength"/> code points and is no stop word of running text in the adventure language
+/// (<see cref="StopWord"/>) nor a word of a player character's name (the player characters are in every round and most memories, so their
+/// names tell nothing about what a round is about; a character named "Wolf" makes "wolf" unsearchable, which is accepted). Each source's terms
+/// are ranked longest first (longer words are rarer and say more), then by where they appear; the query takes them round-robin, the first of
+/// each source, then the second of each, and so on, each term once ignoring case, at most <see cref="MaxTerms"/>: every player's action counts,
+/// and the DM turn and the scene too.</item>
 /// <item>A term is searched by its stem (<see cref="Stem"/>): the words table finds words that start with it (a prefix query), the trigram
-/// table texts that hold it anywhere (a stem of <see cref="MinTrigramLength"/> code points or more), so inflected forms ("Drachen" for "Drache", "dragons" for "dragon") and the parts of German compounds
-/// ("Höhle" in "Drachenhöhle") are found. Case and diacritics are folded by the tokenizers, on both sides.</item>
+/// table texts that hold it anywhere (the first <see cref="MaxTrigramTerms"/> stems of <see cref="MinTrigramLength"/> code points or more), so
+/// inflected forms ("Drachen" for "Drache", "dragons" for "dragon") and the parts of German compounds ("Höhle" in "Drachenhöhle") are found.
+/// Case and diacritics are folded by the tokenizers, on both sides. Scripts written without spaces (Chinese, Japanese) make one long "word" per
+/// run and are not searchable: outside v1's languages.</item>
 /// <item>Player text never reaches FTS5's query syntax: a term holds word characters only, and goes in as a string in double quotes (any
 /// double quote doubled), so no operator (<c>AND</c>, <c>OR</c>, <c>NOT</c>, <c>NEAR</c>), column filter, <c>-</c>, <c>^</c>, <c>*</c> or
 /// parenthesis from the text means anything to FTS5; the only operators are the <c>OR</c>s and prefix stars put between and after the terms
@@ -24,7 +29,7 @@ namespace GhostQuillDM.Memory;
 /// </summary>
 public static class MemorySearch
 {
-    /// <summary>The most code points of the turn's text a query is built from.</summary>
+    /// <summary>The most code points of one source a query is built from.</summary>
     public const int MaxQueryLength = 8000;
 
     /// <summary>The most terms one query searches for.</summary>
@@ -39,21 +44,96 @@ public static class MemorySearch
     /// <summary>The fewest code points of a stem searched anywhere in a text: three letters are inside too many words ("alt" in "halten").</summary>
     public const int MinTrigramLength = 4;
 
-    /// <summary>The most stems searched anywhere in a text: the first ones, this round's actions'. A substring search costs most (ADR-0026).</summary>
+    /// <summary>The most stems searched anywhere in a text: the first ones of the round-robin. A substring search costs most (ADR-0026).</summary>
     public const int MaxTrigramTerms = 8;
 
     /// <summary>
-    /// The search terms of <paramref name="text"/> in the adventure language <paramref name="language"/>: its words, normalized, without stop words
-    /// and the words of the <paramref name="players"/>' names, each once (ignoring case), at most <see cref="MaxTerms"/>, in the order they first
-    /// appear.
+    /// Function words of running text per adventure language, which match most memories and say nothing about a round: articles, pronouns,
+    /// prepositions, conjunctions, auxiliaries and the commonest verbs and adverbs. Not #18's list for card names, which keeps words that may name
+    /// a thing ("Old", "Mann").
     /// </summary>
-    public static IReadOnlyList<string> Terms(string text, string language, IReadOnlyList<string>? players = null)
+    private static readonly Dictionary<string, HashSet<string>> StopWords = new(StringComparer.Ordinal)
     {
-        var read = string.Concat(StoryNames.Normalize(text).EnumerateRunes().Take(MaxQueryLength).Select(r => r.ToString()));
+        ["en"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "the", "and", "but", "nor", "yet", "then", "else", "than", "that", "this", "these", "those", "there", "here", "where", "when", "while",
+            "which", "who", "whom", "whose", "what", "why", "how", "are", "was", "were", "been", "being", "has", "have", "had", "having", "does", "did",
+            "doing", "done", "will", "would", "shall", "should", "can", "could", "may", "might", "must", "not", "yes", "for", "with", "without",
+            "from", "into", "onto", "upon", "out", "off", "over", "under", "about", "above", "below", "after", "before", "again", "around", "through",
+            "between", "across", "against", "along", "among", "behind", "beside", "near", "down", "back", "away", "all", "any", "some", "each",
+            "every", "both", "either", "neither", "few", "many", "much", "more", "most", "other", "another", "such", "own", "same", "only", "just",
+            "also", "very", "too", "even", "still", "ever", "never", "now", "once", "already", "its", "she", "they", "them", "their", "theirs", "his",
+            "her", "hers", "him", "our", "ours", "you", "your", "yours", "mine", "myself", "yourself", "himself", "herself", "itself", "ourselves",
+            "themselves", "one", "ones", "something", "anything", "nothing", "everything", "someone", "anyone", "everyone", "nobody", "let", "lets",
+            "says", "said", "say", "get", "gets", "got", "goes", "went", "gone", "come", "comes", "came", "make", "makes", "made", "take", "takes",
+            "took", "see", "sees", "saw", "look", "looks", "looked", "like", "well", "really", "because", "though", "although", "until", "unless",
+            "whether", "since", "within", "toward", "towards", "per", "via", "if", "or", "so", "of", "to", "in", "on", "at", "by", "up", "is", "am",
+            "be", "do", "it", "he", "we", "us", "me", "my", "no", "an", "a", "i",
+        },
+        ["de"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "einem", "einen", "eines", "kein", "keine", "keiner", "keinem", "keinen",
+            "und", "oder", "aber", "doch", "denn", "sondern", "weil", "dass", "daß", "wenn", "als", "wie", "dann", "dort", "hier", "wohin", "woher",
+            "was", "wer", "wen", "wem", "wessen", "warum", "wieso", "ist", "sind", "war", "waren", "bin", "bist", "seid", "sein", "gewesen", "wird",
+            "werden", "wurde", "wurden", "worden", "hat", "haben", "hatte", "hatten", "habe", "hast", "kann", "können", "konnte", "konnten", "muss",
+            "müssen", "musste", "soll", "sollen", "sollte", "will", "wollen", "wollte", "darf", "dürfen", "mag", "möchte", "nicht", "nichts", "nie",
+            "noch", "schon", "auch", "nur", "sehr", "mehr", "viel", "viele", "alle", "alles", "jede", "jeder", "jedes", "jeden", "einige", "manche",
+            "andere", "anderen", "ich", "sie", "wir", "ihr", "mich", "dich", "sich", "uns", "euch", "mir", "dir", "ihm", "ihn", "ihnen", "mein",
+            "meine", "meinen", "meinem", "meiner", "dein", "deine", "seine", "seinen", "seinem", "seiner", "ihre", "ihren", "ihrem", "ihrer", "unser",
+            "unsere", "euer", "eure", "dieser", "diese", "dieses", "diesen", "diesem", "jener", "jene", "man", "mit", "von", "vom", "zum", "zur",
+            "ins", "ans", "auf", "aus", "bei", "beim", "nach", "über", "unter", "vor", "hinter", "neben", "zwischen", "durch", "für", "gegen", "ohne",
+            "bis", "seit", "während", "wegen", "trotz", "hin", "her", "wieder", "immer", "jetzt", "nun", "dabei", "damit", "dazu", "darauf", "daran",
+            "darin", "davon", "dafür", "etwas", "jemand", "niemand", "nein", "sagt", "sagte", "geht", "ging", "gibt", "gab", "kommt", "kam", "macht",
+            "machte", "sieht", "sah", "lässt", "ließ", "es", "er", "du", "zu", "im", "in", "an", "am", "um", "ob", "so", "da", "wo", "ja", "ab",
+        },
+    };
+
+    /// <summary>Whether <paramref name="word"/> is a stop word of running text in the adventure language (English for any other language).</summary>
+    public static bool StopWord(string word, string language) => (StopWords.GetValueOrDefault(language) ?? StopWords["en"]).Contains(word);
+
+    /// <summary>The search terms of one text (see <see cref="Terms(IReadOnlyList{string}, string, IReadOnlyList{string}?)"/>).</summary>
+    public static IReadOnlyList<string> Terms(string text, string language, IReadOnlyList<string>? players = null) => Terms([text], language, players);
+
+    /// <summary>
+    /// The search terms of the turn's <paramref name="sources"/> in the adventure language <paramref name="language"/>, round-robin across the sources
+    /// (see <see cref="MemorySearch"/>): their words, normalized, without stop words and the words of the <paramref name="players"/>' names, each
+    /// source's longest first, each term once (ignoring case), at most <see cref="MaxTerms"/>.
+    /// </summary>
+    public static IReadOnlyList<string> Terms(IReadOnlyList<string> sources, string language, IReadOnlyList<string>? players = null)
+    {
         // The player characters' names' words count as seen already.
-        var seen = new HashSet<string>(Words(string.Join(" ", players ?? [])), StringComparer.OrdinalIgnoreCase);
-        return [.. Words(read).Where(w => w.EnumerateRunes().Count() is >= MinTermLength and <= MaxTermLength && w.EnumerateRunes().Any(Rune.IsLetterOrDigit)
-            && !CardRules.StopWord(w, language) && seen.Add(w)).Take(MaxTerms)];
+        var seen = new HashSet<string>(Words(StoryNames.Normalize(string.Join(" ", players ?? []))), StringComparer.OrdinalIgnoreCase);
+        var ranked = sources.Select(source => Words(Read(StoryNames.Normalize(source)))
+                .Where(w => w.EnumerateRunes().Count() is >= MinTermLength and <= MaxTermLength && w.EnumerateRunes().Any(Rune.IsLetterOrDigit)
+                    && !StopWord(w, language) && !seen.Contains(w))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select((w, at) => (Word: w, At: at))
+                .OrderByDescending(w => w.Word.EnumerateRunes().Count()).ThenBy(w => w.At)
+                .Select(w => w.Word).ToList())
+            .ToList();
+        var terms = new List<string>();
+        for (var rank = 0; terms.Count < MaxTerms && ranked.Exists(r => rank < r.Count); rank++)
+        {
+            foreach (var word in ranked.Where(r => rank < r.Count).Select(r => r[rank]))
+            {
+                if (terms.Count < MaxTerms && seen.Add(word))
+                {
+                    terms.Add(word);
+                }
+            }
+        }
+        return terms;
+    }
+
+    /// <summary>A normalized text up to its first <see cref="MaxQueryLength"/> code points.</summary>
+    private static string Read(string text)
+    {
+        var at = 0;
+        for (var n = 0; n < MaxQueryLength && at < text.Length; n++)
+        {
+            at += char.IsSurrogatePair(text, at) ? 2 : 1;
+        }
+        return text[..at];
     }
 
     /// <summary>
@@ -64,7 +144,7 @@ public static class MemorySearch
     {
         var runes = term.EnumerateRunes().ToList();
         var drop = runes.Count >= 7 ? 2 : runes.Count >= 5 ? 1 : 0;
-        return string.Concat(runes.Take(runes.Count - drop).Select(r => r.ToString()));
+        return term[..(term.Length - runes.TakeLast(drop).Sum(r => r.Utf16SequenceLength))];
     }
 
     /// <summary>The query of the words table (<c>memories_fts</c>): any term's stem as a word's prefix; null without terms.</summary>
@@ -80,10 +160,9 @@ public static class MemorySearch
             ? string.Join(" OR ", stems)
             : null;
 
-    /// <summary>The words of a text (runs of word characters), normalized.</summary>
-    private static IEnumerable<string> Words(string text)
+    /// <summary>The words (runs of word characters) of a normalized text.</summary>
+    private static IEnumerable<string> Words(string normalized)
     {
-        var normalized = StoryNames.Normalize(text);
         var start = -1;
         for (var at = 0; at < normalized.Length;)
         {

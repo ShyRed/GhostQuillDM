@@ -38,7 +38,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
                 if (readsMemory)
                 {
                     turn = turn with { Memory = await memory.ReadAsync(job.AdventureId, job.Round, input.Adventure.Language,
-                        [.. input.Adventure.Characters.Select(c => c.Name)], Query(turn), cancel) };
+                        [.. input.Adventure.Characters.Select(c => c.Name)], Query(turn), FtsMemoryRetrieval.LimitFor(DmPrompts.MemoriesCap(turn)), cancel) };
                 }
                 if (DmPrompts.TryPlan(turn, out var failure) is { } plan)
                 {
@@ -52,11 +52,11 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
     }
 
     /// <summary>
-    /// What the turn is about, for the memory retrieval (#20): this round's actions as the DM reads them (an action's condensed version if it has
-    /// one, ADR-0016) and the newest round's DM turn.
+    /// What the turn is about, for the memory retrieval (#20), one source each: this round's actions as the DM reads them (an action's condensed
+    /// version if it has one, ADR-0016) and the newest round's DM turn.
     /// </summary>
-    internal static string Query(TurnInput turn) =>
-        string.Join("\n", turn.Actions.Where(a => !a.HoldingBack).Select(a => a.CondensedText ?? a.Text).Concat(turn.History.TakeLast(1).Select(r => r.Narration)));
+    internal static IReadOnlyList<string> Query(TurnInput turn) =>
+        [.. turn.Actions.Where(a => !a.HoldingBack).Select(a => a.CondensedText ?? a.Text).Concat(turn.History.TakeLast(1).Select(r => r.Narration))];
 
     /// <summary>
     /// Starts writing <paramref name="job"/>, a regeneration of the opening (round 0), from the opening's prompt with the campaign bible

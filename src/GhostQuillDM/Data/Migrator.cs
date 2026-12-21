@@ -81,9 +81,6 @@ public static class Migrator
             .Select(n => (Number: int.Parse(n.AsSpan(Prefix.Length, 4), CultureInfo.InvariantCulture), Resource: n))
             .OrderBy(s => s.Number);
 
-    /// <summary>The text of migration script <paramref name="number"/> (the self-check runs 0019's on a scratch database).</summary>
-    internal static string Script(int number) => ReadScript(Scripts().Single(s => s.Number == number).Resource);
-
     private static string ReadScript(string resource)
     {
         using var stream = typeof(Migrator).Assembly.GetManifestResourceStream(resource)

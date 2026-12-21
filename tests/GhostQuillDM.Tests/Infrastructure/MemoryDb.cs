@@ -5,8 +5,8 @@ namespace GhostQuillDM.Tests.Infrastructure;
 
 /// <summary>
 /// A database migrated to the newest schema, without a web host, with adventures whose final rounds are archived and memories written straight
-/// into it: for the memory retrieval's store query (#20). Connections come from <see cref="Db"/>, so the server's SQL functions are there and the
-/// index's triggers run as in the server.
+/// into it: for the memory retrieval's store query (#20). Connections come from <see cref="Db"/>, as in the server; the triggers of migration 0019
+/// bump the adventures' memory versions, and the index is built by the retrieval (<see cref="GhostQuillDM.Memory.MemoryIndex"/>).
 /// </summary>
 public sealed class MemoryDb : IDisposable
 {

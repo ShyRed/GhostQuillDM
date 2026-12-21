@@ -17,21 +17,27 @@ public sealed record ScoredMemory(MemoryCandidate Memory, double Relevance, doub
 /// [0, 1]), with entity overlap added (docs/research/dm-memory.md §3). Pure: no database.
 /// <code>
 /// score = RecencyWeight · 0.5^(age / RecencyHalfLife) + ImportanceWeight · importance / 10 + RelevanceWeight · relevance + EntityWeight · shares
-/// relevance = max(words / best words, TrigramShare · trigram / best trigram, semantic)
+/// relevance = max(words / max(best words, RelevanceFloor), TrigramShare · trigram / max(best trigram, RelevanceFloor), semantic)
 /// </code>
 /// <list type="bullet">
 /// <item>age: the rounds since the memory's round, at the round being written.</item>
-/// <item>relevance: each search's BM25 relative to the best match of the same search among the candidates, so the best match scores 1; a
-/// match in the trigram table only (part of a compound) counts <see cref="TrigramShare"/> as much. <c>semantic</c> is the seam for the
-/// optional embeddings of #24 (absent: 0).</item>
+/// <item>relevance: each search's BM25 relative to the best match of the same search among the candidates (those the prompt may show: the
+/// retrieval leaves out the round summaries it already shows before ranking), so the best match scores 1, unless even the best is weak (below
+/// <see cref="RelevanceFloor"/>): a lone match of a word most memories hold does not count as a full one. A match in the trigram table only (part
+/// of a compound) counts <see cref="TrigramShare"/> as much. <c>semantic</c> is the seam for the optional embeddings of #24 (absent: 0).</item>
 /// <item>shares: 1 when the memory shares an entity with the current scene (<see cref="SharingEntity"/>), else 0.</item>
 /// </list>
 /// Ties go to the lower memory id (the older memory), so the order is the same for the same state.
 /// </summary>
 public static class MemoryScoring
 {
-    /// <summary>The weight of recency: a memory of this round scores this much, one <see cref="RecencyHalfLife"/> older half of it.</summary>
-    public const double RecencyWeight = 1.0;
+    /// <summary>
+    /// The weight of recency: a memory of this round scores this much, one <see cref="RecencyHalfLife"/> older half of it. Half of importance's:
+    /// the newest rounds are in the prompt already (verbatim, compacted, the scene), so a recent trivial fact must not crowd out an old important
+    /// one; at 1.0 a fact of importance 10 from 50 rounds back lost to every fact of importance 3 from the last ten rounds and never came in
+    /// without a match (ADR-0026).
+    /// </summary>
+    public const double RecencyWeight = 0.5;
 
     /// <summary>After how many rounds a memory's recency has halved.</summary>
     public const double RecencyHalfLife = 20;
@@ -50,6 +56,12 @@ public static class MemoryScoring
 
     /// <summary>What a match in the trigram table only (a part of a compound, a substring) counts against the best match of words.</summary>
     public const double TrigramShare = 0.5;
+
+    /// <summary>
+    /// The least BM25 a search's best match is measured against: about what one word found in a quarter of the adventure's memories scores
+    /// (FTS5 counts a word found in half of them or more as nearly nothing). A weaker best match scores below 1.
+    /// </summary>
+    public const double RelevanceFloor = 1.0;
 
     /// <summary>The recency of a memory <paramref name="age"/> rounds old: 1 for this round, halving every <see cref="RecencyHalfLife"/> rounds.</summary>
     public static double Recency(int age) => Math.Pow(0.5, Math.Max(0, age) / RecencyHalfLife);
@@ -71,7 +83,8 @@ public static class MemoryScoring
 
     /// <summary>A candidate's relevance in [0, 1] (see <see cref="MemoryScoring"/>), given the best match of each search.</summary>
     public static double Relevance(MemoryCandidate candidate, double bestWords, double bestTrigram) =>
-        Math.Max(Math.Max(bestWords > 0 ? Math.Max(0, candidate.Words) / bestWords : 0, bestTrigram > 0 ? TrigramShare * Math.Max(0, candidate.Trigram) / bestTrigram : 0),
+        Math.Max(Math.Max(Math.Max(0, candidate.Words) / Math.Max(bestWords, RelevanceFloor),
+                TrigramShare * Math.Max(0, candidate.Trigram) / Math.Max(bestTrigram, RelevanceFloor)),
             Math.Clamp(candidate.Semantic ?? 0, 0, 1));
 
     /// <summary>A candidate's score for the turn of round <paramref name="round"/> with its relevance (see <see cref="MemoryScoring"/>).</summary>

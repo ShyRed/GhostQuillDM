@@ -25,12 +25,12 @@ public sealed class MemoryRetrievalTests : IDisposable
         new(id, 0, "archivist", null, name, "npc", aliases, "", "public", "active", [], []);
 
     private static MemoryQuery Query(long adventureId, int round, string text, string language = "en", IReadOnlyList<EntityCard>? cards = null,
-        IReadOnlyList<string>? players = null)
+        IReadOnlyList<string>? players = null, int? shownFrom = null)
     {
         cards ??= [];
         players ??= [];
-        return new MemoryQuery(adventureId, round, language, text, cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))),
-            players);
+        return new MemoryQuery(adventureId, round, language, [text], cards,
+            new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))), players, shownFrom);
     }
 
     /// <summary>The ids of the memories the full-text search finds for <paramref name="text"/> (with any relevance).</summary>
@@ -94,7 +94,7 @@ public sealed class MemoryRetrievalTests : IDisposable
         Assert.Equal([decomposed], await FoundAsync(adventure, "Jörg", "de"));
         Assert.Equal([decomposed], await FoundAsync(adventure, "Drachenhöhle", "de"));
         Assert.Equal([decomposed], await FoundAsync(adventure, "Jo\u0308rg", "de"));
-        Assert.Equal(1, _db.Count("SELECT COUNT(*) FROM memories_fts WHERE text = 'Jörg kennt die Drachenhöhle.'"));
+        Assert.Equal(1, _db.Count($"SELECT COUNT(*) FROM {MemoryIndex.WordsTable(adventure)} WHERE text = 'Jörg kennt die Drachenhöhle.'"));
     }
 
     [Theory]
@@ -160,10 +160,10 @@ public sealed class MemoryRetrievalTests : IDisposable
     {
         var terms = MemorySearch.Terms("NEAR(\"dragon\"* -cave) text:gold ^OR AND", "en");
 
-        // "AND" is an English stop word; "NEAR" a word like any other.
-        Assert.Equal(["NEAR", "dragon", "cave", "text", "gold"], terms);
-        Assert.Equal("\"NEAR\"* OR \"drago\"* OR \"cave\"* OR \"text\"* OR \"gold\"*", MemorySearch.WordQuery(terms));
-        Assert.Equal("\"NEAR\" OR \"drago\" OR \"cave\" OR \"text\" OR \"gold\"", MemorySearch.TrigramQuery(terms));
+        // "NEAR" and "AND" are English stop words, nothing more; the longest first.
+        Assert.Equal(["dragon", "cave", "text", "gold"], terms);
+        Assert.Equal("\"drago\"* OR \"cave\"* OR \"text\"* OR \"gold\"*", MemorySearch.WordQuery(terms));
+        Assert.Equal("\"drago\" OR \"cave\" OR \"text\" OR \"gold\"", MemorySearch.TrigramQuery(terms));
         Assert.Equal("\"a\"\"b\"", MemorySearch.Quoted("a\"b"));
         Assert.Null(MemorySearch.WordQuery([]));
         Assert.Null(MemorySearch.TrigramQuery(MemorySearch.Terms("\"*-() :^ a b", "en")));
@@ -172,9 +172,10 @@ public sealed class MemoryRetrievalTests : IDisposable
     [Fact]
     public void Stop_words_and_short_words_are_dropped_each_term_counts_once_and_the_query_is_capped()
     {
-        Assert.Equal(["Mira", "asks", "keeper", "about", "lighthouse"],
+        // The longest first, then in the order they appear.
+        Assert.Equal(["lighthouse", "keeper", "Mira", "asks"],
             MemorySearch.Terms("Mira asks the keeper and the KEEPER about it, at the lighthouse. mira", "en"));
-        Assert.Equal(["Jörg", "fragt", "Wirt", "Wache", "nach", "Brücke"], MemorySearch.Terms("Jörg fragt den Wirt und die Wache nach der Brücke.", "de"));
+        Assert.Equal(["Brücke", "fragt", "Wache", "Jörg", "Wirt"], MemorySearch.Terms("Jörg fragt den Wirt und die Wache nach der Brücke.", "de"));
         // At most MaxTerms terms, the first ones; a "word" longer than MaxTermLength is none.
         var many = string.Join(" ", Enumerable.Range(0, 100).Select(n => $"word{n:000}"));
         Assert.Equal(Enumerable.Range(0, MemorySearch.MaxTerms).Select(n => $"word{n:000}"), MemorySearch.Terms(many, "en"));
@@ -199,11 +200,48 @@ public sealed class MemoryRetrievalTests : IDisposable
                 new Turns.RevealedAction(3, "Vin", true, "HOLDING-BACK"),
             ], 8192, 2048);
 
-        Assert.Equal("CONDENSED-TEXT\nKAEL-TEXT\nNEWEST-TURN", Turns.TurnRunner.Query(turn));
+        Assert.Equal(["CONDENSED-TEXT", "KAEL-TEXT", "NEWEST-TURN"], Turns.TurnRunner.Query(turn));
         // The current scene: the summaries since the newest round that ended a scene, before the round being written.
         RoundSummary[] summaries = [new(1, "S1"), new(2, "S2"), new(3, "S3"), new(4, "S4"), new(5, "S5")];
         Assert.Equal("S3\nS4", DmMemoryReader.SceneText(summaries, new HashSet<int> { 0, 2, 5 }, 5));
         Assert.Equal("S1\nS2\nS3\nS4", DmMemoryReader.SceneText(summaries, new HashSet<int>(), 5));
+    }
+
+    [Fact]
+    public void Terms_are_taken_round_robin_so_every_players_action_the_newest_dm_turn_and_the_scene_count()
+    {
+        string[] sources =
+        [
+            "Ich schleiche durch den langen dunklen Korridor auf meine Zehenspitzen, halte meine Fackel tief und lausche an jeder Tür, ob dahinter "
+                + "Stimmen, Schritte, Gelächter oder das Klirren von Rüstungen zu hören sind, bevor ich vorsichtig weitergehe und die Wandteppiche, "
+                + "Gemälde und Leuchter betrachte, um verborgene Hebel, Fallen oder Geheimgänge zu finden.",
+            "Bertram fragt den Wirt nach der Drachenhöhle und dem verschwundenen Amulett.",
+            "Der Wirt wischt den Tresen ab und murmelt etwas über Schmuggler am Hafen.",
+            "In Runde 7 entkamen die Gefährten den Wachen der Zitadelle.",
+        ];
+
+        var terms = MemorySearch.Terms(sources, "de");
+
+        Assert.Equal(MemorySearch.MaxTerms, terms.Count);
+        // Each source's longest words first, a round of each before the next: the second player's cave and amulet, the DM turn's smugglers and the
+        // scene's citadel are searched for, not only the first action's.
+        Assert.Equal(["Zehenspitzen", "verschwundenen", "Schmuggler", "Gefährten"], terms.Take(4));
+        Assert.Contains("Drachenhöhle", terms);
+        Assert.Contains("Amulett", terms);
+        Assert.Contains("Zitadelle", terms);
+        // A word several sources hold counts once; the player characters' names never.
+        Assert.Equal(["betritt", "TAVERNE", "Hafen"], MemorySearch.Terms(["Jörg betritt die Taverne", "die TAVERNE am Hafen"], "de", ["Jörg"]));
+    }
+
+    [Theory]
+    [InlineData("en", "was were has have had are will would about over when where just very back")]
+    [InlineData("de", "auf durch meine ist war hat sind wird nach bei wie als auch noch nur schon wenn dass für über vor kein")]
+    public void Function_words_of_running_text_are_no_terms(string language, string text)
+    {
+        Assert.Empty(MemorySearch.Terms(text, language));
+        Assert.All(text.Split(' '), w => Assert.True(MemorySearch.StopWord(w.ToUpperInvariant(), language), w));
+        // Words that may name a thing stay searchable, unlike in #18's list for card names.
+        Assert.Equal(["alte", "Mann"], MemorySearch.Terms("Der alte Mann", "de"));
     }
 
     [Fact]
@@ -235,8 +273,8 @@ public sealed class MemoryRetrievalTests : IDisposable
         Assert.Equal(MemoryScoring.RecencyWeight / 2, MemoryScoring.Score(plain with { Round = Round - (int)MemoryScoring.RecencyHalfLife }, Round, 0)
             - ImportanceWeightOf(1), 9);
         // The weights as ADR-0026 gives them.
-        Assert.Equal((1.0, 20.0, 1.0, 1.5, 1.0, 0.5), (MemoryScoring.RecencyWeight, MemoryScoring.RecencyHalfLife, MemoryScoring.ImportanceWeight,
-            MemoryScoring.RelevanceWeight, MemoryScoring.EntityWeight, MemoryScoring.TrigramShare));
+        Assert.Equal((0.5, 20.0, 1.0, 1.5, 1.0, 0.5, 1.0), (MemoryScoring.RecencyWeight, MemoryScoring.RecencyHalfLife, MemoryScoring.ImportanceWeight,
+            MemoryScoring.RelevanceWeight, MemoryScoring.EntityWeight, MemoryScoring.TrigramShare, MemoryScoring.RelevanceFloor));
     }
 
     private static double ImportanceWeightOf(int importance) => MemoryScoring.ImportanceWeight * importance / 10;
@@ -254,6 +292,10 @@ public sealed class MemoryRetrievalTests : IDisposable
         // The seam for #24's embeddings: a cosine similarity counts where it beats the full-text relevance.
         Assert.Equal(0.8, MemoryScoring.Relevance(Candidate(1, words: 2, semantic: 0.8), 4, 9));
         Assert.Equal(0.5, MemoryScoring.Relevance(Candidate(1, words: 2, semantic: 0.1), 4, 9));
+        // A lone weak match (a word most memories hold) is measured against the floor, not counted as a full match.
+        Assert.Equal(0.01, MemoryScoring.Relevance(Candidate(1, words: 0.01), 0.01, 0), 9);
+        Assert.Equal(MemoryScoring.TrigramShare * 0.2, MemoryScoring.Relevance(Candidate(1, trigram: 0.2), 0, 0.2), 9);
+        Assert.Equal([2, 1], MemoryScoring.Rank([Candidate(1, importance: 2, words: 0.01), Candidate(2, importance: 3)], 11).Select(r => r.Memory.Id));
     }
 
     [Fact]
@@ -262,12 +304,12 @@ public sealed class MemoryRetrievalTests : IDisposable
         const int Round = 50;
         var ranked = MemoryScoring.Rank(
         [
-            Candidate(1, round: 49, importance: 10),                     // recent and important, nothing else: 0.97 + 1.0
-            Candidate(2, round: 10, importance: 3, words: 8),            // the best match, old and minor: 0.25 + 0.3 + 1.5
-            Candidate(3, round: 40, importance: 1, shares: true),        // shares an entity: 0.71 + 0.1 + 1.0
-            Candidate(4, round: 49, importance: 1),                      // only recent: 0.97 + 0.1
-            Candidate(5, round: 0, importance: 1),                       // nothing: 0.18 + 0.1
-            Candidate(6, round: 10, importance: 3, trigram: 9),          // a compound part only: 0.25 + 0.3 + 0.75
+            Candidate(1, round: 49, importance: 10),                     // recent and important, nothing else: 0.48 + 1.0
+            Candidate(2, round: 10, importance: 3, words: 8),            // the best match, old and minor: 0.13 + 0.3 + 1.5
+            Candidate(3, round: 40, importance: 1, shares: true),        // shares an entity: 0.35 + 0.1 + 1.0
+            Candidate(4, round: 49, importance: 1),                      // only recent: 0.48 + 0.1
+            Candidate(5, round: 0, importance: 1),                       // nothing: 0.09 + 0.1
+            Candidate(6, round: 10, importance: 3, trigram: 9),          // a compound part only: 0.13 + 0.3 + 0.75
         ], Round);
 
         Assert.Equal([2, 1, 3, 6, 4, 5], ranked.Select(r => r.Memory.Id));
@@ -279,6 +321,21 @@ public sealed class MemoryRetrievalTests : IDisposable
         // Otherwise the newer of two equal memories comes first, and ties go to the lower id.
         Assert.Equal([2, 1], MemoryScoring.Rank([Candidate(1, round: 20), Candidate(2, round: 21)], Round).Select(r => r.Memory.Id));
         Assert.Equal([3, 7, 9], MemoryScoring.Rank([Candidate(9), Candidate(3), Candidate(7)], Round).Select(r => r.Memory.Id));
+    }
+
+    [Fact]
+    public void An_old_fact_of_importance_10_outranks_recent_trivial_ones_but_not_recent_ones_of_some_weight()
+    {
+        // Round 120: a secret of importance 10 from round 10, no match, no shared entity, against the last ten rounds' facts of importance 3.
+        const int Round = 120;
+        List<MemoryCandidate> recent = [.. Enumerable.Range(0, 18).Select(n => Candidate(100 + n, round: Round - 1 - (n % 10), importance: 3))];
+        var ranked = MemoryScoring.Rank([Candidate(1, round: 10, importance: 10), .. recent], Round);
+        Assert.Equal(1, ranked[0].Memory.Id);
+        // Recency counts half of importance: a fact of importance 6 from the round before still comes first, one of importance 5 does not.
+        Assert.Equal([2, 1], MemoryScoring.Rank([Candidate(1, round: 10, importance: 10), Candidate(2, round: Round - 1, importance: 6)], Round)
+            .Select(r => r.Memory.Id));
+        Assert.Equal([1, 2], MemoryScoring.Rank([Candidate(1, round: 10, importance: 10), Candidate(2, round: Round - 1, importance: 5)], Round)
+            .Select(r => r.Memory.Id));
     }
 
     [Fact]
@@ -322,7 +379,7 @@ public sealed class MemoryRetrievalTests : IDisposable
     public async Task Retrieval_ranks_by_the_whole_score_and_offers_at_most_its_limit_the_same_for_the_same_state()
     {
         var adventure = _db.Adventure("en", rounds: 40);
-        var rows = Enumerable.Range(0, FtsMemoryRetrieval.Limit + 50).Select(n => new Row(n % 40, $"Filler memory number {n} about nothing.", Importance: 1 + (n % 3)))
+        var rows = Enumerable.Range(0, FtsMemoryRetrieval.DefaultLimit + 50).Select(n => new Row(n % 40, $"Filler memory number {n} about nothing.", Importance: 1 + (n % 3)))
             .ToList();
         _db.Memories(adventure, rows);
         var match = _db.Memory(adventure, new Row(1, "The lighthouse keeper hides a map.", Importance: 2));
@@ -333,9 +390,53 @@ public sealed class MemoryRetrievalTests : IDisposable
         Task<IReadOnlyList<RetrievedMemory>> Retrieve() => Retrieval().RetrieveAsync(Query(adventure, 40, "Mira asks the keeper. The Grey Tower looms.", cards: cards));
         var first = await Retrieve();
 
-        Assert.Equal(FtsMemoryRetrieval.Limit, first.Count);
+        Assert.Equal(FtsMemoryRetrieval.DefaultLimit, first.Count);
         Assert.Equal([match, entity, important], first.Take(3).Select(m => m.Id));
         Assert.Equal(first, await Retrieve());
+        Assert.Equal(7, (await Retrieval().RetrieveAsync(Query(adventure, 40, "keeper") with { Limit = 7 })).Count);
+        // The limit a turn asks for follows its memories section: as many as it could hold of short lines.
+        Assert.Equal((50, 150, 825, 2000), (FtsMemoryRetrieval.LimitFor(1572), FtsMemoryRetrieval.LimitFor(6000), FtsMemoryRetrieval.LimitFor(33_000),
+            FtsMemoryRetrieval.LimitFor(1_000_000)));
+    }
+
+    [Fact]
+    public async Task Round_summaries_the_prompt_shows_anyway_are_neither_offered_nor_ranked_against()
+    {
+        var adventure = _db.Adventure("en", rounds: 10);
+        _db.Memories(adventure, Enumerable.Range(0, 30).Select(n => new Row(n % 10, $"Filler {n} of the voyage.", Importance: 1)));
+        // The newest round's summary matches the turn word for word; an old fact matches it too, less well.
+        var newest = _db.Memory(adventure, new Row(9, "The lighthouse keeper rang the lighthouse bell at the lighthouse.", Kind: "round_summary", Importance: 3));
+        var old = _db.Memory(adventure, new Row(1, "Long ago a sailor drowned near the old rocks where a lighthouse now stands and gulls gather in winter.",
+            Importance: 1));
+        var other = _db.Memory(adventure, new Row(8, "The crew mended the sails.", Importance: 6));
+        const string Turn = "The lighthouse keeper rang the lighthouse bell.";
+
+        var all = await Retrieval().RetrieveAsync(Query(adventure, 10, Turn));
+        var shown = await Retrieval().RetrieveAsync(Query(adventure, 10, Turn, shownFrom: 5));
+
+        // Ranked against the summary, the old fact's match is weak; without it, it is the best match there is.
+        Assert.Equal([newest, other, old], all.Take(3).Select(m => m.Id));
+        Assert.DoesNotContain(shown, m => m.Kind == "round_summary" && m.Round >= 5);
+        Assert.Equal([old, other], shown.Take(2).Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task An_adventures_ranking_depends_on_its_own_memories_only()
+    {
+        var adventure = _db.Adventure("en", rounds: 3);
+        var other = _db.Adventure("en", rounds: 3);
+        _db.Memories(adventure, Enumerable.Range(0, 10).Select(n => new Row(2, $"Filler {n} of the road.", Importance: 1)));
+        var wolf = _db.Memory(adventure, new Row(1, "A wolf watches from the hill.", Importance: 3));
+        var lantern = _db.Memory(adventure, new Row(1, "The lantern hangs at the gate.", Importance: 3));
+        var before = await Retrieval().RetrieveAsync(Query(adventure, 3, "the wolf and the lantern"));
+
+        // The other adventure writes about wolves at length: in a table of all adventures, "wolf" would become common and lose its weight.
+        _db.Memories(other, Enumerable.Range(0, 200).Select(n => new Row(1, $"Wolf {n} howls.")));
+        await Retrieval().RetrieveAsync(Query(other, 3, "wolf"));
+        var after = await Retrieval().RetrieveAsync(Query(adventure, 3, "the wolf and the lantern"));
+
+        Assert.Equal([wolf, lantern], before.Take(2).Select(m => m.Id).Order());
+        Assert.Equal(before, after);
     }
 
     [Fact]
@@ -345,34 +446,49 @@ public sealed class MemoryRetrievalTests : IDisposable
         var other = _db.Adventure("en", rounds: 2);
         _db.Memories(adventure, Enumerable.Range(0, 4).Select(n => new Row(n, $"The dragon stirs in round {n}.")));
         var kept = _db.Memory(other, new Row(1, "The other dragon sleeps."));
+        Assert.Equal(0, _db.Count("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'memory_words_%'"));
 
-        void AssertInStep()
+        void AssertInStep(long id)
         {
-            foreach (var table in new[] { "memories_fts", "memories_trigram" })
+            foreach (var table in new[] { MemoryIndex.WordsTable(id), MemoryIndex.TrigramsTable(id) })
             {
-                Assert.Equal(_db.Count("SELECT COUNT(*) FROM memories"), _db.Count($"SELECT COUNT(*) FROM {table}"));
-                Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM {table} f WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = f.rowid)"));
+                Assert.Equal(_db.Count($"SELECT COUNT(*) FROM memories WHERE adventure_id = {id}"), _db.Count($"SELECT COUNT(*) FROM {table}"));
+                Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM {table} f WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = f.rowid AND m.adventure_id = {id})"));
+                Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM {table} f JOIN memories m ON m.id = f.rowid WHERE f.text IS NOT m.text"));
                 _db.Execute($"INSERT INTO {table} ({table}) VALUES ('integrity-check')");
             }
+            Assert.Equal(_db.Count($"SELECT version FROM memory_versions WHERE adventure_id = {id}"),
+                _db.Count($"SELECT version FROM memory_indexes WHERE adventure_id = {id}"));
         }
-        AssertInStep();
+        // The first retrieval indexes the adventure (only it).
+        Assert.Equal(4, (await FoundAsync(adventure, "dragon")).Count);
+        AssertInStep(adventure);
+        Assert.Equal(1, _db.Count("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'memory_words_%' AND sql LIKE 'CREATE VIRTUAL%'"));
 
-        // A rebuild from round 2 drops the archived rounds from there, and their memories go by cascade.
+        // A rebuild from round 2 drops the archived rounds from there, and their memories go by cascade: the next search drops them from the index.
         _db.Execute($"PRAGMA foreign_keys = ON; DELETE FROM round_archives WHERE adventure_id = {adventure} AND round >= 2");
-        AssertInStep();
         Assert.Equal(2, (await FoundAsync(adventure, "dragon")).Count);
+        AssertInStep(adventure);
         // The rounds archived again: new memories, indexed.
         _db.Execute($"""
             INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, archived_at)
             SELECT id, adventure_id, number, final_dm_turn_id, 0, '2026-12-01T00:00:00Z' FROM rounds WHERE adventure_id = {adventure} AND number >= 2
             """);
         var rebuilt = _db.Memory(adventure, new Row(3, "The wyvern stirs anew."));
-        AssertInStep();
         Assert.Equal([rebuilt], await FoundAsync(adventure, "wyvern"));
-        // Deleting an adventure deletes its memories and their index rows, no one else's.
-        _db.Execute($"PRAGMA foreign_keys = ON; DELETE FROM adventures WHERE id = {adventure}");
-        AssertInStep();
+        AssertInStep(adventure);
+        // A table lost (a restore without it) is made again in full.
+        _db.Execute($"DROP TABLE {MemoryIndex.TrigramsTable(adventure)}");
+        Assert.Equal(3, (await FoundAsync(adventure, "stirs")).Count);
+        AssertInStep(adventure);
+        // Deleting an adventure deletes its memories, and its index tables go with it: no one else's.
         Assert.Equal([kept], await FoundAsync(other, "dragon"));
+        _db.Execute($"PRAGMA foreign_keys = ON; DELETE FROM adventures WHERE id = {adventure}");
+        Assert.Equal(2, await MemoryIndex.DropOrphansAsync(_db.Db));
+        Assert.Equal(0, _db.Count($"SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'memory\\_%\\_{adventure}%' ESCAPE '\\'"));
+        AssertInStep(other);
+        Assert.Equal([kept], await FoundAsync(other, "dragon"));
+        Assert.Equal(0, await MemoryIndex.DropOrphansAsync(_db.Db));
     }
 }
 
@@ -423,32 +539,10 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         }));
     }
 
-    [Theory]
-    [InlineData(false, 50)]
-    [InlineData(true, 75)]
-    public async Task Retrieval_over_5000_memories_takes_milliseconds(bool worstCase, int bound)
+    /// <summary>The median of 15 retrievals after one to warm up, in milliseconds.</summary>
+    private static async Task<double> MedianAsync(FtsMemoryRetrieval retrieval, MemoryQuery query)
     {
-        const int Rounds = 500;
-        var adventure = _db.Adventure("de", rounds: Rounds);
-        // Another adventure as large, which the search must not be slowed down by much.
-        var neighbour = _db.Adventure("de", rounds: Rounds);
-        var random = new Random(20);
-        var text = Vocabulary(random, worstCase);
-        var names = Enumerable.Range(0, 120).Select(n => $"Name{n}").ToArray();
-        // A round's summary and nine facts, 12 to 40 words, up to three entities.
-        List<Row> Rows() => [.. Enumerable.Range(0, Rounds * 10).Select(n => new Row(n / 10, text(random.Next(12, 40)) + ".",
-            n % 10 == 0 ? "round_summary" : "fact", random.Next(1, 11), random.Next(5) == 0 ? "dm_only" : "public",
-            [.. Enumerable.Range(0, n % 10 == 0 ? 0 : random.Next(0, 4)).Select(_ => names[random.Next(names.Length)])]))];
-        _db.Memories(adventure, Rows());
-        _db.Memories(neighbour, Rows());
-        EntityCard[] cards = [.. Enumerable.Range(0, 80).Select(n => Card(n + 1, names[n], $"Alias{n}"))];
-        // Two actions and the newest DM turn: some 2,500 characters.
-        var turn = text(80) + " Name3 trifft Name7 und Alias12.\n" + text(60) + "\n" + text(250);
-        var query = new MemoryQuery(adventure, Rounds, "de", turn, cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, ["Jörg"])))),
-            ["Jörg"]);
-        var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
-        Assert.Equal(FtsMemoryRetrieval.Limit, (await retrieval.RetrieveAsync(query)).Count);
-
+        await retrieval.RetrieveAsync(query);
         var times = new List<double>();
         for (var i = 0; i < 15; i++)
         {
@@ -457,13 +551,53 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
             times.Add(watch.Elapsed.TotalMilliseconds);
         }
         times.Sort();
-        var median = times[times.Count / 2];
+        return times[times.Count / 2];
+    }
+
+    /// <summary>An adventure of 500 rounds with a round summary and nine facts each, 12 to 40 words, up to three entities; indexed.</summary>
+    private async Task<long> AdventureAsync(Random random, Func<int, string> text, string[] names)
+    {
+        const int Rounds = 500;
+        var adventure = _db.Adventure("de", rounds: Rounds);
+        _db.Memories(adventure, [.. Enumerable.Range(0, Rounds * 10).Select(n => new Row(n / 10, text(random.Next(12, 40)) + ".",
+            n % 10 == 0 ? "round_summary" : "fact", random.Next(1, 11), random.Next(5) == 0 ? "dm_only" : "public",
+            [.. Enumerable.Range(0, n % 10 == 0 ? 0 : random.Next(0, 4)).Select(_ => names[random.Next(names.Length)])]))]);
+        await MemoryIndex.SyncAsync(_db.Db, adventure);
+        return adventure;
+    }
+
+    [Theory]
+    [InlineData(false, 40)]
+    [InlineData(true, 60)]
+    public async Task Retrieval_over_5000_memories_takes_milliseconds_whatever_else_the_server_holds(bool worstCase, int bound)
+    {
+        var random = new Random(20);
+        var text = Vocabulary(random, worstCase);
+        var names = Enumerable.Range(0, 120).Select(n => $"Name{n}").ToArray();
+        var adventure = await AdventureAsync(random, text, names);
+        EntityCard[] cards = [.. Enumerable.Range(0, 80).Select(n => Card(n + 1, names[n], $"Alias{n}"))];
+        // Two actions and the newest DM turn: some 2,500 characters.
+        IReadOnlyList<string> turn = [text(80) + " Name3 trifft Name7 und Alias12.", text(60), text(250)];
+        var query = new MemoryQuery(adventure, 500, "de", turn, cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, ["Jörg"])))),
+            ["Jörg"]);
+        var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
+        Assert.Equal(FtsMemoryRetrieval.DefaultLimit, (await retrieval.RetrieveAsync(query)).Count);
+        var alone = await MedianAsync(retrieval, query);
+
+        // Nine more adventures as large, indexed: ten times the server's memories.
+        for (var i = 0; i < 9; i++)
+        {
+            await AdventureAsync(random, text, names);
+        }
+        var crowded = await MedianAsync(retrieval, query);
+
         var terms = MemorySearch.Terms(turn, "de", ["Jörg"]);
-        var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, Rounds, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
-        output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories (and 5,000 in another adventure), {terms.Count} terms matching "
-            + $"{found.Candidates.Count(c => c.Words > 0)} memories by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {median:F1} ms, "
-            + $"fastest {times[0]:F1} ms, slowest {times[^1]:F1} ms.");
-        // ADR-0026 records some 16 and 18 ms on a desktop; the bounds leave room for a slower CI machine.
-        Assert.True(median < bound, $"The retrieval took {median:F1} ms (median).");
+        var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, 500, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
+        output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories, {terms.Count} terms matching {found.Candidates.Count(c => c.Words > 0)} "
+            + $"by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {alone:F1} ms alone, {crowded:F1} ms among 50,000 memories.");
+        // ADR-0026 records some 15 ms on a desktop; the bound leaves room for a slower CI machine. Ten times the server's memories cost the
+        // adventure no more than about the same.
+        Assert.True(alone < bound, $"The retrieval took {alone:F1} ms (median).");
+        Assert.True(crowded < (2 * alone) + 5, $"The retrieval took {alone:F1} ms alone, {crowded:F1} ms among ten adventures.");
     }
 }

@@ -1,6 +1,5 @@
 using System.Runtime;
 using System.Runtime.InteropServices;
-using GhostQuillDM.Data;
 using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
@@ -90,20 +89,26 @@ public static class SystemChecks
     }
 
     /// <summary>
-    /// The memory index (#20, ADR-0026) on this native SQLite: migration 0019's script on a scratch <c>memories</c> table (prefix indexes, the
-    /// trigram tokenizer with remove_diacritics, its triggers calling the server's <c>story_normalize</c> under AOT), a decomposed German sentence
-    /// indexed composed, and the retrieval's own queries (<see cref="MemorySearch"/>) with <c>bm25()</c>: a word without its umlaut by prefix, a
-    /// compound's part without its umlaut by trigram, and FTS5 syntax in the text kept as text.
+    /// The memory index (#20, ADR-0026) on this native SQLite: an adventure's two tables as the server creates them (<see cref="MemoryIndex.Create"/>:
+    /// prefix indexes, the trigram tokenizer with remove_diacritics), a decomposed German sentence indexed as the server indexes it (composed), and
+    /// the retrieval's own queries (<see cref="MemorySearch"/>) with <c>bm25()</c>: a word without its umlaut by prefix, a compound's part without
+    /// its umlaut by trigram, and FTS5 syntax in the text kept as text.
     /// </summary>
     private static CheckResult MemorySearchIndex(SqliteConnection connection)
     {
         const string name = "fts5_memory_search";
         try
         {
-            Db.RegisterFunctions(connection);
-            Execute(connection, "CREATE TABLE memories (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
-            Execute(connection, Migrator.Script(19));
-            Execute(connection, "INSERT INTO memories (id, text) VALUES (1, 'Jo\u0308rg fand die Drachenho\u0308hle no\u0308rdlich von Eldmoor.'), (2, 'Die Brücke brach.')");
+            MemoryIndex.Create(connection, null, 1);
+            var words = MemoryIndex.WordsTable(1);
+            var trigrams = MemoryIndex.TrigramsTable(1);
+            foreach (var table in new[] { words, trigrams })
+            {
+                using var insert = connection.CreateCommand();
+                insert.CommandText = $"INSERT INTO {table} (rowid, text) VALUES (1, $first), (2, 'Die Brücke brach.')";
+                insert.Parameters.AddWithValue("$first", StoryNames.Normalize("Jo\u0308rg fand die Drachenho\u0308hle no\u0308rdlich von Eldmoor."));
+                insert.ExecuteNonQuery();
+            }
             long Found(string table, string? query)
             {
                 using var command = connection.CreateCommand();
@@ -111,11 +116,11 @@ public static class SystemChecks
                 command.Parameters.AddWithValue("$query", query ?? "");
                 return query is null ? -1 : (long)command.ExecuteScalar()!;
             }
-            var words = Found("memories_fts", MemorySearch.WordQuery(MemorySearch.Terms("NORDLICHE \"jorg\" NEAR(", "de")));
-            var compound = Found("memories_trigram", MemorySearch.TrigramQuery(MemorySearch.Terms("die hohle -text:x", "de")));
-            var composed = Found("memories_fts", MemorySearch.Quoted("jörg"));
-            var passed = words == 1 && compound == 1 && composed == 1;
-            return new CheckResult(name, passed, passed ? null : $"Memory search: words {words}, compound part {compound}, composed {composed}.");
+            var word = Found(words, MemorySearch.WordQuery(MemorySearch.Terms("NORDLICHE \"jorg\" NEAR(", "de")));
+            var compound = Found(trigrams, MemorySearch.TrigramQuery(MemorySearch.Terms("hohle -text:x", "de")));
+            var composed = Found(words, MemorySearch.Quoted("jörg"));
+            var passed = word == 1 && compound == 1 && composed == 1;
+            return new CheckResult(name, passed, passed ? null : $"Memory search: words {word}, compound part {compound}, composed {composed}.");
         }
         catch (SqliteException ex)
         {

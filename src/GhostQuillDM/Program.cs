@@ -129,6 +129,8 @@ builder.Services.Configure<ForwardedHeadersOptions>(o => ProxySetup.Configure(o,
 var app = builder.Build();
 
 Migrator.Migrate(app.Services.GetRequiredService<Db>());
+// The memory index of adventures that are gone (deleted while the server stopped halfway) goes too (#20).
+await MemoryIndex.DropOrphansAsync(app.Services.GetRequiredService<Db>());
 // Character names are unique per adventure since #13, compared as the server compares them (any script's case); SQL could not do that.
 var renamedCharacters = await app.Services.GetRequiredService<CharacterStore>().RepairDuplicateNamesAsync();
 if (renamedCharacters > 0)

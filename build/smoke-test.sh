@@ -630,6 +630,10 @@ call = json.load(open(sys.argv[1], encoding="utf-8"))
 with sqlite3.connect(sys.argv[2], timeout=30) as db:
     (start,) = db.execute("SELECT d.verbatim_from FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.number = 10 AND d.status = 'done' "
                           "ORDER BY d.attempt DESC LIMIT 1").fetchone()
+    # The adventure's own memory index (#20): its two FTS5 tables, made by its DM turns' retrievals.
+    (tables,) = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN (?, ?)",
+                           (f"memory_words_{call['adventureId']}", f"memory_trigrams_{call['adventureId']}")).fetchone()
+assert tables == 2, tables
 prompt = "\n".join(m["content"] for m in call["messages"])
 last = call["messages"][-1]["content"]
 system = call["messages"][0]["content"]

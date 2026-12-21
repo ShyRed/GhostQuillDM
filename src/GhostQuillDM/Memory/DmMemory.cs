@@ -10,13 +10,19 @@ public sealed record RoundSummary(int Round, string Text);
 public sealed record RetrievedMemory(long Id, int Round, string Kind, string Text, int Importance, string Visibility);
 
 /// <summary>
-/// What a retrieval is asked for one DM turn: the adventure, the round being written, its language, and <see cref="Text"/>, what the turn is
-/// about (this round's actions as the DM reads them, the newest DM turn and the current scene, in that order), which memories are scored against.
-/// <see cref="Cards"/>, <see cref="Matcher"/> and <see cref="Players"/>: the adventure's entity cards as of now with their alias trigger, and the
-/// player characters' names, which tell which entities the current scene has (<see cref="MemoryScoring.SharingEntity"/>).
+/// What a retrieval is asked for one DM turn: the adventure, the round being written, its language, and <see cref="Sources"/>, what the turn is
+/// about: each of this round's actions as the DM reads them, the newest DM turn and the current scene, in that order, which memories are scored
+/// against. <see cref="Cards"/>, <see cref="Matcher"/> and <see cref="Players"/>: the adventure's entity cards as of now with their alias trigger,
+/// and the player characters' names, which tell which entities the current scene has (<see cref="MemoryScoring.SharingEntity"/>).
+/// <see cref="ShownFrom"/>: the round from which on the prompt shows every round, compacted into its summary or verbatim, as the turns before
+/// left it: the summaries of those rounds are not offered (nor ranked against). <see cref="Limit"/>: the most memories to offer.
 /// </summary>
-public sealed record MemoryQuery(long AdventureId, int Round, string Language, string Text, IReadOnlyList<EntityCard>? Cards = null,
-    AliasMatcher? Matcher = null, IReadOnlyList<string>? Players = null);
+public sealed record MemoryQuery(long AdventureId, int Round, string Language, IReadOnlyList<string> Sources, IReadOnlyList<EntityCard>? Cards = null,
+    AliasMatcher? Matcher = null, IReadOnlyList<string>? Players = null, int? ShownFrom = null, int Limit = FtsMemoryRetrieval.DefaultLimit)
+{
+    /// <summary>The sources as one text, for the alias trigger.</summary>
+    public string Text => string.Join("\n", Sources);
+}
 
 /// <summary>
 /// The memories layer's retrieval (spec §6 Layers, 4: memories retrieved by recency, importance, relevance and entity overlap), the hook #19 left

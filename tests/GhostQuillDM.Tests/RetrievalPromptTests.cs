@@ -104,6 +104,57 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         Assert.Equal((5, 3), (plan.VerbatimFrom, plan.SummariesFrom));
     }
 
+    [Fact]
+    public void In_a_scene_longer_than_its_cap_the_summaries_it_cannot_show_are_retrieved()
+    {
+        // Round 30, no round ever ended a scene: the scene is every round, its block holds only the newest of the rounds the prompt does not show
+        // otherwise. Rounds 20 on are compacted or verbatim.
+        var summaries = Enumerable.Range(0, 30).Select(n => new RoundSummary(n, $"SUMMARY-{n} " + new string('s', 120))).ToList();
+        var retrieved = Enumerable.Range(0, 30).Select(n => new RetrievedMemory(100 + n, n, "round_summary", $"SUMMARY-{n} " + new string('s', 120), 5, "public"))
+            .ToList();
+
+        var plan = DmPrompts.TryPlan(Turn(History(30), Memory(retrieved, summaries, verbatimFrom: 26, summariesFrom: 20)))!;
+
+        var notes = plan.Messages[^1].Content;
+        var block = Block(plan);
+        var elsewhere = string.Join("\n", plan.Messages.Take(plan.Messages.Count - 1).Select(m => m.Content)) + notes[..Math.Max(0, notes.IndexOf("Remembered:", StringComparison.Ordinal))];
+        bool In(string text, int n) => text.Contains($"SUMMARY-{n} ", StringComparison.Ordinal) || text.Contains($"NARRATION-{n} ", StringComparison.Ordinal);
+        var scene = notes[notes.IndexOf("Current scene", StringComparison.Ordinal)..notes.IndexOf("Remembered:", StringComparison.Ordinal)];
+        // The scene shows a few of the newest rounds before the compacted ones; the memories hold older ones, none shown elsewhere.
+        Assert.InRange(Enumerable.Range(0, 20).Count(n => In(scene, n)), 1, 10);
+        Assert.Contains("SUMMARY-0 ", block);
+        Assert.All(Enumerable.Range(0, 30), n => Assert.False(In(block, n) && In(elsewhere, n), $"Round {n} is shown twice."));
+        // Each round the cap allows is in one place or the other: only the memories' own cap leaves some out.
+        var missing = Enumerable.Range(0, 30).Where(n => !In(block, n) && !In(elsewhere, n)).ToList();
+        Assert.True(missing.Count == 0 || DmPrompts.Length(block) > (int)((8192 - 2048) * 3.2 * 0.08) - 200, string.Join(", ", missing));
+    }
+
+    [Fact]
+    public void The_system_message_does_not_depend_on_what_the_retrieval_offers()
+    {
+        // Round 4 at 8k with a long bible: every older round is verbatim, so the bible takes what the rounds leave beyond its cap.
+        var bible = string.Join(" ", Enumerable.Range(0, 2000).Select(n => $"lore{n}"));
+        TurnPlan Plan(IReadOnlyList<RetrievedMemory> memories) =>
+            DmPrompts.TryPlan(Turn(History(4), Memory(memories)) with { Bible = bible })!;
+        IReadOnlyList<RetrievedMemory>[] offers =
+        [
+            [],
+            [new(1, 1, "fact", new string('a', 100), 5, "public")],
+            [new(1, 1, "fact", new string('a', 1000), 5, "public")],
+            [new(1, 1, "fact", new string('a', 1300), 5, "public")],
+            [.. Enumerable.Range(1, 30).Select(n => new RetrievedMemory(n, 1, "fact", new string('b', 60), 5, "public"))],
+        ];
+
+        var systems = offers.Select(o => Plan(o).Messages[0].Content).ToList();
+
+        Assert.All(systems, system => Assert.Equal(systems[0], system));
+        // The bible is cut beyond its cap (some 500 words): the cut that the memories' size once moved.
+        Assert.Contains(" lore600 ", systems[0]);
+        Assert.DoesNotContain(" lore1999", systems[0]);
+        Assert.Contains(new string('a', 100), Block(Plan(offers[1])));
+        Assert.Equal("", Block(Plan(offers[3])));
+    }
+
     /// <summary>A started adventure in round 1's player phase (bob plays Mira); the DM answers the bible, the opening, then <paramref name="turns"/>.</summary>
     private async Task<Table> Playing(Func<HttpContext, Task> archivist, params string[] turns)
     {
@@ -195,14 +246,14 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.Forbidden, (await table.Bob.GetAsync($"/api/admin/calls")).StatusCode);
     }
 
-    /// <summary>The index's tables hold exactly the memories' rows, and FTS5 finds them consistent.</summary>
-    private void AssertIndexInStep()
+    /// <summary>The adventure's index tables hold exactly its memories' rows, and FTS5 finds them consistent.</summary>
+    private void AssertIndexInStep(long id)
     {
-        foreach (var table in new[] { "memories_fts", "memories_trigram" })
+        foreach (var table in new[] { MemoryIndex.WordsTable(id), MemoryIndex.TrigramsTable(id) })
         {
-            Assert.Equal(_app.Count("memories"), _app.Count(table));
+            Assert.Equal(_app.Scalar("SELECT COUNT(*) FROM memories WHERE adventure_id = $id", id), _app.Scalar($"SELECT COUNT(*) FROM {table}"));
             Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM {table} f WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = f.rowid)"));
-            Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM memories m WHERE NOT EXISTS (SELECT 1 FROM {table} f WHERE f.rowid = m.id)"));
+            Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM memories m WHERE m.adventure_id = $id AND NOT EXISTS (SELECT 1 FROM {table} f WHERE f.rowid = m.id)", id));
             _app.Scalar($"INSERT INTO {table} ({table}) VALUES ('integrity-check') RETURNING 0");
         }
     }
@@ -216,23 +267,29 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         await PlayRoundAsync(table, 1, "Mira walks along the shore.");
         await PlayRoundAsync(table, 2, "Mira waits.");
         await table.Admin.WaitForArchivedAsync(table.Id, 1);
-        AssertIndexInStep();
-        Assert.True(_app.Scalar("SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'old*'") >= 2);
+        AssertIndexInStep(table.Id);
+        var (words, trigrams) = (MemoryIndex.WordsTable(table.Id), MemoryIndex.TrigramsTable(table.Id));
+        Assert.True(_app.Scalar($"SELECT COUNT(*) FROM {words} WHERE {words} MATCH 'old*'") >= 2);
 
         version = "NEW";
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
+        // The rebuild drops what it drops from the index at once.
+        Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM {words} WHERE {words} MATCH 'old*'"));
+        Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM {trigrams} WHERE {trigrams} MATCH '\"OLD-\"'"));
         await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 2 && m.Memories.Count(x => x.Text.StartsWith("NEW-", StringComparison.Ordinal)) == 2,
             "the rebuilt memory");
-        AssertIndexInStep();
-        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH 'old*'"));
-        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM memories_trigram WHERE memories_trigram MATCH '\"OLD-\"'"));
 
+        // The next turn indexes what the rounds derived again, and reads it.
         await PlayRoundAsync(table, 3, "Mira climbs to the lighthouse lamp.");
         var notes = TurnPrompts(table)[2][^1];
         Assert.Contains("NEW-FACT-0: the lighthouse lamp flickered.", notes);
         Assert.Contains("NEW-FACT-1: the lighthouse lamp flickered.", notes);
         Assert.DoesNotContain("OLD-FACT", notes);
-        AssertIndexInStep();
+        AssertIndexInStep(table.Id);
+
+        // Deleting the adventure deletes its index.
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).StatusCode);
+        Assert.Equal(0, _app.Scalar($"SELECT COUNT(*) FROM sqlite_master WHERE name IN ('{words}', '{trigrams}')"));
     }
 
     [Fact]
@@ -253,7 +310,8 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "DROP TRIGGER memories_indexed; DROP TRIGGER memories_unindexed; DROP TABLE memories_fts; DROP TABLE memories_trigram; "
+            command.CommandText = "DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; "
+                + $"DROP TABLE memory_indexes; DROP TABLE IF EXISTS {MemoryIndex.WordsTable(id)}; DROP TABLE IF EXISTS {MemoryIndex.TrigramsTable(id)}; "
                 + "PRAGMA user_version = 18;";
             command.ExecuteNonQuery();
         }
@@ -276,9 +334,11 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
 
         Assert.Equal(GhostQuillDM.Data.Migrator.Scripts().Max(s => s.Number), _app.Scalar("PRAGMA user_version"));
         Assert.True(_app.Count("memories") >= 5);
-        AssertIndexInStep();
+        // Every adventure with memories has a version; its first retrieval indexes them.
+        Assert.Equal(_app.Count("memories"), _app.Scalar("SELECT version FROM memory_versions WHERE adventure_id = $id", id));
         var retrieval = new FtsMemoryRetrieval(new GhostQuillDM.Data.Db(_app.DatabasePath), NullLogger<FtsMemoryRetrieval>.Instance);
-        var found = await retrieval.RetrieveAsync(new MemoryQuery(id, 3, "de", "Mira sucht die drachenhohle und die BRÜCKE."));
+        var found = await retrieval.RetrieveAsync(new MemoryQuery(id, 3, "de", ["Mira sucht die drachenhohle und die BRÜCKE."]));
+        AssertIndexInStep(id);
         // Found by a word without its umlaut, and by one written decomposed, in any case: the three facts before the round summaries.
         Assert.Equal(["Die Brücke ist eingestürzt.", "Jörg betrat die Drachenhöhle in Runde 0.", "Jörg betrat die Drachenhöhle in Runde 1."],
             found.Take(3).Select(m => GhostQuillDM.StoryNames.Normalize(m.Text)).Order(StringComparer.Ordinal));
