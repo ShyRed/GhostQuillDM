@@ -920,11 +920,12 @@ memory | grep_q '"round":9,"state":"skipped"' || fail "the skipped job is not ma
 
 echo "== export: the host downloads the finished adventure's Markdown story and its JSON data, admins too, the player who left cannot (#26, the export's JSON contract under AOT)"
 EXPORT_URL="$URL/api/adventures/${ADVENTURE_ID}/export"
-curl -fsS -b "$JAR" -D "$WORK/export-md.headers" -o "$WORK/export.md" "$EXPORT_URL/markdown" || fail "the Markdown export failed"
+# An export reads the whole adventure, feed included: as long as the server's slower work may take.
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -D "$WORK/export-md.headers" -o "$WORK/export.md" "$EXPORT_URL/markdown" || fail "the Markdown export failed"
 grep -qi '^content-disposition: attachment; filename=die-versunkene-krone\.md' "$WORK/export-md.headers" || fail "the Markdown export is not a download"
 grep -qi '^cache-control: no-store' "$WORK/export-md.headers" || fail "the Markdown export may be cached"
-curl -fsS -b "$JAR" -o "$WORK/export.json" "$EXPORT_URL/json" || fail "the JSON export failed"
-curl -fsS -b "$JAR" -o "$WORK/export-admin.json" "$URL/api/admin/adventures/${ADVENTURE_ID}/export/json" || fail "the admins' JSON export failed"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -o "$WORK/export.json" "$EXPORT_URL/json" || fail "the JSON export failed"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -o "$WORK/export-admin.json" "$URL/api/admin/adventures/${ADVENTURE_ID}/export/json" || fail "the admins' JSON export failed"
 for FORMAT in markdown json; do
   # The player left in #14's section: an outsider now, who learns nothing of the adventure.
   STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$EXPORT_URL/$FORMAT")"
