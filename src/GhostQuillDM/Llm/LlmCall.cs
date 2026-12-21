@@ -41,6 +41,12 @@ public static class LlmPurposes
 
     /// <summary>An admin's provider test (streamed, or the structured-output test).</summary>
     public const string ProviderTest = "provider_test";
+
+    /// <summary>
+    /// A call to the provider's embeddings endpoint (#24, ADR-0029): memories embedded in the background after they are archived (or backfilled),
+    /// a DM turn's retrieval embedding its query, or the admin's embeddings test.
+    /// </summary>
+    public const string Embedding = "embedding";
 }
 
 /// <summary>How a model name in a response is compared with the one requested.</summary>

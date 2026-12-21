@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Memory;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -256,7 +257,39 @@ public sealed class MemoryRetrievalTests : IDisposable
     }
 
     private static MemoryCandidate Candidate(long id, int round = 10, int importance = 5, double words = 0, double trigram = 0, bool shares = false,
-        double? semantic = null) => new(id, round, "fact", importance, "public", words, trigram, shares, semantic);
+        double? cosine = null) => new(id, round, "fact", importance, "public", words, trigram, shares, cosine);
+
+    [Fact]
+    public async Task A_memory_s_own_embedding_failure_waits_twice_as_long_each_time_at_most_1024_times_the_retry_delay_and_a_save_makes_it_moot()
+    {
+        var adventure = _db.Adventure("en", rounds: 1);
+        _db.Memories(adventure, [new Row(0, "A text the server refuses.")]);
+        _db.Execute("INSERT INTO providers (id, name, base_url, narration_model, embedding_model, embedding_dimension, embedding_prefix, created_at) "
+            + "VALUES (1, 'fake', 'http://127.0.0.1:1/v1', 'fake-7b', 'nomic-embed-text-v1.5', 768, 'none', 'x')");
+        _db.Execute($"UPDATE adventures SET provider_id = 1 WHERE id = {adventure}");
+        var memory = (long)_db.Scalar("SELECT id FROM memories")!;
+        var store = new MemoryVectorStore(_db.Db);
+        var key = new VectorKey(1, "nomic-embed-text-v1.5", 768, "none");
+        var now = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<double>();
+        for (var i = 0; i < 13; i++)
+        {
+            await store.FailedAsync(memory, key, version: 0, "http_error", now, TimeSpan.FromMinutes(5));
+            var next = DateTimeOffset.Parse((string)_db.Scalar("SELECT next_try_at FROM memory_vector_failures")!, System.Globalization.CultureInfo.InvariantCulture);
+            waits.Add((next - now).TotalMinutes);
+        }
+
+        Assert.Equal([5.0, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 5120, 5120, 5120], waits);
+        Assert.Equal(13L, _db.Scalar("SELECT attempts FROM memory_vector_failures"));
+        // A save of the provider (its version moves on) records no failure of a call made before it, and the next failure starts afresh.
+        _db.Execute("UPDATE providers SET embedding_version = 1");
+        await store.FailedAsync(memory, key, version: 0, "http_error", now, TimeSpan.FromMinutes(5));
+        Assert.Equal(13L, _db.Scalar("SELECT attempts FROM memory_vector_failures"));
+        await store.FailedAsync(memory, key, version: 1, "http_error", now, TimeSpan.FromMinutes(5));
+        Assert.Equal("1 1", (string)_db.Scalar("SELECT attempts || ' ' || version FROM memory_vector_failures")!);
+        Assert.Null(await store.NextBatchAsync([], 16, now));
+        Assert.NotNull(await store.NextBatchAsync([], 16, now + TimeSpan.FromMinutes(6)));
+    }
 
     [Fact]
     public void Each_part_of_the_score_adds_its_weight()
@@ -272,15 +305,19 @@ public sealed class MemoryRetrievalTests : IDisposable
         Assert.Equal(MemoryScoring.RecencyWeight, MemoryScoring.Score(plain with { Round = Round }, Round, 0) - ImportanceWeightOf(1), 9);
         Assert.Equal(MemoryScoring.RecencyWeight / 2, MemoryScoring.Score(plain with { Round = Round - (int)MemoryScoring.RecencyHalfLife }, Round, 0)
             - ImportanceWeightOf(1), 9);
-        // The weights as ADR-0026 gives them.
+        // The embeddings' similarity (#24) adds its own weight, for a memory with a vector.
+        Assert.Equal(MemoryScoring.SimilarityWeight, MemoryScoring.Score(plain with { Cosine = 0.7 }, Round, 0, 1) - baseline, 9);
+        Assert.Equal(baseline, MemoryScoring.Score(plain with { Cosine = 0.7 }, Round, 0, 0));
+        // The weights as ADR-0026 and ADR-0029 give them.
         Assert.Equal((0.5, 20.0, 1.0, 1.5, 1.0, 0.5, 1.0), (MemoryScoring.RecencyWeight, MemoryScoring.RecencyHalfLife, MemoryScoring.ImportanceWeight,
             MemoryScoring.RelevanceWeight, MemoryScoring.EntityWeight, MemoryScoring.TrigramShare, MemoryScoring.RelevanceFloor));
+        Assert.Equal((1.0, 0.1), (MemoryScoring.SimilarityWeight, MemoryScoring.SimilaritySpreadFloor));
     }
 
     private static double ImportanceWeightOf(int importance) => MemoryScoring.ImportanceWeight * importance / 10;
 
     [Fact]
-    public void Relevance_is_each_searchs_score_against_its_best_match_a_trigram_only_match_counting_half_and_an_embedding_where_there_is_one()
+    public void Relevance_is_each_searchs_score_against_its_best_match_and_a_trigram_only_match_counts_half()
     {
         Assert.Equal(1, MemoryScoring.Relevance(Candidate(1, words: 4), 4, 9));
         Assert.Equal(0.5, MemoryScoring.Relevance(Candidate(1, words: 2), 4, 9));
@@ -289,9 +326,8 @@ public sealed class MemoryRetrievalTests : IDisposable
         // A word match is also a trigram match: the larger counts, never both.
         Assert.Equal(1, MemoryScoring.Relevance(Candidate(1, words: 4, trigram: 9), 4, 9));
         Assert.Equal(0, MemoryScoring.Relevance(Candidate(1), 0, 0));
-        // The seam for #24's embeddings: a cosine similarity counts where it beats the full-text relevance.
-        Assert.Equal(0.8, MemoryScoring.Relevance(Candidate(1, words: 2, semantic: 0.8), 4, 9));
-        Assert.Equal(0.5, MemoryScoring.Relevance(Candidate(1, words: 2, semantic: 0.1), 4, 9));
+        // An embedding's cosine (#24) is no part of the full-text relevance: it adds its own weight (ADR-0029).
+        Assert.Equal(0.5, MemoryScoring.Relevance(Candidate(1, words: 2, cosine: 0.9), 4, 9));
         // A lone weak match (a word most memories hold) is measured against the floor, not counted as a full match.
         Assert.Equal(0.01, MemoryScoring.Relevance(Candidate(1, words: 0.01), 0.01, 0), 9);
         Assert.Equal(MemoryScoring.TrigramShare * 0.2, MemoryScoring.Relevance(Candidate(1, trigram: 0.2), 0, 0.2), 9);
@@ -321,6 +357,45 @@ public sealed class MemoryRetrievalTests : IDisposable
         // Otherwise the newer of two equal memories comes first, and ties go to the lower id.
         Assert.Equal([2, 1], MemoryScoring.Rank([Candidate(1, round: 20), Candidate(2, round: 21)], Round).Select(r => r.Memory.Id));
         Assert.Equal([3, 7, 9], MemoryScoring.Rank([Candidate(9), Candidate(3), Candidate(7)], Round).Select(r => r.Memory.Id));
+    }
+
+    [Fact]
+    public void The_embeddings_similarity_is_each_cosine_against_the_best_and_the_mean_of_the_memories_with_a_vector()
+    {
+        const int Round = 50;
+        // Cosines as an embedding model gives them: unrelated memories about 0.45, the one the turn is about 0.70.
+        List<MemoryCandidate> memories = [Candidate(1, cosine: 0.70), Candidate(2, cosine: 0.45), Candidate(3, cosine: 0.44), Candidate(4, cosine: 0.46),
+            Candidate(5, cosine: 0.60), Candidate(6)];
+        var ranked = MemoryScoring.Rank(memories, Round).ToDictionary(r => r.Memory.Id);
+        var mean = (0.70 + 0.45 + 0.44 + 0.46 + 0.60) / 5;
+
+        // The best scores 1, the mean and below 0, the rest in between; a memory without a vector gets nothing.
+        Assert.Equal(1, ranked[1].Similarity, 9);
+        Assert.Equal((0.60 - mean) / (0.70 - mean), ranked[5].Similarity, 9);
+        Assert.Equal([0.0, 0.0, 0.0, 0.0], [ranked[2].Similarity, ranked[3].Similarity, ranked[4].Similarity, ranked[6].Similarity]);
+        Assert.Equal(MemoryScoring.SimilarityWeight, ranked[1].Score - ranked[6].Score, 9);
+        Assert.Equal(ranked[6].Score, ranked[2].Score, 9);
+        // Memories all much alike are measured against the spread floor: the best only 0.02 above the mean scores a fifth.
+        var alike = MemoryScoring.Rank([Candidate(1, cosine: 0.52), Candidate(2, cosine: 0.48)], Round).ToDictionary(r => r.Memory.Id);
+        Assert.Equal(0.02 / MemoryScoring.SimilaritySpreadFloor, alike[1].Similarity, 9);
+        // A lone vector has nothing to be told apart from.
+        Assert.Equal(0, MemoryScoring.Rank([Candidate(1, cosine: 0.9)], Round)[0].Similarity);
+    }
+
+    [Fact]
+    public void The_embeddings_similarity_lifts_the_memory_most_like_the_turn_past_importance_but_not_past_a_full_match_of_words()
+    {
+        const int Round = 50;
+        // An old fact of importance 2 that only the vectors find, against one of importance 9: the similarity's 1.0 outweighs 0.7 points.
+        Assert.Equal([2, 1], MemoryScoring.Rank([Candidate(1, importance: 9, cosine: 0.45), Candidate(2, importance: 2, cosine: 0.75),
+            Candidate(3, importance: 1, cosine: 0.44)], Round).Take(2).Select(r => r.Memory.Id));
+        // A full match of words (1.5) still outranks the best similarity (1.0) at the same importance: full-text search stays primary.
+        Assert.Equal([1, 2], MemoryScoring.Rank([Candidate(1, words: 5, cosine: 0.45), Candidate(2, cosine: 0.75), Candidate(3, cosine: 0.44)],
+            Round).Take(2).Select(r => r.Memory.Id));
+        // Without any vector the order and the scores are the full-text ones, bit for bit.
+        List<MemoryCandidate> plain = [Candidate(1, importance: 9), Candidate(2, importance: 2, words: 0.3), Candidate(3, round: 49, shares: true)];
+        Assert.Equal(plain.Select(c => MemoryScoring.Score(c, Round, MemoryScoring.Relevance(c, 0.3, 0))).OrderDescending(),
+            MemoryScoring.Rank(plain, Round).Select(r => r.Score));
     }
 
     [Fact]
@@ -626,7 +701,11 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
     }
 
     /// <summary>The median of 15 retrievals after one to warm up, in milliseconds.</summary>
-    private static async Task<double> MedianAsync(FtsMemoryRetrieval retrieval, MemoryQuery query)
+    /// <summary>
+    /// The median and the fastest of 15 retrievals after one to warm up, in milliseconds. The relative assertions compare the fastest: a runner
+    /// busy with something else for a while slows the median of one side only, the fastest of either rarely.
+    /// </summary>
+    private static async Task<(double Median, double Fastest)> TimesAsync(FtsMemoryRetrieval retrieval, MemoryQuery query)
     {
         await retrieval.RetrieveAsync(query);
         var times = new List<double>();
@@ -637,7 +716,7 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
             times.Add(watch.Elapsed.TotalMilliseconds);
         }
         times.Sort();
-        return times[times.Count / 2];
+        return (times[times.Count / 2], times[0]);
     }
 
     /// <summary>An adventure of 500 rounds with a round summary and nine facts each, 12 to 40 words, up to three entities; indexed.</summary>
@@ -652,10 +731,18 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         return adventure;
     }
 
+    /// <summary>
+    /// The absolute bound of the speed tests, in milliseconds: generous headroom over what a desktop measures (15–25 ms), because shared CI
+    /// runners are several times slower and noisy (one took 51 ms against an earlier bound of 40). It only catches an order-of-magnitude
+    /// regression, such as SQLite running the search once per memory (13 s); the relative assertions next to it, which a slow runner slows on
+    /// both sides alike, pin the scaling. They run everywhere, CI included.
+    /// </summary>
+    private const double SlowRunnerBound = 150;
+
     [Theory]
-    [InlineData(false, 40)]
-    [InlineData(true, 60)]
-    public async Task Retrieval_over_5000_memories_takes_milliseconds_whatever_else_the_server_holds(bool worstCase, int bound)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retrieval_over_5000_memories_takes_milliseconds_whatever_else_the_server_holds(bool worstCase)
     {
         var random = new Random(20);
         var text = Vocabulary(random, worstCase);
@@ -668,22 +755,94 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
             ["Jörg"]);
         var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
         Assert.Equal(FtsMemoryRetrieval.DefaultLimit, (await retrieval.RetrieveAsync(query)).Count);
-        var alone = await MedianAsync(retrieval, query);
+        var (alone, aloneFastest) = await TimesAsync(retrieval, query);
 
         // Nine more adventures as large, indexed: ten times the server's memories.
         for (var i = 0; i < 9; i++)
         {
             await AdventureAsync(random, text, names);
         }
-        var crowded = await MedianAsync(retrieval, query);
+        var (crowded, crowdedFastest) = await TimesAsync(retrieval, query);
 
         var terms = MemorySearch.Terms(turn, "de", ["Jörg"]);
         var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, 500, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
         output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories, {terms.Count} terms matching {found.Candidates.Count(c => c.Words > 0)} "
             + $"by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {alone:F1} ms alone, {crowded:F1} ms among 50,000 memories.");
-        // ADR-0026 records some 15 ms on a desktop; the bound leaves room for a slower CI machine. Ten times the server's memories cost the
+        // ADR-0026 records some 15 ms on a desktop; the bound leaves room for a slow CI runner. Ten times the server's memories cost the
         // adventure no more than about the same.
-        Assert.True(alone < bound, $"The retrieval took {alone:F1} ms (median).");
-        Assert.True(crowded < (2 * alone) + 5, $"The retrieval took {alone:F1} ms alone, {crowded:F1} ms among ten adventures.");
+        Assert.True(alone < SlowRunnerBound, $"The retrieval took {alone:F1} ms (median).");
+        Assert.True(crowdedFastest < (2 * aloneFastest) + 5,
+            $"The retrieval took {aloneFastest:F1} ms alone, {crowdedFastest:F1} ms among ten adventures (fastest; medians {alone:F1} and {crowded:F1} ms).");
+    }
+
+    /// <summary>The query's similarities by <see cref="MemoryVectorStore"/>, as the embeddings give them once the query is embedded.</summary>
+    private sealed class StoredVectors(MemoryVectorStore store, VectorKey key, float[] query) : ISemanticRelevance
+    {
+        public Task<IReadOnlyDictionary<long, double>> RelevanceAsync(MemoryQuery memoryQuery, CancellationToken ct = default) =>
+            store.SimilaritiesAsync(memoryQuery.AdventureId, key, query, ct);
+    }
+
+    [Fact]
+    public async Task Brute_force_cosine_over_5000_vectors_of_768_dimensions_takes_milliseconds()
+    {
+        const int Count = 5000;
+        const int Dimension = 768;
+        var random = new Random(24);
+        float[] Unit() => Vectors.Normalized([.. Enumerable.Range(0, Dimension).Select(_ => (float)(random.NextDouble() - 0.5))])!;
+        var text = Vocabulary(random, narrow: false);
+        var adventure = await AdventureAsync(random, text, ["Name0"]);
+        _db.Execute("INSERT INTO providers (id, name, base_url, narration_model, embedding_model, embedding_dimension, embedding_prefix, created_at) "
+            + "VALUES (1, 'fake', 'http://127.0.0.1:1/v1', 'fake-7b', 'nomic-embed-text-v1.5', 768, 'nomic', 'x')");
+        var key = new VectorKey(1, "nomic-embed-text-v1.5", Dimension, EmbeddingPrefixes.Nomic);
+        var store = new MemoryVectorStore(_db.Db);
+        var ids = new List<long>();
+        using (var connection = _db.Db.Open())
+        using (var find = connection.CreateCommand())
+        {
+            find.CommandText = $"SELECT id FROM memories WHERE adventure_id = {adventure} ORDER BY id";
+            using var reader = find.ExecuteReader();
+            while (reader.Read())
+            {
+                ids.Add(reader.GetInt64(0));
+            }
+        }
+        Assert.Equal(Count, ids.Count);
+        await store.SaveAsync(adventure, key, ids.Select(id => (id, Unit())));
+        var query = Unit();
+
+        // The cosines alone: in memory, then read from the BLOBs.
+        var vectors = Enumerable.Range(0, Count).Select(_ => Unit()).ToList();
+        var watch = Stopwatch.StartNew();
+        var sum = 0.0;
+        for (var round = 0; round < 10; round++)
+        {
+            sum += vectors.Sum(v => Vectors.Dot(query, v));
+        }
+        var inMemory = watch.Elapsed.TotalMilliseconds / 10;
+        var read = new List<double>();
+        IReadOnlyDictionary<long, double> similarities = new Dictionary<long, double>();
+        for (var i = 0; i < 16; i++)
+        {
+            watch.Restart();
+            similarities = await store.SimilaritiesAsync(adventure, key, query);
+            read.Add(watch.Elapsed.TotalMilliseconds);
+        }
+        read.Sort();
+        var fromBlobs = read[read.Count / 2];
+        Assert.Equal(Count, similarities.Count);
+        Assert.All(similarities.Values.Take(50), c => Assert.InRange(c, -1.0001, 1.0001));
+
+        // The whole retrieval with the cosine against without it: the cosine runs while the full-text search does.
+        var memoryQuery = new MemoryQuery(adventure, 500, "de", [text(80), text(60), text(250)]);
+        var (plain, plainFastest) = await TimesAsync(new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance), memoryQuery);
+        var (withCosine, withCosineFastest) = await TimesAsync(new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance, new StoredVectors(store, key, query)),
+            memoryQuery);
+        output.WriteLine($"5,000 x 768: {inMemory:F2} ms in memory, {fromBlobs:F1} ms read from the BLOBs (median); retrieval {plain:F1} ms without, "
+            + $"{withCosine:F1} ms with the cosine (check {sum:F1}).");
+        // As above: an absolute bound with room for a slow CI runner, and the cosine's cost relative to the retrieval without it (about 1.5 to 2
+        // times on a desktop, the cosine overlapping the search), which a slow runner slows alike.
+        Assert.True(fromBlobs < SlowRunnerBound, $"The cosine over the stored vectors took {fromBlobs:F1} ms (median).");
+        Assert.True(withCosineFastest < (3 * plainFastest) + 10,
+            $"The retrieval took {plainFastest:F1} ms without the cosine, {withCosineFastest:F1} ms with it (fastest; medians {plain:F1} and {withCosine:F1} ms).");
     }
 }

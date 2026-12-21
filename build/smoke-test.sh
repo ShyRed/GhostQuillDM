@@ -10,7 +10,8 @@
 # "needs you" badges for a player and the host (#28), the Archivist's memories,
 # threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), a later DM turn's prompt
 # reading the round summaries and a triggered card with the model's calibration stored (#19) and retrieved facts (#20), the host ending a chapter
-# whose summary and the synopsis that later prompt reads too, also after the rebuild (#21), the server settings and a
+# whose summary and the synopsis that later prompt reads too, also after the rebuild (#21), a provider's embeddings endpoint tested, the memories
+# embedded in the background and a regenerated DM turn's retrieval lifted by the cosine (#24), the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
@@ -27,6 +28,9 @@ export GhostQuill__DataDirectory="$WORK/data"
 export Urls="$URL"
 # Turn deadlines (#12) may be as short as 2 seconds here, so one passes during the test; the server's minimum is 5 minutes.
 export GhostQuill__TurnDeadlineMinimum="00:00:02"
+# The background embedding of memories (#24) looks for memories without a vector every second and backfills ten calls a second.
+export GhostQuill__EmbeddingSweepInterval="00:00:01"
+export GhostQuill__EmbeddingBatchInterval="00:00:00.100"
 PID=""
 LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
@@ -558,6 +562,78 @@ grep -q 'event: character_joined' "$WORK/cast-feed.txt" || fail "no character_jo
 grep -q '"username":"late","kicked":true,"characterId":[0-9]*,"characterName":"Nachzuegler","status":"npc"' "$WORK/cast-feed.txt" || fail "no player_left event for the kick"
 grep -q '"username":"player","kicked":false' "$WORK/cast-feed.txt" || fail "no player_left event for the leaver"
 grep -q '"round":10,"attempt":1,"text":"[^"]*read-cast-changes read-npcs' "$WORK/cast-feed.txt" || fail "round 10's DM turn was not told about the cast changes and the NPC"
+
+echo "== embeddings: the provider's embeddings endpoint is tested, the adventure's memories are embedded in the background, and round 10's regenerated turn's retrieval adds the cosine (#24, new JSON types and float parsing under AOT)"
+# Two facts of round 8 alike in all the full-text search and the score see (importance, round, the cave as their entity, as many words and
+# letters) but for one word: the cosine alone can tell them apart. Round 10's action is the guard staying "allein"; the fake LLM's vectors read
+# "einsam" as "allein". Without the cosine the twins tie, and the tie goes to the older: the golden one.
+"$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "could not add round 8's facts"
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=30) as db:
+    db.execute("PRAGMA foreign_keys = ON")
+    for how in ("golden", "einsam"):
+        (memory,) = db.execute("INSERT INTO memories (adventure_id, round_id, round, kind, text, importance, visibility, created_at) "
+                               "SELECT adventure_id, round_id, round, 'fact', ?, 10, 'public', 'x' FROM round_archives WHERE adventure_id = ? AND round = 8 "
+                               "RETURNING id", (f"Die Tasche liegt {how} in der Drachenhöhle.", int(sys.argv[2]))).fetchone()
+        db.execute("INSERT INTO memory_entities (memory_id, position, name) VALUES (?, 0, 'Drachenhöhle')", (memory,))
+PY
+# From here on the provider has the fake LLM's embeddings endpoint, with nomic's prefixes. Round 10's turn is regenerated on the smaller context
+# it was written on, so its verbatim window (checked below) stays where it was.
+EMBEDDINGS_BODY="${PROVIDER_BODY},\"embeddingModel\":\"text-embedding-nomic-embed-text-v1.5\",\"embeddingDimension\":768,\"embeddingPrefix\":\"nomic\""
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${EMBEDDINGS_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
+  "$URL/api/admin/providers/${PROVIDER_ID}" >"$WORK/provider-embeddings.json" \
+  || fail "the provider's embeddings endpoint could not be saved"
+grep -q '"embeddingModel":"text-embedding-nomic-embed-text-v1.5","embeddingDimension":768,"embeddingPrefix":"nomic"' "$WORK/provider-embeddings.json" \
+  || fail "the provider's embeddings endpoint was not saved"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-embeddings" | tee "$WORK/embedding-test.json"
+echo
+grep -q '"requestedModel":"text-embedding-nomic-embed-text-v1.5","configuredDimension":768,"dimension":768,"answeringModel":"text-embedding-nomic-embed-text-v1.5","modelSubstituted":false,"latencyMs":[0-9]' \
+  "$WORK/embedding-test.json" || fail "the embeddings test did not report the dimension, model and latency"
+# The memories archived before the endpoint are backfilled in the background, 16 to a call.
+"$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "the adventure's memories were not embedded"
+import sqlite3, sys, time
+for _ in range(150):
+    with sqlite3.connect(sys.argv[1], timeout=30) as db:
+        (missing,) = db.execute("SELECT COUNT(*) FROM memories m WHERE m.adventure_id = ? AND NOT EXISTS (SELECT 1 FROM memory_vectors v "
+                                "WHERE v.memory_id = m.id AND v.model = 'text-embedding-nomic-embed-text-v1.5' AND v.dimension = 768 AND v.prefix = 'nomic' "
+                                "AND length(v.vector) = 3072)", (int(sys.argv[2]),)).fetchone()
+    if missing == 0:
+        break
+    time.sleep(0.2)
+assert missing == 0, missing
+print("vectors ok")
+PY
+# The host regenerates round 10's turn (still in its edit window): its retrieval embeds the query with nomic's query prefix.
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"round":10}' "$URL/api/adventures/${ADVENTURE_ID}/turn/regenerate" | grep_q '"phase":"regenerating"' \
+  || fail "the host could not regenerate round 10's DM turn"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":11,"phase":"players"' && break; sleep 0.2; done
+calls_regenerated() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" >"$WORK/calls-embedding.json" \
+  && "$PYTHON" -c 'import json, sys; calls = json.load(open(sys.argv[1], encoding="utf-8"))["calls"]; sys.exit(0 if any(c["purpose"] == "regeneration" and c["round"] == 10 for c in calls) else 1)' "$WORK/calls-embedding.json"; }
+for _ in $(seq 1 50); do calls_regenerated && break; sleep 0.2; done
+calls_regenerated || fail "round 10's regeneration is not in the call log"
+QUERY_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "embedding" and c["round"] == 10 and c["outcome"] == "ok"))' "$WORK/calls-embedding.json")" \
+  || fail "round 10's query embedding is not in the call log"
+curl -fsS -b "$JAR" "$URL/api/admin/calls/${QUERY_CALL_ID}" >"$WORK/query-call.json"
+grep -q '"messages":\[{"role":"input","content":"search_query: Die Wache bleibt allein.' "$WORK/query-call.json" \
+  || fail "round 10's query embedding did not embed the round with the query prefix"
+REGENERATION_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "regeneration" and c["round"] == 10))' "$WORK/calls-embedding.json")"
+curl -fsS -b "$JAR" "$URL/api/admin/calls/${REGENERATION_CALL_ID}" >"$WORK/regeneration-call.json"
+"$PYTHON" - "$WORK/regeneration-call.json" <<'PY' || fail "round 10's regenerated retrieval does not reflect the cosine"
+import json, sys
+call = json.load(open(sys.argv[1], encoding="utf-8"))
+last = call["messages"][-1]["content"]
+notes = last[:last.rindex("</dm-notes>")]
+remembered = notes[notes.index("Erinnert:"):].splitlines()[1:]
+# Of round 8's twin facts, which tie without the cosine (and then the older, the golden one, goes first), the one the round means to the vectors
+# comes first.
+lonely = "- Runde 8: Die Tasche liegt einsam in der Drachenhöhle."
+golden = "- Runde 8: Die Tasche liegt golden in der Drachenhöhle."
+assert lonely in remembered and (golden not in remembered or remembered.index(lonely) < remembered.index(golden)), remembered
+print(f"cosine: the lonely bag is line {remembered.index(lonely) + 1} of {len(remembered)}, the golden one "
+      + (f"line {remembered.index(golden) + 1}" if golden in remembered else "not retrieved"))
+PY
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${EMBEDDINGS_BODY},\"contextSize\":8192}" "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null \
+  || fail "the provider's context could not be restored"
 
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep_q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep_q '"state":"active"' || fail "resume failed"

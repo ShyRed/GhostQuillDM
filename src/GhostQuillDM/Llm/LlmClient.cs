@@ -238,15 +238,62 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
             completion.Usage, completion.Model);
     }
 
+    /// <summary>
+    /// The vectors of <paramref name="inputs"/> (#24): one <c>/embeddings</c> request with the inputs as a list, read as floats (or base64).
+    /// The vectors come back in input order, by each one's <c>index</c>; a reply with another number of vectors, or indices that do not match
+    /// the inputs, is <c>malformed_stream</c>. Their dimension and the model that answered are the caller's to check.
+    /// </summary>
+    public async Task<LlmEmbeddings> EmbedAsync(LlmEndpoint endpoint, IReadOnlyList<string> inputs, CancellationToken ct = default)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(new EmbeddingRequest(endpoint.Model, inputs), EmbeddingJsonContext.Default.EmbeddingRequest);
+        using var request = Request(endpoint, body, EmbeddingsUrl(endpoint.BaseUrl), "application/json");
+        using var response = await SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await HttpErrorAsync(response, ct);
+        }
+        var text = await ReadBodyAsync(response, ct);
+        EmbeddingResponse? reply;
+        try
+        {
+            reply = JsonSerializer.Deserialize(text, EmbeddingJsonContext.Default.EmbeddingResponse);
+        }
+        catch (JsonException ex)
+        {
+            throw new LlmException(LlmErrors.MalformedStream, $"Unreadable embeddings from the provider: {ex.Message}");
+        }
+        if (reply is null)
+        {
+            throw new LlmException(LlmErrors.MalformedStream, "Empty reply from the provider.");
+        }
+        if (reply.Error is { } error)
+        {
+            throw ProviderError(error);
+        }
+        var data = reply.Data ?? [];
+        var ordered = data.OrderBy(d => d.Index).ToList();
+        if (ordered.Count != inputs.Count || ordered.Where((d, i) => d.Index != i || d.Embedding is null).Any())
+        {
+            throw new LlmException(LlmErrors.MalformedStream, $"The provider sent {data.Count} vectors for {inputs.Count} inputs.");
+        }
+        return new LlmEmbeddings([.. ordered.Select(d => d.Embedding!)], reply.Model, reply.Usage);
+    }
+
     /// <summary>Joins the admin-entered base URL (e.g. http://127.0.0.1:11434/v1) with the endpoint path.</summary>
     internal static Uri ChatCompletionsUrl(string baseUrl) => new(baseUrl.TrimEnd('/') + "/chat/completions");
 
-    private static HttpRequestMessage Request(LlmEndpoint endpoint, ChatCompletionRequest body, string accept)
+    /// <summary>The embeddings endpoint under a base URL.</summary>
+    internal static Uri EmbeddingsUrl(string baseUrl) => new(baseUrl.TrimEnd('/') + "/embeddings");
+
+    private static HttpRequestMessage Request(LlmEndpoint endpoint, ChatCompletionRequest body, string accept) =>
+        Request(endpoint, JsonSerializer.SerializeToUtf8Bytes(body, OpenAiJsonContext.Default.ChatCompletionRequest), ChatCompletionsUrl(endpoint.BaseUrl), accept);
+
+    private static HttpRequestMessage Request(LlmEndpoint endpoint, byte[] body, Uri url, string accept)
     {
         // Buffered body with Content-Length: some local servers do not accept chunked request bodies.
-        var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(body, OpenAiJsonContext.Default.ChatCompletionRequest));
+        var content = new ByteArrayContent(body);
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        var request = new HttpRequestMessage(HttpMethod.Post, ChatCompletionsUrl(endpoint.BaseUrl)) { Content = content };
+        var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
         if (!string.IsNullOrEmpty(endpoint.ApiKey))
         {

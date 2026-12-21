@@ -87,7 +87,12 @@ builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<MemoryStore>();
 builder.Services.AddSingleton<EntityCardStore>();
 builder.Services.AddSingleton<CardIndex>();
-// #20's retrieval (ADR-0026); #24's embeddings come in through ISemanticRelevance, not registered until then.
+// #20's retrieval (ADR-0026); #24's optional embeddings come in through ISemanticRelevance (ADR-0029), which answers nothing for an adventure
+// whose provider has no embeddings endpoint or no vectors yet. The embedder embeds memories in the background.
+builder.Services.AddSingleton<MemoryVectorStore>();
+builder.Services.AddSingleton<MemoryEmbedder>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<MemoryEmbedder>());
+builder.Services.AddSingleton<ISemanticRelevance, EmbeddingRelevance>();
 builder.Services.AddSingleton<IMemoryRetrieval>(sp => new FtsMemoryRetrieval(sp.GetRequiredService<Db>(), sp.GetRequiredService<ILogger<FtsMemoryRetrieval>>(),
     sp.GetService<ISemanticRelevance>()));
 builder.Services.AddSingleton<DmMemoryReader>();

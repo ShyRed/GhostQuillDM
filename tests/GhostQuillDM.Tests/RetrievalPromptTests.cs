@@ -321,8 +321,8 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            // 0020's tables (#21) go too, so the migrations after 18 can run again.
-            command.CommandText = "DROP TABLE chapter_ends; DROP TABLE synopses; DROP TABLE chapters; "
+            // 0020's tables (#21) and 0021's (#24) go too, so the migrations after 18 can run again.
+            command.CommandText = EmbeddingTests.UndoMigration0021 + " DROP TABLE chapter_ends; DROP TABLE synopses; DROP TABLE chapters; "
                 + "DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; "
                 + $"DROP TABLE memory_indexes; DROP TABLE IF EXISTS {MemoryIndex.WordsTable(id)}; DROP TABLE IF EXISTS {MemoryIndex.TrigramsTable(id)}; "
                 + "PRAGMA user_version = 18;";
