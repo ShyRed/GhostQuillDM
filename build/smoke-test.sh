@@ -8,7 +8,8 @@
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
 # admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the adventure list's "your turn" and
 # "needs you" badges for a player and the host (#28), the Archivist's memories,
-# threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), the server settings and a
+# given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
@@ -598,6 +599,39 @@ assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"} and len(cards["D
 assert [h["round"] for h in cards["Drache"]["history"] if h["field"] == "description"] == [0, 2], cards["Drache"]["history"]
 print("rebuild ok")
 PY
+
+echo "== admin tooling: server settings, the adventure list's last activity, a given-up turn final job listed and skipped (#30, new JSON types under AOT)"
+curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep -q '"chapterFallbackRounds":10' || fail "the chapter fallback setting is missing"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"chapterFallbackRounds":12,"maxPlayersCeiling":7}' "$URL/api/admin/settings" \
+  | grep -q '"maxPlayersCeiling":7,"actionMaxLength":20000,"callLogRetentionDays":14,"chapterFallbackRounds":12' || fail "the settings were not saved"
+STATUS="$(curl -s -o "$WORK/bad-setting.json" -w '%{http_code}' -b "$JAR" -X PUT "${JSON[@]}" -d '{"chapterFallbackRounds":1}' "$URL/api/admin/settings")"
+[[ "$STATUS" == "400" ]] && grep -q '"error":"invalid_chapter_fallback_rounds"' "$WORK/bad-setting.json" || fail "an out-of-range setting returned $STATUS"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"lastActivityAt":"[^"]*","failedJobs":0' || fail "the adventure list has no last activity"
+# Give up the Archivist's job of round 9 by hand (a provider failing on every try would), then list and skip it.
+"$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" <<'PY' || fail "could not give up a job"
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=30) as db:
+    changed = db.execute("UPDATE turn_final_jobs SET state = 'failed', attempts = 8, last_error = 'hook_failed', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
+                         "WHERE hook = 'archivist' AND round = 9 AND state = 'done'").rowcount
+    assert changed == 1, changed
+PY
+curl -fsS -b "$JAR" "$URL/api/admin/turn-final-jobs" | tee "$WORK/failed-jobs.json"
+echo
+"$PYTHON" - "$WORK/failed-jobs.json" <<'PY' || fail "the given-up job is not listed"
+import json, sys
+[job] = json.load(open(sys.argv[1], encoding="utf-8"))
+assert (job["round"], job["hook"], job["error"], job["attempts"]) == (9, "archivist", "hook_failed", 8), job
+assert job["adventureTitle"] and job["failedAt"], job
+print("given-up job ok")
+PY
+JOB_ID="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))[0]["id"])' "$WORK/failed-jobs.json")"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures" | grep -q '"failedJobs":1' || fail "the adventure's row does not count its given-up job"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "$URL/api/admin/turn-final-jobs/${JOB_ID}/skip")"
+[[ "$STATUS" == "403" ]] || fail "a player's skip returned $STATUS instead of 403"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$URL/api/admin/turn-final-jobs/${JOB_ID}/skip")"
+[[ "$STATUS" == "204" ]] || fail "the admin's skip returned $STATUS"
+[[ "$(curl -fsS -b "$JAR" "$URL/api/admin/turn-final-jobs")" == "[]" ]] || fail "the skipped job is still listed"
+memory | grep -q '"round":9,"state":"skipped"' || fail "the skipped job is not marked skipped"
 
 echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
 curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"

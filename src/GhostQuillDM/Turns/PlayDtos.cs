@@ -22,9 +22,6 @@ public static class PlayErrors
     /// <summary>The request named no round, or one that has not begun (or a number no round can have).</summary>
     public const string InvalidRound = "invalid_round";
 
-    /// <summary>An admin's action cap lies outside the allowed range.</summary>
-    public const string InvalidActionMaxLength = "invalid_action_max_length";
-
     /// <summary>
     /// The condensed version the author wrote is longer than the DM reads of an action; the error carries that limit
     /// (<see cref="ApiError.Limit"/>).

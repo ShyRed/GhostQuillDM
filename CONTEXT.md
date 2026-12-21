@@ -19,7 +19,7 @@ A user whom an admin has barred from signing in.
 _Avoid_: Banned user, disabled user
 
 **Admin**:
-A user who manages the server: unlocks, locks and deletes users, configures providers, and controls registration. The first user ever to register becomes an admin.
+A user who manages the server: unlocks, locks and deletes users, configures providers, and sets the server settings. The first user ever to register becomes an admin, and the server always keeps at least one active admin.
 _Avoid_: Superuser, owner, moderator
 
 ### Adventures and roles
@@ -173,7 +173,7 @@ An optional duration per player phase (5 minutes to 14 days) after which the DM 
 _Avoid_: Timer, timeout, time limit
 
 **Final**:
-A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist), run in round order and retried until it succeeds or is given up.
+A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist), run in round order and retried until it succeeds or is given up. A **given-up** job holds back that hook's later rounds until an admin retries it (a fresh budget of tries) or **skips** it: then the later rounds go ahead, and the skipped round's effect never happens (its mechanics are never applied; it has no memory until a rebuild).
 
 **Edit window**:
 The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action or roll of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.
@@ -310,6 +310,14 @@ _Avoid_: Structured output call, function call
 A provider answering with another model than the one asked for (LM Studio does so for an unknown model id); the call log records the model that answered, and the provider test warns.
 
 ### Operations
+
+**Server settings**:
+The server-wide values an admin sets on one screen: whether registration is open, the max players ceiling, the safety cap on an action's length, the call log's retention and the chapter fallback (after how many rounds a chapter closes at the latest).
+_Avoid_: Config, options (those are the server's startup configuration)
+
+**Last activity**:
+When an adventure's newest stored feed event happened, or when it was created if it has none; the admins' list of all adventures shows it and is ordered by it.
+_Avoid_: Last played, updated at
 
 **Backup**:
 A consistent copy of the server's database that an admin takes with "Backup now" while the server keeps running, kept in the backups folder of the data directory. It does not include the keys folder that decrypts stored API keys.

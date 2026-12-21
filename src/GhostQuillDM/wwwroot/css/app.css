@@ -572,3 +572,20 @@ a.call-item:hover { border-color: var(--accent); }
 .memory-retired > :not(.memory-head) { opacity: 0.75; }
 .memory-details summary { cursor: pointer; font-size: 0.88rem; color: var(--muted); }
 .memory-details summary:hover, .memory-details summary:focus-visible { color: var(--accent); }
+
+/* Server settings (admins, #30): one setting per block, its description below; the inputs keep their short width on every screen. */
+.settings-form { display: grid; gap: 1.1rem; }
+.setting { display: grid; gap: 0.3rem; justify-items: start; }
+.setting .hint { margin: 0; }
+input[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--danger); }
+
+/* All adventures (admins, #30): filter and sort above the table; given-up background work as cards, stacked on phones as on wide screens. */
+.list-controls { gap: 0.5rem 1rem; }
+.badge-button { border: 0; cursor: pointer; font: inherit; font-size: 0.8rem; font-weight: 600; }
+.job-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.job-item { display: grid; gap: 0.35rem; padding: 0.8rem 1rem; overflow-wrap: anywhere; }
+.job-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; }
+.job-line { margin: 0; }
+.job-item .hint { margin: 0; }
+.job-item .actions { margin-top: 0.25rem; }
+#failed-jobs > div:empty { display: none; }

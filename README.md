@@ -26,7 +26,9 @@ docker run -p 8080:8080 -v ghostquill-data:/data -e GhostQuill__TrustedProxies=1
 
 Under **Admin → Providers**, add any OpenAI-compatible endpoint, with the base URL including its version path (e.g. `http://127.0.0.1:11434/v1` for Ollama; write `127.0.0.1` rather than `localhost` for a server on the same machine, because on Windows `localhost` tries IPv6 first and can cost two seconds per connection). Use **Test** there to watch a streamed reply, and **Test JSON** to check that the utility model can answer in JSON.
 
-Every LLM call is logged with its full prompt and reply, tokens and timing, for admins only: open an adventure's call log under **Admin → All adventures**. Entries are deleted after 30 days; change that under **Admin → System**.
+Every LLM call is logged with its full prompt and reply, tokens and timing, for admins only: open an adventure's call log under **Admin → All adventures**. Entries are deleted after 30 days; change that under **Admin → Settings**, which also holds registration, the max players ceiling, the longest action and the chapter length.
+
+When the background work of a final DM turn (applying its mechanics, the Archivist's memory) fails on every try, it is given up and holds back the same work for that adventure's later rounds. **Admin → All adventures** lists it with **Retry** and **Skip**: skipping lets the later rounds go ahead, but that round's mechanics are never applied, and its memory is missing until you rebuild the adventure's memory from it.
 
 ## Develop
 
