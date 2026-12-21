@@ -5,3 +5,4 @@ Memory retrieval is based on entity name/alias triggers and SQLite FTS5 (diacrit
 Many local setups have no embeddings endpoint (llama.cpp needs a second server instance for it), so it cannot be required. sqlite-vec is pre-1.0 with no .NET package and would mean shipping a native extension per platform; brute force is fast enough at our scale (one adventure's memories). Revisit only if measurements say so.
 
 Since #20, [ADR-0026](0026-memory-retrieval-by-fts5-and-a-scored-greedy-fill.md) says how the index is kept, queried and scored; the embeddings come in through its `ISemanticRelevance` seam (#24).
+The FTS5 index is per adventure rather than one shared index, as measured and decided in [ADR-0028](0028-memory-index-tables-per-adventure-created-by-the-server.md).
