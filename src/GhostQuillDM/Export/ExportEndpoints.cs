@@ -17,16 +17,30 @@ public static class ExportEndpoints
         var admin = app.MapGroup("/api/admin/adventures/{id:long}/export").RequireAuthorization(Policies.Admin);
         foreach (var format in new[] { ExportService.Markdown, ExportService.Json })
         {
-            host.MapGet($"/{format}", async (long id, HttpContext http, ExportService service, CancellationToken ct) =>
-            {
-                var outcome = await service.HostAsync(AdventureEndpoints.UserId(http), id, format, ct);
-                return outcome.Value is { } file ? Download(http, file) : (Results<FileContentHttpResult, JsonHttpResult<ApiError>>)AdventureEndpoints.Problem(outcome);
-            });
-            admin.MapGet($"/{format}", async (long id, HttpContext http, ExportService service, CancellationToken ct) =>
-                await service.AdminAsync(id, format, ct) is { } file
-                    ? Download(http, file)
-                    : (Results<FileContentHttpResult, JsonHttpResult<ApiError>>)AdventureEndpoints.Problem(Outcome<ExportFile>.NotFound()));
+            host.MapGet($"/{format}", (long id, HttpContext http, ExportService service, CancellationToken ct) => HostAsync(id, format, http, service, ct));
+            admin.MapGet($"/{format}", (long id, HttpContext http, ExportService service, CancellationToken ct) => AdminAsync(id, format, http, service, ct));
         }
+    }
+
+    private static async Task<Results<FileContentHttpResult, JsonHttpResult<ApiError>>> HostAsync(long id, string format, HttpContext http,
+        ExportService service, CancellationToken ct)
+    {
+        var outcome = await service.HostAsync(AdventureEndpoints.UserId(http), id, format, ct);
+        if (outcome.Value is { } file)
+        {
+            return Download(http, file);
+        }
+        return AdventureEndpoints.Problem(outcome);
+    }
+
+    private static async Task<Results<FileContentHttpResult, JsonHttpResult<ApiError>>> AdminAsync(long id, string format, HttpContext http,
+        ExportService service, CancellationToken ct)
+    {
+        if (await service.AdminAsync(id, format, ct) is { } file)
+        {
+            return Download(http, file);
+        }
+        return AdventureEndpoints.Problem(Outcome<ExportFile>.NotFound());
     }
 
     private static Results<FileContentHttpResult, JsonHttpResult<ApiError>> Download(HttpContext http, ExportFile file)

@@ -6,7 +6,7 @@ using System.Text.Unicode;
 namespace GhostQuillDM.Export;
 
 /// <summary>
-/// Source-generated JSON metadata of the export's contract (#26, ADR-0031), apart from the API's: camelCase like the API, but indented, every null
+/// Source-generated JSON metadata of the export's contract (#26, ADR-0031), apart from the API's: camelCase like the API, but indented with <c>\n</c> line ends on every platform, every null
 /// written (so every export has the same fields), and letters of any script written as they are rather than as <c>\u</c> escapes, so the file reads
 /// well. The HTML-sensitive characters stay escaped, as the default encoder does.
 /// </summary>
@@ -18,6 +18,8 @@ internal sealed partial class ExportJsonContext : JsonSerializerContext
     public static ExportJsonContext File { get; } = new(new JsonSerializerOptions(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
+        // The same file on every platform: Environment.NewLine would make it CRLF on Windows.
+        NewLine = "\n",
         Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
     });
 }

@@ -95,13 +95,16 @@ public static class MarkdownStory
     /// <summary>A modifier with its sign, zero included (+0), and a real minus sign, as the story shows it.</summary>
     private static string Signed(int value) => value < 0 ? "\u2212" + (-value).ToString(CultureInfo.InvariantCulture) : "+" + value.ToString(CultureInfo.InvariantCulture);
 
+    /// <summary>The characters that could make a name or title markup: escaped with a backslash.</summary>
+    private const string MarkupCharacters = "\\*_`[]<>#";
+
     /// <summary>A name or title inside the story's own markup: its Markdown characters are escaped, so it shows as written.</summary>
     internal static string Inline(string text)
     {
         var escaped = new StringBuilder(text.Length);
         foreach (var c in text.ReplaceLineEndings(" "))
         {
-            if (c is '\\' or '*' or '_' or '`' or '[' or ']' or '<' or '>' or '#')
+            if (MarkupCharacters.Contains(c, StringComparison.Ordinal))
             {
                 escaped.Append('\\');
             }
