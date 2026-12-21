@@ -1,0 +1,1 @@
+- Die Spielerin oder der Spieler von {{name}} hat dem Tod von {{name}} zugestimmt: {{name}} stirbt in diesem Zug. Erzähle es mit dem Gewicht, das es verdient; {{name}} kehrt nicht zurück.

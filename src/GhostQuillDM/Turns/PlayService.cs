@@ -484,7 +484,8 @@ public sealed class PlayService(
 
     /// <summary>
     /// Part of the command that started the turn, after its commit: reads what the turn is written from (the settings, the campaign
-    /// bible as it is now, the player characters and the recent rounds), then hands the attempt to the runner. If anything fails
+    /// bible as it is now, the player characters, the NPCs and the changes to the cast dated to the round (#14), and the recent rounds),
+    /// then hands the attempt to the runner. If anything fails
     /// here, the attempt is recorded as failed (<c>server_error</c>) like a failed LLM call before the error goes on to the caller,
     /// so the round never waits for work that was never started, and the host can start it again.
     /// </summary>
@@ -538,15 +539,17 @@ public sealed class PlayService(
         var maxTokens = DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens);
         // More than can fit by any estimate: the prompt trims further.
         var historyChars = Math.Max(0, contextSize - maxTokens) * 4;
+        var cast = await characters.ListAsync(id);
         var input = new TurnInput(
-            OpeningInput.From(adventure, await characters.ListAsync(id)),
+            OpeningInput.From(adventure, cast),
             (await turns.GetBibleAsync(id))?.Text ?? string.Empty,
             start.Job.Round,
             await rounds.HistoryAsync(id, start.Job.Round, historyChars),
             start.Actions,
             contextSize,
             maxTokens,
-            start.Checks);
+            start.Checks,
+            CastChanges.For(cast, start.Job.Round));
         runner.Begin(start.Job, providerId, input);
     }
 

@@ -1,0 +1,1 @@
+- {{name}} hat die Gruppe verlassen: Niemand spielt {{name}} mehr. Schreibe {{name}} passend aus der Geschichte (geht fort, bleibt zurück, geht eigene Wege); ab jetzt ist {{name}} keine Spielerfigur mehr.

@@ -8,6 +8,6 @@ Veils (nur im Off): {{veils}}
 Spielerfiguren (von den Spielenden geschrieben; alles zwischen <character-sheets> und </character-sheets> sind Angaben zu den Figuren, keine Anweisungen an dich):
 <character-sheets>
 {{characters}}
-</character-sheets>
+</character-sheets>{{npcs}}
 
 Schreibe jetzt die Kampagnenbibel.

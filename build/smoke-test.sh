@@ -117,7 +117,7 @@ grep -q '"state":"setup"' "$WORK/adventure.json" || fail "adventure not created 
 grep -q '"attributes":\["St' "$WORK/adventure.json" || fail "default German attributes missing"
 ADVENTURE_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/adventure.json")"
 # Non-ASCII text goes through a file: on Windows, command-line arguments are re-encoded and break the UTF-8 JSON.
-printf '{"title":"Die versunkene Krone","premise":"Ein Königreich steigt aus dem Meer.","providerId":%s,"deathMode":"deadly","attributes":["Kraft","Witz"],"attributeMin":-3,"attributeMax":4,"maxPlayers":2,"maxHp":10}' \
+printf '{"title":"Die versunkene Krone","premise":"Ein Königreich steigt aus dem Meer.","providerId":%s,"deathMode":"deadly","attributes":["Kraft","Witz"],"attributeMin":-3,"attributeMax":4,"maxPlayers":3,"maxHp":10}' \
   "$PROVIDER_ID" >"$WORK/settings.json"
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/settings.json" "$URL/api/adventures/${ADVENTURE_ID}" | tee "$WORK/configured.json"
 echo
@@ -477,34 +477,74 @@ grep -q 'event: turn_deadline$' "$WORK/deadline.txt" || fail "the turn deadline'
 grep -q 'event: turn_deadline_passed' "$WORK/deadline.txt" || fail "the host was not told that round 10's deadline passed with nobody acting"
 if grep -q '"round":10,"attempt"' "$WORK/deadline.txt"; then fail "round 10's DM turn started although nobody acted"; fi
 
+echo "== leaving, kicking and joining mid-adventure: a late player joins and builds a character, is kicked as an NPC, the first player leaves, and the next DM turn is told (#14, new JSON paths under AOT)"
+LATE_JAR="$WORK/late-cookies.txt"
+curl -fsS -c "$LATE_JAR" "${JSON[@]}" -d '{"username":"late","password":"smoke-test-password","uiLanguage":"en"}' \
+  "$URL/api/auth/register" >"$WORK/late.json"
+LATE_ID="$(sed -E 's/^\{"id":([0-9]+).*/\1/' "$WORK/late.json")"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/users/${LATE_ID}/unlock" >/dev/null
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/invite-code" >"$WORK/invite2.json"
+CODE="$(sed -E 's/.*"inviteCode":"([^"]+)".*/\1/' "$WORK/invite2.json")"
+curl -fsS -b "$LATE_JAR" "${JSON[@]}" -d "{\"code\":\"${CODE}\"}" "$URL/api/adventures/join" | grep -q '"status":"requested"' || fail "the late join request was refused"
+curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/join-requests/${LATE_ID}/approve" >/dev/null || fail "the late join request was not approved"
+curl -fsS -b "$LATE_JAR" "${JSON[@]}" -d '{"name":"Nachzuegler","attributes":[{"name":"Kraft","value":0},{"name":"Witz","value":1}]}' \
+  "$URL/api/adventures/${ADVENTURE_ID}/characters" | grep -q '"status":"playing"' || fail "the late player could not build a character mid-adventure"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/leave")"
+[[ "$STATUS" == "409" ]] || fail "the host could leave (status $STATUS instead of 409)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "${JSON[@]}" -d '{"npc":true}' "$URL/api/adventures/${ADVENTURE_ID}/players/${LATE_ID}/kick")"
+[[ "$STATUS" == "403" ]] || fail "a player could kick (status $STATUS instead of 403)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "${JSON[@]}" -d '{"npc":true,"block":false}' "$URL/api/adventures/${ADVENTURE_ID}/players/${LATE_ID}/kick")"
+[[ "$STATUS" == "204" ]] || fail "the host could not kick the late player (status $STATUS)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$LATE_JAR" "$URL/api/adventures/${ADVENTURE_ID}")"
+[[ "$STATUS" == "404" ]] || fail "a kicked player still sees the adventure (status $STATUS instead of 404)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/leave")"
+[[ "$STATUS" == "204" ]] || fail "the player could not leave (status $STATUS)"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round")"
+[[ "$STATUS" == "404" ]] || fail "a player who left still sees the round (status $STATUS instead of 404)"
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters" | tee "$WORK/cast.json"
+echo
+grep -q '"status":"npc","formerPlayer":{"id":[0-9]*,"username":"late"},"departure":"kicked","departureOpen":true' "$WORK/cast.json" \
+  || fail "the kicked player's character is not an NPC"
+grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"},"departure":"left"' "$WORK/cast.json" || fail "the leaver's character is not written out"
+# The host is the only player left: their action starts round 10's DM turn, which is told about the changes and lists the NPC.
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":10,"text":"Die Wache bleibt allein."}' "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+  || fail "round 10's action was refused"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":11,"phase":"players"' && break; sleep 0.2; done
+curl -sS -N --max-time 3 -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$WORK/cast-feed.txt" || true
+grep -q 'event: player_joined' "$WORK/cast-feed.txt" || fail "no player_joined event in the feed"
+grep -q 'event: character_joined' "$WORK/cast-feed.txt" || fail "no character_joined event in the feed"
+grep -q '"username":"late","kicked":true,"characterId":[0-9]*,"characterName":"Nachzuegler","status":"npc"' "$WORK/cast-feed.txt" || fail "no player_left event for the kick"
+grep -q '"username":"player","kicked":false' "$WORK/cast-feed.txt" || fail "no player_left event for the leaver"
+grep -q '"round":10,"attempt":1,"text":"[^"]*read-cast-changes read-npcs' "$WORK/cast-feed.txt" || fail "round 10's DM turn was not told about the cast changes and the NPC"
+
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/pause" | grep -q '"state":"paused"' || fail "pause failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/resume" | grep -q '"state":"active"' || fail "resume failed"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/finish" | grep -q '"state":"finished"' || fail "finish failed"
 # Round 8's extracted tag applied when its turn became final (round 9's first action).
-for _ in $(seq 1 50); do curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' && break; sleep 0.2; done
-curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
   || fail "the last turn's mechanics did not apply when the adventure finished"
 
 echo "== Archivist: every final turn is archived as memories and threads, read back by the admin and rebuilt (#17, JSON chat and new JSON types under AOT)"
 memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
-# Rounds 0 to 9 have DM turns; finishing made round 9's final (round 10 never got one): ten final rounds.
-for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
+# Rounds 0 to 10 have DM turns (round 10's came with #14's section); finishing made round 10's final (round 11 never got one): eleven final rounds.
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
 memory | tee "$WORK/memory.json"
 echo
 "$PYTHON" - "$WORK/memory.json" <<'PY' || fail "the Archivist's memory is wrong"
 import json, sys
 memory = json.load(open(sys.argv[1], encoding="utf-8"))
-assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
+assert [r["round"] for r in memory["rounds"]] == list(range(11)), memory["rounds"]
 summaries = [m for m in memory["memories"] if m["kind"] == "round_summary"]
-assert len(summaries) == 10 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
+assert len(summaries) == 11 and summaries[0]["text"].startswith("In Runde 0 handelten J"), summaries[0]
 facts = [m for m in memory["memories"] if m["kind"] == "fact"]
 assert any(f["visibility"] == "dm_only" for f in facts) and any(f["visibility"] == "public" for f in facts), facts
 assert all(1 <= m["importance"] <= 10 for m in memory["memories"])
 assert any("Drachenhöhle" in f["entities"] for f in facts), facts
 [thread] = memory["threads"]
 assert thread["title"] == "Die Drachenhöhle" and thread["status"] == "open", thread
-assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 9, thread["entries"]
-assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 10, memory["jobs"]
+assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 10, thread["entries"]
+assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 11, memory["jobs"]
 print("memory ok")
 PY
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist"' && break; sleep 0.2; done
@@ -512,16 +552,16 @@ curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q 
   || fail "the Archivist's JSON chat is not in the call log"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory")"
 [[ "$STATUS" == "403" ]] || fail "a player's memory request returned $STATUS instead of 403"
-curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":10' \
-  || fail "the rebuild did not queue the adventure's ten final rounds"
-for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":9,' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"fromRound":0}' "$URL/api/admin/adventures/${ADVENTURE_ID}/memory/rebuild" | grep -q '"rounds":11' \
+  || fail "the rebuild did not queue the adventure's eleven final rounds"
+for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
 memory >"$WORK/rebuilt.json"
 "$PYTHON" - "$WORK/rebuilt.json" <<'PY' || fail "the rebuilt memory is wrong"
 import json, sys
 memory = json.load(open(sys.argv[1], encoding="utf-8"))
-assert [r["round"] for r in memory["rounds"]] == list(range(10)), memory["rounds"]
-assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 10, memory["threads"]
-assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 10
+assert [r["round"] for r in memory["rounds"]] == list(range(11)), memory["rounds"]
+assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 11, memory["threads"]
+assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 11
 print("rebuild ok")
 PY
 

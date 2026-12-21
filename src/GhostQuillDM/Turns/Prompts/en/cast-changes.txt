@@ -1,0 +1,2 @@
+Changes at the table since your last turn (from the server, not written by the players):
+{{changes}}

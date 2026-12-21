@@ -1,0 +1,1 @@
+- {{name}} ist tot, und niemand spielt {{name}} mehr: {{name}} bleibt endgültig aus der Geschichte.
