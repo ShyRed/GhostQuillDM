@@ -1,5 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
+using GhostQuillDM.Accounts;
+using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
+using GhostQuillDM.Feed;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Adventures;
@@ -337,7 +341,7 @@ public sealed class AdventureStore(Db db)
         return await command.ExecuteScalarAsync(ct) as long?;
     }
 
-    public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode, Finished }
+    public enum JoinResult { Requested, AlreadyRequested, AlreadyPlayer, Full, InvalidCode, Finished, Blocked }
 
     /// <summary>Creates a join request for adventure <paramref name="adventureId"/>, if this (normalized) invite code is still its code.</summary>
     public async Task<(JoinResult Result, long AdventureId, string Title)> RequestJoinAsync(long adventureId, string code, long userId,
@@ -347,10 +351,14 @@ public sealed class AdventureStore(Db db)
         await using var transaction = connection.BeginTransaction(deferred: false);
         long id;
         string title;
-        bool full, finished;
+        bool full, finished, blocked;
         AdventureRole role;
         await using (var find = connection.Command(
-            $"SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role}, a.state = 'finished' FROM adventures a WHERE a.id = $id AND a.invite_code = $code",
+            $"""
+            SELECT a.id, a.title, {PlayerCount} >= a.max_players, {Role}, a.state = 'finished',
+                   EXISTS (SELECT 1 FROM adventure_blocks b WHERE b.adventure_id = a.id AND b.user_id = $user)
+            FROM adventures a WHERE a.id = $id AND a.invite_code = $code
+            """,
             transaction)
             .With("$id", adventureId).With("$code", code).With("$user", userId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
@@ -364,6 +372,7 @@ public sealed class AdventureStore(Db db)
             full = reader.GetBoolean(2);
             role = AdventureText.ParseRole(reader.GetNullableString(3));
             finished = reader.GetBoolean(4);
+            blocked = reader.GetBoolean(5);
         }
         switch (role)
         {
@@ -376,6 +385,11 @@ public sealed class AdventureStore(Db db)
         {
             // A finished adventure is read-only: nobody joins any more.
             return (JoinResult.Finished, id, title);
+        }
+        if (blocked)
+        {
+            // Kicked and blocked by the host (#14), until the host clears it.
+            return (JoinResult.Blocked, id, title);
         }
         if (full)
         {
@@ -395,9 +409,10 @@ public sealed class AdventureStore(Db db)
 
     /// <summary>
     /// Turns a join request into a player, only while the adventure has room. The free-place check runs inside the
-    /// INSERT, and the request is removed in the same write transaction, so two approvals cannot both take the last place.
+    /// INSERT, and the request is removed in the same write transaction, so two approvals cannot both take the last place. After the start a
+    /// <see cref="CastEventTypes.PlayerJoined"/> event tells everyone (publish it after the commit).
     /// </summary>
-    public async Task<DecideResult> ApproveAsync(long adventureId, long userId, DateTimeOffset now, CancellationToken ct = default)
+    public async Task<(DecideResult Result, FeedEvent? Event)> ApproveAsync(long adventureId, long userId, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -420,11 +435,26 @@ public sealed class AdventureStore(Db db)
             {
                 // Nothing approved: keep the request (if there was one) and report why.
                 await transaction.RollbackAsync(ct);
-                return removed == 0 ? DecideResult.NoRequest : DecideResult.Full;
+                return (removed == 0 ? DecideResult.NoRequest : DecideResult.Full, null);
             }
         }
+        // Mid-adventure, everyone at the table learns who joined (#14); in Setup the adventure page lists the players, and the opening shows
+        // every character.
+        FeedEvent? appended = null;
+        string? username;
+        await using (var user = connection.Command(
+            "SELECT u.username FROM users u JOIN adventures a ON a.id = $id WHERE u.id = $user AND a.state <> 'setup'", transaction)
+            .With("$id", adventureId).With("$user", userId))
+        {
+            username = await user.ExecuteScalarAsync(ct) as string;
+        }
+        if (username is not null)
+        {
+            var data = JsonSerializer.Serialize(new PlayerJoinedEvent(userId, username, now), AppJsonContext.Default.PlayerJoinedEvent);
+            appended = await FeedStore.AppendAsync(connection, transaction, adventureId, CastEventTypes.PlayerJoined, data, now, null, ct);
+        }
         await transaction.CommitAsync(ct);
-        return DecideResult.Done;
+        return (DecideResult.Done, appended);
     }
 
     /// <summary>Removes a join request; the user may ask again with a valid code.</summary>
@@ -432,6 +462,123 @@ public sealed class AdventureStore(Db db)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command("DELETE FROM join_requests WHERE adventure_id = $id AND user_id = $user")
+            .With("$id", adventureId).With("$user", userId);
+        return await command.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public enum RemoveResult { Done, NotFound, Host, Finished }
+
+    /// <summary>What removing a player did: the feed event to publish after the commit, and the unrevealed actions whose condense jobs are to stop.</summary>
+    public sealed record Removal(FeedEvent Event, IReadOnlyList<long> DroppedActions);
+
+    /// <summary>
+    /// Takes a player out of the adventure (#14, ADR-0022): they left (<paramref name="kicked"/> false) or the host kicked them. In one write
+    /// transaction they stop being a player (so they lose access at once and no longer count toward max players), their character loses its
+    /// player and is written out, or kept as an NPC if <paramref name="npc"/> (<see cref="CharacterStore.DetachAsync"/>, which also deletes
+    /// their unrevealed action and rolls), a kicked user is blocked from asking again if <paramref name="block"/>, and a
+    /// <see cref="CastEventTypes.PlayerLeft"/> event is appended. Refused for the host (<see cref="RemoveResult.Host"/>), for anyone who is not
+    /// a player, and once the adventure is finished.
+    /// </summary>
+    public async Task<(RemoveResult Result, Removal? Removal)> RemovePlayerAsync(long adventureId, long userId, bool kicked, bool npc, bool block,
+        DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        string username;
+        await using (var find = connection.Command(
+            """
+            SELECT a.host_id = $user, a.state, (SELECT u.username FROM adventure_players p JOIN users u ON u.id = p.user_id
+                                                WHERE p.adventure_id = a.id AND p.user_id = $user)
+            FROM adventures a WHERE a.id = $adventure
+            """, transaction).With("$adventure", adventureId).With("$user", userId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct))
+            {
+                return (RemoveResult.NotFound, null);
+            }
+            if (reader.GetBoolean(0))
+            {
+                return (RemoveResult.Host, null);
+            }
+            if (reader.GetNullableString(2) is not { } name)
+            {
+                return (RemoveResult.NotFound, null);
+            }
+            if (AdventureText.ParseState(reader.GetString(1)) == AdventureState.Finished)
+            {
+                return (RemoveResult.Finished, null);
+            }
+            username = name;
+        }
+        var detached = await CharacterStore.DetachAsync(connection, transaction, adventureId, userId,
+            npc ? CharacterStatuses.Npc : CharacterStatuses.WrittenOut, kicked ? Departures.Kicked : Departures.Left, now, ct);
+        await using (var remove = connection.Command("DELETE FROM adventure_players WHERE adventure_id = $adventure AND user_id = $user", transaction)
+            .With("$adventure", adventureId).With("$user", userId))
+        {
+            await remove.ExecuteNonQueryAsync(ct);
+        }
+        if (kicked && block)
+        {
+            await using var insert = connection.Command(
+                "INSERT OR IGNORE INTO adventure_blocks (adventure_id, user_id, blocked_at) VALUES ($adventure, $user, $now)", transaction)
+                .With("$adventure", adventureId).With("$user", userId).With("$now", Timestamp(now));
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        var data = JsonSerializer.Serialize(new PlayerLeftEvent(userId, username, kicked, detached?.CharacterId, detached?.Name, detached?.Status, now),
+            AppJsonContext.Default.PlayerLeftEvent);
+        var appended = await FeedStore.AppendAsync(connection, transaction, adventureId, CastEventTypes.PlayerLeft, data, now, null, ct);
+        await transaction.CommitAsync(ct);
+        return (RemoveResult.Done, new Removal(appended, detached?.DroppedActions ?? []));
+    }
+
+    /// <summary>
+    /// Tells the adventure that one of its players was deleted (#14): their departure (<see cref="UserStore.Departure"/>) was recorded with the
+    /// deletion, outside the adventure's queue; this appends its <see cref="CastEventTypes.PlayerLeft"/> event from inside the queue, so streams see
+    /// the feed in id order. Null when the adventure is gone or finished meanwhile.
+    /// </summary>
+    public async Task<FeedEvent?> RecordDeletedPlayerAsync(UserStore.Departure departure, long userId, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        await using (var find = connection.Command("SELECT state FROM adventures WHERE id = $adventure", transaction).With("$adventure", departure.AdventureId))
+        {
+            if (await find.ExecuteScalarAsync(ct) is not string state || AdventureText.ParseState(state) == AdventureState.Finished)
+            {
+                return null;
+            }
+        }
+        var character = departure.Character;
+        var data = JsonSerializer.Serialize(new PlayerLeftEvent(userId, departure.Username, false, character?.CharacterId, character?.Name, character?.Status,
+            now, Deleted: true), AppJsonContext.Default.PlayerLeftEvent);
+        var appended = await FeedStore.AppendAsync(connection, transaction, departure.AdventureId, CastEventTypes.PlayerLeft, data, now, null, ct);
+        await transaction.CommitAsync(ct);
+        return appended;
+    }
+
+    /// <summary>The users the host kicked and blocked from asking to join again (#14), in the order they were blocked.</summary>
+    public async Task<List<Player>> BlockedAsync(long adventureId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(
+            """
+            SELECT b.user_id, u.username, b.blocked_at FROM adventure_blocks b JOIN users u ON u.id = b.user_id
+            WHERE b.adventure_id = $id ORDER BY b.blocked_at, b.user_id
+            """).With("$id", adventureId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var blocked = new List<Player>();
+        while (await reader.ReadAsync(ct))
+        {
+            blocked.Add(new Player(reader.GetInt64(0), reader.GetString(1), ParseTime(reader.GetString(2))));
+        }
+        return blocked;
+    }
+
+    /// <summary>Lets a blocked user ask to join again (#14); false if they were not blocked.</summary>
+    public async Task<bool> UnblockAsync(long adventureId, long userId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("DELETE FROM adventure_blocks WHERE adventure_id = $id AND user_id = $user")
             .With("$id", adventureId).With("$user", userId);
         return await command.ExecuteNonQueryAsync(ct) > 0;
     }

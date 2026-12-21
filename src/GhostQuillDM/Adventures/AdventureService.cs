@@ -32,7 +32,8 @@ public sealed record AdventureDetails(
     IReadOnlyList<Player> Players,
     IReadOnlyList<JoinRequest> JoinRequests,
     int MaxPlayersLimit,
-    StartFailure? StartFailure = null);
+    StartFailure? StartFailure = null,
+    IReadOnlyList<Player>? Blocked = null);
 
 /// <summary>
 /// Creating, configuring, inviting, joining and deleting adventures (docs/spec.md §3). Free of HTTP: every method takes the
@@ -40,7 +41,7 @@ public sealed record AdventureDetails(
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
-    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, TimeProvider clock)
+    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, UserStore users, TimeProvider clock)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -72,7 +73,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         var limit = AdventureRules.MaxPlayersLimit(await settings.GetMaxPlayersCeilingAsync(ct), adventure.Settings.MaxPlayers);
         return Outcome<AdventureDetails>.Ok(new AdventureDetails(
             adventure, role, await store.PlayersAsync(id, ct), await store.JoinRequestsAsync(id, ct), limit,
-            adventure.State == AdventureState.Setup ? await turns.StartFailureAsync(id, ct) : null));
+            adventure.State == AdventureState.Setup ? await turns.StartFailureAsync(id, ct) : null,
+            role == AdventureRole.Host ? await store.BlockedAsync(id, ct) : null));
     }
 
     /// <summary>
@@ -184,6 +186,7 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             AdventureStore.JoinResult.AlreadyPlayer => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AlreadyJoined),
             AdventureStore.JoinResult.Full => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
             AdventureStore.JoinResult.Finished => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+            AdventureStore.JoinResult.Blocked => Outcome<(long, string)>.Fail(Failure.Forbidden, AdventureErrors.JoinBlocked),
             _ => Outcome<(long, string)>.Fail(Failure.NotFound, AdventureErrors.InvalidInviteCode),
         };
     }
@@ -200,13 +203,124 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             {
                 return await store.RejectAsync(id, requesterId) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
             }
-            return await store.ApproveAsync(id, requesterId, clock.GetUtcNow()) switch
+            var (result, appended) = await store.ApproveAsync(id, requesterId, clock.GetUtcNow());
+            if (appended is not null)
+            {
+                feed.Publish(id, appended);
+            }
+            return result switch
             {
                 AdventureStore.DecideResult.Done => Outcome<bool>.Ok(true),
                 AdventureStore.DecideResult.Full => Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
                 _ => Outcome<bool>.NotFound(),
             };
         }, ct);
+
+    /// <summary>
+    /// A player leaves the adventure (#14): their character is written out (the host may make it an NPC until the DM's next turn starts), and
+    /// they lose access at once. The host cannot leave (<c>host_cannot_leave</c>): they finish or delete the adventure instead. Everyone else
+    /// who is not a player gets NotFound.
+    /// </summary>
+    public Task<Outcome<bool>> LeaveAsync(long userId, long id, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () => await store.RoleAsync(id, userId) switch
+        {
+            AdventureRole.Host => Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.HostCannotLeave),
+            AdventureRole.Player => await RemoveAsync(id, userId, kicked: false, npc: false, block: false),
+            _ => Outcome<bool>.NotFound(),
+        }, ct);
+
+    /// <summary>
+    /// The host kicks a player (#14): their character is written out, or kept as an NPC if <paramref name="npc"/>; with <paramref name="block"/>
+    /// they cannot ask to join again until the host clears it. The host cannot kick themself (<c>cannot_kick_host</c>); a user who is not a
+    /// player is NotFound (a join request is rejected instead).
+    /// </summary>
+    public Task<Outcome<bool>> KickAsync(long userId, long id, long playerId, bool npc, bool block, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<bool>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            return playerId == userId
+                ? Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.CannotKickHost)
+                : await RemoveAsync(id, playerId, kicked: true, npc, block);
+        }, ct);
+
+    /// <summary>
+    /// An admin deletes a user (spec §2). Refused while that would leave no active admin or the user hosts an adventure others take part in.
+    /// Deleting them takes them out of every adventure they play in that is not finished, fully like leaving (#14, ADR-0022): their character is
+    /// written out and their unrevealed action and rolls go with the deletion; then, in each adventure's queue, everyone is told
+    /// (<c>player_left</c>), their streams end at once, the condense jobs of the dropped actions stop, and the round's DM turn starts if everyone
+    /// left who can act has acted.
+    /// </summary>
+    public async Task<UserStore.ChangeResult> DeleteUserAsync(long userId, CancellationToken ct = default)
+    {
+        var (result, departures) = await users.DeleteWithDeparturesAsync(userId, ct);
+        foreach (var departure in departures)
+        {
+            var id = departure.AdventureId;
+            // The user is gone already: finish their leaving even if this request is cancelled now.
+            await queue.RunAsync(id, async () =>
+            {
+                var appended = await store.RecordDeletedPlayerAsync(departure, userId, clock.GetUtcNow());
+                AfterRemoval(id, userId, departure.Character?.DroppedActions ?? []);
+                if (appended is not null)
+                {
+                    feed.Publish(id, appended);
+                }
+                await rounds.StartIfEveryoneActedAsync(id);
+                return true;
+            }, CancellationToken.None);
+        }
+        return result;
+    }
+
+    /// <summary>The host lets a blocked user ask to join again (#14).</summary>
+    public Task<Outcome<bool>> UnblockAsync(long userId, long id, long blockedId, CancellationToken ct = default) =>
+        queue.RunAsync(id, async () =>
+        {
+            var host = await RequireHostAsync<bool>(userId, id);
+            if (host.Failure != Failure.None)
+            {
+                return host;
+            }
+            return await store.UnblockAsync(id, blockedId) ? Outcome<bool>.Ok(true) : Outcome<bool>.NotFound();
+        }, ct);
+
+    /// <summary>
+    /// Part of a leave or kick command: takes the player out, ends the player's open streams at once (the streams' own re-check would only
+    /// notice at the next keep-alive), so not even the event about it reaches them, then tells everyone, stops the condense jobs of their dropped
+    /// action, and starts the round's DM turn if
+    /// everyone left who can act has acted.
+    /// </summary>
+    private async Task<Outcome<bool>> RemoveAsync(long id, long userId, bool kicked, bool npc, bool block)
+    {
+        var (result, removal) = await store.RemovePlayerAsync(id, userId, kicked, npc, block, clock.GetUtcNow());
+        if (removal is null)
+        {
+            return result switch
+            {
+                AdventureStore.RemoveResult.Host => Outcome<bool>.Fail(Failure.Conflict, kicked ? AdventureErrors.CannotKickHost : AdventureErrors.HostCannotLeave),
+                AdventureStore.RemoveResult.Finished => Outcome<bool>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
+                _ => Outcome<bool>.NotFound(),
+            };
+        }
+        AfterRemoval(id, userId, removal.DroppedActions);
+        feed.Publish(id, removal.Event);
+        await rounds.StartIfEveryoneActedAsync(id);
+        return Outcome<bool>.Ok(true);
+    }
+
+    /// <summary>Ends a departed player's open streams at once and stops the condense jobs of the actions they took along.</summary>
+    private void AfterRemoval(long id, long userId, IReadOnlyList<long> droppedActions)
+    {
+        feed.CloseUser(id, userId);
+        foreach (var action in droppedActions)
+        {
+            condenser.Cancel(action);
+        }
+    }
 
     /// <summary>The host deletes their adventure.</summary>
     public Task<Outcome<bool>> DeleteAsync(long userId, long id, CancellationToken ct = default) =>

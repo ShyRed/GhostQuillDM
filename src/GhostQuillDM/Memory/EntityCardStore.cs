@@ -30,7 +30,7 @@ public sealed class EntityCardStore(Db db)
     }
 
     /// <summary>
-    /// Seeds the entity card of the character <paramref name="characterId"/> turned into an NPC (#14), in the caller's transaction, and returns
+    /// Seeds the entity card of the character <paramref name="characterId"/> turned into an NPC (#14, NPC conversion), in the caller's transaction, and returns
     /// its id: a card of kind npc named like the character, described by its concept and appearance (joined by "; "), public, created in round
     /// <paramref name="round"/>, linked to the character. Not derived by the Archivist, so a rebuild keeps it. Idempotent: a character that has
     /// a card keeps it; a card already named like the character (name or alias) is linked to it instead of a second one. Null if the
@@ -89,7 +89,37 @@ public sealed class EntityCardStore(Db db)
         return id;
     }
 
-    /// <summary>The seam #14 calls in its own transaction, here with one of its own (tests, tools).</summary>
+    /// <summary>
+    /// Seeds the cards of the adventure's NPC characters (#14) that the DM has been told about by round <paramref name="round"/> (their
+    /// <c>left_round</c>) and that have none yet, in the transaction that stores that round's archive: by then the host can no longer switch
+    /// them back to written out (ADR-0022), and the round's narration has brought them into the story as NPCs. Each card is created in the
+    /// round the DM was told (<see cref="SeedCharacterAsync(SqliteConnection, SqliteTransaction, long, long, int, DateTimeOffset, CancellationToken)"/>).
+    /// </summary>
+    public static async Task SeedNpcsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round, DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        var npcs = new List<(long Id, int Round)>();
+        await using (var find = connection.Command(
+            """
+            SELECT c.id, COALESCE(c.left_round, 0) FROM characters c
+            WHERE c.adventure_id = $adventure AND c.status = 'npc' AND COALESCE(c.left_round, 0) <= $round
+            AND NOT EXISTS (SELECT 1 FROM entity_cards e WHERE e.character_id = c.id)
+            ORDER BY c.created_at, c.id
+            """, transaction).With("$adventure", adventureId).With("$round", round))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                npcs.Add((reader.GetInt64(0), reader.GetInt32(1)));
+            }
+        }
+        foreach (var (id, told) in npcs)
+        {
+            await SeedCharacterAsync(connection, transaction, adventureId, id, told, now, ct);
+        }
+    }
+
+    /// <summary>The seam in its own transaction (tests, tools); the Archivist seeds NPCs in its own (<see cref="SeedNpcsAsync"/>).</summary>
     public async Task<long?> SeedCharacterAsync(long adventureId, long characterId, int round, DateTimeOffset now, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);

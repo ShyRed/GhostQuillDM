@@ -32,6 +32,15 @@ public static class AdventureErrors
     public const string InvalidCharacters = "invalid_characters";
     public const string NotInSetup = "not_in_setup";
     public const string AdventureFinished = "adventure_finished";
+
+    /// <summary>The host cannot leave their own adventure (#14): they finish or delete it instead.</summary>
+    public const string HostCannotLeave = "host_cannot_leave";
+
+    /// <summary>The host cannot kick themself (#14).</summary>
+    public const string CannotKickHost = "cannot_kick_host";
+
+    /// <summary>The host kicked this user and blocked them from asking to join again (#14), until the host clears it.</summary>
+    public const string JoinBlocked = "join_blocked";
 }
 
 public sealed record CreateAdventureRequest(string? Title, string? Language);
@@ -60,7 +69,8 @@ public sealed record JoinRequestView(long UserId, string Username, DateTimeOffse
 /// <summary>
 /// One adventure as its host and players see it. The invite code and join requests are only sent to the host.
 /// <see cref="MaxPlayersLimit"/> is the highest max players the host may save now (see <see cref="AdventureRules.MaxPlayersLimit"/>).
-/// <see cref="TurnDeadlineSeconds"/>: the host's turn deadline per player phase (#12), none if null.
+/// <see cref="TurnDeadlineSeconds"/>: the host's turn deadline per player phase (#12), none if null. <see cref="Blocked"/>: the users the host
+/// kicked and blocked from asking to join again (#14), only sent to the host.
 /// </summary>
 public sealed record AdventureResponse(
     long Id,
@@ -87,7 +97,8 @@ public sealed record AdventureResponse(
     List<JoinRequestView>? JoinRequests,
     DateTimeOffset CreatedAt,
     StartFailure? StartFailure,
-    long? TurnDeadlineSeconds = null)
+    long? TurnDeadlineSeconds = null,
+    List<UserRef>? Blocked = null)
 {
     public static AdventureResponse From(AdventureDetails d)
     {
@@ -101,7 +112,8 @@ public sealed record AdventureResponse(
             isHost ? InviteCodes.Display(a.InviteCode) : null,
             d.Players.Select(p => new UserRef(p.UserId, p.Username)).ToList(),
             isHost ? d.JoinRequests.Select(r => new JoinRequestView(r.UserId, r.Username, r.RequestedAt)).ToList() : null,
-            a.CreatedAt, d.StartFailure, a.TurnDeadline is { } deadline ? (long)deadline.TotalSeconds : null);
+            a.CreatedAt, d.StartFailure, a.TurnDeadline is { } deadline ? (long)deadline.TotalSeconds : null,
+            isHost ? d.Blocked?.Select(p => new UserRef(p.UserId, p.Username)).ToList() ?? [] : null);
     }
 }
 
@@ -123,6 +135,12 @@ public sealed record AdventureListItem(
 }
 
 public sealed record JoinByCodeRequest(string? Code);
+
+/// <summary>
+/// The host kicks a player (#14): their character becomes an NPC if <see cref="Npc"/> (else it is written out); <see cref="Block"/> stops them asking
+/// again. Without a body: written out, not blocked.
+/// </summary>
+public sealed record KickRequest(bool? Npc, bool? Block);
 
 /// <summary>The host's choice of provider (<c>PUT /api/adventures/{id}/provider</c>), allowed after the start too.</summary>
 public sealed record ProviderChangeRequest(long? ProviderId);

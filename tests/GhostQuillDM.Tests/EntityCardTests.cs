@@ -51,10 +51,17 @@ public sealed class EntityCardTests : IAsyncDisposable
     }
 
     /// <summary>A started adventure in round 1's player phase (bob plays Mira); the DM answers the bible, the opening, then <paramref name="turns"/>.</summary>
-    private async Task<Table> Playing(string language, params string[] turns)
+    private Task<Table> Playing(string language, params string[] turns) => Playing(language, false, turns);
+
+    /// <summary>As <see cref="Playing(string, string[])"/>; with <paramref name="hostPlays"/> alice plays Corin too.</summary>
+    private async Task<Table> Playing(string language, bool hostPlays, params string[] turns)
     {
         var table = await Table.CreateAsync(_app, Sequence([Reply("SECRET-BIBLE"), Reply("The tide turns."), .. turns.Select(t => Reply(t))]), language: language);
         _tables.Add(table);
+        if (hostPlays)
+        {
+            await table.HostPlaysAsync();
+        }
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
         return table;
@@ -430,35 +437,74 @@ public sealed class EntityCardTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_character_turned_into_an_npc_seeds_one_linked_npc_card_that_the_archivist_then_keeps_up()
+    public async Task A_character_the_host_kicks_as_an_npc_gets_one_linked_npc_card_once_the_round_that_told_the_dm_is_archived()
     {
-        var table = await Playing("en", "Mira stays behind.", "Quiet.");
-        await ArchiveRoundBeforeAsync(table, 1);
+        var table = await Playing("en", hostPlays: true, "Mira stays behind as Corin goes on.", "Mira waves after Corin.", "Quiet.");
         var mira = table.App.Scalar("SELECT id FROM characters WHERE name = 'Mira' AND adventure_id = $id", table.Id);
-        var store = _app.Services.GetRequiredService<EntityCardStore>();
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [2] = Result("Mira waves.", newCards: [NewCard("Mira")], notes: [Note("Mira", "She stayed in Eldmoor.")]),
+        });
 
-        // #14's conversion calls the seam in its own transaction; seeding twice keeps one card.
-        var id = await store.SeedCharacterAsync(table.Id, mira, 1, DateTimeOffset.UtcNow);
-        Assert.Equal(id, await store.SeedCharacterAsync(table.Id, mira, 1, DateTimeOffset.UtcNow));
-        Assert.Null(await store.SeedCharacterAsync(table.Id + 100, mira, 1, DateTimeOffset.UtcNow));
+        // #14's NPC conversion in round 1: round 1's DM turn is told; until then the host may still switch, so no card yet.
+        var kicked = await table.Alice.PostAsJsonAsync($"/api/adventures/{table.Id}/players/{table.BobMe.Id}/kick", new { npc = true, block = false });
+        Assert.Equal(HttpStatusCode.NoContent, kicked.StatusCode);
+        await table.ActOk(table.Alice, 1, "Corin goes on.");
+        await table.WaitForPhaseAsync(2, "players");
+        Assert.Empty((await table.Admin.WaitForArchivedAsync(table.Id, 0)).Cards!);
 
-        var memory = await table.Admin.MemoryOk(table.Id);
+        // Round 1 becomes final and is archived: the NPC's card is seeded in that round.
+        await table.ActOk(table.Alice, 2, "Corin waves back.");
+        var memory = await table.Admin.WaitForArchivedAsync(table.Id, 1);
         var card = Assert.Single(memory.Cards!);
-        Assert.Equal((id!.Value, "Mira", "npc", "active", "public", "character", mira, 1),
-            (card.Id, card.Name, card.Kind, card.Status, card.Visibility, card.Origin, card.CharacterId!.Value, card.Round));
+        Assert.Equal(("Mira", "npc", "active", "public", "character", mira, 1),
+            (card.Name, card.Kind, card.Status, card.Visibility, card.Origin, card.CharacterId!.Value, card.Round));
         Assert.Equal("Exiled cartographer; Ink-stained fingers, a scar across one brow.", card.Description);
         Assert.All(card.History, h => Assert.Equal(("character", 1), (h.Source, h.Round)));
 
-        table.Llm.Archivist = ByRound(new Dictionary<int, string>
-        {
-            [1] = Result("Mira.", newCards: [NewCard("Mira")], notes: [Note("Mira", "She stayed in Eldmoor.")]),
-        });
-        var after = await ArchiveRoundBeforeAsync(table, 2);
+        // The Archivist keeps it up: it is shown the card when the round names the NPC, a second "Mira" is refused, its note is kept.
+        await table.WaitForPhaseAsync(3, "players");
+        await table.ActOk(table.Alice, 3, "Corin rests.");
+        var after = await table.Admin.WaitForArchivedAsync(table.Id, 2);
         var kept = Assert.Single(after.Cards!);
-        Assert.Equal("She stayed in Eldmoor.", Assert.Single(kept.Notes).Text);
-        Assert.Equal(1, after.Rounds.Single(r => r.Round == 1).Dropped);
-        // The card is shown to the Archivist when the round names the character.
-        Assert.Contains("- Mira (npc, active, public)", UserOf(Assert.Single(RequestsFor(table, 1))));
+        Assert.Equal((card.Id, "She stayed in Eldmoor."), (kept.Id, Assert.Single(kept.Notes).Text));
+        Assert.Equal(1, after.Rounds.Single(r => r.Round == 2).Dropped);
+        Assert.Contains("- Mira (npc, active, public)", UserOf(Assert.Single(RequestsFor(table, 2))));
+
+        // A rebuild keeps it: it is not the Archivist's.
+        Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
+        var rebuilt = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 3 && m.Jobs.All(j => j.State == "done"), "the rebuild");
+        Assert.Equal(card.Id, Assert.Single(rebuilt.Cards!).Id);
+    }
+
+    [Fact]
+    public async Task The_npc_seam_is_idempotent_and_links_a_card_already_named_like_the_character()
+    {
+        var table = await Playing("en", "Quiet.");
+        await ArchiveRoundBeforeAsync(table, 1);
+        var mira = table.App.Scalar("SELECT id FROM characters WHERE name = 'Mira' AND adventure_id = $id", table.Id);
+        var store = _app.Services.GetRequiredService<EntityCardStore>();
+        // A card the Archivist made under the character's name (e.g. once its player had left), written directly.
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                INSERT INTO entity_cards (id, adventure_id, round, origin, created_at) VALUES (77, $id, 0, 'archivist', 'x');
+                INSERT INTO card_values (card_id, round_id, round, field, value, source, created_at)
+                VALUES (77, (SELECT round_id FROM round_archives WHERE adventure_id = $id AND round = 0), 0, 'name', 'Mira', 'archivist', 'x'),
+                       (77, (SELECT round_id FROM round_archives WHERE adventure_id = $id AND round = 0), 0, 'aliases', 'MIRA THE CARTOGRAPHER', 'archivist', 'x');
+                """;
+            insert.Parameters.AddWithValue("$id", table.Id);
+            insert.ExecuteNonQuery();
+        }
+
+        Assert.Equal(77, await store.SeedCharacterAsync(table.Id, mira, 1, DateTimeOffset.UtcNow));
+        Assert.Equal(77, await store.SeedCharacterAsync(table.Id, mira, 1, DateTimeOffset.UtcNow));
+        Assert.Null(await store.SeedCharacterAsync(table.Id + 100, mira, 1, DateTimeOffset.UtcNow));
+
+        var card = Assert.Single((await table.Admin.MemoryOk(table.Id)).Cards!);
+        Assert.Equal((77L, "archivist", mira), (card.Id, card.Origin, card.CharacterId!.Value));
     }
 
     [Fact]

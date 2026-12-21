@@ -126,7 +126,8 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     /// is stored exactly once: the archived round, the summary, the facts with their entities, the thread changes in order, and the card
     /// operations. A change to a thread that is no longer open (defensively: the jobs of an adventure run one after another) is dropped and
     /// counted. The card operations are checked again against the cards as they are now (a card seeded from a character or a value the host
-    /// pinned while the pass ran), and those that no longer hold are dropped and counted.
+    /// pinned while the pass ran), and those that no longer hold are dropped and counted. Then the NPC characters the DM has been told about
+    /// by this round get their cards (<see cref="EntityCardStore.SeedNpcsAsync"/>).
     /// </summary>
     public static async Task ApplyAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinal turn, ArchivistResult result,
         DateTimeOffset now, CancellationToken ct = default)
@@ -183,6 +184,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             await InsertMemoryAsync(connection, transaction, turn, "fact", fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
         }
         await EntityCardStore.ApplyAsync(connection, transaction, turn, cards.Valid, now, ct);
+        await EntityCardStore.SeedNpcsAsync(connection, transaction, turn.AdventureId, turn.Round, now, ct);
         var ids = new Dictionary<int, long>();
         foreach (var (change, index) in kept)
         {

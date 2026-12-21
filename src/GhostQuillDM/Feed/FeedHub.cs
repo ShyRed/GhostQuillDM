@@ -54,11 +54,11 @@ public sealed class FeedHub(TimeProvider? clock = null)
 
     /// <summary>
     /// Starts receiving the adventure's events: first a snapshot of every live text in progress, then each new event.
-    /// Dispose the subscription when the stream ends.
+    /// Dispose the subscription when the stream ends. <paramref name="userId"/>: whose stream it is, so <see cref="CloseUser"/> can end it.
     /// </summary>
-    public Subscription Subscribe(long adventureId)
+    public Subscription Subscribe(long adventureId, long? userId = null)
     {
-        var subscription = new Subscription(this, adventureId);
+        var subscription = new Subscription(this, adventureId, userId);
         lock (_lock)
         {
             if (_closed || _closedAdventures.Contains(adventureId))
@@ -178,6 +178,32 @@ public sealed class FeedHub(TimeProvider? clock = null)
         }
     }
 
+    /// <summary>
+    /// Ends the open streams of one user in the adventure, at once (#14: they left, were kicked or were deleted). Events already queued for them
+    /// are still read; nothing later reaches them, not even through a replay still under way (<see cref="Subscription.Closed"/>). A stream that
+    /// reconnects is refused by its access check.
+    /// </summary>
+    public void CloseUser(long adventureId, long userId)
+    {
+        lock (_lock)
+        {
+            if (!_rooms.TryGetValue(adventureId, out var room))
+            {
+                return;
+            }
+            room.Subscriptions.RemoveWhere(s =>
+            {
+                if (s.UserId != userId)
+                {
+                    return false;
+                }
+                s.Close();
+                return true;
+            });
+            ForgetIfEmpty(adventureId, room);
+        }
+    }
+
     /// <summary>Ends every stream and refuses new ones (the server is stopping, and must not wait for open streams).</summary>
     public void CloseAll()
     {
@@ -287,14 +313,19 @@ public sealed class FeedHub(TimeProvider? clock = null)
         private readonly Channel<FeedEvent> _channel = Channel.CreateUnbounded<FeedEvent>(new UnboundedChannelOptions { SingleReader = true });
         private int _persisted;
         private int _live;
+        private int _closed;
 
-        internal Subscription(FeedHub hub, long adventureId)
+        internal Subscription(FeedHub hub, long adventureId, long? userId)
         {
             _hub = hub;
             AdventureId = adventureId;
+            UserId = userId;
         }
 
         public long AdventureId { get; }
+
+        /// <summary>Whose stream it is, if known.</summary>
+        public long? UserId { get; }
 
         /// <summary>Waits until an event can be read; false once the stream is ended and every event read.</summary>
         public ValueTask<bool> WaitToReadAsync(CancellationToken ct) => _channel.Reader.WaitToReadAsync(ct);
@@ -324,6 +355,18 @@ public sealed class FeedHub(TimeProvider? clock = null)
         }
 
         internal void End() => _channel.Writer.TryComplete();
+
+        /// <summary>
+        /// The stream lost its access (<see cref="CloseUser"/>): unlike a stream that fell behind, it must not go on replaying from the database
+        /// either.
+        /// </summary>
+        public bool Closed => Volatile.Read(ref _closed) != 0;
+
+        internal void Close()
+        {
+            Volatile.Write(ref _closed, 1);
+            End();
+        }
 
         public void Dispose()
         {

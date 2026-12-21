@@ -394,6 +394,62 @@ public sealed class CondensedActionTests : IAsyncDisposable
         await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task A_player_who_leaves_takes_their_action_with_them_and_its_running_condense_job_stops()
+    {
+        var aborted = new TaskCompletionSource();
+        var never = new TaskCompletionSource();
+        var table = await Playing(NoticeAbort(aborted, Stream(Delta("x"), never.Task, Finish(), "[DONE]")), [Reply("Waves.")]);
+        await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Bob.PostAsync($"/api/adventures/{table.Id}/leave", null)).StatusCode);
+
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM actions"));
+    }
+
+    [Fact]
+    public async Task Deleting_a_player_takes_their_action_along_and_stops_its_condense_job()
+    {
+        var aborted = new TaskCompletionSource();
+        var never = new TaskCompletionSource();
+        var table = await Playing(NoticeAbort(aborted, Stream(Delta("x"), never.Task, Finish(), "[DONE]")), [Reply("Waves.")]);
+        await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
+
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/users/{table.BobMe.Id}")).StatusCode);
+
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM actions"));
+    }
+
+    [Fact]
+    public async Task A_new_character_after_death_takes_the_dead_ones_unrevealed_action_along_and_stops_its_condense_job()
+    {
+        var aborted = new TaskCompletionSource();
+        var never = new TaskCompletionSource();
+        var dm = Sequence(Reply("SECRET-BIBLE"), Reply(Opening), Reply("A wave.\n[[hp: Mira | -10]]"), Reply("Silence."));
+        var table = await Table.CreateAsync(_app, Route(Table.IsCondensing, NoticeAbort(aborted, Stream(Delta("x"), never.Task, Finish(), "[DONE]")), dm),
+            utilityModel: "fake-utility", deathMode: "deadly");
+        _tables.Add(table);
+        await table.HostPlaysAsync();
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        await table.ActOk(table.Bob, 1, "Mira swims.");
+        await table.ActOk(table.Alice, 1, "Corin steers.");
+        await table.WaitForPhaseAsync(2, "players");
+        // Mira acts first in round 2, which makes round 1's turn final: its mechanics kill her, but her long action is condensing meanwhile.
+        await table.ActOk(table.Bob, 2, Long("MIRA", await ReadLimit(table) + 100));
+        await PlayEvents.WaitUntilAsync(() => table.CondenseRequests.Count == 1, "the condense request");
+        Assert.True((await table.Round(table.Bob)).MyCharacterDead);
+
+        Assert.Equal(HttpStatusCode.Created, (await table.Bob.CreateCharacter(table.Id, CharacterApi.Mira("Nell"))).StatusCode);
+
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM actions a JOIN rounds r ON r.id = a.round_id WHERE r.number = 2"));
+    }
+
     [Theory]
     [InlineData("finish")]
     [InlineData("delete")]

@@ -46,17 +46,23 @@ public sealed record OpeningInput(
     string Lines,
     string Veils,
     DeathMode DeathMode,
-    IReadOnlyList<PromptCharacter> Characters)
+    IReadOnlyList<PromptCharacter> Characters,
+    IReadOnlyList<PromptCharacter>? Npcs = null)
 {
     /// <summary>
-    /// The adventure's settings and its player characters, in the order they were created. A character whose player was deleted
-    /// stays in the story (#14 writes it out) but is nobody's to play, so it is left out.
+    /// The adventure's settings, its player characters and its former player characters that are NPCs now (#14), each in the order they were
+    /// created. A written-out character (its player left, was kicked or was deleted, or it died and was replaced) is no longer in the story.
+    /// Each NPC also has an entity card (#18, ADR-0023), linked to it by its character id and seeded when the round that told the DM is archived;
+    /// the sheet stays the source of its HP, conditions and inventory, the card of what the story remembers. #19 renders a card linked to an
+    /// NPC listed here with the NPC's sheet rather than twice.
     /// </summary>
     public static OpeningInput From(Adventure adventure, IEnumerable<Character> characters)
     {
         var s = adventure.Settings;
+        var all = characters.ToList();
         return new OpeningInput(adventure.Language, s.Title, s.Premise, s.Genre, s.Tone, s.Lines, s.Veils, s.DeathMode,
-            [.. characters.Where(c => c.UserId is not null).Select(PromptCharacter.From)]);
+            [.. all.Where(c => c.UserId is not null).Select(PromptCharacter.From)],
+            [.. all.Where(c => c.UserId is null && c.CastOrPlaying.Status == CharacterStatuses.Npc).Select(PromptCharacter.From)]);
     }
 }
 
@@ -64,6 +70,7 @@ public sealed record OpeningInput(
 /// Everything a DM turn after the opening is written from, read by the command that started it: the adventure and its player
 /// characters, the campaign bible as it was then, the recent rounds of the event log (oldest first), this round's actions and the
 /// check requests of the turn before with the server's rolls (<see cref="Checks"/>, #13), plus the provider's context size and the reply's token cap, which bound how many recent rounds fit.
+/// <see cref="Changes"/>: the changes to the cast this turn is told about (#14: who joined, left, became an NPC or died).
 /// </summary>
 public sealed record TurnInput(
     OpeningInput Adventure,
@@ -73,7 +80,8 @@ public sealed record TurnInput(
     IReadOnlyList<RevealedAction> Actions,
     int ContextSize,
     int MaxTokens,
-    IReadOnlyList<CheckOutcome>? Checks = null);
+    IReadOnlyList<CheckOutcome>? Checks = null,
+    IReadOnlyList<CastChange>? Changes = null);
 
 /// <summary>
 /// Builds the DM's prompts from the templates of the adventure language (<see cref="PromptTemplates"/>). Deterministic: the same
@@ -190,7 +198,7 @@ public static class DmPrompts
         var system = TurnSystem(input.Adventure, input.Bible, budget, marker);
         var newest = input.History.Count > 0 ? input.History[^1] : null;
         var checks = Checks(language, input.Checks ?? []);
-        var state = State(input.Adventure);
+        var state = State(input.Adventure) + Changes(language, input.Changes ?? []);
         var room = Room(language, Length(system), input.Round, input.Actions, checks, state, newest is null ? 2 : 4, budget);
         if (room < MinRoom(budget, input.Actions))
         {
@@ -302,11 +310,18 @@ public static class DmPrompts
     {
         var language = input.Language;
         var values = AdventureValues(input);
-        if (input.Characters.Count > 0)
+        var npcs = input.Npcs ?? [];
+        if (input.Characters.Count + npcs.Count > 0)
         {
-            var sheets = input.Characters.Select(c => Character(language, c)).ToList();
+            // The player characters' and the NPCs' sheets share the sheets' quarter of the budget.
+            var sheets = input.Characters.Select(c => Character(language, c)).Concat(npcs.Select(c => Npc(language, c))).ToList();
             var sheetLimits = Shares([.. sheets.Select(Length)], (int)(budget * SheetsShare) - (2 * (sheets.Count - 1)));
-            values["characters"] = string.Join("\n\n", sheets.Select((sheet, i) => CutEnd(sheet, sheetLimits[i], marker)));
+            var cut = sheets.Select((sheet, i) => CutEnd(sheet, sheetLimits[i], marker)).ToList();
+            if (input.Characters.Count > 0)
+            {
+                values["characters"] = string.Join("\n\n", cut.Take(input.Characters.Count));
+            }
+            values["npcs"] = NpcSection(language, cut.Skip(input.Characters.Count).ToList());
         }
         values["bible"] = OrNone(language, CutEnd(bible.Trim(), (int)(budget * BibleShare), marker));
         values["deathRule"] = PromptTemplates.Text(language, input.DeathMode == DeathMode.Deadly ? "death-deadly" : "death-heroic");
@@ -482,6 +497,36 @@ public static class DmPrompts
     private static string Status(string language, PromptCharacter c) =>
         PromptTemplates.Text(language, c.Dead ? "status-dead" : c.Down ? "status-down" : "status-active");
 
+    /// <summary>
+    /// The changes to the cast this turn is told about (#14), as a block after the state block; empty when there are none. Names are
+    /// player-written and neutralised as in the fences.
+    /// </summary>
+    private static string Changes(string language, IReadOnlyList<CastChange> changes) =>
+        changes.Count == 0
+            ? ""
+            : "\n\n" + PromptTemplates.Render(language, "cast-changes", new Dictionary<string, string>
+            {
+                ["changes"] = string.Join("\n", changes.Select(c => PromptTemplates.Render(language, c.Kind,
+                    new Dictionary<string, string> { ["name"] = UnfencedName(c.Name) }))),
+            });
+
+    /// <summary>The section of the system message with the NPCs that were player characters (#14), fenced like the sheets; empty without any.</summary>
+    private static string NpcSection(string language, IReadOnlyList<string> sheets) =>
+        sheets.Count == 0
+            ? ""
+            : "\n\n" + PromptTemplates.Render(language, "npc-section", new Dictionary<string, string> { ["npcs"] = string.Join("\n\n", sheets) });
+
+    /// <summary>A former player character's sheet as an NPC's (#14): who it is and what it carries, no game numbers.</summary>
+    private static string Npc(string language, PromptCharacter c) => PromptTemplates.Render(language, "npc", new Dictionary<string, string>
+    {
+        ["name"] = Unfenced(c.Name),
+        ["concept"] = OrNone(language, Unfenced(c.Concept)),
+        ["appearance"] = OrNone(language, Unfenced(c.Appearance)),
+        ["background"] = OrNone(language, Unfenced(c.Background)),
+        ["conditions"] = OrNone(language, Unfenced(string.Join(", ", c.Conditions))),
+        ["inventory"] = OrNone(language, Unfenced(string.Join(", ", c.Inventory))),
+    });
+
     private static Dictionary<string, string> AdventureValues(OpeningInput input) => new(StringComparer.Ordinal)
     {
         ["title"] = input.Title,
@@ -493,6 +538,7 @@ public static class DmPrompts
         ["characters"] = input.Characters.Count == 0
             ? PromptTemplates.Text(input.Language, "none")
             : string.Join("\n\n", input.Characters.Select(c => Character(input.Language, c))),
+        ["npcs"] = NpcSection(input.Language, [.. (input.Npcs ?? []).Select(c => Npc(input.Language, c))]),
     };
 
     private static string Character(string language, PromptCharacter c) => PromptTemplates.Render(language, "character", new Dictionary<string, string>
