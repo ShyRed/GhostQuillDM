@@ -6,9 +6,9 @@
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
-# admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the Archivist's memories and
-# threads of every final turn, read back by the admin and rebuilt (#17), the server settings and a given-up turn final job listed and
-# skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
+# admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the Archivist's memories,
+# threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), the server settings and a
+# given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
@@ -526,7 +526,7 @@ for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/characters/${CHARACTER_ID}" | grep -q '"hp":6,' \
   || fail "the last turn's mechanics did not apply when the adventure finished"
 
-echo "== Archivist: every final turn is archived as memories and threads, read back by the admin and rebuilt (#17, JSON chat and new JSON types under AOT)"
+echo "== Archivist: every final turn is archived as memories, threads and entity cards with their history, read back by the admin and rebuilt (#17, #18, JSON chat and new JSON types under AOT)"
 memory() { curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory"; }
 # Rounds 0 to 10 have DM turns (round 10's came with #14's section); finishing made round 10's final (round 11 never got one): eleven final rounds.
 for _ in $(seq 1 100); do memory | grep -q '"rounds":\[[^]]*"round":10,' && break; sleep 0.2; done
@@ -546,6 +546,22 @@ assert any("Drachenhöhle" in f["entities"] for f in facts), facts
 assert thread["title"] == "Die Drachenhöhle" and thread["status"] == "open", thread
 assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 10, thread["entries"]
 assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 11, memory["jobs"]
+# Entity cards (#18): created in round 0, a note per later round, the description superseded in round 2 and kept in the history.
+cards = {c["name"]: c for c in memory["cards"]}
+assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"}, cards
+# The late player kicked as an NPC (#14) got a card linked to the character once round 10, which told the DM, was archived.
+npc = cards["Nachzuegler"]
+assert npc["kind"] == "npc" and npc["origin"] == "character" and npc["characterId"] and npc["round"] == 10, npc
+dragon = cards["Drache"]
+assert dragon["kind"] == "npc" and dragon["status"] == "active" and dragon["aliases"] == ["der Drache", "Drachen"], dragon
+assert dragon["description"] == "Ein alter Drache, der erwacht ist.", dragon
+assert [(h["round"], h["value"]) for h in dragon["history"] if h["field"] == "description"] == [
+    (0, "Ein alter Drache, der in der Höhle schläft."), (2, "Ein alter Drache, der erwacht ist.")], dragon["history"]
+assert [n["round"] for n in dragon["notes"]] == list(range(1, 11)) and all(n["visibility"] == "dm_only" for n in dragon["notes"]), dragon["notes"]
+# Facts link to the cards they name.
+cave = [f for f in facts if "Drachenhöhle" in f["entities"]][0]
+assert cave["entityCards"][cave["entities"].index("Drachenhöhle")] == cards["Drachenhöhle"]["id"], cave
+assert all(r["dropped"] == 0 for r in memory["rounds"]), memory["rounds"]
 print("memory ok")
 PY
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep -q '"purpose":"archivist"' && break; sleep 0.2; done
@@ -563,6 +579,9 @@ memory = json.load(open(sys.argv[1], encoding="utf-8"))
 assert [r["round"] for r in memory["rounds"]] == list(range(11)), memory["rounds"]
 assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 11, memory["threads"]
 assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 11
+cards = {c["name"]: c for c in memory["cards"]}
+assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"} and len(cards["Drache"]["notes"]) == 10, memory["cards"]
+assert [h["round"] for h in cards["Drache"]["history"] if h["field"] == "description"] == [0, 2], cards["Drache"]["history"]
 print("rebuild ok")
 PY
 

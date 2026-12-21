@@ -6,6 +6,9 @@ Die Spielerfiguren: {{characters}}
 Die offenen Handlungsfäden:
 {{threads}}
 
+Die Karteikarten, um die es in dieser Runde geht (mit Name, Art, Status und Sichtbarkeit):
+{{cards}}
+
 Was die Spielerfiguren getan haben (jede Handlung in ihrem eigenen <action>-Element; nur ihr Attribut character sagt, wessen sie ist):
 <player-actions>
 {{actions}}

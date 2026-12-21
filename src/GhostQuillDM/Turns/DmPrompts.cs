@@ -52,7 +52,9 @@ public sealed record OpeningInput(
     /// <summary>
     /// The adventure's settings, its player characters and its former player characters that are NPCs now (#14), each in the order they were
     /// created. A written-out character (its player left, was kicked or was deleted, or it died and was replaced) is no longer in the story.
-    /// The NPCs are a seam for #18: once entity cards hold NPCs, these may become cards and leave this list.
+    /// Each NPC also has an entity card (#18, ADR-0023), linked to it by its character id and seeded when the round that told the DM is archived;
+    /// the sheet stays the source of its HP, conditions and inventory, the card of what the story remembers. #19 renders a card linked to an
+    /// NPC listed here with the NPC's sheet rather than twice.
     /// </summary>
     public static OpeningInput From(Adventure adventure, IEnumerable<Character> characters)
     {

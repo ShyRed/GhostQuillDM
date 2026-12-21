@@ -15,8 +15,24 @@ public sealed record ArchivistFact(string Text, long Importance, string Visibili
 /// </summary>
 public sealed record ArchivistThreadChange(string Op, string Thread, string Note);
 
-/// <summary>The Archivist's reply to one round (ADR-0021), as the JSON chat reads it; the server validates it before anything is stored.</summary>
+/// <summary>A new entity card as the Archivist writes it (#18): its name, kind, aliases, description and visibility.</summary>
+public sealed record ArchivistNewCard(string Name, string Kind, List<string> Aliases, string Description, string Visibility);
+
+/// <summary>
+/// A change to one field of a card (#18): <see cref="Card"/> names the card (its name or an alias), <see cref="Field"/> is <c>name</c>,
+/// <c>kind</c>, <c>description</c>, <c>visibility</c>, <c>add_alias</c> or <c>remove_alias</c>, and <see cref="Value"/> its new value.
+/// </summary>
+public sealed record ArchivistCardUpdate(string Card, string Field, string Value);
+
+/// <summary>A note appended to a card, or the reason a card is retired (#18): the card (its name or an alias), the note and its visibility.</summary>
+public sealed record ArchivistCardNote(string Card, string Note, string Visibility);
+
+/// <summary>
+/// The Archivist's reply to one round (ADR-0021, ADR-0023), as the JSON chat reads it; the server validates it before anything is stored. The
+/// card operations (#18) apply in this order: new cards, updates, notes, retirements.
+/// </summary>
 public sealed record ArchivistReply(string RoundSummary, long SummaryImportance, List<ArchivistFact> Facts, List<ArchivistThreadChange> ThreadChanges,
+    List<ArchivistNewCard> NewCards, List<ArchivistCardUpdate> CardUpdates, List<ArchivistCardNote> CardNotes, List<ArchivistCardNote> RetiredCards,
     bool SceneEnded);
 
 /// <summary>The Archivist's reply schema and its field names (snake_case, as the prompt describes them).</summary>
@@ -37,6 +53,21 @@ public static class ArchivistSchema
     public const string Public = "public";
     public const string DmOnly = "dm_only";
 
+    /// <summary>The most new cards one round may give.</summary>
+    public const int MaxNewCards = 8;
+
+    /// <summary>The most card updates one round may give.</summary>
+    public const int MaxCardUpdates = 8;
+
+    /// <summary>The most card notes one round may give.</summary>
+    public const int MaxCardNotes = 8;
+
+    /// <summary>The most cards one round may retire.</summary>
+    public const int MaxRetiredCards = 4;
+
+    /// <summary>The most aliases a card may have.</summary>
+    public const int MaxAliases = 8;
+
     /// <summary>
     /// The schema, using only what local servers enforce by grammar (docs/research/local-llm-servers.md §2): integer bounds, string enums,
     /// <c>maxItems</c>, every property required and no others. String lengths are not enforceable there; the server checks them.
@@ -55,6 +86,28 @@ public static class ArchivistSchema
             ("thread", JsonSchema.String("open: the new thread's short title; update and resolve: the open thread's number, e.g. \"#2\".")),
             ("note", JsonSchema.String("What changed, in one sentence."))),
             MaxThreadChanges)),
+        ("new_cards", JsonSchema.Array(JsonSchema.Object(
+            ("name", JsonSchema.String("The new card's name: the person, creature, place, item, faction or quest as the story names it.")),
+            ("kind", JsonSchema.Enum("What it is.", [.. EntityCards.Kinds])),
+            ("aliases", JsonSchema.Array(JsonSchema.String("Another name the story uses for it."), MaxAliases)),
+            ("description", JsonSchema.String("What it is and what matters about it, in one or two sentences.")),
+            ("visibility", JsonSchema.Enum("public: the players' characters know it exists; dm_only: a secret only the DM knows.", Public, DmOnly))),
+            MaxNewCards)),
+        ("card_updates", JsonSchema.Array(JsonSchema.Object(
+            ("card", JsonSchema.String("The card's name or one of its aliases.")),
+            ("field", JsonSchema.Enum("What to change.", [.. EntityCards.UpdateFields])),
+            ("value", JsonSchema.String("The new value; for add_alias and remove_alias the alias."))),
+            MaxCardUpdates)),
+        ("card_notes", JsonSchema.Array(JsonSchema.Object(
+            ("card", JsonSchema.String("The card's name or one of its aliases.")),
+            ("note", JsonSchema.String("What the card should remember from this round, in one sentence.")),
+            ("visibility", JsonSchema.Enum("public: the players' characters know it; dm_only: a secret only the DM knows.", Public, DmOnly))),
+            MaxCardNotes)),
+        ("retired_cards", JsonSchema.Array(JsonSchema.Object(
+            ("card", JsonSchema.String("The card's name or one of its aliases.")),
+            ("note", JsonSchema.String("Why it leaves the story, in one sentence.")),
+            ("visibility", JsonSchema.Enum("public: the players' characters know it; dm_only: a secret only the DM knows.", Public, DmOnly))),
+            MaxRetiredCards)),
         ("scene_ended", JsonSchema.Boolean("Whether this round closed a scene: the place, time or situation clearly ends here.")));
 
     /// <summary>

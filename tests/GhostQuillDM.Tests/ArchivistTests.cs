@@ -513,13 +513,13 @@ public sealed class ArchivistTests : IAsyncDisposable
     [Fact]
     public void The_archivist_templates_exist_in_both_languages_with_the_same_placeholders()
     {
-        foreach (var name in new[] { "archivist-system", "archivist-user", "archivist-thread" })
+        foreach (var name in new[] { "archivist-system", "archivist-user", "archivist-thread", "archivist-card", "archivist-card-note", "archivist-card-former" })
         {
             Assert.Contains(name, PromptTemplates.Names("en"));
             Assert.Contains(name, PromptTemplates.Names("de"));
             Assert.Equal(PromptTemplates.Placeholders("en", name), PromptTemplates.Placeholders("de", name));
         }
-        Assert.Equal(["actions", "characters", "checks", "narration", "round", "threads"], PromptTemplates.Placeholders("en", "archivist-user"));
+        Assert.Equal(["actions", "cards", "characters", "checks", "narration", "round", "threads"], PromptTemplates.Placeholders("en", "archivist-user"));
         Assert.Equal(["id", "note", "title"], PromptTemplates.Placeholders("de", "archivist-thread"));
     }
 

@@ -554,6 +554,14 @@ a.call-item:hover { border-color: var(--accent); }
 .memory-history { margin: 0.3rem 0 0; padding-left: 1.3rem; display: grid; gap: 0.2rem; font-size: 0.92rem; }
 .memory-fact { display: grid; gap: 0.2rem; }
 .memory-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: baseline; font-size: 0.88rem; }
+/* Entity cards (#18): each card with its notes; its history and the facts about it fold away; a retired card is dimmed. */
+.memory-card { display: grid; gap: 0.3rem; overflow-wrap: anywhere; }
+.memory-card p { margin: 0; }
+.memory-cards { list-style: none; padding-left: 0; gap: 0.9rem; }
+.memory-cards > li + li { border-top: 1px solid var(--border); padding-top: 0.8rem; }
+.memory-retired > :not(.memory-head) { opacity: 0.75; }
+.memory-details summary { cursor: pointer; font-size: 0.88rem; color: var(--muted); }
+.memory-details summary:hover, .memory-details summary:focus-visible { color: var(--accent); }
 
 /* Server settings (admins, #30): one setting per block, its description below; the inputs keep their short width on every screen. */
 .settings-form { display: grid; gap: 1.1rem; }

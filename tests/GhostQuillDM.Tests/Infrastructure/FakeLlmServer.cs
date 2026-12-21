@@ -110,7 +110,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     /// <summary>A valid Archivist result with a summary and nothing else.</summary>
     public const string QuietRound =
-        """{"round_summary":"A quiet round.","summary_importance":2,"facts":[],"thread_changes":[],"scene_ended":false}""";
+        """{"round_summary":"A quiet round.","summary_importance":2,"facts":[],"thread_changes":[],"new_cards":[],"card_updates":[],"card_notes":[],"retired_cards":[],"scene_ended":false}""";
 
     /// <summary>Whether a request is the Archivist's: its schema, in the system message in every JSON mode, asks for a round summary.</summary>
     public static bool IsArchivist(JsonElement body) =>

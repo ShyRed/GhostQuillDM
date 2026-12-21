@@ -1,5 +1,6 @@
 using System.Runtime;
 using System.Runtime.InteropServices;
+using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Diagnostics;
@@ -18,7 +19,8 @@ public sealed record SystemReport(
 
 /// <summary>
 /// Checks the platform assumptions the design depends on (docs/spec.md §15):
-/// FTS5 with diacritics folding and trigram, and German case-insensitive matching in invariant globalization mode.
+/// FTS5 with diacritics folding and trigram, and German case-insensitive matching in invariant globalization mode (also by the entity cards'
+/// alias trigger).
 /// </summary>
 public static class SystemChecks
 {
@@ -90,6 +92,11 @@ public static class SystemChecks
         yield return Pair("ordinal_ignore_case_umlauts", string.Equals("ÄÖÜ ÄRGER JÖRG", "äöü ärger jörg", StringComparison.OrdinalIgnoreCase));
         yield return Pair("to_upper_invariant_umlauts", "jörg ärger übel".ToUpperInvariant() == "JÖRG ÄRGER ÜBEL");
         yield return Pair("ordinal_ignore_case_search", GermanSentence.Contains("DRACHENHÖHLE", StringComparison.OrdinalIgnoreCase));
+        // The entity cards' alias trigger (#18, ADR-0023): whole words, umlauts folded, ß and SS kept apart.
+        yield return Pair("alias_trigger_whole_word_umlauts", AliasMatcher.Mentions(GermanSentence, "JÖRG") && !AliasMatcher.Mentions(GermanSentence, "Höhle")
+            && !AliasMatcher.Mentions("die Straße", "STRASSE"));
+        // Story names are composed and lose invisible characters in this mode too (#18): "Jo\u0308rg" and "Jö\u00ADrg" are "Jörg".
+        yield return Pair("story_names_composed", StoryNames.Same("Jo\u0308rg", "JÖRG") && StoryNames.Normalize("Jö\u00ADrg") == "Jörg");
     }
 
     private static CheckResult Pair(string name, bool passed) =>

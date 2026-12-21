@@ -97,7 +97,8 @@ public static class CharacterRules
     /// <summary>Checks and trims the player-owned fields. Returns an error code, or null and the fields to store.</summary>
     public static (string? Error, CharacterDetails? Details) CheckDetails(string? name, string? concept, string? appearance, string? background)
     {
-        var cleanName = Clean(name);
+        // Written as every story name is (StoryNames): NFC, no format characters, single spaces, so a name cannot hide from tags or cards.
+        var cleanName = StoryNames.Normalize(name ?? string.Empty);
         if (cleanName.Length is 0 or > NameMax || !AdventureRules.IsCleanLine(name))
         {
             return (CharacterErrors.InvalidName, null);
@@ -153,8 +154,11 @@ public static class CharacterRules
     public static List<AttributeValue>? Fit(IReadOnlyList<AttributeValue> stored, IReadOnlyList<string> attributes, int min, int max) =>
         CheckAttributes(stored.Select(v => new AttributeValueInput(v.Name, v.Value)).ToList(), attributes, min, max);
 
-    /// <summary>Whether two character names are the same name in an adventure: equal ignoring case (any script) and surrounding spaces.</summary>
-    public static bool SameName(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// Whether two character names are the same name in an adventure: <see cref="StoryNames.Same"/>, the rule entity cards use too (#18):
+    /// ordinal ignore-case once normalized.
+    /// </summary>
+    public static bool SameName(string a, string b) => StoryNames.Same(a, b);
 
     private static string Clean(string? text) => text?.Trim() ?? string.Empty;
 }

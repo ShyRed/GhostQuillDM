@@ -524,15 +524,31 @@ public sealed class ProviderTests : IDisposable
     [Fact]
     public async Task A_localhost_provider_listening_on_ipv6_only_connects_at_once_too()
     {
-        await using var llm = await OnIpv6Loopback(FakeLlmServer.Reply("Hi"));
-        if (llm is null)
+        var (admin, _) = await _app.Admin();
+        // The port is free on ::1 when the OS picks it, but another test may listen on 127.0.0.1 with the same port, and the client tries that
+        // first: only a call the fake on ::1 answered counts; otherwise it is tried again with a fresh port, at most ten times.
+        for (var attempt = 1; ; attempt++)
         {
+            await using var llm = await OnIpv6Loopback(FakeLlmServer.Reply("Hi"));
+            if (llm is null)
+            {
+                return;
+            }
+            await (await admin.GetAsync($"/api/admin/providers/{(await Create(admin, llm.BaseUrl)).Id}/test-stream")).ReadEvents(); // Warm-up.
+            var before = llm.Requests.Count;
+            var provider = await Create(admin, $"http://localhost:{new Uri(llm.BaseUrl).Port}/v1");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var events = await (await admin.GetAsync($"/api/admin/providers/{provider.Id}/test-stream")).ReadEvents();
+            var elapsed = watch.Elapsed;
+            if (llm.Requests.Count == before && attempt < 10)
+            {
+                continue;
+            }
+            Assert.Equal(before + 1, llm.Requests.Count);
+            Assert.Equal(["delta", "usage", "done"], events.Select(e => e.Type));
+            Assert.True(elapsed < TimeSpan.FromSeconds(1.5), $"The call took {elapsed}.");
             return;
         }
-        var (admin, _) = await _app.Admin();
-        await (await admin.GetAsync($"/api/admin/providers/{(await Create(admin, llm.BaseUrl)).Id}/test-stream")).ReadEvents(); // Warm-up.
-
-        await AssertQuickLocalhostCall(admin, new Uri(llm.BaseUrl).Port);
     }
 
     [Fact]

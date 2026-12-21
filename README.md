@@ -43,6 +43,8 @@ build/smoke-test.sh artifacts/publish/win-x64/GhostQuillDM.exe
 
 `python build/fake-llm.py` starts a fake LLM on port 5099 for trying out the provider tests without a real model (see the script's header for its markers, e.g. a model named `wrong-model` to see the substitution warning).
 
+`python build/gen-story-name-compositions.py` regenerates `src/GhostQuillDM/StoryNameCompositions.cs`, the letter compositions story names use (ADR-0023), from the running Python's Unicode data; run it when moving to a new Unicode version.
+
 - [Spec](docs/spec.md): what v1 does
 - [Glossary](CONTEXT.md): the project's vocabulary
 - [Architecture decisions](docs/adr/)
