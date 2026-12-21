@@ -38,9 +38,19 @@ LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
+# Waits for a process told to stop, killing it if it is still there after 30 s: a hung shutdown must not hang the test (#57).
+await_exit() {
+  local deadline=$((SECONDS + 30))
+  while kill -0 "$1" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.2; done
+  if kill -0 "$1" 2>/dev/null; then echo "-- process $1 did not stop within 30 s: killed" >&2; kill -KILL "$1" 2>/dev/null || true; fi
+  wait "$1" 2>/dev/null || true
+}
+
 cleanup() {
-  if [[ -n "$PID" ]]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
-  if [[ -n "$LLM_PID" ]]; then kill "$LLM_PID" 2>/dev/null || true; wait "$LLM_PID" 2>/dev/null || true; fi
+  if [[ -n "$PID" ]]; then kill "$PID" 2>/dev/null || true; await_exit "$PID"; fi
+  if [[ -n "$LLM_PID" ]]; then kill "$LLM_PID" 2>/dev/null || true; await_exit "$LLM_PID"; fi
+  # Streams still being read when a step failed would keep files of the work folder open.
+  jobs -p | xargs -r kill 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -53,26 +63,43 @@ fail() {
   exit 1
 }
 
+# Every request is bounded (#57), so a stalled connection or reply fails its step instead of hanging the job: CURL_MAX_TIME for a plain
+# request, SLOW_TIME (as CURL_MAX_TIME=$SLOW_TIME curl ...) for one that waits on the server's work (an LLM call, a backup). A call passing
+# its own --max-time (a stream read for a while, a probe in a wait loop) expects it to run out: its bound comes last and wins, unreported.
+# Otherwise a timeout names its line and URL and ends the test, also from a poll loop or a pipe. A request in the background runs as
+# "command curl" with its own --max-time: through this function, killing it would leave the real curl running.
+CURL_MAX_TIME=60
+SLOW_TIME=180
+curl() {
+  local rc=0
+  command curl --connect-timeout 10 --max-time "$CURL_MAX_TIME" "$@" || rc=$?
+  if (( rc == 28 )) && [[ " $* " != *" --max-time "* ]]; then
+    echo "line ${BASH_LINENO[0]}: ${*: -1} did not answer within ${CURL_MAX_TIME} s" >"$WORK/timed-out.txt"
+    kill -USR1 $$
+  fi
+  return "$rc"
+}
+trap 'fail "request timed out, $(cat "$WORK/timed-out.txt")"' USR1
+
 start() {
   "$BIN" >"$WORK/server.log" 2>&1 &
   PID=$!
-  for _ in $(seq 1 50); do
-    if curl -fsS "$URL/health" >/dev/null 2>&1; then return 0; fi
-    sleep 0.2
-  done
+  wait_for curl -fsS --max-time 5 "$URL/health" && return 0
   cat "$WORK/server.log" >&2
-  fail "server did not become healthy"
+  fail "server did not become healthy within ${WAIT_TIME} s"
 }
 
-stop() { kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""; }
+stop() { kill "$PID"; await_exit "$PID"; PID=""; }
 
 # grep -q for the end of a pipe: it reads the whole input before it answers. grep -q stops at its first match, and with pipefail the curl
 # writing into it then fails with "broken pipe" whenever the body is larger than the pipe's buffer (the i18n dictionaries are), as on Linux CI.
 grep_q() { grep -c "$@" >/dev/null; }
 
-# Waits until a command succeeds (up to ~10 s), e.g. a port starting to answer on a slow runner.
+# Waits until a command succeeds (up to WAIT_TIME seconds), e.g. a port starting to answer on a slow runner; a probe passes its own short bound.
+WAIT_TIME=30
 wait_for() {
-  for _ in $(seq 1 50); do
+  local deadline=$((SECONDS + WAIT_TIME))
+  while (( SECONDS < deadline )); do
     if "$@" >/dev/null 2>&1; then return 0; fi
     sleep 0.2
   done
@@ -80,7 +107,7 @@ wait_for() {
 }
 
 echo "== self-check"
-"$BIN" --self-check | tee "$WORK/self-check.json"
+timeout "$SLOW_TIME" "$BIN" --self-check | tee "$WORK/self-check.json" || fail "the self-check failed or ran past ${SLOW_TIME} s"
 grep -q '"nativeAot":true' "$WORK/self-check.json" || fail "binary is not native AOT"
 grep -q '"allPassed":true' "$WORK/self-check.json" || fail "platform checks failed"
 
@@ -115,18 +142,18 @@ PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || fail "python is needed for the fake LLM server"
 "$PYTHON" "$HERE/fake-llm.py" "$LLM_PORT" &
 LLM_PID=$!
-wait_for curl -fsS -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
+wait_for curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
   || fail "fake LLM server did not start"
 curl -fsS -b "$JAR" -H 'Content-Type: application/json' \
   -d "{\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"apiKey\":\"smoke-key\",\"narrationModel\":\"fake-7b\"}" \
   "$URL/api/admin/providers" >"$WORK/provider.json"
 PROVIDER_ID="$(sed -E 's/.*"id":([0-9]+).*/\1/' "$WORK/provider.json")"
-curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER_ID}/test-stream?prompt=hello" | tee "$WORK/stream.txt"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER_ID}/test-stream?prompt=hello" | tee "$WORK/stream.txt"
 grep -q 'event: delta' "$WORK/stream.txt" || fail "no tokens streamed"
 grep -q 'Drachenh' "$WORK/stream.txt" || fail "streamed text missing"
 grep -q 'event: usage' "$WORK/stream.txt" || fail "no usage event"
 grep -q 'event: done' "$WORK/stream.txt" || fail "stream did not finish"
-curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER_ID}/test-stream?prompt=fail" | tee "$WORK/stream-error.txt"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER_ID}/test-stream?prompt=fail" | tee "$WORK/stream-error.txt"
 grep -q '"error":"provider_error"' "$WORK/stream-error.txt" || fail "error inside the stream not reported"
 
 echo "== adventures: create, configure, invite, join, approve (new JSON types under AOT)"
@@ -184,7 +211,7 @@ curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"attributes":[{"name":"Kraft
 
 echo "== adventure stream: OOC chat over SSE, replayed after Last-Event-ID (new SSE + JSON path under AOT)"
 FEED="$WORK/feed.txt"
-curl -sS -N --max-time 5 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$FEED" &
+command curl -sS -N --max-time 5 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$FEED" &
 FEED_PID=$!
 wait_for grep -q 'event: ping' "$FEED" || fail "adventure stream did not open"
 printf '{"text":"Hallo Gruppe, sch\xc3\xb6n hier! first-ooc"}' >"$WORK/ooc1.json"
@@ -208,7 +235,7 @@ OUTSIDER="$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/adventures/${ADVENT
 
 echo "== starting the adventure: campaign bible, then the opening streamed over SSE (new SSE + JSON path under AOT)"
 STORY="$WORK/story.txt"
-curl -sS -N --max-time 20 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${FIRST_ID}" >"$STORY" &
+command curl -sS -N --max-time 20 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${FIRST_ID}" >"$STORY" &
 STORY_PID=$!
 wait_for grep -q 'event: ping' "$STORY" || fail "adventure stream did not open for the start"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/start" | tee "$WORK/started.json"
@@ -232,7 +259,7 @@ echo "== player phase: an action starts round 1's DM turn, the host forces round
 curl -fsS -b "$JAR" "$URL/api/admin/settings" | grep_q '"actionMaxLength":20000' || fail "action cap setting missing"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$STORY" | tail -n 1 | tr -d '\r')"
 ROUNDS="$WORK/rounds.txt"
-curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$ROUNDS" &
+command curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$ROUNDS" &
 ROUNDS_PID=$!
 wait_for grep -q 'event: ping' "$ROUNDS" || fail "adventure stream did not open for the rounds"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":1,"phase":"players"' || fail "round 1 is not open"
@@ -336,7 +363,7 @@ grep -q '"retentionDays":14,"since":"[^"]*","providers":\[{"providerId":[0-9]*,"
   || fail "the token totals per provider are missing"
 
 echo "== JSON chat: the structured-output test walks the fallback chain (json_schema, json_object refused, prompt + tolerant parse; new JSON types under AOT)"
-curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-json" | tee "$WORK/json-schema.json"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-json" | tee "$WORK/json-schema.json"
 echo
 grep -q '"mode":"json_schema"' "$WORK/json-schema.json" || fail "the JSON chat did not use json_schema"
 grep -q '"reply":{"greeting":"[^"]*","mood":"[a-z]*","roll":[0-9]*}' "$WORK/json-schema.json" || fail "the JSON reply was not read"
@@ -345,11 +372,11 @@ curl -fsS -b "$JAR" "${JSON[@]}" \
   -d "{\"name\":\"fake-text\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"wrong-model\",\"utilityModel\":\"fake-no-schema\"}" \
   "$URL/api/admin/providers" >"$WORK/provider2.json"
 PROVIDER2_ID="$(sed -E 's/.*"id":([0-9]+).*/\1/' "$WORK/provider2.json")"
-curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER2_ID}/test-json" | tee "$WORK/json-prompt.json"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER2_ID}/test-json" | tee "$WORK/json-prompt.json"
 echo
 grep -q '"mode":"prompt"' "$WORK/json-prompt.json" || fail "the JSON chat did not fall back to the prompt mode"
 grep -q '"roll":1' "$WORK/json-prompt.json" || fail "the fenced JSON reply was not read"
-curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER2_ID}/test-stream?prompt=hello" | tee "$WORK/substituted.txt"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER2_ID}/test-stream?prompt=hello" | tee "$WORK/substituted.txt"
 grep -q '"model":"fake-loaded-model","requestedModel":"wrong-model"' "$WORK/substituted.txt" || fail "the model substitution was not reported"
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"outcome":"json_mode_unsupported"' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_object".*"outcome":"json_mode_unsupported"' \
@@ -358,7 +385,7 @@ curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_object".*"
 echo "== condensed actions: a long action is condensed by the utility model and the DM turn reads it (#23, new JSON paths under AOT)"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$ROUNDS" | tail -n 1 | tr -d '\r')"
 CONDENSED="$WORK/condensed.txt"
-curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$CONDENSED" &
+command curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$CONDENSED" &
 CONDENSED_PID=$!
 wait_for grep -q 'event: ping' "$CONDENSED" || fail "adventure stream did not open for condensing"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" >"$WORK/round3.json"
@@ -391,7 +418,7 @@ grep -q '"round":3,"attempt":1,"text":"Der Boden.*read-condensed' "$CONDENSED" |
 echo "== edit window: the host regenerates and edits round 3's DM turn, round 4's first action makes it final (#10, new JSON + SSE paths under AOT)"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$CONDENSED" | tail -n 1 | tr -d '\r')"
 WINDOW="$WORK/window.txt"
-curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$WINDOW" &
+command curl -sS -N --max-time 30 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$WINDOW" &
 WINDOW_PID=$!
 wait_for grep -q 'event: ping' "$WINDOW" || fail "adventure stream did not open for the edit window"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"editWindow":{"round":3,"attempt":1,"kind":"generated"}' \
@@ -430,7 +457,7 @@ for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_I
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":5,"phase":"players"' || fail "round 5 did not open"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$WINDOW" | tail -n 1 | tr -d '\r')"
 RETRY="$WORK/retry.txt"
-curl -sS -N --max-time 40 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$RETRY" &
+command curl -sS -N --max-time 40 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$RETRY" &
 RETRY_PID=$!
 wait_for grep -q 'event: ping' "$RETRY" || fail "adventure stream did not open for the retries"
 # The fake LLM fails a prompt holding "fail-once" the first time only, one holding "fail-twice" the first two times.
@@ -466,7 +493,7 @@ grep -q '"round":6,"attempt":3,"text":"Der Boden' "$RETRY" || fail "round 6's DM
 echo "== mechanical tags and dice: tags hidden on the stream and applied at final, a check rolled by the server (#13, new JSON paths under AOT)"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$RETRY" | tail -n 1 | tr -d '\r')"
 TAGS="$WORK/tags.txt"
-curl -sS -N --max-time 40 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$TAGS" &
+command curl -sS -N --max-time 40 -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/events?after=${LAST_ID}" >"$TAGS" &
 TAGS_PID=$!
 wait_for grep -q 'event: ping' "$TAGS" || fail "adventure stream did not open for the mechanics"
 # The fake LLM ends a turn with tag lines for markers in the round's actions, streamed word by word (so each tag is split across deltas).
@@ -618,12 +645,12 @@ curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${EMBEDDINGS_BODY},\"contextSize\":
   || fail "the provider's embeddings endpoint could not be saved"
 grep -q '"embeddingModel":"text-embedding-nomic-embed-text-v1.5","embeddingDimension":768,"embeddingPrefix":"nomic"' "$WORK/provider-embeddings.json" \
   || fail "the provider's embeddings endpoint was not saved"
-curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-embeddings" | tee "$WORK/embedding-test.json"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-embeddings" | tee "$WORK/embedding-test.json"
 echo
 grep -q '"requestedModel":"text-embedding-nomic-embed-text-v1.5","configuredDimension":768,"dimension":768,"answeringModel":"text-embedding-nomic-embed-text-v1.5","modelSubstituted":false,"latencyMs":[0-9]' \
   "$WORK/embedding-test.json" || fail "the embeddings test did not report the dimension, model and latency"
 # The memories archived before the endpoint are backfilled in the background, 16 to a call.
-"$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "the adventure's memories were not embedded"
+timeout "$SLOW_TIME" "$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "the adventure's memories were not embedded"
 import sqlite3, sys, time
 for _ in range(150):
     with sqlite3.connect(sys.argv[1], timeout=30) as db:
@@ -866,7 +893,7 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$URL/api/adm
 memory | grep_q '"round":9,"state":"skipped"' || fail "the skipped job is not marked skipped"
 
 echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
-curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"
 echo
 BACKUP_NAME="$(sed -E 's/.*"name":"([^"]+)".*/\1/' "$WORK/backup.json")"
 [[ "$BACKUP_NAME" =~ ^ghostquill-[0-9]{8}-[0-9]{6}\.db$ ]] || fail "unexpected backup name '$BACKUP_NAME'"
@@ -900,6 +927,6 @@ MSYS2_ARG_CONV_EXCL="/CN" openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sub
   exec "$BIN"
 ) >"$WORK/https.log" 2>&1 &
 PID=$!
-wait_for curl -fsSk "https://127.0.0.1:${HTTPS_PORT}/health" || { cat "$WORK/https.log" >&2; fail "HTTPS endpoint did not answer"; }
+wait_for curl -fsSk --max-time 5 "https://127.0.0.1:${HTTPS_PORT}/health" || { cat "$WORK/https.log" >&2; fail "HTTPS endpoint did not answer"; }
 
 echo "SMOKE OK"
