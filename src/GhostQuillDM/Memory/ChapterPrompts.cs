@@ -120,7 +120,7 @@ public static class ChapterPrompts
     /// reasoning model to think (2,048 tokens), at most <see cref="MaxTokens"/>.
     /// </summary>
     public static int SynopsisMaxTokens(ChapterInput input) =>
-        Math.Min(MaxTokens(input.ContextSize), (int)Math.Ceiling(2 * input.SynopsisLength / input.CharsPerToken) + 2048);
+        Math.Min(MaxTokens(input.ContextSize), (int)Math.Ceiling(2.0 * input.SynopsisLength / input.CharsPerToken) + 2048);
 
     /// <summary>
     /// The synopsis's request once more, after <paramref name="reply"/> came out <paramref name="length"/> characters long, more than the DM's prompt
