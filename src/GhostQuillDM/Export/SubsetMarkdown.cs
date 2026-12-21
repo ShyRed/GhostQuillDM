@@ -270,7 +270,7 @@ public static partial class SubsetMarkdown
 
     /// <summary>Lines of one paragraph or item, each but the last ending in a hard line break (a backslash), the later ones indented.</summary>
     private static List<string> Broken(List<List<Inline>> lines, string indent) =>
-        [.. lines.Select((line, n) => (n == 0 ? "" : indent) + Line(line) + (n < lines.Count - 1 ? "\\" : ""))];
+        [.. lines.Select((line, n) => (n == 0 ? "" : indent) + Line(line).TrimEnd() + (n < lines.Count - 1 ? "\\" : ""))];
 
     private static string Line(List<Inline> nodes)
     {
