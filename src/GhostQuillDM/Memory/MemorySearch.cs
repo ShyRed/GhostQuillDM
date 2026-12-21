@@ -83,23 +83,25 @@ public static class MemorySearch
     /// <summary>The words of a text (runs of word characters), normalized.</summary>
     private static IEnumerable<string> Words(string text)
     {
-        var word = new StringBuilder();
-        foreach (var rune in StoryNames.Normalize(text).EnumerateRunes())
+        var normalized = StoryNames.Normalize(text);
+        var start = -1;
+        for (var at = 0; at < normalized.Length;)
         {
+            Rune.DecodeFromUtf16(normalized.AsSpan(at), out var rune, out var length);
             if (IsWord(rune))
             {
-                word.Append(rune.ToString());
-                continue;
+                start = start < 0 ? at : start;
             }
-            if (word.Length > 0)
+            else if (start >= 0)
             {
-                yield return word.ToString();
-                word.Clear();
+                yield return normalized[start..at];
+                start = -1;
             }
+            at += length;
         }
-        if (word.Length > 0)
+        if (start >= 0)
         {
-            yield return word.ToString();
+            yield return normalized[start..];
         }
     }
 
