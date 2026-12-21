@@ -591,7 +591,9 @@ public sealed class EntityCardTests : IAsyncDisposable
         var memory = await table.Admin.WaitForArchivedAsync(table.Id, 1);
 
         // The card is no trigger any more for the name the player character has: round 1 ("Kael hammers.") does not bring it in.
-        Assert.DoesNotContain("- Kael (", UserOf(Assert.Single(RequestsFor(table, 1))));
+        // (Bob's action starts round 2's DM turn, which may stop the pass already calling: it then asks again after the turn.)
+        Assert.NotEmpty(RequestsFor(table, 1));
+        Assert.All(RequestsFor(table, 1), request => Assert.DoesNotContain("- Kael (", UserOf(request)));
         Assert.True(CardNamed(memory, "Kael").SharedName);
         Assert.Contains(_logs.Messages, m => m.Contains("card_name_player", StringComparison.Ordinal));
 
