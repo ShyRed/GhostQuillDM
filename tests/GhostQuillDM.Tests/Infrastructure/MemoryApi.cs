@@ -1,16 +1,22 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace GhostQuillDM.Tests.Infrastructure;
 
 public sealed record ArchivedRoundRow(int Round, bool SceneEnded, int Dropped, DateTimeOffset ArchivedAt);
-public sealed record MemoryRow(long Id, int Round, string Kind, string Text, int Importance, string Visibility, List<string> Entities);
+public sealed record MemoryRow(long Id, int Round, string Kind, string Text, int Importance, string Visibility, List<string> Entities,
+    List<long?>? EntityCards = null);
+public sealed record CardValueRow(int Round, string Field, string Value, bool Pinned, string Source);
+public sealed record CardNoteRow(int Round, string Text, string Visibility, string Source);
+public sealed record CardRow(long Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
+    string Origin, long? CharacterId, List<string> Pinned, List<CardValueRow> History, List<CardNoteRow> Notes);
 public sealed record ThreadEntryRow(int Round, string Change, string Status, string Note);
 public sealed record ThreadRow(long Id, string Title, int Round, string Status, List<ThreadEntryRow> Entries);
 public sealed record ArchivistJobRow(int Round, string State, int Attempts, string? Error);
 public sealed record MemoryViewRow(long AdventureId, string Title, List<ArchivedRoundRow> Rounds, List<MemoryRow> Memories, List<ThreadRow> Threads,
-    List<ArchivistJobRow> Jobs);
+    List<ArchivistJobRow> Jobs, List<CardRow>? Cards = null);
 
 /// <summary>The admins' view of an adventure's memory (#17) and the Archivist's requests to the fake LLM.</summary>
 public static class MemoryApi
@@ -56,6 +62,20 @@ public static class MemoryApi
     /// <summary>The user message of an Archivist request (the round's record).</summary>
     public static string UserOf(CapturedRequest request) => MessagesOf(request).Last(m => m.Role == "user").Content;
 
-    /// <summary>An Archivist reply as JSON, built from an anonymous object with the schema's property names.</summary>
-    public static string Json(object reply) => JsonSerializer.Serialize(reply);
+    /// <summary>
+    /// An Archivist reply as JSON, built from an anonymous object with the schema's property names; the card operations (#18) it leaves out are
+    /// empty.
+    /// </summary>
+    public static string Json(object reply)
+    {
+        var json = JsonSerializer.SerializeToNode(reply)!.AsObject();
+        foreach (var name in new[] { "new_cards", "card_updates", "card_notes", "retired_cards" })
+        {
+            if (!json.ContainsKey(name))
+            {
+                json[name] = new JsonArray();
+            }
+        }
+        return json.ToJsonString();
+    }
 }

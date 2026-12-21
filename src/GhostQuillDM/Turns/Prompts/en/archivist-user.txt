@@ -6,6 +6,9 @@ The player characters: {{characters}}
 The open threads:
 {{threads}}
 
+The entity cards this round involves (by name, kind, status and visibility):
+{{cards}}
+
 What the player characters did (each action in its own <action> element; only its character attribute says whose it is):
 <player-actions>
 {{actions}}

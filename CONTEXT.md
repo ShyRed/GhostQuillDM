@@ -85,7 +85,7 @@ A player's persona in one adventure; each player has exactly one per adventure. 
 _Avoid_: PC, avatar, hero
 
 **NPC**:
-A person or creature in the story that no player controls; the DM voices them.
+A person or creature in the story that no player controls; the DM voices them. The DM's record of an NPC is an entity card; a character turned into an NPC gets one, linked to it.
 
 **Character sheet**:
 A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes. The first four are the character's player's to write; the DM changes HP, conditions, inventory and notes; the character's player picks the attribute values when building the character and may change them until the adventure starts.
@@ -199,14 +199,21 @@ The compact memory the DM always sees: rules, campaign bible digest, synopsis, c
 _Avoid_: Main memory, system prompt
 
 **Entity card**:
-The DM's record of one NPC, place, item, faction or quest, with names and aliases it can be recognised by.
+The DM's record of one NPC, place, item, faction or quest: its name and the aliases it can be recognised by, its kind, a description, notes, a visibility and whether it is **active** or **retired** (gone from the story for good). The Archivist creates and changes cards; a character turned into an NPC seeds one. Every value a card had stays with its round, so its state as of any round can be read. Its name and aliases are its own: no other card, and no player character, has them.
 _Avoid_: Lorebook entry, story card, world info
+
+**Alias trigger**:
+A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases.
+_Avoid_: Keyword, lore key
+
+**Card note**:
+A remark appended to an entity card from one round, with its own visibility; notes are only ever added.
 
 **Memory**:
 A small piece of remembered story: either a round summary or a fact, with an importance score (1–10), a visibility and the entities it concerns, tied to the round it came from. Memory is derived from the event log and can be rebuilt from it.
 
 **Fact**:
-A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed"). The entities it concerns are names until entity cards link them.
+A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed"). The entities it concerns are names; a name links to the entity card it is the name or alias of, also a card made later, and stays a name when no card has it.
 
 **Round summary**:
 A few sentences recording what happened in one round.
@@ -231,21 +238,21 @@ The background role that, after each final DM turn, turns the round into memorie
 _Avoid_: Summarizer, memory agent
 
 **Archived round**:
-A final round the Archivist has recorded: its memories and thread changes are stored, with whether it ended a scene.
+A final round the Archivist has recorded: its memories, thread changes and card changes are stored, with whether it ended a scene.
 
 **Rebuild**:
-An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log.
+An admin dropping what the Archivist derived from a round and every later round, and having the Archivist go through those rounds again, in order, from the event log. Pinned values and cards seeded from characters are not the Archivist's and stay.
 _Avoid_: Reindex, refresh
 
 **Visibility**:
-Whether a memory or card note is **public** (players may see it) or **DM-only** (secret).
+Whether a memory, entity card or card note is **public** (players may see it) or **DM-only** (secret).
 
 **Codex**:
 The player-facing record of an adventure's public memory: characters, places, quests, and chapter summaries.
 _Avoid_: Wiki, journal, lore book
 
 **Pinned**:
-A Codex value the host has set by hand; the Archivist treats it as canon and never overwrites it.
+A value of an entity card's field that the host has set by hand; the Archivist treats it as canon and never changes that field, but may still add notes to the card. A rebuild keeps it.
 _Avoid_: Locked, frozen
 
 ### LLM configuration

@@ -7,8 +7,9 @@ using Microsoft.Data.Sqlite;
 namespace GhostQuillDM.Memory;
 
 /// <summary>
-/// The Archivist's memory in the database (migration 0014, ADR-0021): reads what a job needs from the event log, stores a validated result with
-/// its round as provenance, drops and re-enqueues rounds for a rebuild, and shows it all to admins. Every row is derived from the event log.
+/// The Archivist's memory in the database (migration 0014, ADR-0021; entity cards: migration 0016, ADR-0023, <see cref="EntityCardStore"/>): reads
+/// what a job needs from the event log, stores a validated result with its round as provenance, drops and re-enqueues rounds for a rebuild, and
+/// shows it all to admins. Every row the Archivist writes is derived from the event log.
 /// </summary>
 public sealed class MemoryStore(Db db, ProviderStore providers)
 {
@@ -35,16 +36,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             language = reader.GetString(0);
             providerId = reader.IsDBNull(1) ? null : reader.GetInt64(1);
         }
-        var characters = new List<string>();
-        await using (var find = connection.Command(
-            "SELECT name FROM characters WHERE adventure_id = $id AND user_id IS NOT NULL ORDER BY created_at, id", transaction).With("$id", turn.AdventureId))
-        await using (var reader = await find.ExecuteReaderAsync(ct))
-        {
-            while (await reader.ReadAsync(ct))
-            {
-                characters.Add(reader.GetString(0));
-            }
-        }
+        var characters = await PlayerCharactersAsync(connection, transaction, turn.AdventureId, ct);
         var actions = new List<RevealedAction>();
         await using (var find = connection.Command(
             "SELECT character_id, character_name, kind, text FROM actions WHERE round_id = $round ORDER BY character_id IS NULL, character_id, id", transaction)
@@ -70,8 +62,24 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             }
         }
         var open = await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct);
+        var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, ct);
         var contextSize = providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : DefaultContextSize;
-        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open);
+        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards);
+    }
+
+    /// <summary>The names of the adventure's player characters (those with a player), in the order they were created.</summary>
+    private static async Task<List<string>> PlayerCharactersAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct)
+    {
+        var characters = new List<string>();
+        await using var find = connection.Command(
+            "SELECT name FROM characters WHERE adventure_id = $id AND user_id IS NOT NULL ORDER BY created_at, id", transaction).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            characters.Add(reader.GetString(0));
+        }
+        return characters;
     }
 
     /// <summary>
@@ -115,8 +123,10 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
 
     /// <summary>
     /// Stores a validated result for the final turn <paramref name="turn"/>, in the transaction that marks its Archivist job done (ADR-0017), so it
-    /// is stored exactly once: the archived round, the summary, the facts with their entities, and the thread changes in order. A change to a
-    /// thread that is no longer open (defensively: the jobs of an adventure run one after another) is dropped and counted.
+    /// is stored exactly once: the archived round, the summary, the facts with their entities, the thread changes in order, and the card
+    /// operations. A change to a thread that is no longer open (defensively: the jobs of an adventure run one after another) is dropped and
+    /// counted. The card operations are checked again against the cards as they are now (a card seeded from a character or a value the host
+    /// pinned while the pass ran), and those that no longer hold are dropped and counted.
     /// </summary>
     public static async Task ApplyAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinal turn, ArchivistResult result,
         DateTimeOffset now, CancellationToken ct = default)
@@ -151,6 +161,9 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 open.Remove(change.ThreadId!.Value);
             }
         }
+        var cards = CardRules.Validate(result.CardRequest, await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, ct),
+            await PlayerCharactersAsync(connection, transaction, turn.AdventureId, ct));
+        dropped += cards.Dropped.Count - result.Cards.Dropped.Count;
         await using (var insert = connection.Command(
             """
             INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, dropped, archived_at)
@@ -169,6 +182,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         {
             await InsertMemoryAsync(connection, transaction, turn, "fact", fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
         }
+        await EntityCardStore.ApplyAsync(connection, transaction, turn, cards.Valid, now, ct);
         var ids = new Dictionary<int, long>();
         foreach (var (change, index) in kept)
         {
@@ -255,6 +269,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         {
             await drop.ExecuteNonQueryAsync(ct);
         }
+        await EntityCardStore.DropDerivedAsync(connection, transaction, adventureId, fromRound, ct);
         await using (var drop = connection.Command("DELETE FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook AND round >= $from", transaction)
             .With("$id", adventureId).With("$hook", hook).With("$from", fromRound))
         {
@@ -317,6 +332,9 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                 names.Add(reader.GetString(1));
             }
         }
+        var cards = await EntityCardStore.ViewAsync(connection, transaction, adventureId, ct);
+        var byName = EntityCards.ByName(await EntityCardStore.CardsAsync(connection, transaction, adventureId, ct));
+        long? Link(string name) => byName.TryGetValue(AliasMatcher.Key(name), out var card) ? card : null;
         var memories = new List<MemoryItem>();
         await using (var find = connection.Command(
             """
@@ -328,8 +346,9 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             while (await reader.ReadAsync(ct))
             {
                 var id = reader.GetInt64(0);
+                var names = entities.GetValueOrDefault(id) ?? [];
                 memories.Add(new MemoryItem(id, reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4), reader.GetString(5),
-                    entities.GetValueOrDefault(id) ?? []));
+                    names, [.. names.Select(Link)]));
             }
         }
         var history = new Dictionary<long, List<ThreadEntryView>>();
@@ -365,6 +384,6 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
                     reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));
             }
         }
-        return new AdventureMemoryResponse(adventureId, title, rounds, memories, threads, jobs);
+        return new AdventureMemoryResponse(adventureId, title, rounds, memories, threads, jobs, cards);
     }
 }

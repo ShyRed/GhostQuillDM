@@ -1,0 +1,507 @@
+using System.Net;
+using System.Net.Http.Json;
+using GhostQuillDM.Memory;
+using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
+using static GhostQuillDM.Tests.Infrastructure.MemoryApi;
+
+namespace GhostQuillDM.Tests;
+
+/// <summary>
+/// Entity cards (#18, spec §6, ADR-0001, ADR-0009, ADR-0023): the Archivist creates, updates, retires and appends notes to cards of NPCs, places,
+/// items, factions and quests, given the cards the round involves (by alias trigger); the server validates every operation (the card exists,
+/// fields are valid, names do not collide, pinned values stay) and keeps every superseded value with its round; facts link to the cards they
+/// concern; a character turned into an NPC seeds a card; a rebuild derives the cards again.
+/// </summary>
+public sealed class EntityCardTests : IAsyncDisposable
+{
+    private readonly List<Table> _tables = [];
+    private readonly CapturedLogs _logs = new();
+    private readonly string _directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+    private TestApp _app;
+
+    public EntityCardTests() => _app = NewApp();
+
+    private TestApp NewApp() => new(dataDirectory: _directory, settings: new Dictionary<string, string>
+    {
+        ["GhostQuill:TurnFinalRetryDelay"] = "00:00:00.050",
+        ["GhostQuill:DmTurnReadsMemory"] = "false",
+    }, services: s => s.AddSingleton<ILoggerProvider>(_logs));
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var table in _tables)
+        {
+            await table.DisposeAsync();
+        }
+        _app.Dispose();
+        SqliteConnection.ClearAllPools();
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort; the OS temp folder is cleaned eventually.
+        }
+    }
+
+    /// <summary>A started adventure in round 1's player phase (bob plays Mira); the DM answers the bible, the opening, then <paramref name="turns"/>.</summary>
+    private async Task<Table> Playing(string language, params string[] turns)
+    {
+        var table = await Table.CreateAsync(_app, Sequence([Reply("SECRET-BIBLE"), Reply("The tide turns."), .. turns.Select(t => Reply(t))]), language: language);
+        _tables.Add(table);
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        return table;
+    }
+
+    /// <summary>Bob acts in round <paramref name="round"/>: the turn before it becomes final and is archived; waits for that.</summary>
+    private static async Task<MemoryViewRow> ArchiveRoundBeforeAsync(Table table, int round)
+    {
+        await table.ActOk(table.Bob, round, $"Mira acts in round {round}.");
+        var memory = await table.Admin.WaitForArchivedAsync(table.Id, round - 1);
+        await table.WaitForPhaseAsync(round + 1, "players");
+        return memory;
+    }
+
+    /// <summary>Answers each Archivist request with the reply for its round ("Round n." / "Runde n." in its record), or the quiet result.</summary>
+    private static Func<HttpContext, Task> ByRound(Dictionary<int, string> replies) => context =>
+    {
+        var user = BodyOf(context).GetProperty("messages")[1].GetProperty("content").GetString() ?? "";
+        var reply = replies.FirstOrDefault(r => user.Contains($"Round {r.Key}.", StringComparison.Ordinal) || user.Contains($"Runde {r.Key}.", StringComparison.Ordinal))
+            .Value ?? QuietRound;
+        return Completion(reply)(context);
+    };
+
+    private static string Result(string summary, object[]? facts = null, object[]? newCards = null, object[]? updates = null, object[]? notes = null,
+        object[]? retired = null, object[]? threads = null) => Json(new
+    {
+        round_summary = summary,
+        summary_importance = 3,
+        facts = facts ?? [],
+        thread_changes = threads ?? [],
+        new_cards = newCards ?? [],
+        card_updates = updates ?? [],
+        card_notes = notes ?? [],
+        retired_cards = retired ?? [],
+        scene_ended = false,
+    });
+
+    private static object NewCard(string name, string kind = "npc", string[]? aliases = null, string description = "", string visibility = "public") =>
+        new { name, kind, aliases = aliases ?? [], description, visibility };
+
+    private static object Update(string card, string field, string value) => new { card, field, value };
+
+    private static object Note(string card, string note, string visibility = "public") => new { card, note, visibility };
+
+    private static object Fact(string text, params string[] entities) => new { text, importance = 5, visibility = "public", entities };
+
+    /// <summary>The Archivist requests about round <paramref name="round"/>.</summary>
+    private static List<CapturedRequest> RequestsFor(Table table, int round) =>
+        [.. table.Llm.ArchivistRequests.Where(r => UserOf(r).Contains($"Round {round}.", StringComparison.Ordinal))];
+
+    /// <summary>The host's edit of a card field, pinned, as #22 will write it: a value no Archivist pass derived (written directly here).</summary>
+    private void Pin(long cardId, string field, string value, int round)
+    {
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO card_values (card_id, round_id, round, field, value, pinned, source, created_at)
+            VALUES ($card, NULL, $round, $field, $value, 1, 'host', '2026-12-21T00:00:00Z')
+            """;
+        command.Parameters.AddWithValue("$card", cardId);
+        command.Parameters.AddWithValue("$round", round);
+        command.Parameters.AddWithValue("$field", field);
+        command.Parameters.AddWithValue("$value", value);
+        command.ExecuteNonQuery();
+    }
+
+    private static CardRow CardNamed(MemoryViewRow memory, string name) => memory.Cards!.Single(c => c.Name == name);
+
+    /// <summary>Round 0 creates Jörg and Eldmoor; round 1 changes Jörg; round 2 retires him. Returns the memory after round 2.</summary>
+    private async Task<(Table Table, MemoryViewRow Memory)> JoergsStoryAsync()
+    {
+        var table = await Playing("en", "The innkeeper pours wine.", "THE INNKEEPER falls.", "Quiet.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Mira arrives.", newCards:
+            [
+                NewCard("Jörg", aliases: ["the innkeeper", " ", "JÖRG"], description: "The innkeeper of the Drowned Bell."),
+                NewCard("Eldmoor", "place", description: "A village by the sea.", visibility: "dm_only"),
+            ]),
+            [1] = Result("Jörg pours wine.",
+                updates: [Update("the innkeeper", "description", "The innkeeper, who poisons his guests."), Update("jörg", "add_alias", "Jörgs")],
+                notes: [Note("JÖRG", "He poisoned the wine.", "dm_only")]),
+            [2] = Result("Jörg falls.", retired: [Note("Jörgs", "He drowned in the harbour.")]),
+        });
+        await ArchiveRoundBeforeAsync(table, 1);
+        await ArchiveRoundBeforeAsync(table, 2);
+        var memory = await ArchiveRoundBeforeAsync(table, 3);
+        return (table, memory);
+    }
+
+    [Fact]
+    public async Task The_archivist_creates_updates_notes_and_retires_cards_and_every_superseded_value_stays_with_its_round()
+    {
+        var (table, memory) = await JoergsStoryAsync();
+
+        Assert.Equal(["Jörg", "Eldmoor"], memory.Cards!.Select(c => c.Name));
+        var joerg = CardNamed(memory, "Jörg");
+        Assert.Equal(("npc", "retired", "public", 0, "archivist"), (joerg.Kind, joerg.Status, joerg.Visibility, joerg.Round, joerg.Origin));
+        Assert.Equal(["the innkeeper", "Jörgs"], joerg.Aliases);
+        Assert.Equal("The innkeeper, who poisons his guests.", joerg.Description);
+        Assert.Empty(joerg.Pinned);
+        // Every value it was given, with its round: the superseded ones stay.
+        Assert.Equal(
+            [
+                (0, "name", "Jörg"), (0, "kind", "npc"), (0, "aliases", "the innkeeper"), (0, "description", "The innkeeper of the Drowned Bell."),
+                (0, "visibility", "public"), (0, "status", "active"),
+                (1, "description", "The innkeeper, who poisons his guests."), (1, "aliases", "the innkeeper\nJörgs"),
+                (2, "status", "retired"),
+            ],
+            joerg.History.Select(h => (h.Round, h.Field, h.Value)));
+        Assert.All(joerg.History, h => Assert.Equal(("archivist", false), (h.Source, h.Pinned)));
+        Assert.Equal([new CardNoteRow(1, "He poisoned the wine.", "dm_only", "archivist"), new CardNoteRow(2, "He drowned in the harbour.", "public", "archivist")],
+            joerg.Notes);
+        var eldmoor = CardNamed(memory, "Eldmoor");
+        Assert.Equal(("place", "dm_only", "active"), (eldmoor.Kind, eldmoor.Visibility, eldmoor.Status));
+        Assert.All(memory.Rounds, r => Assert.Equal(0, r.Dropped));
+
+        // The Archivist of round 1 was shown Jörg's card (the narration names him by an alias, in another case), not Eldmoor's.
+        var user = UserOf(Assert.Single(RequestsFor(table, 1)));
+        Assert.Contains("- Jörg (npc, active, public)\n  aliases: the innkeeper\n  description: The innkeeper of the Drowned Bell.", user);
+        Assert.DoesNotContain("Eldmoor", user);
+        // Round 2's record shows the newest notes and the retired card stays known to it.
+        Assert.Contains("newest notes: (round 1, dm_only) He poisoned the wine.", UserOf(Assert.Single(RequestsFor(table, 2))));
+        var system = MessagesOf(RequestsFor(table, 1)[0])[0].Content;
+        Assert.Contains("new_cards", system);
+        Assert.Contains("\"retired_cards\"", system);
+    }
+
+    [Fact]
+    public async Task A_card_as_of_round_n_has_the_values_and_notes_it_had_then()
+    {
+        var (table, memory) = await JoergsStoryAsync();
+        var store = _app.Services.GetRequiredService<EntityCardStore>();
+        var id = CardNamed(memory, "Jörg").Id;
+
+        var atStart = (await store.CardAsOfAsync(table.Id, id, 0))!;
+        var afterOne = (await store.CardAsOfAsync(table.Id, id, 1))!;
+        var now = (await store.CardAsOfAsync(table.Id, id, 2))!;
+
+        Assert.Equal(("The innkeeper of the Drowned Bell.", "active", 0), (atStart.Description, atStart.Status, atStart.Notes.Count));
+        Assert.Equal(["the innkeeper"], atStart.Aliases);
+        Assert.Equal(("The innkeeper, who poisons his guests.", "active"), (afterOne.Description, afterOne.Status));
+        Assert.Equal(["the innkeeper", "Jörgs"], afterOne.Aliases);
+        Assert.Equal("He poisoned the wine.", Assert.Single(afterOne.Notes).Text);
+        Assert.Equal(("retired", 2), (now.Status, now.Notes.Count));
+        Assert.Null(await store.CardAsOfAsync(table.Id + 100, id, 2));
+        Assert.Null(await store.CardAsOfAsync(table.Id, id + 100, 2));
+    }
+
+    [Fact]
+    public async Task Invalid_card_operations_are_dropped_one_by_one_and_logged_by_code_and_the_valid_rest_is_stored()
+    {
+        var table = await Playing("en", "Round one.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Cards.", newCards:
+            [
+                NewCard("Jörg", aliases: ["the innkeeper"]),
+                NewCard("Old Mara", "place", aliases: ["the rest"]),
+                NewCard("Bad kind", "dragon"),
+                NewCard("Bad visibility", visibility: "secret"),
+                NewCard(new string('n', 61)),
+                NewCard("  "),
+                NewCard("THE INNKEEPER"),
+                NewCard("Brann", aliases: ["jörg"]),
+                NewCard("Mira"),
+                NewCard("Long", description: new string('d', 601)),
+                NewCard("Many", aliases: ["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+            ],
+            updates:
+            [
+                Update("Nobody", "description", "SECRET-UNKNOWN"),
+                Update("Jörg", "status", "retired"),
+                Update("Jörg", "description", " "),
+                Update("Jörg", "add_alias", "old mara"),
+                Update("Jörg", "add_alias", "Mira"),
+                Update("Jörg", "remove_alias", "the cook"),
+                Update("Jörg", "kind", "npc"),
+                Update("Old Mara", "name", "Mara's Rest"),
+                Update("Mara's Rest", "description", "SECRET-NINTH update is one too many."),
+            ],
+            notes: [Note("Jörg", " "), Note("Jörg", "Fine.", "secret"), Note("Nobody", "SECRET-NOTE"), Note("the rest", "Quiet here.")],
+            retired: [Note("Nobody", "Gone."), Note("Jörg", "Dead."), Note("Jörg", "Dead again.")]),
+        });
+
+        var memory = await ArchiveRoundBeforeAsync(table, 1);
+
+        // Valid: two cards, a rename with a new alias, a note, a retirement.
+        Assert.Equal(["Jörg", "Mara's Rest"], memory.Cards!.Select(c => c.Name));
+        var rest = CardNamed(memory, "Mara's Rest");
+        Assert.Equal(("place", "Quiet here."), (rest.Kind, rest.Notes.Single().Text));
+        Assert.Equal(["the rest"], rest.Aliases);
+        Assert.Equal("retired", CardNamed(memory, "Jörg").Status);
+        // Past the 8th card or update is too many; every other refusal has its code.
+        Assert.Equal(22, memory.Rounds.Single().Dropped);
+        var logged = Assert.Single(_logs.Messages, m => m.Contains("invalid operation", StringComparison.Ordinal));
+        foreach (var code in new[]
+        {
+            "card_kind", "card_visibility", "card_name", "card_exists", "card_character", "card_unknown", "card_field", "card_description",
+            "card_alias", "card_unchanged", "card_note", "card_retired", "too_many",
+        })
+        {
+            Assert.Contains(code, logged);
+        }
+        Assert.DoesNotContain(_logs.Messages, m => m.Contains("SECRET", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_pinned_field_is_never_changed_by_the_archivist_but_notes_may_still_be_added()
+    {
+        var table = await Playing("en", "Jörg waits.", "Jörg still waits.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Jörg.", newCards: [NewCard("Jörg", aliases: ["the innkeeper"], description: "An innkeeper.")]),
+        });
+        var id = CardNamed(await ArchiveRoundBeforeAsync(table, 1), "Jörg").Id;
+        Pin(id, "description", "The host's innkeeper, kind and honest.", 0);
+        Pin(id, "aliases", "the innkeeper\nJörgi", 0);
+        Pin(id, "status", "active", 0);
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [1] = Result("Jörg changes.",
+                updates:
+                [
+                    Update("Jörg", "description", "A poisoner."), Update("Jörgi", "add_alias", "Poisoner"), Update("Jörg", "remove_alias", "Jörgi"),
+                    Update("Jörg", "kind", "faction"),
+                ],
+                notes: [Note("Jörgi", "He smiled.")],
+                retired: [Note("Jörg", "Gone.")]),
+        });
+
+        var memory = await ArchiveRoundBeforeAsync(table, 2);
+
+        var card = CardNamed(memory, "Jörg");
+        Assert.Equal(("The host's innkeeper, kind and honest.", "active", "faction"), (card.Description, card.Status, card.Kind));
+        Assert.Equal(["the innkeeper", "Jörgi"], card.Aliases);
+        Assert.Equal(["aliases", "description", "status"], card.Pinned.Order(StringComparer.Ordinal));
+        Assert.Equal("He smiled.", Assert.Single(card.Notes).Text);
+        Assert.Equal(4, memory.Rounds.Single(r => r.Round == 1).Dropped);
+        Assert.Contains("card_pinned", Assert.Single(_logs.Messages, m => m.Contains("invalid operation", StringComparison.Ordinal)));
+        Assert.Contains(card.History, h => h is { Source: "host", Pinned: true, Field: "description" });
+        // The Archivist was told which fields are pinned.
+        Assert.Contains("pinned by the host, never change: aliases, description, status", UserOf(Assert.Single(RequestsFor(table, 1))));
+    }
+
+    [Fact]
+    public async Task A_value_pinned_while_the_pass_runs_is_checked_again_when_the_result_is_stored()
+    {
+        var release = new TaskCompletionSource();
+        var table = await Playing("en", "Jörg waits.", "Quiet.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string> { [0] = Result("Jörg.", newCards: [NewCard("Jörg", description: "An innkeeper.")]) });
+        var id = CardNamed(await ArchiveRoundBeforeAsync(table, 1), "Jörg").Id;
+        var update = Result("Jörg changes.", updates: [Update("Jörg", "description", "A poisoner.")], notes: [Note("Jörg", "Noted.")]);
+        table.Llm.Archivist = async context =>
+        {
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Completion(update)(context);
+        };
+        await table.ActOk(table.Bob, 2, "Mira acts.");
+        await PlayEvents.WaitUntilAsync(() => RequestsFor(table, 1).Count == 1, "round 1's Archivist request");
+
+        Pin(id, "description", "The host's innkeeper.", 1);
+        release.SetResult();
+
+        var memory = await table.Admin.WaitForArchivedAsync(table.Id, 1);
+        var card = CardNamed(memory, "Jörg");
+        Assert.Equal("The host's innkeeper.", card.Description);
+        Assert.Equal("Noted.", Assert.Single(card.Notes).Text);
+        Assert.Equal(1, memory.Rounds.Single(r => r.Round == 1).Dropped);
+    }
+
+    [Fact]
+    public async Task Facts_link_to_the_cards_they_concern_by_name_or_alias_also_cards_created_later_and_unmatched_names_stay_names()
+    {
+        var table = await Playing("en", "Round one.", "Round two.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Jörg.", facts: [Fact("Jörg runs the inn.", "JÖRG", "the  innkeeper", "Nobody", "Eldmoor")],
+                newCards: [NewCard("Jörg", aliases: ["the innkeeper"])]),
+            [1] = Result("Eldmoor.", newCards: [NewCard("Eldmoor", "place")]),
+        });
+        await ArchiveRoundBeforeAsync(table, 1);
+
+        var before = (await table.Admin.MemoryOk(table.Id));
+        var joerg = CardNamed(before, "Jörg").Id;
+        var fact = before.Memories.Single(m => m.Kind == "fact");
+        Assert.Equal(["JÖRG", "the  innkeeper", "Nobody", "Eldmoor"], fact.Entities);
+        Assert.Equal(new long?[] { joerg, joerg, null, null }, fact.EntityCards!);
+
+        // A card made later links the earlier fact too: links are resolved when read.
+        var after = await ArchiveRoundBeforeAsync(table, 2);
+        Assert.Equal(new long?[] { joerg, joerg, null, CardNamed(after, "Eldmoor").Id }, after.Memories.Single(m => m.Kind == "fact").EntityCards!);
+        Assert.Empty(after.Memories.Single(m => m.Kind == "round_summary" && m.Round == 0).EntityCards!);
+    }
+
+    [Fact]
+    public async Task The_archivist_is_given_the_cards_the_round_mentions_then_those_of_open_threads_at_most_twelve()
+    {
+        var table = await Playing("en", "Round one.", "Round two: the Red Hand meets Ash, Birch, Cedar, Dune, Elm, Fern, Gale, Heath, Iris and Juniper.");
+        string[] names = ["Ash", "Birch", "Cedar", "Dune", "Elm", "Fern", "Gale", "Heath", "Iris", "Juniper", "Kestrel", "Linden"];
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Many.", newCards: [.. names.Take(8).Select(n => NewCard(n))],
+                threads: [new { op = "open", thread = "The hidden vault", note = "Kestrel guards it with Linden." }]),
+            [1] = Result("More.", newCards: [NewCard("the Red Hand", "faction"), .. names.Skip(8).Select(n => NewCard(n)), NewCard("Moss")]),
+        });
+        await ArchiveRoundBeforeAsync(table, 1);
+        await ArchiveRoundBeforeAsync(table, 2);
+
+        await ArchiveRoundBeforeAsync(table, 3);
+
+        var user = UserOf(Assert.Single(RequestsFor(table, 2)));
+        var shown = (await table.Admin.MemoryOk(table.Id)).Cards!.Select(c => c.Name).Where(n => user.Contains($"- {n} (", StringComparison.Ordinal)).ToList();
+        // The narration mentions eleven cards in this order, the thread two more: twelve are shown, the last thread card left out; Moss is not mentioned.
+        Assert.Equal(12, shown.Count);
+        Assert.DoesNotContain("Moss", shown);
+        Assert.Contains("- the Red Hand (faction, active, public)", user);
+        Assert.Contains("- Kestrel (", user);
+        Assert.DoesNotContain("- Linden (", user);
+        Assert.True(user.IndexOf("- the Red Hand (", StringComparison.Ordinal) < user.IndexOf("- Ash (", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_german_adventure_shows_the_cards_with_the_german_templates()
+    {
+        var table = await Playing("de", "Jörg wartet in Jörgs Hof.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Jörg.", newCards: [NewCard("JÖRG", aliases: ["Jörgs Hof"], description: "Der Wirt.")]),
+        });
+        await ArchiveRoundBeforeAsync(table, 1);
+
+        await table.ActOk(table.Bob, 2, "Mira wartet.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 1);
+
+        var request = table.Llm.ArchivistRequests.Single(r => UserOf(r).Contains("Runde 1.", StringComparison.Ordinal));
+        Assert.Contains("- JÖRG (npc, active, public)\n  Aliasse: Jörgs Hof\n  Beschreibung: Der Wirt.\n  vom Host festgelegt, nie ändern: (keine)", UserOf(request));
+        Assert.Contains("Karteikarten", MessagesOf(request)[0].Content);
+    }
+
+    [Fact]
+    public async Task A_rebuild_derives_the_cards_again_and_keeps_seeded_cards_and_values_the_host_set()
+    {
+        var (table, before) = await JoergsStoryAsync();
+        var oldJoerg = CardNamed(before, "Jörg");
+        var eldmoor = CardNamed(before, "Eldmoor");
+        // The host edited Eldmoor (#22 writes the whole card), pinning its description; Mira was turned into an NPC.
+        Pin(eldmoor.Id, "name", "Eldmoor", 2);
+        Pin(eldmoor.Id, "kind", "place", 2);
+        Pin(eldmoor.Id, "description", "The host's Eldmoor.", 2);
+        Pin(eldmoor.Id, "visibility", "dm_only", 2);
+        var mira = table.App.Scalar("SELECT id FROM characters WHERE name = 'Mira' AND adventure_id = $id", table.Id);
+        var seeded = await _app.Services.GetRequiredService<EntityCardStore>().SeedCharacterAsync(table.Id, mira, 2, DateTimeOffset.UtcNow);
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
+
+        var memory = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 3 && m.Jobs.All(j => j.State == "done"), "the rebuild");
+        var joerg = CardNamed(memory, "Jörg");
+        Assert.NotEqual(oldJoerg.Id, joerg.Id);
+        Assert.Equal((oldJoerg.Description, oldJoerg.Status), (joerg.Description, joerg.Status));
+        Assert.Equal(oldJoerg.Aliases, joerg.Aliases);
+        Assert.Equal(oldJoerg.History.Select(h => (h.Round, h.Field, h.Value)), joerg.History.Select(h => (h.Round, h.Field, h.Value)));
+        Assert.Equal(oldJoerg.Notes, joerg.Notes);
+        // The host's Eldmoor stays as the host left it, with only the host's values; the Archivist's new Eldmoor collides with it and is dropped.
+        var kept = CardNamed(memory, "Eldmoor");
+        Assert.Equal((eldmoor.Id, "The host's Eldmoor.", "dm_only"), (kept.Id, kept.Description, kept.Visibility));
+        Assert.All(kept.History, h => Assert.Equal("host", h.Source));
+        Assert.Equal(1, memory.Rounds.Single(r => r.Round == 0).Dropped);
+        // The seeded card is not the Archivist's: it stays.
+        Assert.Equal(seeded, CardNamed(memory, "Mira").Id);
+        Assert.Equal(3, memory.Cards!.Count);
+    }
+
+    [Fact]
+    public async Task A_character_turned_into_an_npc_seeds_one_linked_npc_card_that_the_archivist_then_keeps_up()
+    {
+        var table = await Playing("en", "Mira stays behind.", "Quiet.");
+        await ArchiveRoundBeforeAsync(table, 1);
+        var mira = table.App.Scalar("SELECT id FROM characters WHERE name = 'Mira' AND adventure_id = $id", table.Id);
+        var store = _app.Services.GetRequiredService<EntityCardStore>();
+
+        // #14's conversion calls the seam in its own transaction; seeding twice keeps one card.
+        var id = await store.SeedCharacterAsync(table.Id, mira, 1, DateTimeOffset.UtcNow);
+        Assert.Equal(id, await store.SeedCharacterAsync(table.Id, mira, 1, DateTimeOffset.UtcNow));
+        Assert.Null(await store.SeedCharacterAsync(table.Id + 100, mira, 1, DateTimeOffset.UtcNow));
+
+        var memory = await table.Admin.MemoryOk(table.Id);
+        var card = Assert.Single(memory.Cards!);
+        Assert.Equal((id!.Value, "Mira", "npc", "active", "public", "character", mira, 1),
+            (card.Id, card.Name, card.Kind, card.Status, card.Visibility, card.Origin, card.CharacterId!.Value, card.Round));
+        Assert.Equal("Exiled cartographer; Ink-stained fingers, a scar across one brow.", card.Description);
+        Assert.All(card.History, h => Assert.Equal(("character", 1), (h.Source, h.Round)));
+
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [1] = Result("Mira.", newCards: [NewCard("Mira")], notes: [Note("Mira", "She stayed in Eldmoor.")]),
+        });
+        var after = await ArchiveRoundBeforeAsync(table, 2);
+        var kept = Assert.Single(after.Cards!);
+        Assert.Equal("She stayed in Eldmoor.", Assert.Single(kept.Notes).Text);
+        Assert.Equal(1, after.Rounds.Single(r => r.Round == 1).Dropped);
+        // The card is shown to the Archivist when the round names the character.
+        Assert.Contains("- Mira (npc, active, public)", UserOf(Assert.Single(RequestsFor(table, 1))));
+    }
+
+    [Fact]
+    public async Task Migration_0016_on_a_version_15_database_adds_the_card_tables_and_keeps_the_memory()
+    {
+        long id;
+        await using (var table = await Playing("en", "Round one."))
+        {
+            _tables.Remove(table);
+            id = table.Id;
+            await ArchiveRoundBeforeAsync(table, 1);
+        }
+        _app.Dispose();
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE card_notes; DROP TABLE card_values; DROP TABLE entity_cards; PRAGMA user_version = 15;";
+            command.ExecuteNonQuery();
+        }
+
+        _app = NewApp();
+        var admin = _app.Browser();
+        (await admin.Login("admin")).EnsureSuccessStatusCode();
+
+        Assert.Equal(16, _app.Scalar("PRAGMA user_version"));
+        var memory = await admin.MemoryOk(id);
+        Assert.Equal("A quiet round.", Assert.Single(memory.Memories).Text);
+        Assert.Empty(memory.Cards!);
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM entity_cards"));
+        // The history is kept: values and notes are never edited.
+        using var check = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        check.Open();
+        using var insert = check.CreateCommand();
+        insert.CommandText = """
+            INSERT INTO entity_cards (id, adventure_id, round, origin, created_at) VALUES (1, $id, 0, 'archivist', 'x');
+            INSERT INTO card_values (card_id, round_id, round, field, value, source, created_at)
+            VALUES (1, (SELECT round_id FROM round_archives WHERE adventure_id = $id), 0, 'name', 'Jörg', 'archivist', 'x');
+            """;
+        insert.Parameters.AddWithValue("$id", id);
+        insert.ExecuteNonQuery();
+        using var update = check.CreateCommand();
+        update.CommandText = "UPDATE card_values SET value = 'Other'";
+        Assert.Throws<SqliteException>(() => update.ExecuteNonQuery());
+    }
+}

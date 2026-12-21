@@ -1,0 +1,5 @@
+- {{name}} ({{kind}}, {{status}}, {{visibility}})
+  Aliasse: {{aliases}}
+  Beschreibung: {{description}}
+  vom Host festgelegt, nie ändern: {{pinned}}
+  neueste Notizen: {{notes}}

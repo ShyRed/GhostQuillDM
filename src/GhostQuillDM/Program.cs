@@ -84,6 +84,7 @@ builder.Services.AddSingleton<TurnRunner>();
 // round into memories (ADR-0021).
 builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<MemoryStore>();
+builder.Services.AddSingleton<EntityCardStore>();
 builder.Services.AddSingleton<Archivist>();
 builder.Services.AddSingleton<ITurnFinalHook>(sp => sp.GetRequiredService<Archivist>());
 builder.Services.AddSingleton<TurnFinalHooks>();

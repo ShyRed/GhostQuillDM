@@ -1,0 +1,101 @@
+namespace GhostQuillDM.Memory;
+
+/// <summary>A note of an entity card: the round it came from, its text, visibility and where it came from (archivist, character, host).</summary>
+public sealed record CardNote(int Round, string Text, string Visibility, string Source);
+
+/// <summary>One value a card's field was given: its round, field, value (aliases one per line), whether it is pinned, and its source.</summary>
+public sealed record CardValue(int Round, string Field, string Value, bool Pinned, string Source);
+
+/// <summary>
+/// An entity card as of some round (#18, ADR-0023): the newest value of each field, the fields whose newest value is pinned, and its notes.
+/// <see cref="Round"/> is the round it was created in; <see cref="Origin"/> is <c>archivist</c> or <c>character</c> (seeded from the
+/// character <see cref="CharacterId"/> turned into an NPC).
+/// </summary>
+public sealed record EntityCard(long Id, int Round, string Origin, long? CharacterId, string Name, string Kind, IReadOnlyList<string> Aliases,
+    string Description, string Visibility, string Status, IReadOnlyCollection<string> Pinned, IReadOnlyList<CardNote> Notes)
+{
+    /// <summary>Its name and aliases: what the alias trigger looks for and what an Archivist operation may name it by.</summary>
+    public IEnumerable<string> Terms => [Name, .. Aliases];
+
+    public bool IsPinned(string field) => Pinned.Contains(field);
+}
+
+/// <summary>The vocabulary of entity cards (#18, spec §6) and how a card's state is folded from its values.</summary>
+public static class EntityCards
+{
+    public const string Npc = "npc";
+    public const string Place = "place";
+    public const string Item = "item";
+    public const string Faction = "faction";
+    public const string Quest = "quest";
+
+    /// <summary>What a card can be about.</summary>
+    public static readonly IReadOnlyList<string> Kinds = [Npc, Place, Item, Faction, Quest];
+
+    public const string Name = "name";
+    public const string Kind = "kind";
+    public const string Aliases = "aliases";
+    public const string Description = "description";
+    public const string Visibility = "visibility";
+    public const string Status = "status";
+
+    /// <summary>The fields a card's state has; each may be pinned.</summary>
+    public static readonly IReadOnlyList<string> Fields = [Name, Kind, Aliases, Description, Visibility, Status];
+
+    public const string AddAlias = "add_alias";
+    public const string RemoveAlias = "remove_alias";
+
+    /// <summary>What an Archivist update may change: the status only by retiring, the aliases one at a time.</summary>
+    public static readonly IReadOnlyList<string> UpdateFields = [Name, Kind, Description, Visibility, AddAlias, RemoveAlias];
+
+    public const string Active = "active";
+    public const string Retired = "retired";
+
+    public const string FromArchivist = "archivist";
+    public const string FromCharacter = "character";
+    public const string FromHost = "host";
+
+    /// <summary>The alias list as a value is stored: one alias per line (an alias never holds a line break).</summary>
+    public static string JoinAliases(IEnumerable<string> aliases) => string.Join('\n', aliases);
+
+    public static IReadOnlyList<string> SplitAliases(string value) => value.Length == 0 ? [] : value.Split('\n');
+
+    /// <summary>
+    /// The card as of round <paramref name="asOf"/> (null: now) from its values and notes in the order they were made (by round, then id): each
+    /// field takes its newest value up to that round, a field is pinned when that value is. Null if the card did not exist yet.
+    /// </summary>
+    public static EntityCard? Fold(long id, int round, string origin, long? characterId, IEnumerable<CardValue> values, IEnumerable<CardNote> notes,
+        int? asOf = null)
+    {
+        if (asOf is { } until && round > until)
+        {
+            return null;
+        }
+        var current = new Dictionary<string, CardValue>(StringComparer.Ordinal);
+        foreach (var value in values.Where(v => asOf is null || v.Round <= asOf))
+        {
+            current[value.Field] = value;
+        }
+        string Of(string field, string fallback) => current.TryGetValue(field, out var v) ? v.Value : fallback;
+        return new EntityCard(id, round, origin, characterId, Of(Name, ""), Of(Kind, Npc), SplitAliases(Of(Aliases, "")), Of(Description, ""),
+            Of(Visibility, ArchivistSchema.Public), Of(Status, Active), [.. current.Values.Where(v => v.Pinned).Select(v => v.Field)],
+            [.. notes.Where(n => asOf is null || n.Round <= asOf)]);
+    }
+
+    /// <summary>
+    /// The card each name stands for, by <see cref="AliasMatcher.SameName"/> with a card's name or alias: how a fact's entity names link to cards
+    /// (#18). Names are unique among an adventure's cards (the server refuses a collision), so a name stands for at most one card.
+    /// </summary>
+    public static Dictionary<string, long> ByName(IEnumerable<EntityCard> cards)
+    {
+        var byName = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var card in cards)
+        {
+            foreach (var term in card.Terms.Select(AliasMatcher.Key).Where(t => t.Length > 0))
+            {
+                byName.TryAdd(term, card.Id);
+            }
+        }
+        return byName;
+    }
+}

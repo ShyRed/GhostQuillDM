@@ -3,8 +3,21 @@ namespace GhostQuillDM.Memory;
 /// <summary>A round the Archivist has recorded: whether it closed a scene, and how many of its operations the server dropped.</summary>
 public sealed record ArchivedRoundView(int Round, bool SceneEnded, int Dropped, DateTimeOffset ArchivedAt);
 
-/// <summary>One memory: a round summary or a fact (<see cref="Kind"/>), with its round, importance, visibility and entity names.</summary>
-public sealed record MemoryItem(long Id, int Round, string Kind, string Text, int Importance, string Visibility, List<string> Entities);
+/// <summary>
+/// One memory: a round summary or a fact (<see cref="Kind"/>), with its round, importance, visibility and entity names.
+/// <see cref="EntityCards"/> links each name, in the same order, to the card it stands for now (its name or an alias), or null when no card
+/// answers to it (#18): links are resolved when read, so a card created or given an alias later links earlier facts too.
+/// </summary>
+public sealed record MemoryItem(long Id, int Round, string Kind, string Text, int Importance, string Visibility, List<string> Entities,
+    List<long?> EntityCards);
+
+/// <summary>
+/// An entity card as admins see it (#18): its state now (the newest value of each field), the fields whose newest value is pinned, the round
+/// it was created in, where it came from (<c>archivist</c>, or <c>character</c> with the character it was seeded from), its whole history (every
+/// value it was given, oldest first; aliases one per line) and its notes.
+/// </summary>
+public sealed record CardView(long Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
+    string Origin, long? CharacterId, List<string> Pinned, List<CardValue> History, List<CardNote> Notes);
 
 /// <summary>One entry of a thread's history: the change of round <see cref="Round"/>, the thread's status after it, and its note.</summary>
 public sealed record ThreadEntryView(int Round, string Change, string Status, string Note);
@@ -18,9 +31,9 @@ public sealed record ThreadView(long Id, string Title, int Round, string Status,
 /// </summary>
 public sealed record ArchivistJobView(int Round, string State, int Attempts, string? Error, DateTimeOffset? NextAttemptAt = null);
 
-/// <summary>An adventure's memory as admins see it (<c>GET /api/admin/adventures/{id}/memory</c>), DM-only facts included.</summary>
+/// <summary>An adventure's memory as admins see it (<c>GET /api/admin/adventures/{id}/memory</c>), DM-only facts and cards included.</summary>
 public sealed record AdventureMemoryResponse(long AdventureId, string Title, List<ArchivedRoundView> Rounds, List<MemoryItem> Memories,
-    List<ThreadView> Threads, List<ArchivistJobView> Jobs);
+    List<ThreadView> Threads, List<ArchivistJobView> Jobs, List<CardView> Cards);
 
 /// <summary>
 /// An admin's request to rebuild an adventure's memory (<c>POST /api/admin/adventures/{id}/memory/rebuild</c>): from round

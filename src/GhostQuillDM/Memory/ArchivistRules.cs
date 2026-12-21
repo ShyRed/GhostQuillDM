@@ -17,14 +17,15 @@ public sealed record ValidFact(string Text, int Importance, string Visibility, I
 public sealed record ValidThreadChange(string Change, long? ThreadId, int? OpenedBy, string Title, string Note);
 
 /// <summary>
-/// What of an Archivist reply may be stored: the summary (null if it was invalid), the valid facts and thread changes, the scene flag, and the
-/// codes of the operations that were dropped (logged, never with their text).
+/// What of an Archivist reply may be stored: the summary (null if it was invalid), the valid facts, thread changes and card operations, the
+/// scene flag, and the codes of the operations that were dropped (logged, never with their text). <see cref="CardRequest"/> keeps the card
+/// operations as the reply gave them: they are checked again against the cards when the result is stored (<see cref="MemoryStore.ApplyAsync"/>).
 /// </summary>
 public sealed record ArchivistResult(string? Summary, int SummaryImportance, IReadOnlyList<ValidFact> Facts, IReadOnlyList<ValidThreadChange> ThreadChanges,
-    bool SceneEnded, IReadOnlyList<string> Dropped)
+    bool SceneEnded, IReadOnlyList<string> Dropped, CardChanges Cards, CardRequest CardRequest)
 {
     /// <summary>Nothing valid to store: the job fails and the outbox tries it again.</summary>
-    public bool IsEmpty => Summary is null && Facts.Count == 0 && ThreadChanges.Count == 0;
+    public bool IsEmpty => Summary is null && Facts.Count == 0 && ThreadChanges.Count == 0 && Cards.Valid.Count == 0;
 }
 
 /// <summary>The codes of operations the server refuses in an Archivist reply (logged, and counted with the round).</summary>
@@ -45,6 +46,19 @@ public static class ArchivistDrops
     public const string ThreadUnknown = "thread_unknown";
     public const string ThreadExists = "thread_exists";
     public const string TooMany = "too_many";
+    public const string CardName = "card_name";
+    public const string CardKind = "card_kind";
+    public const string CardVisibility = "card_visibility";
+    public const string CardDescription = "card_description";
+    public const string CardAlias = "card_alias";
+    public const string CardField = "card_field";
+    public const string CardExists = "card_exists";
+    public const string CardCharacter = "card_character";
+    public const string CardUnknown = "card_unknown";
+    public const string CardPinned = "card_pinned";
+    public const string CardNote = "card_note";
+    public const string CardRetired = "card_retired";
+    public const string CardUnchanged = "card_unchanged";
 }
 
 /// <summary>
@@ -72,7 +86,12 @@ public static class ArchivistRules
     /// <summary>The longest entity name, in code points (as long as a character name may be).</summary>
     public const int EntityMax = 60;
 
-    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open)
+    /// <summary>
+    /// Validates <paramref name="reply"/> against the open threads, the adventure's entity cards and its player characters' names (the card
+    /// operations: <see cref="CardRules"/>).
+    /// </summary>
+    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open, IReadOnlyList<EntityCard> cards,
+        IReadOnlyList<string> characters)
     {
         var dropped = new List<string>();
         var summary = Clean(reply.RoundSummary, multiline: true);
@@ -92,7 +111,10 @@ public static class ArchivistRules
         var keepSummary = dropped.Count == 0;
         var facts = ValidateFacts(reply.Facts, dropped);
         var changes = ValidateThreads(reply.ThreadChanges, open, dropped);
-        return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, dropped);
+        var request = new CardRequest(reply.NewCards, reply.CardUpdates, reply.CardNotes, reply.RetiredCards);
+        var cardChanges = CardRules.Validate(request, cards, characters);
+        dropped.AddRange(cardChanges.Dropped);
+        return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, dropped, cardChanges, request);
     }
 
     private static List<ValidFact> ValidateFacts(List<ArchivistFact> facts, List<string> dropped)

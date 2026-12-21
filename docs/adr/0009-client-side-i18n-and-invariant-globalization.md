@@ -6,5 +6,5 @@ This lets the server keep `InvariantGlobalization=true`: no libicu dependency on
 
 ## Consequences
 
-- Case-insensitive matching of German names under invariant mode was verified in the native binary (`--self-check`, run in CI). Entity alias matching must use ordinal ignore-case comparisons, not culture-aware ones. These do not treat `ß` and `SS` as equal ("Straße" vs "STRASSE"), so aliases should list both spellings when it matters.
+- Case-insensitive matching of German names under invariant mode was verified in the native binary (`--self-check`, run in CI). Entity alias matching must use ordinal ignore-case comparisons, not culture-aware ones. These do not treat `ß` and `SS` as equal ("Straße" vs "STRASSE"), so aliases should list both spellings when it matters. The entity cards' alias trigger (`AliasMatcher`, [ADR-0023](0023-entity-cards-as-value-history-with-alias-triggers.md)) does so, and `--self-check` checks it on the native binary.
 - Adding a language means a UI dictionary plus a full prompt template set.

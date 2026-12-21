@@ -24,8 +24,10 @@ json_schema request gets a JSON object built from its schema, unless the model's
 too, so the chat falls back to no response_format and gets the object in a ```json fence, built from the schema in its system message).
 The Archivist's JSON chat (#17), recognised by "round_summary" in its schema, gets a result in the adventure language: a summary naming the
 round and its characters, a public fact and a dm_only fact about the first character, and a thread change (it opens "The dragon's cave" /
-"Die Drachenhöhle" while no thread is open, and updates the first open thread after that). A round whose record holds "scene-end" ends
-the scene; one holding "archivist-fail" gets HTTP 500 (the outbox retries it). Set FAKE_LLM_ARCHIVIST_DELAY (seconds) to make it slow,
+"Die Drachenhöhle" while no thread is open, and updates the first open thread after that). It keeps entity cards (#18): round 0 creates
+the dragon ("Drache", an npc with the aliases "der Drache" and "Drachen" / "dragon", alias "the dragon") and its cave (a place, "Drachenhöhle"
+/ "dragon's cave"); every later round appends a note to the dragon's card, and round 2 also updates its description. A round whose record
+holds "scene-end" ends the scene; one holding "archivist-fail" gets HTTP 500 (the outbox retries it). Set FAKE_LLM_ARCHIVIST_DELAY (seconds) to make it slow,
 for trying a DM turn that waits for it.
 Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
 answers an unknown model with the one it has loaded (for trying the provider test's warning).
@@ -197,7 +199,23 @@ def archivist_reply(messages):
         summary = f"In round {round_number}, {', '.join(names)} acted; the dragon's cave answered with a rumble."
         facts = [{"text": f"{name} entered the dragon's cave.", "importance": 6, "visibility": "public", "entities": [name, "dragon's cave"]},
                  {"text": f"The dragon has already noticed {name}.", "importance": 8, "visibility": "dm_only", "entities": ["dragon", name]}]
-    return {"round_summary": summary, "summary_importance": 5, "facts": facts, "thread_changes": [change], "scene_ended": "scene-end" in record}
+    dragon = "Drache" if german else "dragon"
+    new_cards, updates, notes = [], [], []
+    if round_number == "0":
+        new_cards = [
+            {"name": dragon, "kind": "npc", "aliases": ["der Drache", "Drachen"] if german else ["the dragon"],
+             "description": "Ein alter Drache, der in der Höhle schläft." if german else "An old dragon asleep in the cave.", "visibility": "public"},
+            {"name": "Drachenhöhle" if german else "dragon's cave", "kind": "place", "aliases": [],
+             "description": "Eine Höhle im Berg." if german else "A cave in the mountain.", "visibility": "public"},
+        ]
+    else:
+        notes = [{"card": dragon, "note": f"Runde {round_number}: Der Drache regt sich." if german else f"Round {round_number}: the dragon stirs.",
+                  "visibility": "dm_only"}]
+    if round_number == "2":
+        updates = [{"card": dragon, "field": "description",
+                    "value": "Ein alter Drache, der erwacht ist." if german else "An old dragon, now awake."}]
+    return {"round_summary": summary, "summary_importance": 5, "facts": facts, "thread_changes": [change], "new_cards": new_cards,
+            "card_updates": updates, "card_notes": notes, "retired_cards": [], "scene_ended": "scene-end" in record}
 
 
 def reply_for(prompt):
