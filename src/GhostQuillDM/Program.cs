@@ -6,6 +6,7 @@ using GhostQuillDM.Adventures;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using GhostQuillDM.Diagnostics;
+using GhostQuillDM.Export;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Memory;
@@ -103,6 +104,9 @@ builder.Services.AddSingleton<ChapterStore>();
 builder.Services.AddSingleton<ChapterService>();
 builder.Services.AddSingleton<CodexStore>();
 builder.Services.AddSingleton<CodexService>();
+// #26's export (ADR-0031): the Markdown story and the JSON data of one adventure, read in one snapshot.
+builder.Services.AddSingleton<ExportStore>();
+builder.Services.AddSingleton<ExportService>();
 builder.Services.AddSingleton<ITurnFinalHook, ChapterHook>();
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
@@ -212,6 +216,7 @@ app.MapTurnEndpoints();
 app.MapBackupEndpoints();
 app.MapMemoryEndpoints();
 app.MapCodexEndpoints();
+app.MapExportEndpoints();
 app.MapTurnFinalJobEndpoints();
 
 app.Run();

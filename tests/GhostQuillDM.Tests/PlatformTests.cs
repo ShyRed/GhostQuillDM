@@ -20,6 +20,8 @@ public sealed class PlatformTests : IDisposable
         var report = SystemChecks.Run();
 
         Assert.All(report.Checks, c => Assert.True(c.Passed, $"{c.Name}: {c.Detail}"));
+        // The export's JSON contract reads back as written (#26); --self-check proves it in the AOT binary.
+        Assert.Contains(report.Checks, c => c.Name == "export_json_round_trip");
         Assert.True(report.InvariantGlobalization);
         Assert.False(report.NativeAot); // Tests run on the JIT; CI checks the AOT binary with --self-check.
     }
