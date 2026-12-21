@@ -174,7 +174,7 @@ export async function providersView() {
     const run = el('button', { type: 'button', class: 'btn', disabled: !provider.embeddingModel }, t('providers.embeddingTestStart'));
     run.addEventListener('click', async () => {
       run.disabled = true;
-      result.replaceChildren(el('p', { class: 'muted' }, t('providers.jsonTestRunning')));
+      result.replaceChildren(el('p', { class: 'muted' }, t('providers.embeddingTestRunning')));
       try {
         result.replaceChildren(embeddingTestResult(await api('POST', `/api/admin/providers/${provider.id}/test-embeddings`)));
       } catch (error) {
@@ -241,7 +241,8 @@ export async function providersView() {
         el('td', {}, p.name),
         el('td', { class: 'mono' }, p.baseUrl),
         el('td', { class: 'mono' }, p.narrationModel,
-          p.embeddingModel ? [' ', el('small', { class: 'badge' }, t('providers.embeddingsBadge'))] : null),
+          p.embeddingModel ? [' ', el('small', { class: 'badge' }, t('providers.embeddingsBadge'))] : null,
+          embeddingFailure(p)),
         el('td', { class: 'num' }, formatNumber(p.contextSize),
           p.dmContextMinimum > p.contextSize ? [' ', el('small', { class: 'badge badge-danger' }, t('providers.contextTooSmallShort'))] : null),
         el('td', {}, p.hasApiKey ? t('providers.hasKey') : '—'),
@@ -289,6 +290,13 @@ export function embeddingTestResult(answer) {
       dimension: formatNumber(answer.dimension), model: answer.answeringModel ?? answer.requestedModel, ms: formatNumber(answer.latencyMs) })));
   }
   return el('div', { class: 'stack' }, nodes);
+}
+
+/** The newest failure of a provider's background embedding (#24), since its last success or save, as a warning under its models; or nothing. */
+export function embeddingFailure(provider) {
+  if (!provider.embeddingError) return null;
+  return el('small', { class: 'badge badge-danger', title: errorText(provider.embeddingError) },
+    t('providers.embeddingsFailing', { error: errorText(provider.embeddingError), at: formatDate(provider.embeddingErrorAt) }));
 }
 
 /** A provider's name in the usage table, marked when it is no longer the name of a provider with that id. */

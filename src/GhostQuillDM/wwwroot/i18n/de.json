@@ -831,7 +831,7 @@
   "providers.embeddingPrefix.none": "Keins",
   "providers.embeddingPrefix.nomic": "nomic (search_document: / search_query:)",
   "providers.embeddingApiKey": "API-Schlüssel für Embeddings",
-  "providers.embeddingApiKeyHint": "Wird verschlüsselt gespeichert. Ohne eigenen Schlüssel geht der Schlüssel des Anbieters nur an dessen eigenen Server, nie an einen anderen.",
+  "providers.embeddingApiKeyHint": "Wird verschlüsselt gespeichert und nur an den Server geschickt, für den er eingegeben wurde: Ein Wechsel des Embedding-Servers (oder der Basis-URL, auf die er zurückfällt) vergisst ihn. Ohne eigenen Schlüssel geht der Schlüssel des Anbieters nur an dessen eigenen Server, nie an einen anderen.",
   "providers.embeddingApiKeyNone": "Keiner: der Schlüssel des Anbieters auf dessen Server",
   "providers.clearEmbeddingApiKey": "Gespeicherten Embedding-Schlüssel entfernen",
   "providers.embeddingsEvict": "LM Studio: Mit Auto-Evict (Standard) entladen sich ein Chat-Modell und ein Embedding-Modell, die beide erst bei Bedarf geladen werden, gegenseitig, und jeder Wechsel lädt eines neu (7–11 s). Lade eines davon von Hand.",
@@ -848,5 +848,7 @@
   "error.embedding_model_substituted": "Ein anderes Embedding-Modell als das eingestellte hat geantwortet; seine Vektoren werden nicht verwendet.",
   "error.embeddings_not_configured": "Dieser Anbieter hat kein Embedding-Modell.",
   "calls.purpose.embedding": "Embeddings",
-  "calls.role.input": "Eingabe"
+  "calls.role.input": "Eingabe",
+  "providers.embeddingTestRunning": "Der Text wird eingebettet …",
+  "providers.embeddingsFailing": "Embeddings scheitern: {error} ({at})"
 }

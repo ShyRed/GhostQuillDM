@@ -175,12 +175,38 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// and the caller must not use the vectors. A vector that cannot be normalised (not finite, all zeros) fails as <c>malformed_stream</c>.
     /// Failures are <see cref="LlmException"/>s, or <see cref="HttpRequestException"/> for a server that cannot be reached.
     /// </summary>
+    /// <remarks><paramref name="capIncludesQueue"/>: the cap counts from the enqueue instead, the wait in the queue included (a DM turn's query).</remarks>
     public async Task<EmbeddingResult> EmbedAsync(EmbeddingTarget target, LlmJobPriority priority, LlmCallInfo call, IReadOnlyList<string> inputs,
-        TimeSpan callTimeout, CancellationToken ct = default)
+        TimeSpan callTimeout, CancellationToken ct = default, bool capIncludesQueue = false)
     {
         var enqueued = clock.GetTimestamp();
-        return await queue.RunAsync(new LlmJob(target.ProviderId, priority, AdventureId: null, Embeddings: true),
-            token => RecordedEmbedAsync(target, call, inputs, callTimeout, clock.GetElapsedTime(enqueued), token), ct);
+        return await queue.RunAsync(new LlmJob(target.ProviderId, priority, AdventureId: null, Embeddings: true), token =>
+        {
+            var queued = clock.GetElapsedTime(enqueued);
+            return RecordedEmbedAsync(target, call, inputs, capIncludesQueue ? callTimeout - queued : callTimeout, callTimeout, queued, token);
+        }, ct);
+    }
+
+    /// <summary>
+    /// <see cref="EmbedAsync"/>, with every failure as its code rather than an exception (cancellation of <paramref name="ct"/> excepted): the one
+    /// mapping the embedder, the DM turn's query and the provider test share.
+    /// </summary>
+    public async Task<EmbeddingOutcome> TryEmbedAsync(EmbeddingTarget target, LlmJobPriority priority, LlmCallInfo call, IReadOnlyList<string> inputs,
+        TimeSpan callTimeout, CancellationToken ct = default, bool capIncludesQueue = false)
+    {
+        try
+        {
+            var result = await EmbedAsync(target, priority, call, inputs, callTimeout, ct, capIncludesQueue);
+            return new EmbeddingOutcome(result, result.Problem);
+        }
+        catch (LlmException ex)
+        {
+            return new EmbeddingOutcome(null, ex.Code, ex.Message, ex.Status);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new EmbeddingOutcome(null, LlmErrors.ConnectionFailed, ex.Message);
+        }
     }
 
     /// <summary>What makes the vectors unusable (a code of <see cref="EmbeddingErrors"/> and a message), or nothing.</summary>
@@ -197,15 +223,23 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         return (null, null);
     }
 
-    private async Task<EmbeddingResult> RecordedEmbedAsync(EmbeddingTarget target, LlmCallInfo call, IReadOnlyList<string> inputs, TimeSpan callTimeout,
-        TimeSpan queued, CancellationToken ct)
+    /// <summary>One embeddings call, recorded; <paramref name="left"/> is what is left of its cap of <paramref name="cap"/>.</summary>
+    private async Task<EmbeddingResult> RecordedEmbedAsync(EmbeddingTarget target, LlmCallInfo call, IReadOnlyList<string> inputs, TimeSpan left,
+        TimeSpan cap, TimeSpan queued, CancellationToken ct)
     {
         var record = new CallRecorder(clock, new LlmTarget(target.ProviderId, target.Endpoint, target.ProviderName), call,
             [.. inputs.Select(i => new ChatMessage("input", i))], maxTokens: null, jsonMode: null, queued);
         try
         {
+            if (left <= TimeSpan.Zero)
+            {
+                // The wait in the queue took the whole cap: the call is not made.
+                var late = TimedOut(cap);
+                record.Fail(late);
+                throw late;
+            }
             LlmEmbeddings embeddings;
-            using (var timer = new CancellationTokenSource(callTimeout, clock))
+            using (var timer = new CancellationTokenSource(left, clock))
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token))
             {
                 try
@@ -214,7 +248,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
                 }
                 catch (OperationCanceledException) when (timer.IsCancellationRequested && !ct.IsCancellationRequested)
                 {
-                    var failure = TimedOut(callTimeout);
+                    var failure = TimedOut(cap);
                     record.Fail(failure);
                     throw failure;
                 }

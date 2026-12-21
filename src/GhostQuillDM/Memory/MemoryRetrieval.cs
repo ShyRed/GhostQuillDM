@@ -4,14 +4,22 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Memory;
 
+/// <summary>What an <see cref="ISemanticRelevance"/> answers when it has nothing to compare: no memory gets a cosine.</summary>
+public static class SemanticRelevance
+{
+    public static readonly IReadOnlyDictionary<long, double> None = new Dictionary<long, double>();
+}
+
 /// <summary>
 /// The optional embeddings of #24 (ADR-0011, ADR-0029): the cosine similarity of each memory's vector with the turn's text, which the retrieval
-/// adds to the score with its own weight (<see cref="MemoryScoring.SemanticWeight"/>). <see cref="EmbeddingRelevance"/> answers it; it answers
+/// adds to the score with its own weight (<see cref="MemoryScoring.SimilarityWeight"/>). <see cref="EmbeddingRelevance"/> answers it; it answers
 /// nothing (an empty map) for an adventure whose provider has no embeddings endpoint or no vectors yet of its current model and scheme, and when
 /// the query cannot be embedded in time, so the retrieval is then the full-text one exactly.
 /// </summary>
 public interface ISemanticRelevance
 {
+    // The name is #20's seam's (ADR-0026); what it gives is the embeddings' cosine, CONTEXT.md's "Embeddings".
+
     /// <summary>
     /// The cosine similarity with the query's text (<see cref="MemoryQuery.Text"/>) of each of the adventure's memories that has a vector of the
     /// current model and scheme, by id; the others are left out. Never throws but for cancellation of <paramref name="ct"/>.
@@ -27,7 +35,7 @@ public interface ISemanticRelevance
 /// The store query (<see cref="SearchAsync"/>) reads the memories' rounds, importance and entity names while the two full-text searches
 /// (<see cref="MemorySearch"/>) run, and the optional semantic relevance (<see cref="ISemanticRelevance"/>, #24) embeds the query meanwhile; then
 /// the texts of the best are read. An FTS5 error never fails the turn: the search counts as having found nothing (its code is logged, never the
-/// query). Nor does the semantic relevance: whatever it throws, the retrieval goes on without it.
+/// query). Nor do the embeddings: whatever they throw, the retrieval goes on without it.
 /// </summary>
 public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger, ISemanticRelevance? semantic = null) : IMemoryRetrieval
 {
@@ -50,7 +58,19 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         // Microsoft.Data.Sqlite's async calls run synchronously.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var similar = Task.Run(() => SimilarAsync(query, stop.Token), CancellationToken.None);
-        var found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
+        Found? found = null;
+        try
+        {
+            found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
+        }
+        finally
+        {
+            if (found is null)
+            {
+                // Cancelled: the query's embedding is needed no longer.
+                await stop.CancelAsync();
+            }
+        }
         if (found.Failed is { } code)
         {
             logger.LogWarning("The index or the full-text search of the memory retrieval of adventure {Adventure} failed ({Code}); round {Round} is "
@@ -70,7 +90,7 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         var ranked = MemoryScoring.Rank([.. eligible.Select(c => c with
         {
             SharesEntity = sharing.Contains(c.Id),
-            Semantic = cosines.TryGetValue(c.Id, out var cosine) ? cosine : null,
+            Cosine = cosines.TryGetValue(c.Id, out var cosine) ? cosine : null,
         })], query.Round).Take(query.Limit).ToList();
         var texts = await TextsAsync(db, ranked.Select(r => r.Memory.Id), ct);
         return [.. ranked.Where(r => texts.ContainsKey(r.Memory.Id))
@@ -78,14 +98,14 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     }
 
     /// <summary>
-    /// The semantic relevance of the memories, or none: without an <see cref="ISemanticRelevance"/>, when it is stopped (the retrieval needs it no
+    /// The embeddings' cosines of the memories, or none: without an <see cref="ISemanticRelevance"/>, when it is stopped (the retrieval needs it no
     /// longer), and when it fails, which is logged by the exception's type and never fails the turn.
     /// </summary>
     private async Task<IReadOnlyDictionary<long, double>> SimilarAsync(MemoryQuery query, CancellationToken ct)
     {
         if (semantic is null)
         {
-            return Nothing;
+            return SemanticRelevance.None;
         }
         try
         {
@@ -93,17 +113,16 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return Nothing;
+            return SemanticRelevance.None;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning("The semantic relevance of round {Round} of adventure {Adventure} failed ({Error}); it is scored without it.", query.Round,
+            logger.LogWarning("The embeddings' similarity of round {Round} of adventure {Adventure} failed ({Error}); it is scored without it.", query.Round,
                 query.AdventureId, ex.GetType().Name);
-            return Nothing;
+            return SemanticRelevance.None;
         }
     }
 
-    private static readonly IReadOnlyDictionary<long, double> Nothing = new Dictionary<long, double>();
 
     /// <summary>What the store found: every candidate with its full-text scores, the memories' entity names, and the SQLite error code of a failed search.</summary>
     public sealed record Found(IReadOnlyList<MemoryCandidate> Candidates, IReadOnlyList<(long MemoryId, string Name)> Entities, int? Failed = null);

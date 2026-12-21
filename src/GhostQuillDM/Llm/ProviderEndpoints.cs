@@ -30,11 +30,13 @@ public sealed record JsonTestResponse(string RequestedModel, string? Mode = null
 /// A provider as the admin's providers page shows it (#19): its settings, the smallest context size that leaves a usable DM prompt with
 /// <c>GhostQuill:DmMaxTokens</c> for its narration model (<see cref="DmContextMinimum"/>, by its calibration, the worse of the two adventure
 /// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0025); and its optional
-/// embeddings endpoint (#24, ADR-0029).
+/// embeddings endpoint (#24, ADR-0029) with the newest failure of its background embedding since its last success or save
+/// (<see cref="EmbeddingError"/>, <see cref="EmbeddingErrorAt"/>), kept while the server runs.
 /// </summary>
 public sealed record ProviderView(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize,
     int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations, string? EmbeddingBaseUrl = null,
-    bool HasEmbeddingApiKey = false, string? EmbeddingModel = null, int? EmbeddingDimension = null, string EmbeddingPrefix = EmbeddingPrefixes.None);
+    bool HasEmbeddingApiKey = false, string? EmbeddingModel = null, int? EmbeddingDimension = null, string EmbeddingPrefix = EmbeddingPrefixes.None,
+    string? EmbeddingError = null, DateTimeOffset? EmbeddingErrorAt = null);
 
 /// <summary>
 /// The result of the embeddings test (#24): the model asked for and the dimension configured; the dimension of the vector that came back, the model
@@ -80,13 +82,13 @@ public static class ProviderEndpoints
         new("user", PromptTemplates.Text(language, "json-test-user")),
     ];
 
-    private static async Task<Ok<List<ProviderView>>> List(ProviderStore store, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,
-        CancellationToken ct)
+    private static async Task<Ok<List<ProviderView>>> List(ProviderStore store, TokenCalibrationStore calibration, MemoryEmbedder embedder,
+        IOptions<GhostQuillOptions> options, CancellationToken ct)
     {
         var views = new List<ProviderView>();
         foreach (var provider in await store.ListAsync(ct))
         {
-            views.Add(await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
+            views.Add(await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct));
         }
         return TypedResults.Ok(views);
     }
@@ -103,12 +105,14 @@ public static class ProviderEndpoints
     }
 
     /// <summary>The provider with its usable minimum context and its calibrations.</summary>
-    private static async Task<ProviderView> ViewAsync(Provider p, TokenCalibrationStore calibration, int dmMaxTokens, CancellationToken ct)
+    private static async Task<ProviderView> ViewAsync(Provider p, TokenCalibrationStore calibration, MemoryEmbedder embedder, int dmMaxTokens,
+        CancellationToken ct)
     {
         var calibrations = await calibration.ListAsync(p.Id, ct);
+        var failure = p.EmbeddingModel is null ? null : embedder.FailureOf(p.Id);
         return new ProviderView(p.Id, p.Name, p.BaseUrl, p.HasApiKey, p.NarrationModel, p.UtilityModel, p.ContextSize, p.MaxParallel, p.UtilityContextSize,
             Minimum(dmMaxTokens, calibrations, p.NarrationModel), dmMaxTokens, calibrations, p.EmbeddingBaseUrl, p.HasEmbeddingApiKey, p.EmbeddingModel,
-            p.EmbeddingDimension, p.EmbeddingPrefix);
+            p.EmbeddingDimension, p.EmbeddingPrefix, failure?.Code, failure?.At);
     }
 
     /// <summary>
@@ -135,7 +139,7 @@ public static class ProviderEndpoints
         // The queue may already have met this id (SQLite reuses the ids of deleted rows), so tell it the limit now.
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         embedder.Kick(provider.Id);
-        return TypedResults.Created($"/api/admin/providers/{provider.Id}", await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
+        return TypedResults.Created($"/api/admin/providers/{provider.Id}", await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct));
     }
 
     private static async Task<Results<Ok<ProviderView>, BadRequest<ApiError>, NotFound<ApiError>>> Update(
@@ -153,7 +157,7 @@ public static class ProviderEndpoints
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         // Its memories may now be embedded (an endpoint added or fixed, a model or scheme changed): at once, without waiting out a back-off.
         embedder.Kick(provider.Id);
-        return TypedResults.Ok(await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
+        return TypedResults.Ok(await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct));
     }
 
     /// <summary>Why a provider cannot be saved: <c>invalid_provider</c>, or <c>invalid_embeddings</c> for its embeddings endpoint (#24); null if it can.</summary>
@@ -260,7 +264,7 @@ public static class ProviderEndpoints
         }
         catch (CryptographicException)
         {
-            return TypedResults.Ok(new EmbeddingTestResponse(null, null, Error: "api_key_unreadable"));
+            return TypedResults.Ok(new EmbeddingTestResponse(null, null, Error: EmbeddingErrors.ApiKeyUnreadable));
         }
         if (target is null)
         {
@@ -270,22 +274,15 @@ public static class ProviderEndpoints
         }
         var (requested, configured) = (target.Endpoint.Model, target.Dimension);
         var started = clock.GetTimestamp();
-        try
+        var outcome = await llm.TryEmbedAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.Embedding),
+            [EmbeddingPrefixes.Document(target.Prefix) + EmbeddingTestText], options.Value.EmbeddingCallTimeout, ct);
+        if (outcome.Result is not { } result)
         {
-            var result = await llm.EmbedAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.Embedding),
-                [EmbeddingPrefixes.Document(target.Prefix) + EmbeddingTestText], options.Value.EmbeddingCallTimeout, ct);
-            var latency = (long)clock.GetElapsedTime(started).TotalMilliseconds;
-            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, result.Dimension, result.Model,
-                result.Model is { Length: > 0 } answered && !LlmModels.Same(requested, answered), latency, result.Problem));
+            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, Error: outcome.Code, Message: outcome.Message));
         }
-        catch (LlmException ex)
-        {
-            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, Error: ex.Code, Message: ex.Message));
-        }
-        catch (HttpRequestException ex)
-        {
-            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, Error: LlmErrors.ConnectionFailed, Message: ex.Message));
-        }
+        var latency = (long)clock.GetElapsedTime(started).TotalMilliseconds;
+        return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, result.Dimension, result.Model,
+            result.Problem == EmbeddingErrors.ModelSubstituted, latency, result.Problem));
     }
 
     private static async IAsyncEnumerable<SseItem<StreamEvent>> Single(StreamEvent error)

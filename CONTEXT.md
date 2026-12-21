@@ -339,7 +339,7 @@ An LLM call whose reply is one JSON object matching a schema, used for structure
 _Avoid_: Structured output call, function call
 
 **Embeddings**:
-A provider's optional endpoint that turns a memory, or a round's query, into a vector: its model, the vectors' dimension and a prefix scheme. With it, retrieval also scores how alike each memory and the round are (their **cosine**), less than a match of words; without it, or before the memories have vectors of the current model and scheme, retrieval is the search alone. Memories are embedded in the background after they are archived, and those from before the endpoint are **backfilled**; a change of model or scheme makes them be embedded again.
+A provider's optional endpoint that turns a memory, or a round's query, into a vector: its model, the vectors' dimension and a prefix scheme. With it, retrieval also scores how alike each memory and the round are (their **cosine**), less than a match of words; without it, or before the memories have vectors of the current model and scheme, retrieval is the search alone. Memories are embedded in the background after they are archived, and those from before the endpoint are **backfilled**; a change of model or scheme makes them be embedded again. A memory the endpoint refuses on its own is skipped for a while, and the others still get their vectors.
 _Avoid_: Semantic search, RAG, vector index
 
 **Model substitution**:

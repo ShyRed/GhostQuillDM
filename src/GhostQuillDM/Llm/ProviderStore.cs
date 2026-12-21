@@ -143,40 +143,28 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         return new LlmTarget(id, endpoint, reader.GetString(3));
     }
 
+    /// <summary>The columns an embeddings endpoint is read from, of the provider <c>p</c>; and the condition that it has one.</summary>
+    private const string EmbeddingColumns =
+        "p.base_url, p.api_key_protected, p.name, p.embedding_base_url, p.embedding_api_key_protected, p.embedding_model, p.embedding_dimension, "
+        + "p.embedding_prefix, p.embedding_version";
+
+    private const string HasEmbeddings = "p.embedding_model IS NOT NULL AND p.embedding_dimension IS NOT NULL";
+
     /// <summary>
     /// The provider's embeddings endpoint with its decrypted API key (#24, ADR-0029), or null when the provider names no embedding model (or does
     /// not exist). Its base URL is its own, or the provider's. Its API key is its own; without one, the provider's chat key goes along only when the
-    /// endpoint is on the provider's own origin (<see cref="SameOrigin"/>), so a separate server never receives it.
+    /// endpoint is on the provider's own origin (<see cref="SameOrigin"/>), so a separate server never receives it. Its own key is forgotten
+    /// whenever the endpoint's server changes (<see cref="UpdateAsync"/>), so it never reaches another server either.
     /// </summary>
     public async Task<EmbeddingTarget?> GetEmbeddingTargetAsync(long id, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
-            """
-            SELECT base_url, api_key_protected, name, embedding_base_url, embedding_api_key_protected, embedding_model, embedding_dimension, embedding_prefix
-            FROM providers WHERE id = $id AND embedding_model IS NOT NULL AND embedding_dimension IS NOT NULL
-            """).With("$id", id);
+        await using var command = connection.Command($"SELECT {EmbeddingColumns} FROM providers p WHERE p.id = $id AND {HasEmbeddings}").With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? EmbeddingTargetOf(id, reader) : null;
-    }
-
-    /// <summary>The embeddings endpoint of the provider an adventure plays with (<see cref="GetEmbeddingTargetAsync"/>), or null.</summary>
-    public async Task<EmbeddingTarget?> GetAdventureEmbeddingTargetAsync(long adventureId, CancellationToken ct = default)
-    {
-        await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command(
-            """
-            SELECT p.base_url, p.api_key_protected, p.name, p.embedding_base_url, p.embedding_api_key_protected, p.embedding_model, p.embedding_dimension,
-                p.embedding_prefix, p.id
-            FROM adventures a JOIN providers p ON p.id = a.provider_id
-            WHERE a.id = $id AND p.embedding_model IS NOT NULL AND p.embedding_dimension IS NOT NULL
-            """).With("$id", adventureId);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? EmbeddingTargetOf(reader.GetInt64(8), reader) : null;
-    }
-
-    private EmbeddingTarget EmbeddingTargetOf(long id, SqliteDataReader reader)
-    {
+        if (!await reader.ReadAsync(ct))
+        {
+            return null;
+        }
         var baseUrl = reader.GetString(0);
         var url = reader.GetNullableString(3) ?? baseUrl;
         var ownKey = reader.GetNullableString(4);
@@ -184,7 +172,32 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         var key = ownKey is not null ? _embeddingProtector.Unprotect(ownKey)
             : chatKey is not null && SameOrigin(url, baseUrl) ? _protector.Unprotect(chatKey)
             : null;
-        return new EmbeddingTarget(id, reader.GetString(2), new LlmEndpoint(url, key, reader.GetString(5)), reader.GetInt32(6), reader.GetString(7));
+        return new EmbeddingTarget(id, reader.GetString(2), new LlmEndpoint(url, key, reader.GetString(5)), reader.GetInt32(6), reader.GetString(7),
+            reader.GetInt64(8));
+    }
+
+    /// <summary>How often the provider has been saved (<c>embedding_version</c>), or null when it does not exist.</summary>
+    public async Task<long?> GetEmbeddingVersionAsync(long id, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command("SELECT embedding_version FROM providers WHERE id = $id").With("$id", id);
+        return await command.ExecuteScalarAsync(ct) is long version ? version : null;
+    }
+
+    /// <summary>
+    /// The key of the embeddings endpoint of the provider an adventure plays with (its provider, model, dimension and scheme), or null without one.
+    /// Reads no API key: a DM turn decrypts it only once it knows there are vectors to compare.
+    /// </summary>
+    public async Task<VectorKey?> GetAdventureEmbeddingKeyAsync(long adventureId, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var command = connection.Command(
+            $"""
+            SELECT p.id, p.embedding_model, p.embedding_dimension, p.embedding_prefix FROM adventures a JOIN providers p ON p.id = a.provider_id
+            WHERE a.id = $id AND {HasEmbeddings}
+            """).With("$id", adventureId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? new VectorKey(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetString(3)) : null;
     }
 
     /// <summary>Whether two base URLs name the same server: scheme, host and port.</summary>
@@ -221,7 +234,8 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
 
     /// <summary>
     /// Saves the provider. In the same transaction, the memory vectors it made that its embedding model, dimension and prefix scheme no longer make
-    /// are deleted (#24, ADR-0029): retrieval would never compare them again, and the memories are embedded again in the background.
+    /// are deleted (#24, ADR-0029): retrieval would never compare them again, and the memories are embedded again in the background. Its
+    /// embeddings version goes up, so the memories whose own embedding failed are tried again, and a call made before the save counts for nothing.
     /// </summary>
     public async Task<Provider?> UpdateAsync(long id, ProviderInput input, CancellationToken ct = default)
     {
@@ -230,14 +244,19 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         var keySql = input.ClearApiKey ? ", api_key_protected = NULL"
             : string.IsNullOrEmpty(input.ApiKey) ? string.Empty
             : ", api_key_protected = $key";
-        var embeddingKeySql = input.ClearEmbeddingApiKey ? ", embedding_api_key_protected = NULL"
-            : string.IsNullOrEmpty(input.EmbeddingApiKey) ? string.Empty
-            : ", embedding_api_key_protected = $embeddingKey";
+        // The embeddings key goes to the server it was entered for only: when the endpoint's server changes (its own URL, or the provider's when it
+        // has none) and no new key is given, the stored one is forgotten rather than sent to the new server.
+        var serverChanged = await EmbeddingOriginAsync(connection, transaction, id, ct) is { } before
+            && !SameOrigin(before, EmbeddingUrl(input.EmbeddingBaseUrl, input.BaseUrl!));
+        var embeddingKeySql = !string.IsNullOrEmpty(input.EmbeddingApiKey) && !input.ClearEmbeddingApiKey ? ", embedding_api_key_protected = $embeddingKey"
+            : input.ClearEmbeddingApiKey || serverChanged ? ", embedding_api_key_protected = NULL"
+            : string.Empty;
         await using (var command = connection.Command(
             $"""
             UPDATE providers SET name = $name, base_url = $url, narration_model = $narration, utility_model = $utility,
                 context_size = $context, max_parallel = $parallel, utility_context_size = $utilityContext, embedding_base_url = $embeddingUrl,
-                embedding_model = $embeddingModel, embedding_dimension = $embeddingDimension, embedding_prefix = $embeddingPrefix{keySql}{embeddingKeySql}
+                embedding_model = $embeddingModel, embedding_dimension = $embeddingDimension, embedding_prefix = $embeddingPrefix,
+                embedding_version = embedding_version + 1{keySql}{embeddingKeySql}
             WHERE id = $id
             """, transaction).With("$id", id))
         {
@@ -265,6 +284,18 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         }
         await transaction.CommitAsync(ct);
         return await GetAsync(id, ct);
+    }
+
+    /// <summary>The URL the embeddings endpoint is called at: its own, or the provider's.</summary>
+    private static string EmbeddingUrl(string? embeddingBaseUrl, string baseUrl) =>
+        string.IsNullOrWhiteSpace(embeddingBaseUrl) ? baseUrl.Trim() : embeddingBaseUrl.Trim();
+
+    /// <summary>The URL the provider's embeddings endpoint is called at now, or null when the provider does not exist.</summary>
+    private static async Task<string?> EmbeddingOriginAsync(SqliteConnection connection, SqliteTransaction transaction, long id, CancellationToken ct)
+    {
+        await using var find = connection.Command("SELECT base_url, embedding_base_url FROM providers WHERE id = $id", transaction).With("$id", id);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? EmbeddingUrl(reader.GetNullableString(1), reader.GetString(0)) : null;
     }
 
     public async Task<bool> DeleteAsync(long id, CancellationToken ct = default)

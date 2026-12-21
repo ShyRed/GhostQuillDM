@@ -3,14 +3,14 @@ namespace GhostQuillDM.Memory;
 /// <summary>
 /// A memory as the retrieval scores it (#20): its id, round, kind, importance and visibility, its relevance to the turn as the full-text search
 /// found it (<see cref="Words"/>, <see cref="Trigram"/>: the negated BM25 of the words table and of the trigram table, 0 when it did not match),
-/// whether it shares an entity with the current scene, and <see cref="Semantic"/>, the cosine similarity of its embedding with the turn's
+/// whether it shares an entity with the current scene, and <see cref="Cosine"/>, the cosine similarity of its embedding with the turn's
 /// (#24, ADR-0029), null when it has no vector of the adventure's current embedding model and scheme, or retrieval has none.
 /// </summary>
 public sealed record MemoryCandidate(long Id, int Round, string Kind, int Importance, string Visibility, double Words = 0, double Trigram = 0,
-    bool SharesEntity = false, double? Semantic = null);
+    bool SharesEntity = false, double? Cosine = null);
 
 /// <summary>
-/// A candidate with its score and the relevance and semantic similarity (in [0, 1], <see cref="MemoryScoring.Similarity"/>) that went into it, as
+/// A candidate with its score and the relevance and the embeddings' similarity (in [0, 1], <see cref="MemoryScoring.Similarity"/>) that went into it, as
 /// <see cref="MemoryScoring.Rank"/> ordered them.
 /// </summary>
 public sealed record ScoredMemory(MemoryCandidate Memory, double Relevance, double Score, double Similarity = 0);
@@ -20,9 +20,9 @@ public sealed record ScoredMemory(MemoryCandidate Memory, double Relevance, doub
 /// [0, 1]), with entity overlap added (docs/research/dm-memory.md §3). Pure: no database.
 /// <code>
 /// score = RecencyWeight · 0.5^(age / RecencyHalfLife) + ImportanceWeight · importance / 10 + RelevanceWeight · relevance + EntityWeight · shares
-///         + SemanticWeight · similarity
+///         + SimilarityWeight · similarity
 /// relevance = max(words / max(best words, RelevanceFloor), TrigramShare · trigram / max(best trigram, RelevanceFloor))
-/// similarity = clamp((cosine − mean cosine) / max(best cosine − mean cosine, SemanticSpreadFloor), 0, 1)
+/// similarity = clamp((cosine − mean cosine) / max(best cosine − mean cosine, SimilaritySpreadFloor), 0, 1)
 /// </code>
 /// <list type="bullet">
 /// <item>age: the rounds since the memory's round, at the round being written.</item>
@@ -31,7 +31,7 @@ public sealed record ScoredMemory(MemoryCandidate Memory, double Relevance, doub
 /// <see cref="RelevanceFloor"/>): a lone match of a word most memories hold does not count as a full one. A match in the trigram table only (part
 /// of a compound) counts <see cref="TrigramShare"/> as much.</item>
 /// <item>similarity: the optional embeddings' part (#24, ADR-0029), its cosine against the candidates that have one: the best scores 1, the mean
-/// and below 0, unless they are all much alike (<see cref="SemanticSpreadFloor"/>). Without any vector, no candidate gets it, and the score is the
+/// and below 0, unless they are all much alike (<see cref="SimilaritySpreadFloor"/>). Without any vector, no candidate gets it, and the score is the
 /// full-text one exactly.</item>
 /// <item>shares: 1 when the memory shares an entity with the current scene (<see cref="SharingEntity"/>), else 0.</item>
 /// </list>
@@ -67,13 +67,13 @@ public static class MemoryScoring
     /// less than a full match of words. Full-text search stays the primary signal: embedding models are weak in German (nomic-embed-text placed
     /// 2 or 3 of 7 German questions first, docs/research/local-llm-servers.md §3), so they add to it rather than replace it.
     /// </summary>
-    public const double SemanticWeight = 1.0;
+    public const double SimilarityWeight = 1.0;
 
     /// <summary>
     /// The least spread between the best and the mean cosine that the similarity is measured against: embedding models give unrelated texts a
     /// cosine of some 0.4–0.5 and related ones 0.6–0.7 (nomic-embed-text, research §3), so a best match only 0.05 above the mean scores half.
     /// </summary>
-    public const double SemanticSpreadFloor = 0.1;
+    public const double SimilaritySpreadFloor = 0.1;
 
     /// <summary>What a match in the trigram table only (a part of a compound, a substring) counts against the best match of words.</summary>
     public const double TrigramShare = 0.5;
@@ -92,7 +92,7 @@ public static class MemoryScoring
     {
         var bestWords = candidates.Select(c => c.Words).DefaultIfEmpty(0).Max();
         var bestTrigram = candidates.Select(c => c.Trigram).DefaultIfEmpty(0).Max();
-        var cosines = candidates.Where(c => c.Semantic is not null).Select(c => c.Semantic!.Value).ToList();
+        var cosines = candidates.Where(c => c.Cosine is not null).Select(c => c.Cosine!.Value).ToList();
         var (mean, best) = cosines.Count == 0 ? (0, 0) : (cosines.Average(), cosines.Max());
         return [.. candidates
             .Select(c =>
@@ -111,11 +111,11 @@ public static class MemoryScoring
             TrigramShare * Math.Max(0, candidate.Trigram) / Math.Max(bestTrigram, RelevanceFloor));
 
     /// <summary>
-    /// A candidate's semantic similarity in [0, 1] (see <see cref="MemoryScoring"/>), given the mean and the best cosine of the candidates that
+    /// A candidate's similarity by the embeddings in [0, 1] (see <see cref="MemoryScoring"/>), given the mean and the best cosine of the candidates that
     /// have a vector; 0 without one.
     /// </summary>
-    public static double Similarity(MemoryCandidate candidate, double mean, double best) => candidate.Semantic is { } cosine
-        ? Math.Clamp((cosine - mean) / Math.Max(best - mean, SemanticSpreadFloor), 0, 1)
+    public static double Similarity(MemoryCandidate candidate, double mean, double best) => candidate.Cosine is { } cosine
+        ? Math.Clamp((cosine - mean) / Math.Max(best - mean, SimilaritySpreadFloor), 0, 1)
         : 0;
 
     /// <summary>
@@ -128,7 +128,7 @@ public static class MemoryScoring
             + (ImportanceWeight * Math.Clamp(candidate.Importance, 1, 10) / 10)
             + (RelevanceWeight * relevance)
             + (candidate.SharesEntity ? EntityWeight : 0);
-        return candidate.Semantic is null ? score : score + (SemanticWeight * similarity);
+        return candidate.Cosine is null ? score : score + (SimilarityWeight * similarity);
     }
 
     /// <summary>

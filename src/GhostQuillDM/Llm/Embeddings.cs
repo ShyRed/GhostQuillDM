@@ -9,9 +9,10 @@ namespace GhostQuillDM.Llm;
 /// <summary>
 /// A provider's embeddings endpoint (#24, spec §7, ADR-0029): where to call it, the dimension its vectors must have, and its prefix scheme
 /// (<see cref="EmbeddingPrefixes"/>). <see cref="ProviderId"/> is also the lane of the job queue its calls wait in (the embeddings lane of that
-/// provider, <see cref="LlmJob.Embeddings"/>).
+/// provider, <see cref="LlmJob.Embeddings"/>). <see cref="Version"/>: how often the provider had been saved when it was read
+/// (<c>embedding_version</c>).
 /// </summary>
-public sealed record EmbeddingTarget(long ProviderId, string ProviderName, LlmEndpoint Endpoint, int Dimension, string Prefix)
+public sealed record EmbeddingTarget(long ProviderId, string ProviderName, LlmEndpoint Endpoint, int Dimension, string Prefix, long Version = 0)
 {
     /// <summary>What a stored vector must have been made with to be compared with this endpoint's (ADR-0029): never mix models or schemes.</summary>
     public VectorKey Key => new(ProviderId, Endpoint.Model, Dimension, Prefix);
@@ -51,6 +52,35 @@ public static class EmbeddingErrors
 
     /// <summary>The provider has no embeddings endpoint.</summary>
     public const string NotConfigured = "embeddings_not_configured";
+
+    /// <summary>The stored API key cannot be decrypted (the Data Protection keys are gone).</summary>
+    public const string ApiKeyUnreadable = "api_key_unreadable";
+
+    /// <summary>
+    /// Whether a failed embeddings call says something about the whole endpoint rather than one of its inputs (ADR-0029): it cannot be reached or
+    /// took too long, refuses the key or the model (HTTP 401, 403, 404), is busy (408, 429), sends vectors of another dimension or another model's,
+    /// or its key cannot be read. Anything else (another HTTP error, 5xx included, an error in the reply, a vector of zeros) may be one input's,
+    /// such as llama.cpp's "input is too large to process": the batch is split to find it.
+    /// </summary>
+    public static bool IsProviderWide(string code, int? status) => code switch
+    {
+        LlmErrors.ConnectionFailed or LlmErrors.Timeout or DimensionMismatch or ModelSubstituted or ApiKeyUnreadable => true,
+        LlmErrors.HttpError => status is 401 or 403 or 404 or 408 or 429,
+        _ => false,
+    };
+}
+
+/// <summary>
+/// What an embeddings call came to (<see cref="LlmGateway.TryEmbedAsync"/>): its vectors, or the code it failed with (<see cref="LlmErrors"/>,
+/// <see cref="EmbeddingErrors"/>), the provider's message and HTTP status. <see cref="Result"/> is there also for a dimension mismatch or another
+/// model, for the test to report; its vectors are then of no use.
+/// </summary>
+public sealed record EmbeddingOutcome(EmbeddingResult? Result, string? Code = null, string? Message = null, int? Status = null)
+{
+    /// <summary>The usable vectors, or null.</summary>
+    public IReadOnlyList<float[]>? Vectors => Code is null ? Result?.Vectors : null;
+
+    public bool ProviderWide => Code is { } code && EmbeddingErrors.IsProviderWide(code, Status);
 }
 
 /// <summary>

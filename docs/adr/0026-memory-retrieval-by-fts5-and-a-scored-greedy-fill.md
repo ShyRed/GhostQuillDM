@@ -93,7 +93,7 @@ Measured by `MemoryRetrievalSpeedTests`, run alone after the parallel tests, on 
 - The worst case, a vocabulary of 50 story words so every memory matches nearly every term: about 19 ms.
 - Ten times the server's memories, nine more adventures as large: the same, 16–19 ms.
 
-The test fails above 150 ms, and when ten times the server's memories cost more than about twice as much. It runs everywhere, CI included. The absolute bound has generous headroom for slow shared runners (one took 51 ms against an earlier bound of 40 ms), so it only catches an order-of-magnitude regression. The relative bound pins the scaling, as a slow runner slows both sides alike.
+The test fails above 150 ms, and when ten times the server's memories cost more than about twice as much. It runs everywhere, CI included. The absolute bound has generous headroom for slow shared runners (one took 51 ms against an earlier bound of 40 ms), so it only catches an order-of-magnitude regression. The relative bound pins the scaling. It compares the fastest of each side's 15 runs, which a runner busy with something else for a while rarely slows, where the median of one side alone could be.
 
 ## Considered options
 

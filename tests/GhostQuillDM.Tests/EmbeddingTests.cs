@@ -28,7 +28,8 @@ public sealed record EmbeddingTestRow(string? RequestedModel, int? ConfiguredDim
 public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 {
     /// <summary>What takes a database back from migration 0021, for tests that migrate an older one again.</summary>
-    public const string UndoMigration0021 = "DROP TABLE memory_vectors; ALTER TABLE providers DROP COLUMN embedding_base_url; "
+    public const string UndoMigration0021 = "DROP TABLE memory_vector_failures; DROP TABLE memory_vectors; "
+        + "ALTER TABLE providers DROP COLUMN embedding_version; ALTER TABLE providers DROP COLUMN embedding_base_url; "
         + "ALTER TABLE providers DROP COLUMN embedding_api_key_protected; ALTER TABLE providers DROP COLUMN embedding_model; "
         + "ALTER TABLE providers DROP COLUMN embedding_dimension; ALTER TABLE providers DROP COLUMN embedding_prefix;";
 
@@ -38,13 +39,15 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
     private TestApp App => _app ??= NewApp();
 
-    private TestApp NewApp(string queryTimeout = "00:00:05", string batchInterval = "00:00:00") => new(dataDirectory: _directory, settings: new Dictionary<string, string>
+    private TestApp NewApp(string queryTimeout = "00:00:05", string batchInterval = "00:00:00", string retryDelay = "01:00:00",
+        string callTimeout = "00:02:00") => new(dataDirectory: _directory, settings: new Dictionary<string, string>
     {
         ["GhostQuill:TurnFinalRetryDelay"] = "00:00:00.050",
         ["GhostQuill:EmbeddingBatchInterval"] = batchInterval,
         ["GhostQuill:EmbeddingSweepInterval"] = "00:00:00.200",
-        ["GhostQuill:EmbeddingRetryDelay"] = "01:00:00",
+        ["GhostQuill:EmbeddingRetryDelay"] = retryDelay,
         ["GhostQuill:EmbeddingQueryTimeout"] = queryTimeout,
+        ["GhostQuill:EmbeddingCallTimeout"] = callTimeout,
     });
 
     public async ValueTask DisposeAsync()
@@ -133,6 +136,31 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         var detail = await admin.CallOk(call.Id);
         Assert.Equal([("input", "search_document: The lighthouse keeper hid the silver key under the third step.")],
             detail.Messages.Select(m => (m.Role, m.Content)));
+
+        // The embeddings key goes only to the server it was entered for: when the endpoint moves to the provider's server without a new key, the
+        // stored one is forgotten, and the provider's own key goes there instead.
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic")))
+            .StatusCode);
+        Assert.False((await admin.GetFromJsonAsync<List<EmbeddingProviderRow>>("/api/admin/providers"))!.Single().HasEmbeddingApiKey);
+        Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
+        Assert.Equal("Bearer chat-key", chat.EmbeddingRequests[^1].Authorization);
+        // Moved to another server with a new key, then to a third one without: the third gets none of them.
+        var third = await ServerAsync(Reply("never"));
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
+            embeddingUrl: embeddings.BaseUrl, embeddingKey: "embedding-key-2"))).StatusCode);
+        Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
+        Assert.Equal("Bearer embedding-key-2", embeddings.EmbeddingRequests[^1].Authorization);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
+            embeddingUrl: third.BaseUrl))).StatusCode);
+        Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
+        Assert.Null(Assert.Single(third.EmbeddingRequests).Authorization);
+        // A save that keeps the server keeps the key.
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
+            embeddingUrl: embeddings.BaseUrl, embeddingKey: "embedding-key-3"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
+            embeddingUrl: embeddings.BaseUrl + "/"))).StatusCode);
+        Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
+        Assert.Equal("Bearer embedding-key-3", embeddings.EmbeddingRequests[^1].Authorization);
 
         // Without a key of its own, an endpoint on another server gets no key at all: the chat key never leaves the provider's own server.
         Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
@@ -265,7 +293,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         await WaitForVectorsAsync(table.Id, "round 1's vectors");
         Assert.Equal(4, Vectors(table.Id));
         Assert.Contains(table.Llm.EmbeddingInputs, inputs => inputs.Contains("MILL-FACT: the old mill burned down long ago."));
-        Assert.Contains((await table.Admin.CallsOk(table.Id)).Calls, c => c.Purpose == "embedding" && c.Outcome == "ok");
+        // The call log is written in the background: wait for its row.
+        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
+            table.Id) >= 1, "the embedder's call in the call log");
 
         // Memories without a vector (here written behind the server's back, as before the endpoint was configured) are embedded 16 to a call.
         App.Scalar($"""
@@ -303,8 +333,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         Assert.NotEqual(rebuiltIds, App.Text("SELECT group_concat(id) FROM (SELECT id FROM memories WHERE adventure_id = $id ORDER BY id)", table.Id));
         Assert.Equal(MemoryCount(table.Id), Vectors(table.Id));
 
-        // Deleting the provider deletes the vectors it made; deleting the adventure deletes its memories with theirs.
-        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/providers/{table.ProviderId}")).StatusCode);
+        // Deleting the adventure deletes its memories with their vectors.
+        Assert.NotEqual(0, App.Count("memory_vectors"));
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).StatusCode);
         Assert.Equal(0, App.Count("memory_vectors"));
     }
 
@@ -355,7 +386,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
     [Fact]
     public async Task Retrieval_adds_the_cosine_when_vectors_exist_and_is_byte_for_byte_the_full_text_one_without_them_or_when_the_query_fails_or_is_late()
     {
-        _app = NewApp(queryTimeout: "00:00:00.300");
+        _app = NewApp(queryTimeout: "00:00:01");
         var table = await PlayingAsync(RoundZero(("WYRM-FACT: the wyrm sleeps beneath the glacier.", 2), ("MILL-FACT: the old mill burned down long ago.", 6),
                 ("HARBOUR-FACT: ships rot in the harbour.", 5)),
             "Gulls cry.", "Rain falls.", "The ice cracks.", "The ice cracks again.", "The ice cracks once more.", "The ice cracks still.",
@@ -402,7 +433,17 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         var watch = Stopwatch.StartNew();
         var late = await retrieval.RetrieveAsync(query);
         var lateMs = watch.Elapsed.TotalMilliseconds;
-        Assert.InRange(lateMs, 250, 1500);
+        Assert.InRange(lateMs, 900, 3000);
+
+        // The query's vector has another dimension, or comes from another model: compared with nothing, and the prompt is the full-text one.
+        table.Llm.Embeddings = Route(IsQuery, Embed(dimension: 512), Embed());
+        await RegenerateAsync(table, 3, ++requests);
+        Assert.Equal(fullText, LatestPrompt(table));
+        table.Llm.Embeddings = Route(IsQuery, Embed(model: "text-embedding-other"), Embed());
+        await RegenerateAsync(table, 3, ++requests);
+        Assert.Equal(fullText, LatestPrompt(table));
+        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND round = 3 "
+            + "AND outcome IN ('embedding_dimension_mismatch', 'embedding_model_substituted')", table.Id) == 2, "the wrong queries in the call log");
 
         // The query embedded in time: the wyrm fact, the most like the round, comes first, ahead of more important ones.
         table.Llm.Embeddings = Embed();
@@ -500,4 +541,163 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         Assert.Equal(memories, Vectors(id));
         Assert.All(llm.EmbeddingInputs, inputs => Assert.InRange(inputs.Count, 1, MemoryEmbedder.BatchSize));
     }
+
+    private long Failures(long adventureId) => App.Scalar(
+        "SELECT COUNT(*) FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id WHERE m.adventure_id = $id", adventureId);
+
+    /// <summary>The provider as the admins' list shows it, with the newest failure of its background embedding.</summary>
+    private static async Task<JsonElement> ProviderView(Table table) =>
+        (await table.Admin.GetFromJsonAsync<JsonElement>("/api/admin/providers")).EnumerateArray().Single(p => p.GetProperty("id").GetInt64() == table.ProviderId);
+
+    [Fact]
+    public async Task One_memory_the_server_always_refuses_is_skipped_and_every_other_memory_still_gets_its_vector()
+    {
+        var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6), ("POISON-FACT: a text this server refuses.", 5),
+            ("HARBOUR-FACT: ships rot in the harbour.", 5)), "Gulls cry.", "Rain falls.", "Snow falls.");
+        // llama.cpp answers a batch holding one input too large for it with HTTP 500, every time.
+        bool Poisoned(JsonElement body) => body.GetProperty("input").EnumerateArray().Any(i => i.GetString()!.Contains("POISON", StringComparison.Ordinal));
+        table.Llm.Embeddings = Route(Poisoned, HttpError(500, """{"error":{"message":"input is too large to process. increase the physical batch size"}}"""),
+            Embed());
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+
+        await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        // The batch is split until the one input that fails alone is found; it is recorded, the others get their vectors.
+        await PlayEvents.WaitUntilAsync(() => Vectors(table.Id) == MemoryCount(table.Id) - 1 && Failures(table.Id) == 1, "all vectors but one");
+        Assert.Equal("POISON-FACT: a text this server refuses.", App.Text(
+            "SELECT m.text FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id WHERE m.adventure_id = $id", table.Id));
+        Assert.Equal("http_error 1", App.Text("SELECT f.error || ' ' || f.attempts FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
+            + "WHERE m.adventure_id = $id", table.Id));
+        int PoisonCalls() => table.Llm.EmbeddingInputs.Count(i => i.Any(text => text.Contains("POISON", StringComparison.Ordinal)));
+        var tried = PoisonCalls();
+
+        // Its provider is not backed off: the next round's memories get theirs at once (the retry delay is an hour), and the refused memory is not
+        // asked for again until it is due.
+        await PlayRoundAsync(table, 2, "Mira waits for the rain to stop.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 1);
+        await PlayEvents.WaitUntilAsync(() => Vectors(table.Id) == MemoryCount(table.Id) - 1, "the next round's vectors");
+        await Task.Delay(600);
+        Assert.Equal(tried, PoisonCalls());
+        Assert.False((await ProviderView(table)).TryGetProperty("embeddingError", out _));
+
+        // Saving the provider gives it a fresh chance.
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+        await PlayEvents.WaitUntilAsync(() => PoisonCalls() > tried, "the refused memory tried again");
+        await PlayEvents.WaitUntilAsync(() => App.Text("SELECT f.attempts || ' ' || f.version FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
+            + "WHERE m.adventure_id = $id", table.Id) == "1 2", "the failure recorded for the new version");
+        Assert.Equal(MemoryCount(table.Id) - 1, Vectors(table.Id));
+    }
+
+    [Fact]
+    public async Task A_provider_that_cannot_be_reached_is_backed_off_shown_on_the_providers_page_and_tried_again_when_the_back_off_ends()
+    {
+        _app = NewApp(retryDelay: "00:00:01");
+        var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6)), "Gulls cry.", "Rain falls.");
+        table.Llm.Embeddings = Refuse();
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+        await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        // A connection failure is about the whole endpoint: no memory is marked, the provider rests, and the providers page says why.
+        string? shown = null;
+        await PlayEvents.WaitUntilAsync(() =>
+        {
+            shown = ProviderView(table).GetAwaiter().GetResult().TryGetProperty("embeddingError", out var error) ? error.GetString() : null;
+            return shown is not null;
+        }, "the failure on the providers page");
+        Assert.Equal("connection_failed", shown);
+        Assert.Equal(0, Failures(table.Id));
+
+        // Once the back-off has passed, without a save, the provider is tried again; it works now, and the failure is gone from the page.
+        table.Llm.Embeddings = Embed();
+        await WaitForVectorsAsync(table.Id, "the vectors after the back-off");
+        Assert.False((await ProviderView(table)).TryGetProperty("embeddingError", out _));
+        // One refused call (the HTTP client may send it twice on a pooled connection the server dropped), and the next one only after the back-off.
+        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
+            table.Id) >= 1, "the successful call in the call log");
+        var calls = (await table.Admin.CallsOk(table.Id)).Calls.Where(c => c.Purpose == "embedding").OrderBy(c => c.At).ToList();
+        Assert.Equal(["connection_failed", "ok"], calls.Select(c => c.Outcome));
+        Assert.True(calls[1].At - calls[0].At >= TimeSpan.FromMilliseconds(900), $"{(calls[1].At - calls[0].At).TotalMilliseconds} ms");
+    }
+
+    /// <summary>Writes an active adventure of the host (user 2) with provider <paramref name="providerId"/>, round 0 archived and its memories.</summary>
+    private long AdventureWithMemories(long providerId, params string[] facts)
+    {
+        var id = App.Scalar($"""
+            INSERT INTO adventures (host_id, title, language, max_players, invite_code, created_at, state, provider_id)
+            VALUES (2, 'Second', 'en', 4, '{Guid.NewGuid():N}', '2026-12-01T00:00:00Z', 'active', {providerId}) RETURNING id
+            """);
+        App.Scalar($"""
+            INSERT INTO rounds (adventure_id, number, created_at) VALUES ({id}, 0, '2026-12-01T00:00:00Z') RETURNING 0
+            """);
+        App.Scalar($"""
+            INSERT INTO dm_turns (round_id, attempt, status, text, created_at)
+            SELECT id, 1, 'done', 'Turn 0.', '2026-12-01T00:00:00Z' FROM rounds WHERE adventure_id = {id} RETURNING 0
+            """);
+        App.Scalar($"""
+            UPDATE rounds SET final_dm_turn_id = (SELECT id FROM dm_turns WHERE round_id = rounds.id), final_at = '2026-12-01T00:00:00Z'
+            WHERE adventure_id = {id} RETURNING 0
+            """);
+        App.Scalar($"""
+            INSERT INTO round_archives (round_id, adventure_id, round, dm_turn_id, scene_ended, archived_at)
+            SELECT id, adventure_id, number, final_dm_turn_id, 0, '2026-12-01T00:00:00Z' FROM rounds WHERE adventure_id = {id} RETURNING 0
+            """);
+        foreach (var fact in facts)
+        {
+            App.Scalar($"""
+                INSERT INTO memories (adventure_id, round_id, round, kind, text, importance, visibility, created_at)
+                SELECT {id}, round_id, 0, 'fact', '{fact}', 5, 'public', 'x' FROM round_archives WHERE adventure_id = {id} RETURNING 0
+                """);
+        }
+        return id;
+    }
+
+    [Fact]
+    public async Task A_hanging_endpoint_holds_up_no_other_provider_and_a_call_made_before_a_save_neither_stores_old_vectors_nor_backs_the_provider_off()
+    {
+        var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6)), "Gulls cry.", "Rain falls.");
+        var release = new TaskCompletionSource();
+        table.Llm.Embeddings = async context =>
+        {
+            await Task.WhenAny(release.Task, Task.Delay(TimeSpan.FromSeconds(20), context.RequestAborted)).ContinueWith(_ => { });
+            await Embed()(context);
+        };
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+        await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        await PlayEvents.WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count >= 1, "the hanging call");
+
+        // Another provider's adventure gets its vectors while the first endpoint hangs.
+        var other = await ServerAsync(Reply("never"));
+        var created = await table.Admin.PostAsJsonAsync("/api/admin/providers", ProviderBody(other.BaseUrl));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var second = AdventureWithMemories((await created.Content.ReadFromJsonAsync<EmbeddingProviderRow>())!.Id, "A lantern swings.", "A gate creaks.");
+        await WaitForVectorsAsync(second, "the other provider's vectors");
+        Assert.Equal(0, Vectors(table.Id));
+
+        // The admin turns the first endpoint off while its call hangs: when the call comes back, its vectors are of an old key and are not stored.
+        await Save(table, ProviderBody(table.Llm.BaseUrl, embeddingModel: null, dimension: null));
+        release.SetResult();
+        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding'", table.Id) >= 1,
+            "the hanging call's end in the call log");
+        await Task.Delay(300);
+        Assert.Equal(0, Vectors(table.Id));
+
+        // A call that fails about the whole endpoint after the provider was saved meanwhile backs nothing off: the new settings get their chance at
+        // once (the retry delay is an hour).
+        var aborted = new TaskCompletionSource();
+        var calls = table.Llm.EmbeddingRequests.Count;
+        table.Llm.Embeddings = async context =>
+        {
+            await Task.WhenAny(aborted.Task, Task.Delay(TimeSpan.FromSeconds(20)));
+            context.Abort();
+        };
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+        await PlayEvents.WaitUntilAsync(() => table.Llm.EmbeddingRequests.Count > calls, "the call that will fail");
+        table.Llm.Embeddings = Embed();
+        await Save(table, ProviderBody(table.Llm.BaseUrl, prefix: "nomic"));
+        aborted.SetResult();
+        await WaitForVectorsAsync(table.Id, "the vectors of the settings saved meanwhile");
+        Assert.Equal(MemoryCount(table.Id), Vectors(table.Id, "prefix = 'nomic'"));
+    }
 }
+

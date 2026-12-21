@@ -9,6 +9,8 @@ ALTER TABLE providers ADD COLUMN embedding_api_key_protected TEXT;
 ALTER TABLE providers ADD COLUMN embedding_model TEXT;
 ALTER TABLE providers ADD COLUMN embedding_dimension INTEGER CHECK (embedding_dimension IS NULL OR embedding_dimension BETWEEN 1 AND 8192);
 ALTER TABLE providers ADD COLUMN embedding_prefix TEXT NOT NULL DEFAULT 'none' CHECK (embedding_prefix IN ('none', 'nomic'));
+-- Bumped by every save of the provider: a call made before the save neither backs the provider off nor marks a memory as failing.
+ALTER TABLE providers ADD COLUMN embedding_version INTEGER NOT NULL DEFAULT 0;
 
 -- A memory's vector: L2-normalised float32, little-endian, made by the provider, model, dimension and prefix scheme it names. Retrieval compares
 -- only the vectors of the adventure's current provider's model, dimension and scheme, so a change of any of them invalidates the vectors before
@@ -25,3 +27,19 @@ CREATE TABLE memory_vectors (
 );
 CREATE INDEX memory_vectors_adventure ON memory_vectors (adventure_id, provider_id, model, dimension, prefix);
 CREATE INDEX memory_vectors_provider ON memory_vectors (provider_id);
+
+-- A memory whose own embedding failed (a server refusing that one input, e.g. llama.cpp's "input is too large to process", or a vector of
+-- zeros): the background embedding skips it until next_try_at, waiting twice as long after each failure, so one memory never holds up the
+-- others or its provider. Kept per key and provider version: a vector made later, a new key, a save of the provider (it may have fixed the
+-- cause) or the memory's end makes it moot.
+CREATE TABLE memory_vector_failures (
+    memory_id    INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    provider_id  INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    model        TEXT    NOT NULL,
+    dimension    INTEGER NOT NULL,
+    prefix       TEXT    NOT NULL,
+    version      INTEGER NOT NULL,
+    attempts     INTEGER NOT NULL CHECK (attempts >= 1),
+    error        TEXT    NOT NULL,
+    next_try_at  TEXT    NOT NULL
+);
