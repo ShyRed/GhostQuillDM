@@ -99,4 +99,12 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(MemoryRebuildRequest))]
 [JsonSerializable(typeof(MemoryRebuildResponse))]
 [JsonSerializable(typeof(ChapterStatus))]
+[JsonSerializable(typeof(CodexResponse))]
+[JsonSerializable(typeof(CodexCard))]
+[JsonSerializable(typeof(CodexChapter))]
+[JsonSerializable(typeof(CodexSynopsis))]
+[JsonSerializable(typeof(CodexCardRequest))]
+[JsonSerializable(typeof(CodexNoteRequest))]
+[JsonSerializable(typeof(CodexTextRequest))]
+[JsonSerializable(typeof(CodexChangedEvent))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

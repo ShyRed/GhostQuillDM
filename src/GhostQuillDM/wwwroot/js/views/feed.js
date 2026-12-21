@@ -14,7 +14,7 @@ const RETRY_MAX_MS = 30000;
 // Persisted feed events carry an id; the browser keeps the last one for events without, so only these may be checked against it.
 const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
   'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed', 'player_joined', 'player_left',
-  'character_joined', 'character_status', 'character_died'];
+  'character_joined', 'character_status', 'character_died', 'codex_changed'];
 // Changes to the players and the cast (#14): a line in the story each.
 const CAST_CHANGES = new Set(['player_joined', 'player_left', 'character_joined', 'character_status', 'character_died']);
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
@@ -54,7 +54,9 @@ export async function feedView(app, id) {
         stateBadge,
         el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })),
         status)),
-    el('a', { class: 'btn', href: `#/adventures/${id}` }, t('feed.details')));
+    el('div', { class: 'actions' },
+      el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
+      el('a', { class: 'btn', href: `#/adventures/${id}` }, t('feed.details'))));
 
   const connection = feedConnection(app, id, {
     status(state) {
@@ -714,6 +716,16 @@ export function storyPanel(adventure) {
     list.append(el('p', { class: 'story-event' }, el('span', {}, text), el('time', { datetime: at }, ` · ${formatTime(at)}`)));
   }
 
+  /** The story's line for the host's edit of the Codex (#22): it names only what is public, so a secret's edit is a line without content. */
+  function codexText(data) {
+    switch (data.entry) {
+      case 'card': return t('story.codexCard', { name: data.name });
+      case 'chapter': return t('story.codexChapter', { first: data.firstRound, last: data.lastRound });
+      case 'synopsis': return t('story.codexSynopsis');
+      default: return t('story.codexChanged');
+    }
+  }
+
   /** The story's line for a change to the players or the cast (#14). */
   function castText(type, data) {
     switch (type) {
@@ -735,6 +747,10 @@ export function storyPanel(adventure) {
     keepScrolled(() => {
       if (CAST_CHANGES.has(type)) {
         storyEvent(castText(type, data), data.at);
+        return;
+      }
+      if (type === 'codex_changed') {
+        storyEvent(codexText(data), data.at);
         return;
       }
       if (type === 'turn_deadline') {

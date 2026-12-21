@@ -11,7 +11,9 @@
 # threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), a later DM turn's prompt
 # reading the round summaries and a triggered card with the model's calibration stored (#19) and retrieved facts (#20), the host ending a chapter
 # whose summary and the synopsis that later prompt reads too, also after the rebuild (#21), a provider's embeddings endpoint tested, the memories
-# embedded in the background and a regenerated DM turn's retrieval lifted by the cosine (#24), the server settings and a
+# embedded in the background and a regenerated DM turn's retrieval lifted by the cosine (#24), the Codex read by a player without anything
+# DM-only and the host's pinned edit of a card that a later Archivist pass and the rebuild keep, and finishing closing the last chapter (#22),
+# the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
@@ -268,6 +270,37 @@ grep -q '"holdingBack":true' "$ROUNDS" || fail "a character without an action wa
 grep -q '"round":1,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 1's DM turn did not arrive"
 grep -q '"round":2,"attempt":1,"text":"Der Boden' "$ROUNDS" || fail "round 2's DM turn did not arrive"
 grep -q 'event: dm_turn_delta' "$ROUNDS" || fail "the DM turns were not streamed"
+
+echo "== Codex: a player reads the public memory without anything DM-only, the host edits the dragon's card, pinned (#22, new JSON types under AOT)"
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory" | grep_q '"name":"Drache"' && break; sleep 0.2; done
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex" >"$WORK/codex-player.json" || fail "the player could not read the Codex"
+"$PYTHON" - "$WORK/codex-player.json" <<'PY' || fail "the player's Codex is wrong"
+import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+codex = json.loads(text)
+assert codex["secrets"] is False and codex["host"] is False and codex["canEdit"] is False, codex
+cards = {c["name"]: c for c in codex["cards"]}
+assert cards["Drache"]["description"] == "Ein alter Drache, der in der Höhle schläft." and cards["Drache"]["visibility"] == "public", cards
+assert all("id" not in c for c in codex["cards"]), codex["cards"]
+# The dragon's notes and the facts about it are DM-only: never in a player's Codex.
+assert "dm_only" not in text and "regt sich" not in text and "schon bemerkt" not in text, text
+assert len(codex["characters"]) == 1 and codex["characters"][0]["name"].startswith("Jörg"), codex["characters"]
+print("player codex ok")
+PY
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex?secrets=true")"
+[[ "$STATUS" == "403" ]] || fail "a player's request for the Codex's secrets returned $STATUS instead of 403"
+# Players get no card ids (their gaps would count the secret cards); the host's view has them.
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex" >"$WORK/codex-host.json" || fail "the host could not read the Codex"
+DRAGON_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["cards"] if c["name"] == "Drache"))' "$WORK/codex-host.json")"
+# An edit names the version of the card it was made from (a card changed since is refused, card_changed).
+DRAGON_VERSION="$("$PYTHON" -c 'import json, sys; print(next(c["version"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["cards"] if c["name"] == "Drache"))' "$WORK/codex-host.json")"
+printf '{"name":"Drache","kind":"npc","aliases":["der Drache","Drachen"],"description":"Ein alter Drache, vom Host festgelegt.","visibility":"public","status":"active","version":%s}' "$DRAGON_VERSION" >"$WORK/dragon.json"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/dragon.json" "$URL/api/adventures/${ADVENTURE_ID}/codex/cards/${DRAGON_ID}")"
+[[ "$STATUS" == "403" ]] || fail "a player's Codex edit returned $STATUS instead of 403"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" --data-binary "@$WORK/dragon.json" "$URL/api/adventures/${ADVENTURE_ID}/codex/cards/${DRAGON_ID}" \
+  | grep_q '"pinned":\["name","kind","aliases","description","visibility","status"\]' || fail "the host's edit of the dragon's card is not pinned"
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/codex?secrets=true" | grep_q '"secrets":true.*"visibility":"dm_only"' \
+  || fail "the host's view of the Codex's secrets shows nothing DM-only"
 echo "== call log: the admin reads the adventure's LLM calls with prompt and reply; players cannot (#16, new JSON types under AOT)"
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep_q '"round":2' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | tee "$WORK/calls.json"
@@ -674,21 +707,24 @@ npc = cards["Nachzuegler"]
 assert npc["kind"] == "npc" and npc["origin"] == "character" and npc["characterId"] and npc["round"] == 10, npc
 dragon = cards["Drache"]
 assert dragon["kind"] == "npc" and dragon["status"] == "active" and dragon["aliases"] == ["der Drache", "Drachen"], dragon
-assert dragon["description"] == "Ein alter Drache, der erwacht ist.", dragon
-assert [(h["round"], h["value"]) for h in dragon["history"] if h["field"] == "description"] == [
-    (0, "Ein alter Drache, der in der Höhle schläft."), (2, "Ein alter Drache, der erwacht ist.")], dragon["history"]
+# The host pinned the card (#22) before round 2, whose Archivist wanted a new description: refused, its notes still added.
+assert dragon["description"] == "Ein alter Drache, vom Host festgelegt." and len(dragon["pinned"]) == 6, dragon
+assert [(h["round"], h["value"], h["source"], h["pinned"]) for h in dragon["history"] if h["field"] == "description"] == [
+    (0, "Ein alter Drache, der in der Höhle schläft.", "archivist", False), (1, "Ein alter Drache, vom Host festgelegt.", "host", True)], dragon["history"]
 assert [n["round"] for n in dragon["notes"]] == list(range(1, 11)) and all(n["visibility"] == "dm_only" for n in dragon["notes"]), dragon["notes"]
 # Facts link to the cards they name.
 cave = [f for f in facts if "Drachenhöhle" in f["entities"]][0]
 assert cave["entityCards"][cave["entities"].index("Drachenhöhle")] == cards["Drachenhöhle"]["id"], cave
-assert all(r["dropped"] == 0 for r in memory["rounds"]), memory["rounds"]
-# Chapters (#21): the host ended chapter 1 with round 1; chapter 2 (from round 2) is open, it would close after ten rounds. Closing chapter 1 wrote
-# its summary from its rounds' summaries and the synopsis from it.
-[chapter] = memory["chapters"]
+assert [r["dropped"] for r in memory["rounds"]] == [0, 0, 1] + [0] * 8, memory["rounds"]
+# Chapters (#21): the host ended chapter 1 with round 1; chapter 2 (from round 2) closed when the adventure finished (#22). Closing chapter 1
+# wrote its summary from its rounds' summaries and the synopsis from it; closing chapter 2 refreshed the synopsis from both.
+[chapter, last] = memory["chapters"]
 assert (chapter["number"], chapter["firstRound"], chapter["lastRound"], chapter["closedBy"], chapter["roundsSummarized"]) == (1, 0, 1, "host", 2), chapter
 assert chapter["summary"].startswith("fake-chapter-summary: In Kapitel 1 (Runden 0 bis 1)"), chapter
-[synopsis] = memory["synopses"]
-assert synopsis["text"].startswith("fake-synopsis: Die Geschichte bisher, aus 1 Kapiteln") and synopsis["throughRound"] == 1, synopsis
+assert (last["number"], last["firstRound"], last["lastRound"], last["closedBy"], last["roundsSummarized"]) == (2, 2, 10, "host", 9), last
+[synopsis, first] = memory["synopses"]
+assert synopsis["text"].startswith("fake-synopsis: Die Geschichte bisher, aus 2 Kapiteln") and synopsis["throughRound"] == 10, synopsis
+assert first["text"].startswith("fake-synopsis: Die Geschichte bisher, aus 1 Kapiteln") and first["throughRound"] == 1, first
 assert all(j["state"] == "done" for j in memory["chapterJobs"]) and len(memory["chapterJobs"]) == 11, memory["chapterJobs"]
 print("memory ok")
 PY
@@ -710,10 +746,13 @@ assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 1
 assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 11
 cards = {c["name"]: c for c in memory["cards"]}
 assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"} and len(cards["Drache"]["notes"]) == 10, memory["cards"]
-assert [h["round"] for h in cards["Drache"]["history"] if h["field"] == "description"] == [0, 2], cards["Drache"]["history"]
-# The chapter closed again where the host ended it, and the synopsis was written again from it (#21).
-assert [(c["firstRound"], c["lastRound"], c["closedBy"]) for c in memory["chapters"]] == [(0, 1, "host")], memory["chapters"]
-assert [s["throughRound"] for s in memory["synopses"]] == [1], memory["synopses"]
+# The host's pinned values stay through the rebuild, and round 2's Archivist is refused again (#22).
+assert [(h["round"], h["source"]) for h in cards["Drache"]["history"] if h["field"] == "description"] == [(0, "archivist"), (1, "host")], cards["Drache"]["history"]
+assert cards["Drache"]["description"] == "Ein alter Drache, vom Host festgelegt.", cards["Drache"]
+assert [r["dropped"] for r in memory["rounds"]] == [0, 0, 1] + [0] * 8, memory["rounds"]
+# The chapters closed again where the host ended them (chapter 2 at the finish), and the synopses were written again from them (#21, #22).
+assert [(c["firstRound"], c["lastRound"], c["closedBy"]) for c in memory["chapters"]] == [(0, 1, "host"), (2, 10, "host")], memory["chapters"]
+assert [s["throughRound"] for s in memory["synopses"]] == [10, 1], memory["synopses"]
 print("rebuild ok")
 PY
 

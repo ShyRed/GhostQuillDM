@@ -101,6 +101,8 @@ builder.Services.AddSingleton<ITurnFinalHook>(sp => sp.GetRequiredService<Archiv
 // #21's chapters: a chapter closes after the Archivist's job of its last round, and its summary and the synopsis are written then (ADR-0027).
 builder.Services.AddSingleton<ChapterStore>();
 builder.Services.AddSingleton<ChapterService>();
+builder.Services.AddSingleton<CodexStore>();
+builder.Services.AddSingleton<CodexService>();
 builder.Services.AddSingleton<ITurnFinalHook, ChapterHook>();
 builder.Services.AddSingleton<TurnFinalHooks>();
 builder.Services.AddSingleton<TurnFinality>();
@@ -209,6 +211,7 @@ app.MapCharacterEndpoints();
 app.MapTurnEndpoints();
 app.MapBackupEndpoints();
 app.MapMemoryEndpoints();
+app.MapCodexEndpoints();
 app.MapTurnFinalJobEndpoints();
 
 app.Run();
