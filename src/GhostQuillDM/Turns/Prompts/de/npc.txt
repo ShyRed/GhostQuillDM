@@ -1,0 +1,6 @@
+### {{name}}
+Konzept: {{concept}}
+Zustände: {{conditions}}
+Inventar: {{inventory}}
+Aussehen: {{appearance}}
+Hintergrund: {{background}}

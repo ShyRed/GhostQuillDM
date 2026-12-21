@@ -1,0 +1,1 @@
+- {{name}} has left the group: nobody plays {{name}} any more. Write {{name}} out of the story in a way that fits (leaving, staying behind, going their own way); from now on {{name}} is no longer a player character.

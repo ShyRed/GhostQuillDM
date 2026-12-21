@@ -33,11 +33,15 @@ The user who created an adventure and holds its powers (invite, approve, kick, t
 _Avoid_: Owner, GM, admin
 
 **Player**:
-A user taking part in an adventure through their character. Everyone whose join request was approved is a player, and so is the host once they have a character.
+A user taking part in an adventure through their character. Everyone whose join request was approved is a player, and so is the host once they have a character. A player stops being one by **leaving** or being **kicked** by the host; the host cannot leave (they finish or delete the adventure instead).
 _Avoid_: Member, participant
 
+**Kicked**:
+Taken out of an adventure by its host. The host may also **block** the user, so they cannot ask to join again until the host clears it.
+_Avoid_: Banned, removed
+
 **Max players**:
-The most players an adventure allows (the host counts only with a character); set by the host, never above the server's ceiling, which an admin sets.
+The most players an adventure allows, counting only current players (the host counts only with a character); set by the host, never above the server's ceiling, which an admin sets.
 _Avoid_: Seats, capacity
 
 **DM**:
@@ -81,11 +85,22 @@ _Avoid_: System prompt (that is only one of the messages)
 ### Characters and mechanics
 
 **Character**:
-A player's persona in one adventure; each player has exactly one per adventure. The player who built it is **the character's player**; a character can outlive its player's user and stay in the story without a player. Its name is unique in the adventure (ignoring case): mechanical tags find it by name.
+A player's persona in one adventure; each player has exactly one **current** character per adventure. The player who built it is **the character's player**. A character **loses its player** when they leave or are kicked, when their user is deleted, or when they build a new character after its death; it then stays in the event log, written out or as an NPC, and is no longer anyone's current character. Its name is unique in the adventure (ignoring case): mechanical tags find it by name.
 _Avoid_: PC, avatar, hero
 
+**Written out**:
+A character that lost its player and leaves the story: the DM's next turn is told to write it out, and later prompts no longer show it. The default when a player leaves or is kicked; always so for a dead character.
+_Avoid_: Retired, deleted
+
+**NPC conversion**:
+The host's choice, when kicking a player or until the DM's next turn after a player left, to keep the character in the story as an NPC instead of writing it out: the DM's next turn is told to voice it from now on, and later prompts list it with its sheet among the former player characters, no longer as a player character.
+_Avoid_: Adopting, possessing
+
+**Cast change**:
+A character joining, being written out, becoming an NPC, or dying by its player's consent. Each is told to exactly one DM turn: that of the round whose DM turn had not started when it happened. The opening is told none: it shows the cast as it is.
+
 **NPC**:
-A person or creature in the story that no player controls; the DM voices them.
+A person or creature in the story that no player controls; the DM voices them. A character becomes one by NPC conversion.
 
 **Character sheet**:
 A character's name, concept, appearance, background, attributes, HP, conditions, inventory and notes. The first four are the character's player's to write; the DM changes HP, conditions, inventory and notes; the character's player picks the attribute values when building the character and may change them until the adventure starts.
@@ -113,10 +128,10 @@ A structured line at the end of a DM turn that states a game-state change (check
 _Avoid_: Command, directive
 
 **Down**:
-The state of a character at 0 HP in a heroic adventure: out of action, but not dead without the player's consent. It cannot act or roll and holds back, and the round does not wait for it; it ends when the character is healed.
+The state of a character at 0 HP in a heroic adventure: out of action, but not dead without the player's consent. It cannot act or roll and holds back, and the round does not wait for it; it ends when the character is healed, or when its player **lets it die** (confirmed), which makes it dead and tells the DM's next turn.
 
 **Dead**:
-The state of a character at 0 HP in a deadly adventure, for good: it can no longer act and holds back for the rest of the adventure.
+The state of a character at 0 HP in a deadly adventure, or one its player let die while Down, for good: it can no longer act and holds back, until its player builds a new character; then it is written out.
 
 **Death mode**:
 An adventure's rule for 0 HP: **heroic** (characters go Down) or **deadly** (characters die).

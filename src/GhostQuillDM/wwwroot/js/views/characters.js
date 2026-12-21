@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { el, field, message } from '../dom.js';
+import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
@@ -7,19 +7,44 @@ export const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
 
 const sheetUrl = (adventureId, id) => `#/adventures/${adventureId}/characters/${id}`;
 
-/** Who plays the character: "Yours", "Played by …", or nobody once the player's user was deleted. */
+/** Who plays the character: "Yours", "Played by …", or who played it before it lost its player (#14), if that user still exists. */
 function playerLabel(character, me) {
   if (character.player?.id === me.id) return el('span', { class: 'badge badge-active' }, t('characters.yours'));
-  return el('span', {}, character.player ? t('characters.playedBy', { name: character.player.username }) : t('characters.noPlayer'));
+  if (character.player) return el('span', {}, t('characters.playedBy', { name: character.player.username }));
+  return el('span', {}, character.formerPlayer ? t('characters.formerlyPlayedBy', { name: character.formerPlayer.username }) : t('characters.noPlayer'));
 }
 
-/** The adventure page's list of characters, with the viewer's way into the character builder. */
-export function charactersPanel(adventure, characters, me) {
+/** A character that lost its player (#14) is written out of the story or an NPC the DM voices; one still played has no status badge. */
+function statusBadge(character) {
+  if (character.status === 'npc') return el('span', { class: 'badge badge-state' }, t('characters.npc'));
+  if (character.status === 'written_out') return el('span', { class: 'badge' }, t('characters.writtenOut'));
+  return null;
+}
+
+/**
+ * The host's choice for a character whose player left or was kicked (#14): written out or kept as an NPC, until the DM's next turn starts
+ * (departureOpen). Null for everyone else and once it is settled.
+ */
+function departureToggle(adventureId, character, run) {
+  if (!run || !character.departureOpen) return null;
+  const next = character.status === 'npc' ? 'written_out' : 'npc';
+  return el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
+    () => api('PUT', `/api/adventures/${adventureId}/characters/${character.id}/status`, { status: next }),
+    t(next === 'npc' ? 'characters.madeNpc' : 'characters.madeWrittenOut', { name: character.name })) },
+  t(next === 'npc' ? 'characters.makeNpc' : 'characters.writeOut'));
+}
+
+/**
+ * The adventure page's list of characters, with the viewer's way into the character builder; a player whose character is dead builds a new
+ * one (#14). <run> (the host's only) lets the host decide whether a departed player's character is written out or an NPC.
+ */
+export function charactersPanel(adventure, characters, me, run = null) {
   const mine = characters.find((c) => c.player?.id === me.id);
   const isHost = adventure.role === 'host';
   const full = adventure.players.length >= adventure.maxPlayers;
   const finished = adventure.state === 'finished';
-  const canBuild = !mine && !finished && !(isHost && full);
+  // The host takes a place with their first character only; a dead character's player keeps theirs.
+  const canBuild = (!mine || mine.dead) && !finished && !(isHost && !mine && full);
   // Max players can only be raised in Setup, so only there does the "full" hint suggest it.
   const fullHint = adventure.state === 'setup' ? 'characters.hostFullHint' : 'characters.hostFullLaterHint';
   return el('section', { class: 'card' },
@@ -34,9 +59,12 @@ export function charactersPanel(adventure, characters, me) {
           c.attributesNeedUpdating ? el('span', { class: 'badge badge-warning' }, t('characters.needsUpdatingBadge')) : null,
           c.dead ? el('span', { class: 'badge badge-warning' }, t('characters.dead')) : null,
           c.down ? el('span', { class: 'badge badge-warning' }, t('characters.down')) : null,
-          playerLabel(c, me))))),
+          statusBadge(c),
+          playerLabel(c, me),
+          isHost ? departureToggle(adventure.id, c, run) : null)))),
+    isHost && characters.some((c) => c.departureOpen) ? el('small', { class: 'hint' }, t('characters.departureHint')) : null,
     canBuild ? el('div', { class: 'actions' },
-      el('a', { class: 'btn btn-primary', href: `#/adventures/${adventure.id}/characters/new` }, t('characters.build'))) : null,
+      el('a', { class: 'btn btn-primary', href: `#/adventures/${adventure.id}/characters/new` }, t(mine ? 'characters.buildNew' : 'characters.build'))) : null,
     !mine && isHost && !finished ? el('small', { class: 'hint' }, t(full ? fullHint : 'characters.hostBuildHint')) : null);
 }
 
@@ -155,16 +183,37 @@ export async function characterSheetView(app, adventureId, characterId) {
     ? el('button', { type: 'button', class: 'btn', onclick: () => { root.replaceWith(editForm()); } }, t('characters.edit'))
     : null;
 
+  // Heroic death mode (#14, spec §4): a Down character dies only with its player's consent, which they give here, confirmed.
+  const letDie = isMine && sheet.down && adventure.state !== 'finished'
+    ? confirmButton(t('characters.letDie'), t('characters.letDieConfirm', { name: sheet.name }), async () => {
+      status.replaceChildren();
+      try {
+        await api('POST', `/api/adventures/${adventureId}/characters/${characterId}/die`, { confirm: true });
+        await showSaved(root, t('characters.letDieDone', { name: sheet.name }));
+      } catch (error) {
+        status.replaceChildren(message('error', errorText(error.code)));
+      }
+    })
+    : null;
+  const buildNew = isMine && sheet.dead && adventure.state !== 'finished'
+    ? el('a', { class: 'btn btn-primary', href: `#/adventures/${adventureId}/characters/new` }, t('characters.buildNew'))
+    : null;
+  const departed = sheet.status === 'npc' ? 'characters.npcHint' : sheet.status === 'written_out' ? 'characters.writtenOutHint' : null;
+
   root.append(
     el('div', { class: 'page-head' },
       el('div', {},
         el('h1', { class: 'sheet-name' }, sheet.name),
         el('div', { class: 'adventure-meta' },
           sheet.concept ? el('span', { class: 'sheet-concept' }, sheet.concept) : null,
+          statusBadge(sheet),
           playerLabel(sheet, app.me),
           el('span', {}, adventure.title))),
       el('div', { class: 'actions' }, edit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('characters.backToAdventure')))),
     status,
+    departed ? message('info', t(departed, { name: sheet.name })) : null,
+    letDie || buildNew ? el('div', { class: 'out-actions' },
+      letDie ? el('small', { class: 'hint' }, t('characters.letDieHint')) : null, letDie, buildNew) : null,
     el('div', { class: 'sheet-grid' },
       el('section', { class: 'card' },
         el('div', { class: 'hp-row' },

@@ -239,19 +239,15 @@ public sealed class RoundRulesTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_player_deleted_mid_round_no_longer_counts_and_the_next_submit_or_edit_starts_the_turn()
+    public async Task A_player_deleted_mid_round_no_longer_counts_and_the_turn_starts_since_everyone_left_has_acted()
     {
         var table = await Playing(Reply("Two remain."));
         var (_, carolMe) = await JoinAsync(table, "carol");
         await table.ActOk(table.Bob, 1, "Mira acts.");
         await table.ActOk(table.Alice, 1, "Corin acts.");
 
+        // Deleting a user is like leaving (#14): everyone left has acted, so the turn starts.
         Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/users/{carolMe.Id}")).StatusCode);
-        Assert.Equal("players", (await table.Round()).Phase);
-        Assert.DoesNotContain((await table.Round()).Characters, c => c.Name == "carol");
-
-        // Everyone left has acted: an edit re-checks and starts the turn.
-        Assert.Equal("writing", (await table.ActOk(table.Bob, 1, "Mira acts, edited.")).Phase);
         await table.WaitForPhaseAsync(2, "players");
         Assert.DoesNotContain("carol", table.Messages(2)[^1].Content);
     }

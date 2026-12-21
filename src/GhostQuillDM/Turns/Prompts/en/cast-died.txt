@@ -1,0 +1,1 @@
+- {{name}}'s player has agreed to {{name}}'s death: {{name}} dies in this turn. Narrate it with the weight it deserves; {{name}} does not come back.

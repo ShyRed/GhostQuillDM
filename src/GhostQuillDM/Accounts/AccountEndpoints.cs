@@ -151,13 +151,14 @@ public static class AccountEndpoints
     }
 
     private static async Task<Results<NoContent, NotFound<ApiError>, BadRequest<ApiError>, Conflict<ApiError>>> DeleteUser(
-        long id, HttpContext http, UserStore users, CancellationToken ct)
+        long id, HttpContext http, AdventureService adventures, CancellationToken ct)
     {
         if (IsSelf(http, id))
         {
             return TypedResults.BadRequest(new ApiError(ErrorCodes.CannotChangeSelf));
         }
-        return await users.DeleteAsync(id, ct) switch
+        // Deleting a user takes them out of the adventures they play in, like leaving (#14).
+        return await adventures.DeleteUserAsync(id, ct) switch
         {
             UserStore.ChangeResult.Done => TypedResults.NoContent(),
             UserStore.ChangeResult.NotFound => NotFoundError(),

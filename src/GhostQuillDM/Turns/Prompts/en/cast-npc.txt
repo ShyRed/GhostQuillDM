@@ -1,0 +1,1 @@
+- {{name}} is no longer a player character: from now on you voice {{name}} as a non-player character (the sheet is under the former player characters). Keep {{name}} in the story as it fits.

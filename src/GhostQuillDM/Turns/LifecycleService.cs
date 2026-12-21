@@ -20,6 +20,7 @@ public sealed class LifecycleService(
     TurnFinality finality,
     TurnDeadlineStore deadlineStore,
     TurnDeadlines deadlines,
+    IRoundStarter rounds,
     FeedHub hub,
     AdventureCommandQueue queue,
     TimeProvider clock,
@@ -66,7 +67,7 @@ public sealed class LifecycleService(
     public Task<Outcome<AdventureDetails>> PauseAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Active], AdventureState.Paused, TurnErrors.NotActive, ct);
 
-    /// <summary>Paused → Active (<c>not_paused</c> otherwise).</summary>
+    /// <summary>Paused → Active (<c>not_paused</c> otherwise); the round's DM turn starts if everyone who can act has acted meanwhile.</summary>
     public Task<Outcome<AdventureDetails>> ResumeAsync(long userId, long id, CancellationToken ct = default) =>
         ChangeAsync(userId, id, [AdventureState.Paused], AdventureState.Active, TurnErrors.NotPaused, ct);
 
@@ -188,6 +189,11 @@ public sealed class LifecycleService(
                     }
                     // Pausing and finishing stop the turn deadline's timer; resuming sets it to the time the phase had left.
                     await deadlines.ScheduleAsync(id);
+                    if (to == AdventureState.Active)
+                    {
+                        // While Paused the round may have become complete without starting: the last player still to act left (#14).
+                        await rounds.StartIfEveryoneActedAsync(id);
+                    }
                     return await adventures.GetAsync(userId, id);
                 case TurnStore.ChangeResult.Finished:
                     return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished);

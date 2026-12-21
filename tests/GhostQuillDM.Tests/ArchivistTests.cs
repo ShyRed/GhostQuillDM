@@ -755,24 +755,31 @@ public sealed class ArchivistTests : IAsyncDisposable
     [Fact]
     public async Task Migration_0014_archives_nothing_played_before_it_and_adds_no_jobs()
     {
-        long id;
-        await using (var table = await Playing("en", false, Reply("Round one.")))
-        {
-            _tables.Remove(table);
-            id = table.Id;
-            await PlayRoundsAsync(table, 1);
-            await table.Admin.WaitForArchivedAsync(id, 0);
-        }
+        // A database from before #17 (schema version 13, built from the scripts: later migrations cannot be undone): an adventure with a final
+        // opening and round 1's player phase, no Archivist tables, no Archivist jobs.
         _app.Dispose();
-        // Back to a database from before #17: rounds made final, no Archivist tables, no Archivist jobs.
+        Directory.CreateDirectory(_directory);
         using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
         {
             connection.Open();
+            foreach (var (number, resource) in GhostQuillDM.Data.Migrator.Scripts().Where(s => s.Number <= 13))
+            {
+                using var stream = typeof(GhostQuillDM.Data.Migrator).Assembly.GetManifestResourceStream(resource)!;
+                using var reader = new StreamReader(stream);
+                using var script = connection.CreateCommand();
+                script.CommandText = reader.ReadToEnd() + $"\nPRAGMA user_version = {number};";
+                script.ExecuteNonQuery();
+            }
             using var command = connection.CreateCommand();
             command.CommandText = """
-                DELETE FROM turn_final_jobs WHERE hook = 'archivist';
-                DROP TABLE thread_entries; DROP TABLE threads; DROP TABLE memory_entities; DROP TABLE memories; DROP TABLE round_archives;
-                PRAGMA user_version = 13;
+                INSERT INTO users (id, username, username_key, password_hash, is_admin, status, must_change_password, ui_language, security_stamp, created_at)
+                VALUES (1, 'host', 'HOST', 'x', 1, 'active', 0, 'en', 's', '2026-12-01T00:00:00Z');
+                INSERT INTO adventures (id, host_id, title, language, max_players, invite_code, created_at, state)
+                VALUES (1, 1, 'One', 'en', 4, 'CODE0001', '2026-12-01T00:00:00Z', 'active');
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (1, 1, 0, '2026-12-01T00:00:00Z');
+                INSERT INTO dm_turns (id, round_id, attempt, status, text, created_at) VALUES (1, 1, 1, 'done', 'The opening.', '2026-12-01T00:00:00Z');
+                UPDATE rounds SET final_dm_turn_id = 1, final_at = '2026-12-01T00:00:00Z' WHERE id = 1;
+                INSERT INTO rounds (id, adventure_id, number, created_at) VALUES (2, 1, 1, '2026-12-01T00:00:00Z');
                 """;
             command.ExecuteNonQuery();
         }
@@ -782,7 +789,7 @@ public sealed class ArchivistTests : IAsyncDisposable
         await Task.Delay(300);
 
         Assert.Equal(GhostQuillDM.Data.Migrator.Scripts().Max(s => s.Number), _app.Scalar("PRAGMA user_version"));
-        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = $id AND final_dm_turn_id IS NOT NULL", id));
+        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM rounds WHERE adventure_id = 1 AND final_dm_turn_id IS NOT NULL"));
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'archivist'"));
         Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM round_archives"));
     }

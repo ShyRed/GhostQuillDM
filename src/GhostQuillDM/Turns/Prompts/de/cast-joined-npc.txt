@@ -1,0 +1,1 @@
+- {{name}} kommt als Nichtspielerfigur in die Geschichte, die du sprichst (der Bogen steht unter den ehemaligen Spielerfiguren): Führe {{name}} in diesem Zug passend ein.

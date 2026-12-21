@@ -166,7 +166,7 @@ export async function adventureView(app, id) {
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
   if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
-  root.append(charactersPanel(adventure, characters, app.me), playersPanel(adventure));
+  root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
   root.append(isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
   if (isHost) {
     root.append(el('section', { class: 'card danger-zone' },
@@ -400,15 +400,68 @@ function requestsPanel(adventure, run) {
     full && requests.length > 0 ? el('small', { class: 'hint' }, t('adventures.fullHint')) : null);
 }
 
-function playersPanel(adventure) {
-  return el('section', { class: 'card' },
+/**
+ * The players (#14): the host kicks a player, deciding whether their character is written out or kept as an NPC, and may block them from
+ * asking to join again; the users blocked so far can be let back in. A player leaves, after confirming. The host cannot leave: they finish
+ * or delete the adventure instead.
+ */
+function playersPanel(adventure, characters, run, status) {
+  const isHost = adventure.role === 'host';
+  const open = adventure.state !== 'finished';
+  const characterOf = (userId) => characters.find((c) => c.player?.id === userId);
+  const section = el('section', { class: 'card' },
     el('h2', {}, t('adventures.playersTitle', { count: adventure.players.length, max: adventure.maxPlayers })),
     adventure.players.length === 0
       ? el('p', { class: 'muted' }, t('adventures.playersNone'))
-      : el('ul', { class: 'people' }, adventure.players.map((p) => el('li', {},
+      : el('ul', { class: 'people' }, adventure.players.map((p) => el('li', { class: 'player-row' },
         el('span', {}, p.username),
-        p.id === adventure.host.id ? badge('active', t('adventures.role.host')) : null))),
+        p.id === adventure.host.id ? badge('active', t('adventures.role.host')) : null,
+        isHost && open && p.id !== adventure.host.id ? kickForm(adventure, p, characterOf(p.id), run) : null))),
     el('small', { class: 'hint' }, t('adventures.hostPlaysHint')));
+  if (isHost && (adventure.blocked ?? []).length > 0) {
+    section.append(
+      el('h3', { class: 'sheet-subhead' }, t('adventures.blockedTitle')),
+      el('p', { class: 'muted' }, t('adventures.blockedHint')),
+      el('ul', { class: 'people' }, adventure.blocked.map((b) => el('li', {},
+        el('span', {}, b.username),
+        el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
+          () => api('DELETE', `/api/adventures/${adventure.id}/blocks/${b.id}`), t('adventures.unblocked', { name: b.username })) },
+        t('adventures.unblock'))))));
+  }
+  if (!isHost && open) {
+    section.append(el('div', { class: 'leave-box' },
+      el('p', { class: 'muted' }, t('adventures.leaveHint')),
+      confirmButton(t('adventures.leave'), t('adventures.leaveConfirm'), async () => {
+        status.replaceChildren();
+        try {
+          await api('POST', `/api/adventures/${adventure.id}/leave`);
+          location.hash = '#/';
+        } catch (error) {
+          status.replaceChildren(message('error', errorText(error.code)));
+        }
+      })));
+  }
+  return section;
+}
+
+/** The host's kick for one player, folded away until opened: written out (the default) or NPC, an optional block, and a confirmation. */
+function kickForm(adventure, player, character, run) {
+  const name = `kick-${player.id}`;
+  const choice = (value, label, checked) => el('label', { class: 'check' },
+    el('input', { type: 'radio', name, value, checked }), el('span', {}, label));
+  const block = el('input', { type: 'checkbox', name: `${name}-block` });
+  const form = el('div', { class: 'kick-form' },
+    character ? el('fieldset', { class: 'fieldset' },
+      el('legend', { class: 'field-label' }, t('adventures.kickCharacter', { name: character.name })),
+      choice('written_out', t('adventures.kickWrittenOut'), true),
+      choice('npc', t('adventures.kickNpc'), false)) : null,
+    el('label', { class: 'check' }, block, el('span', {}, t('adventures.kickBlock'))),
+    el('div', { class: 'actions' }, confirmButton(t('adventures.kick'), t('adventures.kickConfirm', { name: player.username }), () => {
+      const npc = form.querySelector(`input[name="${name}"]:checked`)?.value === 'npc';
+      run(() => api('POST', `/api/adventures/${adventure.id}/players/${player.id}/kick`, { npc, block: block.checked }),
+        t('adventures.kicked', { name: player.username }));
+    })));
+  return el('details', { class: 'kick' }, el('summary', {}, t('adventures.kickOpen')), form);
 }
 
 function providerName(providers, id) {
