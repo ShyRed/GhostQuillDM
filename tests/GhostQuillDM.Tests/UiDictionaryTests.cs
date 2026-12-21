@@ -75,6 +75,18 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("departure_settled")]
     [InlineData("character_not_down")]
     [InlineData("confirmation_required")]
+    [InlineData("invalid_card_name")]
+    [InlineData("invalid_card_kind")]
+    [InlineData("invalid_visibility")]
+    [InlineData("invalid_card_status")]
+    [InlineData("card_description_too_long")]
+    [InlineData("invalid_card_alias")]
+    [InlineData("card_name_of_character")]
+    [InlineData("card_name_taken")]
+    [InlineData("invalid_note")]
+    [InlineData("invalid_chapter_summary")]
+    [InlineData("invalid_synopsis")]
+    [InlineData("no_synopsis")]
     public async Task The_error_codes_of_the_player_phase_have_a_text(string code)
     {
         var english = (await _app.Browser().GetFromJsonAsync<Dictionary<string, string>>("/i18n/en.json"))!;

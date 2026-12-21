@@ -193,16 +193,120 @@ public sealed class EntityCardStore(Db db)
     }
 
     private static async Task InsertValueAsync(SqliteConnection connection, SqliteTransaction transaction, long cardId, int round, CardFieldValue value,
-        string source, string at, CancellationToken ct)
+        string source, string at, CancellationToken ct, bool pinned = false)
     {
         await using var insert = connection.Command(
             """
-            INSERT INTO card_values (card_id, round, field, value, source, created_at)
-            VALUES ($card, $round, $field, $value, $source, $at)
+            INSERT INTO card_values (card_id, round, field, value, pinned, source, created_at)
+            VALUES ($card, $round, $field, $value, $pinned, $source, $at)
             """, transaction)
-            .With("$card", cardId).With("$round", round).With("$field", value.Field).With("$value", value.Value).With("$source", source).With("$at", at);
+            .With("$card", cardId).With("$round", round).With("$field", value.Field).With("$value", value.Value).With("$pinned", pinned)
+            .With("$source", source).With("$at", at);
         await insert.ExecuteNonQueryAsync(ct);
     }
+
+    /// <summary>
+    /// The host makes a card (#22, ADR-0030), in the caller's transaction (a command of the adventure): created in round <paramref name="round"/>,
+    /// every field a pinned host value. Returns its id. The origin column says <c>archivist</c> and the card is read as the host's
+    /// (<see cref="HostMade"/>); a rebuild keeps it whole, as it holds the host's values.
+    /// </summary>
+    public static async Task<long> CreateHostCardAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+        HostCardInput card, DateTimeOffset now, CancellationToken ct = default)
+    {
+        var at = AdventureStore.Timestamp(now);
+        long id;
+        await using (var insert = connection.Command(
+            "INSERT INTO entity_cards (adventure_id, round, origin, created_at) VALUES ($adventure, $round, 'archivist', $at) RETURNING id", transaction)
+            .With("$adventure", adventureId).With("$round", round).With("$at", at))
+        {
+            id = (long)(await insert.ExecuteScalarAsync(ct))!;
+        }
+        await WriteHostCardAsync(connection, transaction, id, round, card, now, ct);
+        return id;
+    }
+
+    /// <summary>
+    /// The host's edit of a card (#22, ADR-0030), in the caller's transaction: the whole card, every field, as pinned host values of round
+    /// <paramref name="round"/> (the newest final round), so the Archivist treats all of it as canon and may only add notes, and a rebuild keeps it.
+    /// </summary>
+    public static async Task WriteHostCardAsync(SqliteConnection connection, SqliteTransaction transaction, long cardId, int round, HostCardInput card,
+        DateTimeOffset now, CancellationToken ct = default)
+    {
+        var at = AdventureStore.Timestamp(now);
+        CardFieldValue[] values =
+        [
+            new(EntityCards.Name, card.Name), new(EntityCards.Kind, card.Kind), new(EntityCards.Aliases, EntityCards.JoinAliases(card.Aliases)),
+            new(EntityCards.Description, card.Description), new(EntityCards.Visibility, card.Visibility), new(EntityCards.Status, card.Status),
+        ];
+        foreach (var value in values)
+        {
+            await InsertValueAsync(connection, transaction, cardId, round, value, EntityCards.FromHost, at, ct, pinned: true);
+        }
+    }
+
+    /// <summary>The host appends a note to a card (#22), in the caller's transaction: a host note of round <paramref name="round"/>.</summary>
+    public static async Task AddHostNoteAsync(SqliteConnection connection, SqliteTransaction transaction, long cardId, int round, string text,
+        string visibility, DateTimeOffset now, CancellationToken ct = default)
+    {
+        await using var insert = connection.Command(
+            """
+            INSERT INTO card_notes (card_id, round, text, visibility, source, created_at)
+            VALUES ($card, $round, $text, $visibility, 'host', $at)
+            """, transaction)
+            .With("$card", cardId).With("$round", round).With("$text", text).With("$visibility", visibility).With("$at", AdventureStore.Timestamp(now));
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// The host gives a card back to the Archivist (#22, ADR-0030), in the caller's transaction: every pinned field gets its value again, unpinned,
+    /// as a host value of round <paramref name="round"/> (values are never updated, so the pin ends by a newer value). From then on the Archivist may
+    /// change those fields again; a rebuild still keeps the card, as it holds the host's values. Returns whether anything was pinned.
+    /// </summary>
+    public static async Task<bool> UnpinAsync(SqliteConnection connection, SqliteTransaction transaction, EntityCard card, int round, DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        var at = AdventureStore.Timestamp(now);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [EntityCards.Name] = card.Name, [EntityCards.Kind] = card.Kind, [EntityCards.Aliases] = EntityCards.JoinAliases(card.Aliases),
+            [EntityCards.Description] = card.Description, [EntityCards.Visibility] = card.Visibility, [EntityCards.Status] = card.Status,
+        };
+        var pinned = EntityCards.Fields.Where(card.IsPinned).ToList();
+        foreach (var field in pinned)
+        {
+            await InsertValueAsync(connection, transaction, card.Id, round, new CardFieldValue(field, values[field]), EntityCards.FromHost, at, ct);
+        }
+        return pinned.Count > 0;
+    }
+
+    /// <summary>
+    /// The names and aliases the host gave the adventure's cards, as they are now (#22, ADR-0030): a card's name when its newest name value is the
+    /// host's, its aliases when its newest alias list is. The Archivist may give none of them to another card in any round (<see cref="CardContext"/>),
+    /// so a pass running behind the host's edit, or a rebuild of a round before it, does not make a second card of that name.
+    /// </summary>
+    public static async Task<List<HostTerm>> HostTermsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct = default)
+    {
+        var terms = new List<HostTerm>();
+        foreach (var card in await RowsAsync(connection, transaction, adventureId, ct))
+        {
+            if (card.Values.LastOrDefault(v => v.Field == EntityCards.Name) is { Source: EntityCards.FromHost } name)
+            {
+                terms.Add(new HostTerm(card.Id, name.Value));
+            }
+            if (card.Values.LastOrDefault(v => v.Field == EntityCards.Aliases) is { Source: EntityCards.FromHost } aliases)
+            {
+                terms.AddRange(EntityCards.SplitAliases(aliases.Value).Select(a => new HostTerm(card.Id, a)));
+            }
+        }
+        return terms;
+    }
+
+    /// <summary>
+    /// Whether the card (alias <c>e</c>) was made by the host (#22, ADR-0030): its first value is the host's. It is stored with the origin
+    /// <c>archivist</c> (the column's check allows no other, and changing it means rebuilding the table), and read as <c>host</c>.
+    /// </summary>
+    private const string HostMade = "(SELECT f.source FROM card_values f WHERE f.card_id = e.id ORDER BY f.id LIMIT 1) = 'host'";
 
     /// <summary>Which of the adventure's cards (alias <c>e</c>) a rebuild keeps whole: linked to a character, seeded, or holding a host's row.</summary>
     private const string Kept =
@@ -236,7 +340,7 @@ public sealed class EntityCardStore(Db db)
             DELETE FROM card_values WHERE source = 'archivist' AND round >= $from
             AND card_id IN (SELECT e.id FROM entity_cards e WHERE e.adventure_id = $id)
             AND NOT EXISTS (
-                SELECT 1 FROM entity_cards e WHERE e.id = card_values.card_id AND e.origin = 'archivist' AND {Kept}
+                SELECT 1 FROM entity_cards e WHERE e.id = card_values.card_id AND e.origin = 'archivist' AND {Kept} AND NOT {HostMade}
                 AND card_values.round = e.round
                 AND card_values.id = (SELECT MIN(x.id) FROM card_values x
                                       WHERE x.card_id = e.id AND x.field = card_values.field AND x.source = 'archivist' AND x.round = e.round))
@@ -280,7 +384,10 @@ public sealed class EntityCardStore(Db db)
     {
         var cards = new List<CardRows>();
         await using (var find = connection.Command(
-            "SELECT id, round, origin, character_id, linked_round FROM entity_cards WHERE adventure_id = $id ORDER BY round, id", transaction)
+            $"""
+            SELECT e.id, e.round, CASE WHEN e.origin = 'archivist' AND {HostMade} THEN 'host' ELSE e.origin END, e.character_id, e.linked_round
+            FROM entity_cards e WHERE e.adventure_id = $id ORDER BY e.round, e.id
+            """, transaction)
             .With("$id", adventureId))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {

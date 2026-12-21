@@ -397,4 +397,22 @@ public sealed class StoryPanelTests : IDisposable
             Assert.Equal("TURN\n\n[[hp: Mira | -3]]", editing);
         }
     }
+
+    [Fact]
+    public void The_hosts_codex_edits_are_lines_in_the_story_that_name_only_what_is_public()
+    {
+        var text = Story("player", """
+            [
+              ['codex_changed', { entry: 'card', name: 'Jörg', at: '2026-12-20T10:00:00Z' }],
+              ['codex_changed', { entry: 'chapter', chapter: 2, at: '2026-12-20T10:01:00Z' }],
+              ['codex_changed', { entry: 'synopsis', at: '2026-12-20T10:02:00Z' }],
+              ['codex_changed', { at: '2026-12-20T10:03:00Z' }],
+            ]
+            """);
+
+        Assert.Contains("story.codexCard", text);
+        Assert.Contains("story.codexChapter", text);
+        Assert.Contains("story.codexSynopsis", text);
+        Assert.Contains("story.codexChanged", text);
+    }
 }

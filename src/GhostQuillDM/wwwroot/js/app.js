@@ -11,6 +11,7 @@ import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
 import { callDetailView, callLogView } from './views/calls.js';
 import { memoryView } from './views/memory.js';
+import { codexView } from './views/codex.js';
 import { settingsView } from './views/settings.js';
 import { startNotifications, stopNotifications } from './notify.js';
 
@@ -33,7 +34,7 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/settings', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
 
-/** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, or #/adventures/12/characters/3. */
+/** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
 function paramRoute(path) {
   const calls = /^\/admin\/adventures\/(\d+)\/calls$/.exec(path);
   if (calls) return (app) => callLogView(app, Number(calls[1]));
@@ -45,6 +46,8 @@ function paramRoute(path) {
   if (adventure) return (app) => adventureView(app, Number(adventure[1]));
   const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
   if (feed) return (app) => feedView(app, Number(feed[1]));
+  const codex = /^\/adventures\/(\d+)\/codex$/.exec(path);
+  if (codex) return (app) => codexView(app, Number(codex[1]));
   const builder = /^\/adventures\/(\d+)\/characters\/new$/.exec(path);
   if (builder) return (app) => characterBuilderView(app, Number(builder[1]));
   const sheet = /^\/adventures\/(\d+)\/characters\/(\d+)$/.exec(path);

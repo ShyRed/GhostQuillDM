@@ -8,8 +8,8 @@ public sealed record CardValue(int Round, string Field, string Value, bool Pinne
 
 /// <summary>
 /// An entity card as of some round (#18, ADR-0023): the newest value of each field, the fields whose newest value is pinned, and its notes.
-/// <see cref="Round"/> is the round it was created in; <see cref="Origin"/> is <c>archivist</c> or <c>character</c> (seeded from the
-/// character <see cref="CharacterId"/> turned into an NPC).
+/// <see cref="Round"/> is the round it was created in; <see cref="Origin"/> is <c>archivist</c>, <c>character</c> (seeded from the
+/// character <see cref="CharacterId"/> turned into an NPC) or <c>host</c> (made by the host in the Codex, #22).
 /// </summary>
 public sealed record EntityCard(long Id, int Round, string Origin, long? CharacterId, string Name, string Kind, IReadOnlyList<string> Aliases,
     string Description, string Visibility, string Status, IReadOnlyCollection<string> Pinned, IReadOnlyList<CardNote> Notes)

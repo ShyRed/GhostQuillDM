@@ -28,12 +28,22 @@ public sealed record CardRequest(List<ArchivistNewCard> NewCards, List<Archivist
     public static readonly CardRequest None = new([], [], [], []);
 }
 
+/// <summary>A name or alias the host gave a card (#22): it is taken for the Archivist in every round, also in one older than the edit.</summary>
+public sealed record HostTerm(long CardId, string Term);
+
 /// <summary>
 /// What card operations of round <see cref="Round"/> are checked against: the adventure's cards as of that round, the names of the characters
 /// no card may take (<see cref="Characters"/>: the round's player characters and those with a player today), and the adventure language (its
-/// stop words). The same for a first pass and for a rebuild, so a rebuild accepts and refuses what the first pass did (ADR-0023).
+/// stop words). The same for a first pass and for a rebuild, so a rebuild accepts and refuses what the first pass did (ADR-0023). Besides,
+/// <see cref="HostTerms"/> are the names and aliases the host gave cards, as they are now (#22, ADR-0030): a host edit is dated with the newest
+/// final round, so the cards as of an older round do not show it, and a pass running further behind (or a rebuild) could otherwise give its name
+/// to a second card.
 /// </summary>
-public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> Characters, int Round, string Language);
+public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> Characters, int Round, string Language,
+    IReadOnlyList<HostTerm>? HostTerms = null);
+
+/// <summary>A card as the host writes it (#22): every field, or for a new card every field but its status (active).</summary>
+public sealed record HostCardInput(string Name, string Kind, IReadOnlyList<string> Aliases, string Description, string Visibility, string Status);
 
 /// <summary>
 /// The server's validation of the Archivist's card operations (#18, spec §6, ADR-0023), operation by operation in the order they apply (new
@@ -261,7 +271,7 @@ public static class CardRules
         {
             return ArchivistDrops.CardUnchanged;
         }
-        return Taken([name, .. aliases], null, state, context.Characters);
+        return Taken([name, .. aliases], null, state, context);
     }
 
     /// <summary>
@@ -307,7 +317,7 @@ public static class CardRules
         EntityCards.Name => !ValidName(value) || StopWordName(value, context.Language) ? ArchivistDrops.CardName
             : value == card.Name ? ArchivistDrops.CardUnchanged
             : WordOfCharacter(value, context.Characters) ? ArchivistDrops.CardCharacter
-            : Taken([value], card, state, context.Characters),
+            : Taken([value], card, state, context),
         EntityCards.Kind => !EntityCards.Kinds.Contains(value) ? ArchivistDrops.CardKind : value == card.Kind ? ArchivistDrops.CardUnchanged : null,
         EntityCards.Description => DmPrompts.Length(value) > DescriptionMax ? ArchivistDrops.CardDescription
             : value == card.Description ? ArchivistDrops.CardUnchanged
@@ -317,7 +327,7 @@ public static class CardRules
             : card.Answers(value) ? ArchivistDrops.CardUnchanged
             : card.Aliases.Count >= ArchivistSchema.MaxAliases ? ArchivistDrops.CardAlias
             : WordOfCharacter(value, context.Characters) ? ArchivistDrops.CardCharacter
-            : Taken([value], card, state, context.Characters),
+            : Taken([value], card, state, context),
         _ => card.Aliases.Exists(a => StoryNames.Same(a, value)) ? null : ArchivistDrops.CardAlias,
     };
 
@@ -386,15 +396,81 @@ public static class CardRules
                 .Select(c => c.Card).FirstOrDefault();
     }
 
-    /// <summary>Whether any of <paramref name="names"/> is a player character's (<c>card_character</c>) or another card's (<c>card_exists</c>).</summary>
-    private static string? Taken(List<string> names, Working? self, List<Working> state, IReadOnlyList<string> characters)
+    /// <summary>
+    /// Whether any of <paramref name="names"/> is a player character's (<c>card_character</c>) or another card's (<c>card_exists</c>): another card
+    /// of the round's, or a name or alias the host gave another card (#22), however recent.
+    /// </summary>
+    private static string? Taken(List<string> names, Working? self, List<Working> state, CardContext context)
     {
-        if (names.Exists(n => characters.Any(c => StoryNames.Same(c, n))))
+        if (names.Exists(n => context.Characters.Any(c => StoryNames.Same(c, n))))
         {
             return ArchivistDrops.CardCharacter;
         }
-        return names.Exists(n => state.Exists(c => c != self && c.Answers(n))) ? ArchivistDrops.CardExists : null;
+        var hostTerms = context.HostTerms ?? [];
+        return names.Exists(n => state.Exists(c => c != self && c.Answers(n)) || hostTerms.Any(h => h.CardId != self?.Target.Id && StoryNames.Same(h.Term, n)))
+            ? ArchivistDrops.CardExists
+            : null;
     }
+
+    /// <summary>
+    /// Why the host's card is refused, by the rules a new card of the Archivist's is checked by (#22, ADR-0030), or null; <paramref name="input"/>
+    /// is cleaned already (<see cref="CleanHost"/>). <paramref name="self"/> is the card being edited (null for a new one), checked against
+    /// <paramref name="cards"/> (every card of the adventure now) and the names of today's player characters. A name or alias the card already has
+    /// is not checked again: an NPC's card that shares a name with another (ADR-0023), or one whose name a player character took later, can be
+    /// edited without being renamed. A retired card is no longer frozen for the host, who may bring it back.
+    /// </summary>
+    public static string? HostCard(HostCardInput input, EntityCard? self, IReadOnlyList<EntityCard> cards, IReadOnlyList<string> characters, string language)
+    {
+        var known = self?.Terms.ToList() ?? [];
+        bool Old(string term) => known.Exists(k => StoryNames.Same(k, term));
+        if (!ValidName(input.Name) || (!Old(input.Name) && StopWordName(input.Name, language)))
+        {
+            return ArchivistDrops.CardName;
+        }
+        if (!EntityCards.Kinds.Contains(input.Kind))
+        {
+            return ArchivistDrops.CardKind;
+        }
+        if (!ValidVisibility(input.Visibility))
+        {
+            return ArchivistDrops.CardVisibility;
+        }
+        if (input.Status is not (EntityCards.Active or EntityCards.Retired))
+        {
+            return ArchivistDrops.CardField;
+        }
+        if (DmPrompts.Length(input.Description) > DescriptionMax)
+        {
+            return ArchivistDrops.CardDescription;
+        }
+        if (input.Aliases.Count > ArchivistSchema.MaxAliases
+            || input.Aliases.Any(a => !ValidName(a) || (!Old(a) && !ValidAlias(a, language))))
+        {
+            return ArchivistDrops.CardAlias;
+        }
+        List<string> added = [.. new[] { input.Name }.Concat(input.Aliases).Where(t => !Old(t))];
+        if (added.Exists(t => WordOfCharacter(t, characters)))
+        {
+            return ArchivistDrops.CardCharacter;
+        }
+        return added.Exists(t => cards.Any(c => c.Id != self?.Id && c.Terms.Any(u => StoryNames.Same(u, t)))) ? ArchivistDrops.CardExists : null;
+    }
+
+    /// <summary>
+    /// The host's card as it is stored: names and aliases cleaned like the Archivist's text and written as story names, empty aliases, the name
+    /// itself and repeats (ignoring case) left out, and the description cleaned to one line.
+    /// </summary>
+    public static HostCardInput CleanHost(string name, string kind, IEnumerable<string> aliases, string description, string visibility, string status)
+    {
+        var clean = Name(name);
+        return new HostCardInput(clean, kind, Aliases([.. aliases], clean), ArchivistRules.Clean(description, multiline: false).Trim(), visibility, status);
+    }
+
+    /// <summary>A note the host appends, cleaned to one line like the Archivist's; valid when it holds 1 to 400 code points.</summary>
+    public static string CleanNote(string text) => ArchivistRules.Clean(text, multiline: false).Trim();
+
+    /// <summary>Whether a cleaned note fits (1 to 400 code points).</summary>
+    public static bool ValidNote(string text) => text.Length > 0 && DmPrompts.Length(text) <= ArchivistRules.NoteMax;
 
     /// <summary>Whether an alias is a whole word (or words) of a player character's name: it would fire whenever the character is named.</summary>
     private static bool WordOfCharacter(string alias, IReadOnlyList<string> characters) => characters.Any(c => AliasMatcher.Mentions(c, alias));

@@ -121,7 +121,7 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
     }
 
     /// <summary>The adventure's current synopsis: its newest one; null when it has none.</summary>
-    private static async Task<SynopsisView?> CurrentSynopsisAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId,
+    internal static async Task<SynopsisView?> CurrentSynopsisAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId,
         CancellationToken ct) =>
         (await SynopsesAsync(connection, transaction, adventureId, newestOnly: true, ct)).FirstOrDefault();
 
@@ -399,6 +399,134 @@ public sealed class ChapterStore(Db db, ProviderStore providers, TokenCalibratio
         }
         return new ChapterStatus(chapters.Count + 1, from, Math.Max(0, newest - from + 1), endsWith, await settings.GetChapterFallbackRoundsAsync(ct),
             await HasFinalRoundAsync(connection, null, adventureId, ct));
+    }
+
+    /// <summary>
+    /// The host's edit of chapter <paramref name="number"/>'s summary (#22, ADR-0030), in the caller's transaction (a command of the adventure): the
+    /// summary is replaced and the chapter pinned, so a rebuild keeps it, with its rounds. Null when the adventure has no such chapter.
+    /// </summary>
+    public static async Task<ChapterView?> SetSummaryAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int number,
+        string summary, CancellationToken ct = default)
+    {
+        if ((await ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.Number == number) is not { } chapter)
+        {
+            return null;
+        }
+        await using var update = connection.Command("UPDATE chapters SET summary = $summary, pinned = 1 WHERE adventure_id = $id AND first_round = $first",
+            transaction).With("$id", adventureId).With("$first", chapter.FirstRound).With("$summary", summary);
+        await update.ExecuteNonQueryAsync(ct);
+        return chapter with { Summary = summary, Pinned = true };
+    }
+
+    /// <summary>
+    /// The host gives chapter <paramref name="number"/> back to the Archivist (#22, ADR-0030), in the caller's transaction: it is no longer pinned,
+    /// so the next rebuild that reaches it drops it and closes it again from its rounds; until then it stays as it is. Null when there is no such
+    /// chapter.
+    /// </summary>
+    public static async Task<ChapterView?> UnpinChapterAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int number,
+        CancellationToken ct = default)
+    {
+        if ((await ChaptersAsync(connection, transaction, adventureId, ct)).Find(c => c.Number == number) is not { } chapter)
+        {
+            return null;
+        }
+        await using var update = connection.Command("UPDATE chapters SET pinned = 0 WHERE adventure_id = $id AND first_round = $first", transaction)
+            .With("$id", adventureId).With("$first", chapter.FirstRound);
+        await update.ExecuteNonQueryAsync(ct);
+        return chapter with { Pinned = false };
+    }
+
+    /// <summary>
+    /// The host's synopsis (#22, ADR-0030), in the caller's transaction: a new, pinned version covering what the current one covers, so it is the
+    /// current one until the host unpins it (no refresh replaces it, a rebuild keeps it). Null while the adventure has no synopsis yet (it gets its
+    /// first when its first chapter closes).
+    /// </summary>
+    public static async Task<SynopsisView?> SetSynopsisAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string text,
+        DateTimeOffset now, CancellationToken ct = default)
+    {
+        if (await CurrentSynopsisAsync(connection, transaction, adventureId, ct) is not { } current)
+        {
+            return null;
+        }
+        await using (var insert = connection.Command(
+            "INSERT INTO synopses (adventure_id, through_round, chapters, text, pinned, created_at) VALUES ($id, $through, $chapters, $text, 1, $at)",
+            transaction)
+            .With("$id", adventureId).With("$through", current.ThroughRound).With("$chapters", current.Chapters).With("$text", text)
+            .With("$at", AdventureStore.Timestamp(now)))
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        return await CurrentSynopsisAsync(connection, transaction, adventureId, ct);
+    }
+
+    /// <summary>
+    /// The host gives the synopsis back to the Archivist (#22, ADR-0030), in the caller's transaction: the current one is no longer pinned, so the
+    /// next chapter close refreshes it and a rebuild may drop it. Null while there is none.
+    /// </summary>
+    public static async Task<SynopsisView?> UnpinSynopsisAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct = default)
+    {
+        await using (var update = connection.Command(
+            "UPDATE synopses SET pinned = 0 WHERE id = (SELECT MAX(id) FROM synopses WHERE adventure_id = $id)", transaction).With("$id", adventureId))
+        {
+            await update.ExecuteNonQueryAsync(ct);
+        }
+        return await CurrentSynopsisAsync(connection, transaction, adventureId, ct);
+    }
+
+    /// <summary>
+    /// Part of finishing the adventure (#22, ADR-0030), in its transaction (after its last DM turn became final): the open chapter closes with the
+    /// newest final round, so the story's last chapter gets its summary and the synopsis covers it. It is recorded as the host's end of the chapter
+    /// (<c>chapter_ends</c>, so a rebuild closes it there again), and that round's chapters job (<paramref name="hook"/>) decides again: one that
+    /// already decided to close nothing is replaced by a new pending one, and a round without one (made final before #21) gets one. The close then
+    /// runs in the background like any (ADR-0027), after the round's Archivist job. Nothing when the open chapter has no final round, when the
+    /// round's chapters job is running (it is closing that chapter already) or was skipped by an admin (a skipped close never happens). Returns
+    /// whether a job was queued.
+    /// </summary>
+    public static async Task<bool> FinishAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string hook, DateTimeOffset now,
+        CancellationToken ct = default)
+    {
+        if (!await HasFinalRoundAsync(connection, transaction, adventureId, ct))
+        {
+            return false;
+        }
+        long roundId;
+        int last;
+        await using (var find = connection.Command(
+            "SELECT id, number FROM rounds WHERE adventure_id = $id AND final_dm_turn_id IS NOT NULL ORDER BY number DESC LIMIT 1", transaction)
+            .With("$id", adventureId))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            await reader.ReadAsync(ct);
+            (roundId, last) = (reader.GetInt64(0), reader.GetInt32(1));
+        }
+        await using (var find = connection.Command("SELECT state FROM turn_final_jobs WHERE round_id = $round AND hook = $hook", transaction)
+            .With("$round", roundId).With("$hook", hook))
+        {
+            if (await find.ExecuteScalarAsync(ct) is "running" or "skipped")
+            {
+                return false;
+            }
+        }
+        var at = AdventureStore.Timestamp(now);
+        await using (var end = connection.Command("INSERT OR IGNORE INTO chapter_ends (adventure_id, round, requested_at) VALUES ($id, $round, $at)", transaction)
+            .With("$id", adventureId).With("$round", last).With("$at", at))
+        {
+            await end.ExecuteNonQueryAsync(ct);
+        }
+        await using (var drop = connection.Command("DELETE FROM turn_final_jobs WHERE round_id = $round AND hook = $hook AND state = 'done'", transaction)
+            .With("$round", roundId).With("$hook", hook))
+        {
+            await drop.ExecuteNonQueryAsync(ct);
+        }
+        await using var enqueue = connection.Command(
+            """
+            INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, created_at) VALUES ($id, $round_id, $round, $hook, $at)
+            ON CONFLICT (round_id, hook) DO NOTHING
+            """, transaction)
+            .With("$id", adventureId).With("$round_id", roundId).With("$round", last).With("$hook", hook).With("$at", at);
+        await enqueue.ExecuteNonQueryAsync(ct);
+        return true;
     }
 
     /// <summary>The adventure's chapters, its synopses (newest first) and the chapters jobs, for the admins' memory view.</summary>

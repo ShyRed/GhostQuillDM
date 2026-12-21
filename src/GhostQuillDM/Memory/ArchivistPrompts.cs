@@ -14,10 +14,12 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 /// the character names no card may take (<see cref="NameHolders"/>: the round's player characters, and in a live pass today's too), and the
 /// names of today's player characters (<see cref="Players"/>), whose mentions never trigger a card. <see cref="ContextSize"/> is the utility
 /// model's context and <see cref="CharsPerToken"/> its calibration in the adventure language (#19, ADR-0025; the seed without one).
+/// <see cref="HostTerms"/> are the names and aliases the host gave cards, taken for the Archivist in every round (#22, ADR-0030).
 /// </summary>
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
     IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,
-    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players, double? CharsPerToken = null);
+    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players, double? CharsPerToken = null,
+    IReadOnlyList<HostTerm>? HostTerms = null);
 
 /// <summary>
 /// Builds the Archivist's prompt from the templates of the adventure language (<c>archivist-system</c>, <c>archivist-user</c>,
