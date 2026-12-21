@@ -17,8 +17,11 @@ public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReaso
         new(string.Empty, null, null, error, transient, retryDelay);
 }
 
-/// <summary>The messages of a DM turn's prompt, and what it shows of each of the round's actions (recorded with the attempt).</summary>
-public sealed record TurnPrompt(IReadOnlyList<ChatMessage> Messages, IReadOnlyList<ActionRead> Reads)
+/// <summary>
+/// The messages of a DM turn's prompt, what it shows of each of the round's actions, and the oldest round of its verbatim window (null when it read
+/// no memory), both recorded with the attempt.
+/// </summary>
+public sealed record TurnPrompt(IReadOnlyList<ChatMessage> Messages, IReadOnlyList<ActionRead> Reads, int? VerbatimFrom = null)
 {
     /// <summary>A prompt that shows no actions (the opening).</summary>
     public static TurnPrompt Of(IReadOnlyList<ChatMessage> messages) => new(messages, []);
@@ -196,7 +199,7 @@ public sealed class DmWork(
                 {
                     return;
                 }
-                await queue.RunAsync(attempt.AdventureId, () => RecordTurnAsync(attempt, reply with { Text = turn.Narration }, built.Reads, mechanics));
+                await queue.RunAsync(attempt.AdventureId, () => RecordTurnAsync(attempt, reply with { Text = turn.Narration }, built, mechanics));
                 settled = true;
                 return;
             }
@@ -248,9 +251,10 @@ public sealed class DmWork(
     /// Command: stores the finished turn; its feed event ends the live text everywhere. The next round's player phase opens (or, after a
     /// regeneration, goes on), and with it its turn deadline (#12).
     /// </summary>
-    private async Task RecordTurnAsync(TurnJob job, DmReply reply, IReadOnlyList<ActionRead> reads, ExtractedTags mechanics)
+    private async Task RecordTurnAsync(TurnJob job, DmReply reply, TurnPrompt prompt, ExtractedTags mechanics)
     {
-        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow(), reads, mechanics) is { } appended)
+        if (await store.RecordTurnAsync(job, reply.Text, reply.Usage, reply.FinishReason, clock.GetUtcNow(), prompt.Reads, mechanics,
+            verbatimFrom: prompt.VerbatimFrom) is { } appended)
         {
             hub.Publish(job.AdventureId, appended);
             await deadlines.ScheduleAsync(job.AdventureId);

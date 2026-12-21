@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using GhostQuillDM.Accounts;
 using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Llm;
 
@@ -24,6 +25,17 @@ public sealed record JsonTestReply(string Greeting, string Mood, int Roll);
 public sealed record JsonTestResponse(string RequestedModel, string? Mode = null, bool Retried = false, string? AnsweringModel = null,
     bool ModelSubstituted = false, JsonTestReply? Reply = null, string? Error = null, string? Message = null);
 
+/// <summary>
+/// A provider as the admin's providers page shows it (#19): its settings, the smallest context size that leaves a usable DM prompt with
+/// <c>GhostQuill:DmMaxTokens</c> for its narration model (<see cref="DmContextMinimum"/>, by its calibration, the worse of the two adventure
+/// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0024).
+/// </summary>
+public sealed record ProviderView(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize,
+    int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations);
+
+/// <summary>The smallest usable context for a provider without calibration (the seeds), for the form of a new provider.</summary>
+public sealed record DmContextInfo(int DmContextMinimum, int DmMaxTokens);
+
 public static class ProviderEndpoints
 {
     private const string DefaultTestPrompt = "Introduce yourself as a Dungeon Master in two sentences.";
@@ -35,6 +47,7 @@ public static class ProviderEndpoints
     {
         var providers = app.MapGroup("/api/admin/providers").RequireAuthorization(Policies.Admin);
         providers.MapGet("/", List);
+        providers.MapGet("/dm-context", DmContext);
         providers.MapPost("/", Create);
         providers.MapPut("/{id:long}", Update);
         providers.MapDelete("/{id:long}", Delete);
@@ -55,11 +68,39 @@ public static class ProviderEndpoints
         new("user", PromptTemplates.Text(language, "json-test-user")),
     ];
 
-    private static async Task<Ok<List<Provider>>> List(ProviderStore store, CancellationToken ct) =>
-        TypedResults.Ok(await store.ListAsync(ct));
+    private static async Task<Ok<List<ProviderView>>> List(ProviderStore store, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,
+        CancellationToken ct)
+    {
+        var views = new List<ProviderView>();
+        foreach (var provider in await store.ListAsync(ct))
+        {
+            views.Add(await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
+        }
+        return TypedResults.Ok(views);
+    }
 
-    private static async Task<Results<Created<Provider>, BadRequest<ApiError>>> Create(
-        ProviderInput input, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
+    private static Ok<DmContextInfo> DmContext(IOptions<GhostQuillOptions> options) =>
+        TypedResults.Ok(new DmContextInfo(Minimum(options.Value.DmMaxTokens, _ => null), options.Value.DmMaxTokens));
+
+    /// <summary>The provider with its usable minimum context and its calibrations.</summary>
+    private static async Task<ProviderView> ViewAsync(Provider p, TokenCalibrationStore calibration, int dmMaxTokens, CancellationToken ct)
+    {
+        var calibrations = await calibration.ListAsync(p.Id, ct);
+        double? Calibrated(string language) =>
+            calibrations.Find(c => c.Model == p.NarrationModel && c.Language == language) is { } found
+                ? TokenEstimates.Effective(language, found.PromptCharsPerToken)
+                : null;
+        return new ProviderView(p.Id, p.Name, p.BaseUrl, p.HasApiKey, p.NarrationModel, p.UtilityModel, p.ContextSize, p.MaxParallel, p.UtilityContextSize,
+            Minimum(dmMaxTokens, Calibrated), dmMaxTokens, calibrations);
+    }
+
+    /// <summary>The smallest context with a usable DM prompt in both adventure languages (<see cref="DmPrompts.MinimumContext"/>).</summary>
+    private static int Minimum(int dmMaxTokens, Func<string, double?> charsPerToken) =>
+        Languages.Supported.Max(language => DmPrompts.MinimumContext(language, dmMaxTokens, charsPerToken(language)));
+
+    private static async Task<Results<Created<ProviderView>, BadRequest<ApiError>>> Create(
+        ProviderInput input, ProviderStore store, LlmJobQueue queue, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,
+        CancellationToken ct)
     {
         if (!ProviderStore.IsValid(input))
         {
@@ -68,11 +109,12 @@ public static class ProviderEndpoints
         var provider = await store.CreateAsync(input, ct);
         // The queue may already have met this id (SQLite reuses the ids of deleted rows), so tell it the limit now.
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
-        return TypedResults.Created($"/api/admin/providers/{provider.Id}", provider);
+        return TypedResults.Created($"/api/admin/providers/{provider.Id}", await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
     }
 
-    private static async Task<Results<Ok<Provider>, BadRequest<ApiError>, NotFound<ApiError>>> Update(
-        long id, ProviderInput input, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
+    private static async Task<Results<Ok<ProviderView>, BadRequest<ApiError>, NotFound<ApiError>>> Update(
+        long id, ProviderInput input, ProviderStore store, LlmJobQueue queue, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,
+        CancellationToken ct)
     {
         if (!ProviderStore.IsValid(input))
         {
@@ -83,7 +125,7 @@ public static class ProviderEndpoints
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
-        return TypedResults.Ok(provider);
+        return TypedResults.Ok(await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
     }
 
     private static async Task<Results<NoContent, NotFound<ApiError>>> Delete(long id, ProviderStore store, LlmJobQueue queue, CancellationToken ct)

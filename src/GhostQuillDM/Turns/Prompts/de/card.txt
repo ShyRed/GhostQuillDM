@@ -1,0 +1,3 @@
+### {{name}} ({{kind}}{{flags}})
+Auch genannt: {{aliases}}
+{{description}}{{notes}}

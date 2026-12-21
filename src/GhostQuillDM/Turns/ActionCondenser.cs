@@ -30,6 +30,7 @@ public sealed record CondenseJob(long AdventureId, long ActionId, long Version, 
 public sealed class ActionCondenser(
     RoundStore rounds,
     ProviderStore providers,
+    TokenCalibrationStore calibration,
     LlmGateway llm,
     LlmJobQueue jobs,
     AdventureCommandQueue queue,
@@ -205,8 +206,13 @@ public sealed class ActionCondenser(
         {
             return (null, TurnErrors.NoProvider);
         }
-        var contextSize = (await providers.GetAsync(job.ProviderId, cancel))?.ContextSize ?? 8192;
-        var capacity = CondensePrompts.Capacity(job.Language, job.CharacterName, contextSize, job.Limit);
+        // The utility model's own context and calibration (#19, ADR-0024).
+        var provider = await providers.GetAsync(job.ProviderId, cancel);
+        var contextSize = provider?.UtilityContext ?? 8192;
+        var perToken = provider is null
+            ? TokenEstimates.Seed(job.Language)
+            : await calibration.CharsPerTokenAsync(provider.Id, provider.UtilityModelOrNarration, job.Language, cancel);
+        var capacity = CondensePrompts.Capacity(job.Language, job.CharacterName, contextSize, job.Limit, perToken);
         var accepted = CondensePrompts.Accepted(job.Limit);
         var total = DmPrompts.Length(job.Text);
         if (total <= capacity)

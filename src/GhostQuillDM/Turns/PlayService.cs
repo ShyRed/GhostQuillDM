@@ -35,6 +35,7 @@ public sealed class PlayService(
     TurnStore turns,
     CharacterStore characters,
     ProviderStore providers,
+    TokenCalibrationStore calibration,
     SettingsStore settings,
     TurnRunner runner,
     ActionCondenser condenser,
@@ -84,8 +85,8 @@ public sealed class PlayService(
     {
         var input = OpeningInput.From(adventure, await characters.ListAsync(adventure.Id, ct));
         var acting = input.Characters.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
-        var contextSize = await ContextSizeAsync(adventure.Settings.ProviderId, ct);
-        return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens));
+        var (contextSize, perToken) = await NarrationAsync(adventure.Settings.ProviderId, adventure.Language, ct);
+        return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens), perToken);
     }
 
     /// <summary>
@@ -535,10 +536,10 @@ public sealed class PlayService(
                 (await turns.GetBibleAsync(id))?.Text ?? string.Empty);
             return;
         }
-        var contextSize = await ContextSizeAsync(providerId);
+        var (contextSize, perToken) = await NarrationAsync(providerId, adventure.Language);
         var maxTokens = DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens);
-        // More than can fit by any estimate: the prompt trims further.
-        var historyChars = Math.Max(0, contextSize - maxTokens) * 4;
+        // More than can fit by any estimate (a calibrated ratio stays below 6): the prompt trims further.
+        var historyChars = Math.Max(0, contextSize - maxTokens) * 6;
         var cast = await characters.ListAsync(id);
         var input = new TurnInput(
             OpeningInput.From(adventure, cast),
@@ -549,13 +550,19 @@ public sealed class PlayService(
             contextSize,
             maxTokens,
             start.Checks,
-            CastChanges.For(cast, start.Job.Round));
+            CastChanges.For(cast, start.Job.Round),
+            perToken);
         runner.Begin(start.Job, providerId, input);
     }
 
-    /// <summary>The context size of the adventure's provider; the default of a new provider if it has none (the call then fails).</summary>
-    private async Task<int> ContextSizeAsync(long? providerId, CancellationToken ct = default) =>
-        providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : 8192;
+    /// <summary>
+    /// The context size of the adventure's provider and its narration model's calibrated characters per token in <paramref name="language"/>
+    /// (ADR-0024); the default of a new provider and the seed if it has none (the call then fails).
+    /// </summary>
+    private async Task<(int ContextSize, double CharsPerToken)> NarrationAsync(long? providerId, string language, CancellationToken ct = default) =>
+        providerId is { } provider && await providers.GetAsync(provider, ct) is { } found
+            ? (found.ContextSize, await calibration.CharsPerTokenAsync(found.Id, found.NarrationModel, language, ct))
+            : (8192, TokenEstimates.Seed(language));
 
     private static Outcome<RoundResponse> Refused(RoundStore.PlayResult result) => result switch
     {

@@ -281,17 +281,21 @@ public sealed class PromptTemplateTests
     }
 
     [Fact]
-    public void When_nothing_else_fits_the_newest_turn_is_cut_from_its_start_and_its_end_stays()
+    public void When_nothing_else_fits_the_two_newest_turns_are_cut_from_their_start_the_older_first_and_their_ends_stay()
     {
         var history = History(3, narration: 6000);
         var actions = new List<RevealedAction> { new(1, "Mira", false, "BEGIN " + new string('m', 6000)) };
 
         var messages = DmPrompts.Turn(Turn("en", history, actions, contextSize: 5000, maxTokens: 1024));
 
-        Assert.Equal(["system", "user", "assistant", "user"], messages.Select(m => m.Role));
-        var newest = messages[2].Content;
-        Assert.StartsWith("[…shortened] ", newest);
+        Assert.Equal(["system", "user", "assistant", "user", "assistant", "user"], messages.Select(m => m.Role));
+        var before = messages[2].Content;
+        var newest = messages[4].Content;
+        Assert.StartsWith("[…shortened] ", before);
+        Assert.EndsWith("END-1", before);
         Assert.EndsWith("END-2", newest);
+        // The older of the two gives way first.
+        Assert.True(before.Length < newest.Length);
         AssertFits(messages, "en", 5000, 1024);
         Assert.Contains("BEGIN mmm", messages[^1].Content);
     }
@@ -393,7 +397,8 @@ public sealed class PromptTemplateTests
 
         var exact = DmPrompts.Turn(Turn("en", History(1), [new RevealedAction(1, "Mira", false, emoji), new RevealedAction(2, "Jörg", false, emoji)])
             with { Bible = new string('s', 5000) });
-        var longer = DmPrompts.Turn(Turn("en", History(1), [new RevealedAction(1, "Mira", false, emoji + emoji + emoji), new RevealedAction(2, "Jörg", false, emoji + emoji + emoji)]));
+        var many = string.Concat(Enumerable.Repeat(emoji, 10));
+        var longer = DmPrompts.Turn(Turn("en", History(1), [new RevealedAction(1, "Mira", false, many), new RevealedAction(2, "Jörg", false, many)]));
 
         // An action of exactly the shown number of code points is read whole, emoji and all, whatever the bible's length.
         Assert.Equal(emoji, Body(exact[^1].Content, "Mira"));
