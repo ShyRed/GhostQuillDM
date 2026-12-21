@@ -260,6 +260,38 @@ public sealed class MemoryRetrievalTests : IDisposable
         double? cosine = null) => new(id, round, "fact", importance, "public", words, trigram, shares, cosine);
 
     [Fact]
+    public async Task A_memory_s_own_embedding_failure_waits_twice_as_long_each_time_at_most_1024_times_the_retry_delay_and_a_save_makes_it_moot()
+    {
+        var adventure = _db.Adventure("en", rounds: 1);
+        _db.Memories(adventure, [new Row(0, "A text the server refuses.")]);
+        _db.Execute("INSERT INTO providers (id, name, base_url, narration_model, embedding_model, embedding_dimension, embedding_prefix, created_at) "
+            + "VALUES (1, 'fake', 'http://127.0.0.1:1/v1', 'fake-7b', 'nomic-embed-text-v1.5', 768, 'none', 'x')");
+        _db.Execute($"UPDATE adventures SET provider_id = 1 WHERE id = {adventure}");
+        var memory = (long)_db.Scalar("SELECT id FROM memories")!;
+        var store = new MemoryVectorStore(_db.Db);
+        var key = new VectorKey(1, "nomic-embed-text-v1.5", 768, "none");
+        var now = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<double>();
+        for (var i = 0; i < 13; i++)
+        {
+            await store.FailedAsync(memory, key, version: 0, "http_error", now, TimeSpan.FromMinutes(5));
+            var next = DateTimeOffset.Parse((string)_db.Scalar("SELECT next_try_at FROM memory_vector_failures")!, System.Globalization.CultureInfo.InvariantCulture);
+            waits.Add((next - now).TotalMinutes);
+        }
+
+        Assert.Equal([5.0, 10, 20, 40, 80, 160, 320, 640, 1280, 2560, 5120, 5120, 5120], waits);
+        Assert.Equal(13L, _db.Scalar("SELECT attempts FROM memory_vector_failures"));
+        // A save of the provider (its version moves on) records no failure of a call made before it, and the next failure starts afresh.
+        _db.Execute("UPDATE providers SET embedding_version = 1");
+        await store.FailedAsync(memory, key, version: 0, "http_error", now, TimeSpan.FromMinutes(5));
+        Assert.Equal(13L, _db.Scalar("SELECT attempts FROM memory_vector_failures"));
+        await store.FailedAsync(memory, key, version: 1, "http_error", now, TimeSpan.FromMinutes(5));
+        Assert.Equal("1 1", (string)_db.Scalar("SELECT attempts || ' ' || version FROM memory_vector_failures")!);
+        Assert.Null(await store.NextBatchAsync([], 16, now));
+        Assert.NotNull(await store.NextBatchAsync([], 16, now + TimeSpan.FromMinutes(6)));
+    }
+
+    [Fact]
     public void Each_part_of_the_score_adds_its_weight()
     {
         const int Round = 30;

@@ -25,7 +25,8 @@ public sealed record Provider(
     bool HasEmbeddingApiKey = false,
     string? EmbeddingModel = null,
     int? EmbeddingDimension = null,
-    string EmbeddingPrefix = EmbeddingPrefixes.None)
+    string EmbeddingPrefix = EmbeddingPrefixes.None,
+    [property: System.Text.Json.Serialization.JsonIgnore] long EmbeddingVersion = 0)
 {
     /// <summary>The model background work runs on: the utility model, or the narration model when none is named.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -38,6 +39,12 @@ public sealed record Provider(
 
 /// <summary>One model of a provider, which provider's job queue its calls wait in, and the provider's name (for the call log).</summary>
 public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint, string ProviderName = "");
+
+/// <summary>
+/// A provider as saved, and whether the save forgot its embeddings key (#24): the endpoint moved to another server and no new key was given, so
+/// the stored one, entered for the old server, is no longer sent anywhere.
+/// </summary>
+public sealed record ProviderSaved(Provider Provider, bool EmbeddingKeyForgotten);
 
 public sealed record ProviderInput(
     string? Name,
@@ -64,7 +71,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     private readonly IDataProtector _embeddingProtector = dataProtection.CreateProtector("GhostQuillDM.Providers.EmbeddingApiKey.v1");
 
     private const string Columns = "id, name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, utility_context_size, "
-        + "embedding_base_url, embedding_api_key_protected, embedding_model, embedding_dimension, embedding_prefix";
+        + "embedding_base_url, embedding_api_key_protected, embedding_model, embedding_dimension, embedding_prefix, embedding_version";
 
     /// <summary>The largest embedding dimension a provider may name (OpenAI's largest model has 3,072, the largest open ones 4,096).</summary>
     public const int MaxEmbeddingDimension = 8192;
@@ -237,7 +244,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     /// are deleted (#24, ADR-0029): retrieval would never compare them again, and the memories are embedded again in the background. Its
     /// embeddings version goes up, so the memories whose own embedding failed are tried again, and a call made before the save counts for nothing.
     /// </summary>
-    public async Task<Provider?> UpdateAsync(long id, ProviderInput input, CancellationToken ct = default)
+    public async Task<ProviderSaved?> UpdateAsync(long id, ProviderInput input, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -246,8 +253,8 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
             : ", api_key_protected = $key";
         // The embeddings key goes to the server it was entered for only: when the endpoint's server changes (its own URL, or the provider's when it
         // has none) and no new key is given, the stored one is forgotten rather than sent to the new server.
-        var serverChanged = await EmbeddingOriginAsync(connection, transaction, id, ct) is { } before
-            && !SameOrigin(before, EmbeddingUrl(input.EmbeddingBaseUrl, input.BaseUrl!));
+        var before = await EmbeddingOriginAsync(connection, transaction, id, ct);
+        var serverChanged = before is { } was && !SameOrigin(was.Url, EmbeddingUrl(input.EmbeddingBaseUrl, input.BaseUrl!));
         var embeddingKeySql = !string.IsNullOrEmpty(input.EmbeddingApiKey) && !input.ClearEmbeddingApiKey ? ", embedding_api_key_protected = $embeddingKey"
             : input.ClearEmbeddingApiKey || serverChanged ? ", embedding_api_key_protected = NULL"
             : string.Empty;
@@ -283,19 +290,24 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
             await stale.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
-        return await GetAsync(id, ct);
+        var forgotten = serverChanged && before!.Value.HasKey && string.IsNullOrEmpty(input.EmbeddingApiKey) && !input.ClearEmbeddingApiKey;
+        return await GetAsync(id, ct) is { } provider ? new ProviderSaved(provider, forgotten) : null;
     }
 
     /// <summary>The URL the embeddings endpoint is called at: its own, or the provider's.</summary>
     private static string EmbeddingUrl(string? embeddingBaseUrl, string baseUrl) =>
         string.IsNullOrWhiteSpace(embeddingBaseUrl) ? baseUrl.Trim() : embeddingBaseUrl.Trim();
 
-    /// <summary>The URL the provider's embeddings endpoint is called at now, or null when the provider does not exist.</summary>
-    private static async Task<string?> EmbeddingOriginAsync(SqliteConnection connection, SqliteTransaction transaction, long id, CancellationToken ct)
+    /// <summary>
+    /// The URL the provider's embeddings endpoint is called at now and whether it has a key of its own, or null when the provider does not exist.
+    /// </summary>
+    private static async Task<(string Url, bool HasKey)?> EmbeddingOriginAsync(SqliteConnection connection, SqliteTransaction transaction, long id,
+        CancellationToken ct)
     {
-        await using var find = connection.Command("SELECT base_url, embedding_base_url FROM providers WHERE id = $id", transaction).With("$id", id);
+        await using var find = connection.Command("SELECT base_url, embedding_base_url, embedding_api_key_protected IS NOT NULL FROM providers WHERE id = $id",
+            transaction).With("$id", id);
         await using var reader = await find.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? EmbeddingUrl(reader.GetNullableString(1), reader.GetString(0)) : null;
+        return await reader.ReadAsync(ct) ? (EmbeddingUrl(reader.GetNullableString(1), reader.GetString(0)), reader.GetBoolean(2)) : null;
     }
 
     public async Task<bool> DeleteAsync(long id, CancellationToken ct = default)
@@ -332,5 +344,6 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         HasEmbeddingApiKey: !r.IsDBNull(10),
         EmbeddingModel: r.GetNullableString(11),
         EmbeddingDimension: r.IsDBNull(12) ? null : r.GetInt32(12),
-        EmbeddingPrefix: r.GetString(13));
+        EmbeddingPrefix: r.GetString(13),
+        EmbeddingVersion: r.GetInt64(14));
 }

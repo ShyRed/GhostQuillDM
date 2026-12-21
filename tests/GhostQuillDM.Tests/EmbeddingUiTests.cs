@@ -187,8 +187,13 @@ public sealed class ProviderFormUiTests
             const form = findNode(view, (n) => n.tag === 'form');
             const values = ['embeddingModel', 'embeddingDimension', 'embeddingBaseUrl', 'embeddingPrefix'].map((n) => byName(form, n).value);
             await form.handlers.submit({ preventDefault() {} });
-            return JSON.stringify({ list, values, sent });
-            """, new() { ["/api/admin/providers"] = Provider.Replace("\n", "", StringComparison.Ordinal), ["/api/admin/usage"] = Usage });
+            return JSON.stringify({ list, values, sent, after: view.html() });
+            """, new()
+        {
+            ["/api/admin/providers"] = Provider.Replace("\n", "", StringComparison.Ordinal),
+            ["/api/admin/usage"] = Usage,
+            ["/api/admin/providers/7"] = """200 {"id":7,"name":"fake","embeddingKeyForgotten":true}""",
+        });
 
         using var document = JsonDocument.Parse(shown);
         var root = document.RootElement;
@@ -203,5 +208,7 @@ public sealed class ProviderFormUiTests
              body.GetProperty("embeddingBaseUrl").GetString(), body.GetProperty("clearEmbeddingApiKey").GetBoolean()));
         // No key typed: none is sent, and the stored one is kept.
         Assert.Equal(JsonValueKind.Null, body.GetProperty("embeddingApiKey").ValueKind);
+        // A save that forgot the key (the endpoint moved to another server) says so.
+        Assert.Contains("fake: the embeddings API key was removed, because the embeddings now go to another server.", root.GetProperty("after").GetString());
     }
 }

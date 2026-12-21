@@ -100,10 +100,11 @@ export async function providersView() {
         embeddingApiKey: embeddingKey.value || null, clearEmbeddingApiKey: clearEmbeddingKey.checked,
       };
       try {
-        if (provider) await api('PUT', `/api/admin/providers/${provider.id}`, body);
-        else await api('POST', '/api/admin/providers', body);
+        const saved = provider ? await api('PUT', `/api/admin/providers/${provider.id}`, body) : await api('POST', '/api/admin/providers', body);
         formHost.replaceChildren();
         await load();
+        // The embeddings key goes only to the server it was entered for (#24): a save that moved the endpoint without a new key forgot it.
+        status.replaceChildren(...(saved?.embeddingKeyForgotten ? [message('info', t('providers.embeddingKeyForgotten', { name: saved.name }))] : []));
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
       }

@@ -139,8 +139,14 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
         // The embeddings key goes only to the server it was entered for: when the endpoint moves to the provider's server without a new key, the
         // stored one is forgotten, and the provider's own key goes there instead.
-        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic")))
-            .StatusCode);
+        async Task<bool> SaveForgets(object body)
+        {
+            var saved = await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", body);
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+            return (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("embeddingKeyForgotten").GetBoolean();
+        }
+        // The save's answer says so, for the form to tell the admin.
+        Assert.True(await SaveForgets(ProviderBody(chat.BaseUrl, prefix: "nomic")));
         Assert.False((await admin.GetFromJsonAsync<List<EmbeddingProviderRow>>("/api/admin/providers"))!.Single().HasEmbeddingApiKey);
         Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
         Assert.Equal("Bearer chat-key", chat.EmbeddingRequests[^1].Authorization);
@@ -150,15 +156,13 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
             embeddingUrl: embeddings.BaseUrl, embeddingKey: "embedding-key-2"))).StatusCode);
         Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
         Assert.Equal("Bearer embedding-key-2", embeddings.EmbeddingRequests[^1].Authorization);
-        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
-            embeddingUrl: third.BaseUrl))).StatusCode);
+        Assert.True(await SaveForgets(ProviderBody(chat.BaseUrl, prefix: "nomic", embeddingUrl: third.BaseUrl)));
         Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
         Assert.Null(Assert.Single(third.EmbeddingRequests).Authorization);
         // A save that keeps the server keeps the key.
         Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
             embeddingUrl: embeddings.BaseUrl, embeddingKey: "embedding-key-3"))).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", ProviderBody(chat.BaseUrl, prefix: "nomic",
-            embeddingUrl: embeddings.BaseUrl + "/"))).StatusCode);
+        Assert.False(await SaveForgets(ProviderBody(chat.BaseUrl, prefix: "nomic", embeddingUrl: embeddings.BaseUrl + "/")));
         Assert.Null((await TestEmbeddingsOk(admin, provider.Id)).Error);
         Assert.Equal("Bearer embedding-key-3", embeddings.EmbeddingRequests[^1].Authorization);
 
@@ -698,6 +702,56 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         aborted.SetResult();
         await WaitForVectorsAsync(table.Id, "the vectors of the settings saved meanwhile");
         Assert.Equal(MemoryCount(table.Id), Vectors(table.Id, "prefix = 'nomic'"));
+    }
+
+    [Theory]
+    [InlineData("http_503")]
+    [InlineData("http_500")]
+    public async Task An_outage_answering_5xx_backs_the_provider_off_marks_no_memory_and_after_it_every_memory_gets_its_vector_at_once(string how)
+    {
+        _app = NewApp(retryDelay: "00:00:01");
+        var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6), ("HARBOUR-FACT: ships rot in the harbour.", 5),
+            ("TOWER-FACT: the tower leans.", 4)), "Gulls cry.", "Rain falls.");
+        // The server is down behind its proxy (503), or answers every input with an error of its own (500): no input of a batch gets through.
+        table.Llm.Embeddings = Failing(how);
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+        await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+        await PlayEvents.WaitUntilAsync(() => (ProviderView(table).GetAwaiter().GetResult().TryGetProperty("embeddingError", out var error)
+            ? error.GetString() : null) == "http_error", "the outage on the providers page");
+        // About the whole endpoint, not its memories: none is marked as failing, so none waits after the outage.
+        Assert.Equal(0, Failures(table.Id));
+
+        // The server is back: once the provider's back-off has passed, every memory gets its vector in one go, and no failure is left.
+        table.Llm.Embeddings = Embed();
+        await WaitForVectorsAsync(table.Id, "the vectors after the outage");
+        Assert.Equal(0, Failures(table.Id));
+        Assert.Equal(0, App.Count("memory_vector_failures"));
+    }
+
+    [Fact]
+    public async Task A_memory_that_keeps_failing_waits_twice_as_long_after_each_failure()
+    {
+        _app = NewApp(retryDelay: "00:00:00.200");
+        var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6), ("POISON-FACT: a text this server refuses.", 5)),
+            "Gulls cry.", "Rain falls.");
+        bool Poisoned(JsonElement body) => body.GetProperty("input").EnumerateArray().Any(i => i.GetString()!.Contains("POISON", StringComparison.Ordinal));
+        table.Llm.Embeddings = Route(Poisoned, HttpError(500, """{"error":{"message":"input is too large to process"}}"""), Embed());
+        await Save(table, ProviderBody(table.Llm.BaseUrl));
+        await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+        await table.Admin.WaitForArchivedAsync(table.Id, 0);
+
+        // Alone in its batch after the first split, the memory is asked for again when due: after 0.2, 0.4, 0.8 s.
+        await PlayEvents.WaitUntilAsync(() => App.Scalar("SELECT COALESCE(MAX(f.attempts), 0) FROM memory_vector_failures f JOIN memories m ON m.id = f.memory_id "
+            + "WHERE m.adventure_id = $id", table.Id) >= 4, "the fourth failure");
+        var alone = table.Llm.EmbeddingRequests.Where(r => r.Body.GetProperty("input").GetArrayLength() == 1 && Poisoned(r.Body)).Select(r => r.At).ToList();
+        var gaps = alone.Zip(alone.Skip(1), (a, b) => (b - a).TotalMilliseconds).ToList();
+        output.WriteLine($"Gaps between the refused memory's calls: {string.Join(", ", gaps.Select(g => $"{g:F0} ms"))}");
+        Assert.True(gaps.Count >= 3, string.Join(", ", gaps));
+        Assert.True(gaps[1] >= 380 && gaps[2] >= 780, string.Join(", ", gaps));
+        // The other memories have their vectors, and the provider was never backed off.
+        Assert.Equal(MemoryCount(table.Id) - 1, Vectors(table.Id));
+        Assert.False((await ProviderView(table)).TryGetProperty("embeddingError", out _));
     }
 }
 

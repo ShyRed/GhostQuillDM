@@ -219,8 +219,11 @@ public sealed class MemoryVectorStore(Db db)
     private static string Timestamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
 }
 
-/// <summary>The newest failure of a provider's background embedding (#24), for the providers page: its code and when.</summary>
-public sealed record EmbeddingFailure(string Code, DateTimeOffset At);
+/// <summary>
+/// The newest failure of a provider's background embedding (#24), for the providers page: its code, when, and the provider's embeddings version
+/// the failing call was made with (the page shows it only while the provider has not been saved since).
+/// </summary>
+public sealed record EmbeddingFailure(string Code, DateTimeOffset At, long Version);
 
 /// <summary>
 /// Embeds memories in the background (#24, ADR-0029): told when a round has been archived or a provider saved (<see cref="Kick"/>), and every
@@ -247,8 +250,8 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
 
     private readonly Channel<bool> _kicks = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
 
-    /// <summary>The providers whose batch is under way.</summary>
-    private readonly ConcurrentDictionary<long, byte> _busy = new();
+    /// <summary>The providers whose batch is under way, with its task (which a stop waits for).</summary>
+    private readonly ConcurrentDictionary<long, Task> _busy = new();
 
     /// <summary>Until when a provider rests: the batch interval after a call, or the retry delay after a failure about its whole endpoint.</summary>
     private readonly ConcurrentDictionary<long, DateTimeOffset> _restUntil = new();
@@ -291,6 +294,23 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
         }
     }
 
+    /// <summary>
+    /// Stops: the loop ends, and the batches under way, which see the same stopping token (their calls are cancelled, their stores do not start),
+    /// are waited for within the host's shutdown timeout, so none writes after the host is gone.
+    /// </summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        try
+        {
+            await Task.WhenAll(_busy.Values).WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The shutdown timeout passed first: the host stops anyway.
+        }
+    }
+
     /// <summary>Waits for a kick, the sweep interval, or the end of the soonest rest, whichever comes first.</summary>
     private async Task WaitAsync(CancellationToken ct)
     {
@@ -330,8 +350,20 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
             {
                 return;
             }
-            _busy[batch.ProviderId] = 0;
-            _ = Task.Run(() => RunAsync(batch, ct), CancellationToken.None);
+            // Marked busy before it starts, so the next look never starts a second batch of the provider; it frees itself when done.
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _busy[batch.ProviderId] = started.Task;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await RunAsync(batch, ct);
+                }
+                finally
+                {
+                    started.TrySetResult();
+                }
+            }, CancellationToken.None);
         }
     }
 
@@ -393,50 +425,64 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
             return;
         }
         var charsPerToken = await calibration.CharsPerTokenAsync(provider.Id, provider.UtilityModelOrNarration, batch.Language, ct);
-        var part = new Part(batch, target, charsPerToken);
-        var (stored, wide, code) = await EmbedAsync(part, batch.Memories, ct);
+        var part = new Part(batch, target, charsPerToken, []);
+        var (stored, wide) = await EmbedAsync(part, batch.Memories, ct);
         if (stored > 0)
         {
             _failures.TryRemove(batch.ProviderId, out _);
         }
-        else if (!wide && code is not null && batch.Memories.Count > 1)
+        if (wide || part.Failed.Count == 0)
         {
-            // Several inputs and not one worked: more likely the server than all of them.
-            await BackOffAsync(batch, target.Version, code, ct);
+            return;
+        }
+        if (stored == 0 && batch.Memories.Count > 1)
+        {
+            // Several inputs and not one worked (an outage answering errors, an error page): about the server, not its memories. None is marked,
+            // so none waits on its own once the server is back.
+            await BackOffAsync(batch, target.Version, part.Failed[^1].Code, ct);
+            return;
+        }
+        // Others of the batch got through (or it was one memory alone): what failed alone is the memory's own.
+        foreach (var (memoryId, code) in part.Failed)
+        {
+            // Recorded only while the provider is as the batch read it (its version): a save meanwhile gives the memory a fresh chance.
+            await vectors.FailedAsync(memoryId, target.Key, target.Version, code, clock.GetUtcNow(), options.Value.EmbeddingRetryDelay, ct);
+            // The id and code only: the memory is story text, the provider's message remote text.
+            logger.LogWarning("Memory {Memory} of adventure {Adventure} could not be embedded ({Code}); it is skipped for a while.", memoryId,
+                batch.AdventureId, code);
         }
     }
 
-    /// <summary>What a batch's calls share: the batch, the endpoint as read before the first call (with its version), the characters per token.</summary>
-    private sealed record Part(EmbeddingBatch Batch, EmbeddingTarget Target, double CharsPerToken);
+    /// <summary>
+    /// What a batch's calls share: the batch, the endpoint as read before the first call (with its version), the characters per token, and the
+    /// memories that failed alone so far, recorded only once the batch is done.
+    /// </summary>
+    private sealed record Part(EmbeddingBatch Batch, EmbeddingTarget Target, double CharsPerToken, List<(long Id, string Code)> Failed);
 
     /// <summary>
     /// Embeds <paramref name="memories"/> in one call; if it fails for a reason that may be one input's, each half on its own, down to single
-    /// memories, whose failures are recorded. Returns how many vectors were stored, whether a failure about the whole endpoint stopped it, and the
-    /// code of the last failure, if any.
+    /// memories, whose failures are collected in the part. Returns how many vectors were stored, and whether a failure about the whole endpoint
+    /// stopped it.
     /// </summary>
-    private async Task<(int Stored, bool ProviderWide, string? Code)> EmbedAsync(Part part, IReadOnlyList<(long Id, string Text)> memories, CancellationToken ct)
+    private async Task<(int Stored, bool ProviderWide)> EmbedAsync(Part part, IReadOnlyList<(long Id, string Text)> memories, CancellationToken ct)
     {
         var (batch, target) = (part.Batch, part.Target);
         var outcome = await llm.TryEmbedAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Embedding, batch.AdventureId),
             [.. memories.Select(m => EmbeddingTexts.Document(target.Prefix, m.Text, part.CharsPerToken))], options.Value.EmbeddingCallTimeout, ct);
         if (outcome.Vectors is { } made)
         {
-            return (await vectors.SaveAsync(batch.AdventureId, target.Key, memories.Select((m, i) => (m.Id, made[i])), ct), false, null);
+            return (await vectors.SaveAsync(batch.AdventureId, target.Key, memories.Select((m, i) => (m.Id, made[i])), ct), false);
         }
         var code = outcome.Code!;
         if (outcome.ProviderWide)
         {
             await BackOffAsync(batch, target.Version, code, ct);
-            return (0, true, code);
+            return (0, true);
         }
         if (memories.Count == 1)
         {
-            // Recorded only while the provider is as the batch read it (its version): a save meanwhile gives the memory a fresh chance.
-            await vectors.FailedAsync(memories[0].Id, target.Key, target.Version, code, clock.GetUtcNow(), options.Value.EmbeddingRetryDelay, ct);
-            // The id and code only: the memory is story text, the provider's message remote text.
-            logger.LogWarning("Memory {Memory} of adventure {Adventure} could not be embedded ({Code}); it is skipped for a while.", memories[0].Id,
-                batch.AdventureId, code);
-            return (0, false, code);
+            part.Failed.Add((memories[0].Id, code));
+            return (0, false);
         }
         var half = memories.Count / 2;
         var first = await EmbedAsync(part, [.. memories.Take(half)], ct);
@@ -445,7 +491,7 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
             return first;
         }
         var second = await EmbedAsync(part, [.. memories.Skip(half)], ct);
-        return (first.Stored + second.Stored, second.ProviderWide, second.Code ?? first.Code);
+        return (first.Stored + second.Stored, second.ProviderWide);
     }
 
     /// <summary>
@@ -465,7 +511,7 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
             _restUntil.TryRemove(batch.ProviderId, out _);
             return;
         }
-        _failures[batch.ProviderId] = new EmbeddingFailure(code, clock.GetUtcNow());
+        _failures[batch.ProviderId] = new EmbeddingFailure(code, clock.GetUtcNow(), version);
         // The code only: the provider's message is remote text, the memories are story text.
         logger.LogWarning("Embedding {Count} memories of adventure {Adventure} failed ({Code}); provider {Provider} is tried again in {Delay}.",
             batch.Memories.Count, batch.AdventureId, code, batch.ProviderId, options.Value.EmbeddingRetryDelay);

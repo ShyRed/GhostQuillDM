@@ -31,12 +31,13 @@ public sealed record JsonTestResponse(string RequestedModel, string? Mode = null
 /// <c>GhostQuill:DmMaxTokens</c> for its narration model (<see cref="DmContextMinimum"/>, by its calibration, the worse of the two adventure
 /// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0025); and its optional
 /// embeddings endpoint (#24, ADR-0029) with the newest failure of its background embedding since its last success or save
-/// (<see cref="EmbeddingError"/>, <see cref="EmbeddingErrorAt"/>), kept while the server runs.
+/// (<see cref="EmbeddingError"/>, <see cref="EmbeddingErrorAt"/>), kept while the server runs; in a save's answer, whether the save forgot the
+/// endpoint's key because it moved to another server (<see cref="EmbeddingKeyForgotten"/>).
 /// </summary>
 public sealed record ProviderView(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize,
     int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations, string? EmbeddingBaseUrl = null,
     bool HasEmbeddingApiKey = false, string? EmbeddingModel = null, int? EmbeddingDimension = null, string EmbeddingPrefix = EmbeddingPrefixes.None,
-    string? EmbeddingError = null, DateTimeOffset? EmbeddingErrorAt = null);
+    string? EmbeddingError = null, DateTimeOffset? EmbeddingErrorAt = null, bool EmbeddingKeyForgotten = false);
 
 /// <summary>
 /// The result of the embeddings test (#24): the model asked for and the dimension configured; the dimension of the vector that came back, the model
@@ -109,7 +110,8 @@ public static class ProviderEndpoints
         CancellationToken ct)
     {
         var calibrations = await calibration.ListAsync(p.Id, ct);
-        var failure = p.EmbeddingModel is null ? null : embedder.FailureOf(p.Id);
+        // A failure of the provider's settings before its last save is no longer its own.
+        var failure = p.EmbeddingModel is not null && embedder.FailureOf(p.Id) is { } newest && newest.Version == p.EmbeddingVersion ? newest : null;
         return new ProviderView(p.Id, p.Name, p.BaseUrl, p.HasApiKey, p.NarrationModel, p.UtilityModel, p.ContextSize, p.MaxParallel, p.UtilityContextSize,
             Minimum(dmMaxTokens, calibrations, p.NarrationModel), dmMaxTokens, calibrations, p.EmbeddingBaseUrl, p.HasEmbeddingApiKey, p.EmbeddingModel,
             p.EmbeddingDimension, p.EmbeddingPrefix, failure?.Code, failure?.At);
@@ -150,14 +152,14 @@ public static class ProviderEndpoints
         {
             return TypedResults.BadRequest(invalid);
         }
-        if (await store.UpdateAsync(id, input, ct) is not { } provider)
+        if (await store.UpdateAsync(id, input, ct) is not ({ } provider, var keyForgotten))
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         // Its memories may now be embedded (an endpoint added or fixed, a model or scheme changed): at once, without waiting out a back-off.
         embedder.Kick(provider.Id);
-        return TypedResults.Ok(await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct));
+        return TypedResults.Ok(await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct) with { EmbeddingKeyForgotten = keyForgotten });
     }
 
     /// <summary>Why a provider cannot be saved: <c>invalid_provider</c>, or <c>invalid_embeddings</c> for its embeddings endpoint (#24); null if it can.</summary>

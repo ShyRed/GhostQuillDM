@@ -850,5 +850,6 @@
   "calls.purpose.embedding": "Embeddings",
   "calls.role.input": "Input",
   "providers.embeddingTestRunning": "Embedding the text …",
-  "providers.embeddingsFailing": "Embeddings failing: {error} ({at})"
+  "providers.embeddingsFailing": "Embeddings failing: {error} ({at})",
+  "providers.embeddingKeyForgotten": "{name}: the embeddings API key was removed, because the embeddings now go to another server. Enter the key for the new server if it needs one."
 }

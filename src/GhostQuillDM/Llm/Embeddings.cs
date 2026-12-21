@@ -58,14 +58,14 @@ public static class EmbeddingErrors
 
     /// <summary>
     /// Whether a failed embeddings call says something about the whole endpoint rather than one of its inputs (ADR-0029): it cannot be reached or
-    /// took too long, refuses the key or the model (HTTP 401, 403, 404), is busy (408, 429), sends vectors of another dimension or another model's,
-    /// or its key cannot be read. Anything else (another HTTP error, 5xx included, an error in the reply, a vector of zeros) may be one input's,
-    /// such as llama.cpp's "input is too large to process": the batch is split to find it.
+    /// took too long, refuses the key or the model (HTTP 401, 403, 404), is busy or down behind a proxy (408, 429, 502, 503, 504), sends vectors
+    /// of another dimension or another model's, or its key cannot be read. Anything else (another HTTP error, 500 included, an error in the reply,
+    /// a vector of zeros) may be one input's, such as llama.cpp's HTTP 500 "input is too large to process": the batch is split to find it.
     /// </summary>
     public static bool IsProviderWide(string code, int? status) => code switch
     {
         LlmErrors.ConnectionFailed or LlmErrors.Timeout or DimensionMismatch or ModelSubstituted or ApiKeyUnreadable => true,
-        LlmErrors.HttpError => status is 401 or 403 or 404 or 408 or 429,
+        LlmErrors.HttpError => status is 401 or 403 or 404 or 408 or 429 or 502 or 503 or 504,
         _ => false,
     };
 }
