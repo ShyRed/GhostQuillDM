@@ -117,8 +117,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
         // The test embeds a short text as a memory is embedded: with the scheme's document prefix, on the endpoint's own server, with its own key.
         var test = await TestEmbeddingsOk(admin, provider.Id);
-        Assert.Equal(("nomic-embed-text-v1.5", (int?)768, (int?)768, "nomic-embed-text-v1.5", false, (string?)null), (test.RequestedModel, test.ConfiguredDimension, test.Dimension,
-            test.AnsweringModel, test.ModelSubstituted, test.Error));
+        Assert.Equal(("nomic-embed-text-v1.5", (int?)768, (int?)768, "nomic-embed-text-v1.5", false), (test.RequestedModel, test.ConfiguredDimension,
+            test.Dimension, test.AnsweringModel, test.ModelSubstituted));
+        Assert.Null(test.Error);
         Assert.InRange(test.LatencyMs!.Value, 0, 10_000);
         var request = Assert.Single(embeddings.EmbeddingRequests);
         Assert.Equal("Bearer embedding-key", request.Authorization);
@@ -405,7 +406,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
         // The query embedded in time: the wyrm fact, the most like the round, comes first, ahead of more important ones.
         table.Llm.Embeddings = Embed();
-        await RegenerateAsync(table, 3, ++requests);
+        await RegenerateAsync(table, 3, requests + 1);
         var semantic = Remembered(table);
         Assert.NotEqual(fullText, LatestPrompt(table));
         Assert.True(semantic.IndexOf("WYRM-FACT", StringComparison.Ordinal) < semantic.IndexOf("MILL-FACT", StringComparison.Ordinal), semantic);
@@ -489,7 +490,9 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         var admin = App.Browser();
         Assert.Equal(HttpStatusCode.OK, (await admin.Login("admin")).StatusCode);
         var provider = (await admin.GetFromJsonAsync<List<EmbeddingProviderRow>>("/api/admin/providers"))!.Single();
-        Assert.Equal(((string?)null, (int?)null, "none", false), (provider.EmbeddingModel, provider.EmbeddingDimension, provider.EmbeddingPrefix, provider.HasEmbeddingApiKey));
+        Assert.Null(provider.EmbeddingModel);
+        Assert.Null(provider.EmbeddingDimension);
+        Assert.Equal(("none", false), (provider.EmbeddingPrefix, provider.HasEmbeddingApiKey));
 
         // Once the provider has an endpoint, the memories archived before are backfilled.
         Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/admin/providers/{providerId}", ProviderBody(baseUrl))).StatusCode);

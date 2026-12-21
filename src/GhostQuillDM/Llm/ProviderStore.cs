@@ -83,11 +83,15 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     /// <see cref="MaxEmbeddingDimension"/>; the prefix scheme is one of <see cref="EmbeddingPrefixes"/>. Without a model the endpoint is off.
     /// </summary>
     public static bool IsValidEmbeddings(ProviderInput input) =>
-        (string.IsNullOrWhiteSpace(input.EmbeddingBaseUrl)
-            || (Uri.TryCreate(input.EmbeddingBaseUrl.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"))
-        && (string.IsNullOrWhiteSpace(input.EmbeddingModel) || input.EmbeddingDimension is >= 1 and <= MaxEmbeddingDimension)
-        && input.EmbeddingDimension is null or (>= 1 and <= MaxEmbeddingDimension)
+        IsValidEmbeddingUrl(input.EmbeddingBaseUrl)
+        && (input.EmbeddingDimension is { } dimension ? IsValidDimension(dimension) : string.IsNullOrWhiteSpace(input.EmbeddingModel))
         && EmbeddingPrefixes.IsKnown(input.EmbeddingPrefix ?? EmbeddingPrefixes.None);
+
+    /// <summary>No URL of its own (the provider's), or an absolute http(s) one.</summary>
+    private static bool IsValidEmbeddingUrl(string? url) =>
+        string.IsNullOrWhiteSpace(url) || (Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https");
+
+    private static bool IsValidDimension(int dimension) => dimension is >= 1 and <= MaxEmbeddingDimension;
 
     public async Task<List<Provider>> ListAsync(CancellationToken ct = default)
     {

@@ -189,7 +189,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     /// <summary>The inputs of the embedding requests so far, each request's in order.</summary>
     public IReadOnlyList<IReadOnlyList<string>> EmbeddingInputs =>
-        [.. EmbeddingRequests.Select(r => (IReadOnlyList<string>)[.. r.Body.GetProperty("input").EnumerateArray().Select(i => i.GetString()!)])];
+        [.. EmbeddingRequests.Select(r => r.Body.GetProperty("input").EnumerateArray().Select(i => i.GetString()!).ToList())];
 
     /// <summary>How the server answers <c>/v1/embeddings</c>; by default with <see cref="Embed"/>'s vectors of 768 dimensions.</summary>
     public Func<HttpContext, Task> Embeddings { get; set; } = Embed();
@@ -226,17 +226,11 @@ public sealed class FakeLlmServer : IAsyncDisposable
     public static float[] Vector(string text, int dimension = 768)
     {
         var vector = new float[dimension];
-        foreach (var prefix in new[] { "search_document: ", "search_query: " })
+        var plain = System.Text.RegularExpressions.Regex.Replace(text, "^(search_document|search_query): ", "");
+        var concepts = System.Text.RegularExpressions.Regex.Matches(plain.ToLowerInvariant(), @"[\p{L}\p{N}-]+")
+            .Select(m => Synonyms.GetValueOrDefault(m.Value, m.Value));
+        foreach (var concept in concepts)
         {
-            if (text.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                text = text[prefix.Length..];
-            }
-        }
-        var words = System.Text.RegularExpressions.Regex.Matches(text.ToLowerInvariant(), @"[\p{L}\p{N}-]+").Select(m => m.Value);
-        foreach (var word in words)
-        {
-            var concept = Synonyms.GetValueOrDefault(word, word);
             var hash = 2166136261u;
             foreach (var c in concept)
             {
