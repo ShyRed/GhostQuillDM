@@ -298,23 +298,28 @@ public sealed class PlayerPhaseTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Older_rounds_that_do_not_fit_the_providers_context_size_are_left_out_but_the_newest_round_stays()
+    public async Task Older_rounds_that_do_not_fit_the_providers_context_size_are_left_out_but_the_two_newest_rounds_stay()
     {
-        var table = await Playing([Reply("R1-NARRATION"), Reply("Fine.")], opening: "OPENING-START " + new string('o', 8000));
+        var table = await Playing([Reply("R1-NARRATION"), Reply("R2-NARRATION"), Reply("Fine.")], opening: "OPENING-START " + new string('o', 8000));
         await table.ActOk(table.Bob, 1, "Mira acts.");
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
         await table.WaitForPhaseAsync(2, "players");
-        await SetContextSize(table, 4096);
-
         await table.ActOk(table.Bob, 2, "Mira acts again.");
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn(round: 2)).StatusCode);
         await table.WaitForPhaseAsync(3, "players");
+        await SetContextSize(table, 4096);
 
-        var messages = table.Messages(3);
-        Assert.Equal(["system", "user", "assistant", "user"], messages.Select(m => m.Role));
+        await table.ActOk(table.Bob, 3, "Mira acts once more.");
+        Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn(round: 3)).StatusCode);
+        await table.WaitForPhaseAsync(4, "players");
+
+        // The last full round and the one before stay verbatim (spec §6); the long opening before them does not fit and is left out.
+        var messages = table.Messages(4);
+        Assert.Equal(["system", "user", "assistant", "user", "assistant", "user"], messages.Select(m => m.Role));
         Assert.Equal("R1-NARRATION", messages[2].Content);
-        Assert.DoesNotContain("OPENING-START", table.Llm.Requests[3].Body.GetRawText());
-        AssertFits(table, 3, 4096);
+        Assert.Equal("R2-NARRATION", messages[4].Content);
+        Assert.DoesNotContain("OPENING-START", table.Llm.Requests[4].Body.GetRawText());
+        AssertFits(table, 4, 4096);
     }
 
     [Fact]

@@ -242,6 +242,7 @@ export async function adventureView(app, id) {
   }
   const finished = adventure.state === 'finished';
   if (isHost) {
+    if (!finished) root.append(contextWarning(id));
     root.append(hostControls(adventure, characters, run, status, providers), usagePanel(id));
     if (!finished) root.append(deadlinePanel(adventure, round, run));
     // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
@@ -332,6 +333,22 @@ function hostControls(adventure, characters, run, status, providers) {
  * may read them (players get 403), so only the host asks. The card fills itself, so the rest of the page neither waits for the request
  * nor breaks when it fails.
  */
+/**
+ * The host's early warning (#19): when this adventure, as it is (its settings, characters and NPCs, its bible at its full share), needs more context
+ * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is.
+ */
+export function contextWarning(id) {
+  const host = el('div', { 'aria-live': 'polite' });
+  api('GET', `/api/adventures/${id}/dm-context`).then((check) => {
+    if (check.tooSmall) {
+      host.replaceChildren(message('error', t('adventures.contextTooSmall', { size: formatNumber(check.contextSize), minimum: formatNumber(check.minimum) })));
+    } else if (check.cramped) {
+      host.replaceChildren(message('info', t('adventures.contextCramped', { size: formatNumber(check.contextSize), limit: formatNumber(check.readLimit) })));
+    }
+  }).catch(() => {});
+  return host;
+}
+
 function usagePanel(id) {
   const usage = usageLoader(() => api('GET', `/api/adventures/${id}/usage`), usageFacts);
   usage.refresh();

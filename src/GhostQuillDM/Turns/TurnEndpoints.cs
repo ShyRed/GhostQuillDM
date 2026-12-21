@@ -36,6 +36,8 @@ public static class TurnEndpoints
             CancellationToken ct) => Details(service.SetTurnDeadlineAsync(AdventureEndpoints.UserId(http), id, request.Seconds, ct)));
         adventures.MapGet("/{id:long}/bible", GetBible);
         adventures.MapPut("/{id:long}/bible", UpdateBible);
+        // The host's early warning (#19): the adventure's own smallest usable context against its provider's.
+        adventures.MapGet("/{id:long}/dm-context", ContextCheck);
         adventures.MapGet("/{id:long}/round", (long id, HttpContext http, PlayService service, CancellationToken ct) =>
             Round(service.GetRoundAsync(AdventureEndpoints.UserId(http), id, ct)));
         adventures.MapPut("/{id:long}/action", (long id, ActionRequest request, HttpContext http, PlayService service, CancellationToken ct) =>
@@ -59,6 +61,13 @@ public static class TurnEndpoints
     {
         var result = await outcome;
         return result.Value is { } round ? TypedResults.Ok(round) : AdventureEndpoints.Problem(result);
+    }
+
+    private static async Task<Results<Ok<DmContextCheck>, JsonHttpResult<ApiError>>> ContextCheck(long id, HttpContext http, PlayService service,
+        CancellationToken ct)
+    {
+        var result = await service.ContextCheckAsync(AdventureEndpoints.UserId(http), id, ct);
+        return result.Value is { } check ? TypedResults.Ok(check) : AdventureEndpoints.Problem(result);
     }
 
     private static async Task<Results<Ok<CondensedRoundResponse>, JsonHttpResult<ApiError>>> CondensedOfRound(

@@ -58,15 +58,16 @@ public static class CondensePrompts
     }
 
     /// <summary>
-    /// How many characters of action text one condense prompt can hold on a context of <paramref name="contextSize"/> tokens, by the
-    /// estimate the DM prompt uses: the context less the reply's tokens for <paramref name="limit"/>, the two messages' overhead and the
-    /// instructions (measured with the longer, part template). At most 0.
+    /// How many characters of action text one condense prompt can hold on a context of <paramref name="contextSize"/> tokens (the utility
+    /// model's, #19), by <paramref name="charsPerToken"/> (its calibration, ADR-0025; the language's seed without one): the context less the
+    /// reply's tokens for <paramref name="limit"/>, the two messages' overhead and the instructions (measured with the longer, part template).
+    /// At least 0.
     /// </summary>
-    public static int Capacity(string language, string characterName, int contextSize, int limit)
+    public static int Capacity(string language, string characterName, int contextSize, int limit, double? charsPerToken = null)
     {
         var instructions = Messages(language, characterName, "", limit, MaxParts, MaxParts).Sum(m => DmPrompts.Length(m.Content));
         var tokens = contextSize - MaxTokens(language, limit) - (2 * DmPrompts.MessageOverheadTokens);
-        return Math.Max(0, (int)Math.Floor(tokens * DmPrompts.CharsPerToken(language)) - instructions);
+        return Math.Max(0, (int)Math.Floor(tokens * (charsPerToken ?? DmPrompts.CharsPerToken(language))) - instructions);
     }
 
     /// <summary>

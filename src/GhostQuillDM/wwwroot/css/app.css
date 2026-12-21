@@ -210,6 +210,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .badge-active { color: var(--success); }
 .badge-pending { color: var(--info); }
 .badge-locked { color: var(--danger); }
+.badge-danger { color: var(--danger); }
+.plain-list { list-style: none; padding: 0; margin: 0; }
 
 .stream-output {
   white-space: pre-wrap;

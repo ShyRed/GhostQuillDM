@@ -11,7 +11,7 @@ namespace GhostQuillDM.Memory;
 /// what a job needs from the event log, stores a validated result with its round as provenance, drops and re-enqueues rounds for a rebuild, and
 /// shows it all to admins. Every row the Archivist writes is derived from the event log.
 /// </summary>
-public sealed class MemoryStore(Db db, ProviderStore providers)
+public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibrationStore calibration)
 {
     /// <summary>The context size a provider gets when it has none (the default of a new provider).</summary>
     private const int DefaultContextSize = 8192;
@@ -64,11 +64,14 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         var open = await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct);
         // The cards as they were in this round, also in a rebuild: later ones (a card seeded or kept from a later round) are not shown or checked.
         var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
-        var contextSize = providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : DefaultContextSize;
+        // The utility model's own context and calibration (#19, ADR-0025).
+        var found = providerId is { } provider ? await providers.GetAsync(provider, ct) : null;
+        var contextSize = found?.UtilityContext ?? DefaultContextSize;
+        var perToken = found is null ? TokenEstimates.Seed(language) : await calibration.CharsPerTokenAsync(found.Id, found.UtilityModelOrNarration, language, ct);
         var names = await CharacterNamesAsync(connection, transaction, turn, ct);
         var players = await CurrentPlayersAsync(connection, transaction, turn.AdventureId, ct);
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names,
-            players);
+            players, perToken);
     }
 
     /// <summary>
@@ -154,7 +157,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     }
 
     /// <summary>The adventure's open threads, oldest first, each with its newest note.</summary>
-    private static async Task<List<OpenThread>> OpenThreadsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+    internal static async Task<List<OpenThread>> OpenThreadsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
         CancellationToken ct) =>
         [.. (await ThreadStatesAsync(connection, transaction, adventureId, ct)).Where(t => t.Status == "open").Select(t => new OpenThread(t.Id, t.Title, t.Note))];
 

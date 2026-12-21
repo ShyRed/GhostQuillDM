@@ -707,6 +707,18 @@ public sealed class RoundStore(Db db, TurnFinalHooks hooks)
         return [.. (await ChecksOfRoundAsync(connection, transaction, adventureId, roundId, round, ct)).Select(c => c.Outcome)];
     }
 
+    /// <summary>The check requests of round <paramref name="round"/> with their rolls so far (none for a round that has not begun).</summary>
+    public async Task<List<CheckOutcome>> CheckOutcomesAsync(long adventureId, int round, CancellationToken ct = default)
+    {
+        await using var connection = await db.OpenAsync(ct);
+        await using var transaction = connection.BeginTransaction(deferred: true);
+        await using var find = connection.Command("SELECT id FROM rounds WHERE adventure_id = $id AND number = $round", transaction)
+            .With("$id", adventureId).With("$round", round);
+        return await find.ExecuteScalarAsync(ct) is long roundId
+            ? [.. (await ChecksOfRoundAsync(connection, transaction, adventureId, roundId, round, ct)).Select(c => c.Outcome)]
+            : [];
+    }
+
     /// <summary>
     /// The user's character rolls for check request <paramref name="check"/> of round <paramref name="round"/> (#13): d20 from
     /// <paramref name="dice"/> plus the attribute's modifier against the difficulty, stored with the round (the character's action) and seen

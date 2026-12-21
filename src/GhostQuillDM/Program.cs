@@ -66,6 +66,7 @@ builder.Services.AddSingleton(services => new LlmClient(LlmClient.CreateHttpClie
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<CallLog>();
 builder.Services.AddSingleton<CallLogStore>();
+builder.Services.AddSingleton<TokenCalibrationStore>();
 builder.Services.AddHostedService<CallLogWriter>();
 builder.Services.AddSingleton<CallLogPruner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CallLogPruner>());
@@ -85,6 +86,9 @@ builder.Services.AddSingleton<TurnRunner>();
 builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<MemoryStore>();
 builder.Services.AddSingleton<EntityCardStore>();
+builder.Services.AddSingleton<CardIndex>();
+builder.Services.AddSingleton<IMemoryRetrieval, NoMemoryRetrieval>();
+builder.Services.AddSingleton<DmMemoryReader>();
 builder.Services.AddSingleton<Archivist>();
 builder.Services.AddSingleton<ITurnFinalHook>(sp => sp.GetRequiredService<Archivist>());
 builder.Services.AddSingleton<TurnFinalHooks>();

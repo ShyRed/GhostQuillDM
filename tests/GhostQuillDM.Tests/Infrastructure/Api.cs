@@ -8,7 +8,9 @@ public sealed record Me(long Id, string Username, bool IsAdmin, string Status, b
 public sealed record UserRow(long Id, string Username, bool IsAdmin, string Status, bool MustChangePassword);
 public sealed record ErrorBody(string Error);
 public sealed record TempPassword(string TemporaryPassword);
-public sealed record ProviderRow(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize, int MaxParallel);
+public sealed record ProviderRow(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize, int MaxParallel,
+    int? UtilityContextSize = null, int DmContextMinimum = 0, int DmMaxTokens = 0, List<CalibrationRow>? Calibrations = null);
+public sealed record CalibrationRow(string Model, string Language, double PromptCharsPerToken, int PromptSamples, double? OutputCharsPerToken, int OutputSamples);
 public sealed record SseEvent(string Type, string Data, string? Id = null);
 
 public static class Api

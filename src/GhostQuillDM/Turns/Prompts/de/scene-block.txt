@@ -1,0 +1,2 @@
+Aktuelle Szene, wie die Runden seit ihrem Beginn verliefen (soweit nicht oben gezeigt):
+{{scene}}

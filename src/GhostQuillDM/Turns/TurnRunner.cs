@@ -14,28 +14,46 @@ namespace GhostQuillDM.Turns;
 /// the host can retry the turn (ADR-0015); a failed regeneration leaves the version before it as the round's DM turn, and the host can
 /// regenerate again (ADR-0017).
 /// </summary>
-public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, TurnDeadlines deadlines, FeedHub hub,
-    TimeProvider clock, IOptions<GhostQuillOptions> options)
+public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, DmMemoryReader memory,
+    TurnDeadlines deadlines, FeedHub hub, TimeProvider clock, IOptions<GhostQuillOptions> options, ILogger<TurnRunner> logger)
 {
     /// <summary>
     /// Starts writing attempt <paramref name="job"/>. Call it from the command that started the turn, after its commit. Before the
     /// prompt is built, the turn waits for the round's actions still being condensed (<see cref="ActionCondenser.SettleAsync"/>), so
-    /// the DM reads their condensed versions as finally recorded, never one made from an earlier text; and, once the prompt reads memory
-    /// (<c>GhostQuill:DmTurnReadsMemory</c>, #19), at the same time for an Archivist pass of the adventure still under way
-    /// (<see cref="Archivist.WaitAsync"/>, ADR-0003), bounded by its own timeout. While the turn is written, Archivist passes that it does not wait
-    /// for give way to it (<see cref="Archivist.TurnWritten"/>).
+    /// the DM reads their condensed versions as finally recorded, never one made from an earlier text; and, as the prompt reads memory
+    /// (<c>GhostQuill:DmTurnReadsMemory</c>, on by default since #19), at the same time for an Archivist pass of the adventure still under way
+    /// (<see cref="Archivist.WaitAsync"/>, ADR-0003), bounded by its own timeout. Then it reads the memory (<see cref="DmMemoryReader"/>) and
+    /// builds the prompt (<see cref="DmPrompts.TryPlan"/>). While the turn is written, Archivist passes that it does not wait for give way to it
+    /// (<see cref="Archivist.TurnWritten"/>).
     /// </summary>
     public void Begin(TurnJob job, long providerId, TurnInput input)
     {
+        var readsMemory = options.Value.DmTurnReadsMemory;
         BeginWritten(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Adventure.Language, async () =>
             {
-                var archived = options.Value.DmTurnReadsMemory ? archivist.WaitAsync(job.AdventureId, providerId, cancel) : Task.CompletedTask;
+                var archived = readsMemory ? archivist.WaitAsync(job.AdventureId, providerId, cancel) : Task.CompletedTask;
                 var settled = condenser.SettleAsync(job, providerId, input.Actions, cancel);
                 await Task.WhenAll(archived, settled);
-                var actions = await settled;
-                return DmPrompts.TryTurn(input with { Actions = actions }, out var messages, out var reads) ? new TurnPrompt(messages, reads) : null;
+                var turn = input with { Actions = await settled };
+                if (readsMemory)
+                {
+                    turn = turn with { Memory = await memory.ReadAsync(job.AdventureId, job.Round, input.Adventure.Language,
+                        [.. input.Adventure.Characters.Select(c => c.Name)], Query(turn), cancel) };
+                }
+                if (DmPrompts.TryPlan(turn, out var failure) is { } plan)
+                {
+                    return new TurnPrompt(plan.Messages, plan.Reads, plan.VerbatimFrom, plan.SummariesFrom);
+                }
+                // The turn fails as context_too_small; the log says which check refused (a code, no story text).
+                logger.LogInformation("The DM turn of round {Round} of adventure {Adventure} has no prompt on a context of {Context} tokens: {Reason}", job.Round,
+                    job.AdventureId, input.ContextSize, failure);
+                return null;
             }, FailAsync, cancel, input.MaxTokens));
     }
+
+    /// <summary>What the turn is about, for the memory retrieval: this round's actions and the newest round's DM turn.</summary>
+    private static string Query(TurnInput turn) =>
+        string.Join("\n", turn.Actions.Where(a => !a.HoldingBack).Select(a => a.Text).Concat(turn.History.TakeLast(1).Select(r => r.Narration)));
 
     /// <summary>
     /// Starts writing <paramref name="job"/>, a regeneration of the opening (round 0), from the opening's prompt with the campaign bible

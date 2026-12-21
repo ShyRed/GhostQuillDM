@@ -236,6 +236,17 @@ def reply_for(prompt):
     return "default"
 
 
+# Characters per token the fake's usage reports (#19 calibrates from it); FAKE_LLM_RATIO changes it, e.g. to try the calibration's bounds.
+RATIO = float(os.environ.get("FAKE_LLM_RATIO", "3.1"))
+
+
+def usage(messages, reply):
+    """Usage as a real server reports it: RATIO characters per token plus 8 tokens per message."""
+    prompt = round(sum(len(m.get("content") or "") for m in messages) / RATIO) + 8 * len(messages)
+    completion = max(1, round(len(reply) / RATIO))
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -301,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
         for word in text.split(" "):
             send({"choices": [{"index": 0, "delta": {"content": word + " "}}]})
         send({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
-        send({"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}})
+        send({"choices": [], "usage": usage(messages, text)})
         self.wfile.write(b"data: [DONE]\n\n")
 
     def json_chat(self, body, messages):
@@ -329,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
             "object": "chat.completion",
             "model": answering_model(body),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 40, "completion_tokens": 12, "total_tokens": 52},
+            "usage": usage(messages, content),
         })
 
     def answer(self, status, obj):

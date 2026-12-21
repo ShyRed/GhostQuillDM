@@ -1,0 +1,2 @@
+People, places and things in play:
+{{cards}}

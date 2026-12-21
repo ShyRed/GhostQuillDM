@@ -19,7 +19,7 @@ export async function providersView() {
     setTimeout(() => usage.refresh(), 1000);
   }
 
-  function showForm(provider) {
+  async function showForm(provider) {
     stopStream();
     testHost.replaceChildren();
     const input = (name, attrs = {}) => el('input', { name, ...attrs });
@@ -30,6 +30,19 @@ export async function providersView() {
     const narration = input('narrationModel', { required: true, value: provider?.narrationModel ?? '' });
     const utility = input('utilityModel', { value: provider?.utilityModel ?? '' });
     const context = input('contextSize', { type: 'number', min: 1024, step: 1024, value: provider?.contextSize ?? 8192 });
+    const utilityContext = input('utilityContextSize', { type: 'number', min: 1024, step: 1024, value: provider?.utilityContextSize ?? '',
+      placeholder: t('providers.utilityContextSame') });
+    // The minimum by the typed narration model's calibration (the seeds for a new provider or a model never measured).
+    const minimumFor = async (model) => {
+      const query = provider ? `?providerId=${provider.id}&model=${encodeURIComponent(model)}` : '';
+      try { return (await api('GET', `/api/admin/providers/dm-context${query}`)).dmContextMinimum; } catch { return 0; }
+    };
+    let minimum = provider?.dmContextMinimum || await minimumFor(provider?.narrationModel ?? '');
+    const warning = el('div', { 'aria-live': 'polite' });
+    const warn = () => warning.replaceChildren(...[contextWarning(Number(context.value), minimum) ?? contextHint(Number(context.value))].filter(Boolean));
+    context.addEventListener('input', warn);
+    narration.addEventListener('change', async () => { minimum = await minimumFor(narration.value.trim()); warn(); });
+    warn();
     const parallel = input('maxParallel', { type: 'number', min: 1, max: 64, value: provider?.maxParallel ?? 1 });
     const formStatus = el('div');
 
@@ -41,8 +54,11 @@ export async function providersView() {
         field(t('providers.narrationModel'), narration),
         field(t('providers.utilityModel'), utility, t('providers.utilityModelHint')),
         field(t('providers.apiKey'), apiKey),
-        field(t('providers.contextSize'), context),
+        field(t('providers.contextSize'), context, t('providers.contextSizeHint')),
+        field(t('providers.utilityContextSize'), utilityContext, t('providers.utilityContextSizeHint')),
         field(t('providers.maxParallel'), parallel)),
+      warning,
+      provider ? el('div', { class: 'stack' }, el('h3', {}, t('providers.calibrationTitle')), calibrationLines(provider)) : null,
       provider?.hasApiKey ? el('label', { class: 'switch-row' }, clearKey, el('span', {}, t('providers.clearApiKey'))) : null,
       formStatus,
       el('div', { class: 'actions' },
@@ -55,6 +71,7 @@ export async function providersView() {
         name: name.value, baseUrl: baseUrl.value, apiKey: apiKey.value || null, clearApiKey: clearKey.checked,
         narrationModel: narration.value, utilityModel: utility.value || null,
         contextSize: Number(context.value) || null, maxParallel: Number(parallel.value) || null,
+        utilityContextSize: Number(utilityContext.value) || null,
       };
       try {
         if (provider) await api('PUT', `/api/admin/providers/${provider.id}`, body);
@@ -116,6 +133,7 @@ export async function providersView() {
 
     testHost.replaceChildren(el('section', { class: 'card' },
       el('h2', {}, t('providers.testTitle', { name: provider.name })),
+      contextWarning(provider.contextSize, provider.dmContextMinimum),
       field(t('providers.testPrompt'), prompt),
       el('div', { class: 'actions' }, start, stop),
       output,
@@ -166,11 +184,14 @@ export async function providersView() {
     listHost.replaceChildren(el('table', { class: 'table' },
       el('thead', {}, el('tr', {},
         el('th', {}, t('providers.name')), el('th', {}, t('providers.baseUrl')),
-        el('th', {}, t('providers.narrationModel')), el('th', {}, t('providers.apiKey')), el('th', {}, t('users.actions')))),
+        el('th', {}, t('providers.narrationModel')), el('th', { class: 'num' }, t('providers.context')), el('th', {}, t('providers.apiKey')),
+        el('th', {}, t('users.actions')))),
       el('tbody', {}, providers.map((p) => el('tr', {},
         el('td', {}, p.name),
         el('td', { class: 'mono' }, p.baseUrl),
         el('td', { class: 'mono' }, p.narrationModel),
+        el('td', { class: 'num' }, formatNumber(p.contextSize),
+          p.dmContextMinimum > p.contextSize ? [' ', el('small', { class: 'badge badge-danger' }, t('providers.contextTooSmallShort'))] : null),
         el('td', {}, p.hasApiKey ? t('providers.hasKey') : '—'),
         el('td', { class: 'row-actions' },
           el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: () => showTest(p) }, t('providers.test')),
@@ -225,4 +246,34 @@ function providerUsage(report) {
         num(p.usage.completionTokens),
         el('td', { class: 'num' }, usageTotal(p.usage)))))));
   return el('div', { class: 'stack' }, intro, table);
+}
+
+/**
+ * The early warning (#19): a context below the smallest one with room for a usable DM prompt (with the server's reply reserve) makes every DM
+ * turn fail with context_too_small. The minimum comes from the provider (by its calibration), or the seeds for a new one.
+ */
+export function contextWarning(contextSize, minimum) {
+  if (!(contextSize > 0) || !(minimum > 0) || contextSize >= minimum) return null;
+  return message('error', t('providers.contextTooSmall', { size: formatNumber(contextSize), minimum: formatNumber(minimum) }));
+}
+
+/**
+ * Below 16k a usable context still leaves German tables of three or four players a few hundred characters or less of each action (ADR-0025):
+ * the form recommends 16k, as the spec does.
+ */
+export function contextHint(contextSize) {
+  if (!(contextSize > 0) || contextSize >= 16384) return null;
+  return message('info', t('providers.contextHint', { size: formatNumber(contextSize) }));
+}
+
+/** What the server measured of the provider's models (ADR-0025): characters per token per model and adventure language. */
+export function calibrationLines(provider) {
+  const list = provider.calibrations ?? [];
+  if (list.length === 0) return el('p', { class: 'muted' }, t('providers.calibrationNone'));
+  return el('ul', { class: 'plain-list' }, list.map((c) => el('li', { class: 'muted' }, c.promptCharsPerToken == null
+    ? t('providers.calibrationReset', { model: c.model, language: t(`adventures.language.${c.language}`), overflows: formatNumber(c.overflows) })
+    : t('providers.calibrationLine', {
+      model: c.model, language: t(`adventures.language.${c.language}`), ratio: formatNumber(Math.round(c.promptCharsPerToken * 100) / 100),
+      calls: formatNumber(c.promptSamples),
+    }))));
 }

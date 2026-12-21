@@ -244,10 +244,11 @@ public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions>
 }
 
 /// <summary>
-/// Writes the call log's entries to the database as they come, one at a time. A failed write is logged (its exception type only, never
-/// the entry's text) and the entry dropped; the writer keeps going whatever fails.
+/// Writes the call log's entries to the database as they come, one at a time, and calibrates the provider's model from each entry's usage
+/// (<see cref="TokenCalibrationStore.ObserveAsync"/>, ADR-0025). A failed write is logged (its exception type only, never the entry's text) and
+/// the entry dropped; the writer keeps going whatever fails.
 /// </summary>
-public sealed class CallLogWriter(CallLog log, CallLogStore store, ILogger<CallLogWriter> logger) : BackgroundService
+public sealed class CallLogWriter(CallLog log, CallLogStore store, TokenCalibrationStore calibration, ILogger<CallLogWriter> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -272,21 +273,33 @@ public sealed class CallLogWriter(CallLog log, CallLogStore store, ILogger<CallL
     {
         try
         {
-            await store.InsertAsync(record);
-        }
-        // Any failure, not only SQLite's: an exception leaving a BackgroundService stops the whole server, and losing one log entry
-        // must never do that. Only the type is logged: the entry holds provider and player text, which stays out of the application log.
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning("An entry of the call log could not be written ({Error}).", ex is SqliteException sqlite
-                ? $"SQLite error {sqlite.SqliteErrorCode}"
-                : ex.GetType().Name);
+            try
+            {
+                await store.InsertAsync(record);
+            }
+            // Any failure, not only SQLite's: an exception leaving a BackgroundService stops the whole server, and losing one log entry
+            // must never do that. Only the type is logged: the entry holds provider and player text, which stays out of the application log.
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning("An entry of the call log could not be written ({Error}).", Describe(ex));
+            }
+            try
+            {
+                await calibration.ObserveAsync(record);
+            }
+            // As above: a calibration that cannot be stored leaves the estimate as it was.
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning("A call's token usage could not calibrate its model ({Error}).", Describe(ex));
+            }
         }
         finally
         {
             log.Done(bytes);
         }
     }
+
+    private static string Describe(Exception ex) => ex is SqliteException sqlite ? $"SQLite error {sqlite.SqliteErrorCode}" : ex.GetType().Name;
 }
 
 /// <summary>

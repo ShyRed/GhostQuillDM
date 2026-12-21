@@ -35,6 +35,7 @@ public sealed class PlayService(
     TurnStore turns,
     CharacterStore characters,
     ProviderStore providers,
+    TokenCalibrationStore calibration,
     SettingsStore settings,
     TurnRunner runner,
     ActionCondenser condenser,
@@ -77,15 +78,53 @@ public sealed class PlayService(
     /// <summary>
     /// About how many characters of an action the DM reads at least in round <paramref name="round"/>
     /// (<see cref="DmPrompts.ActionReadLimit"/>): what <see cref="RoundResponse.ActionReadLimit"/> reports, and the limit beyond
-    /// which an action is condensed. Players may read it, so it is worked out without the secret campaign bible. 0 when the context
-    /// is too small for a usable prompt.
+    /// which an action is condensed. Players may read it, so it is worked out without the secret campaign bible and memory, but with the round's
+    /// check requests and cast changes, which the turn's prompt holds too (no synopsis exists until #21, below). 0 when the
+    /// context is too small for a usable prompt.
     /// </summary>
     private async Task<int> ReadLimitAsync(Adventure adventure, int round, CancellationToken ct = default)
     {
-        var input = OpeningInput.From(adventure, await characters.ListAsync(adventure.Id, ct));
+        var cast = await characters.ListAsync(adventure.Id, ct);
+        var input = OpeningInput.From(adventure, cast);
         var acting = input.Characters.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
-        var contextSize = await ContextSizeAsync(adventure.Settings.ProviderId, ct);
-        return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens));
+        var (contextSize, perToken) = await NarrationAsync(adventure.Settings.ProviderId, adventure.Language, ct);
+        // No synopsis exists before #21. Once one can, this call must pass synopsis: whether the adventure has one: the turn's prompt reserves
+        // the synopsis cap only then, and a limit worked out without it would promise more of each action than the prompt can keep.
+        return DmPrompts.ActionReadLimit(input, round, acting, contextSize, DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens), perToken,
+            await rounds.CheckOutcomesAsync(adventure.Id, round, ct), CastChanges.For(cast, round));
+    }
+
+    /// <summary>
+    /// For the host only (players: <c>not_host</c>; others: NotFound): the smallest context with a usable DM prompt for the adventure as it is now
+    /// (#19, <see cref="DmPrompts.AdventureMinimumContext"/>: its settings, characters and NPCs, its bible at its full share), by its provider's
+    /// calibration, and that provider's context (none without a provider). The host's adventure page warns when the provider's is smaller.
+    /// </summary>
+    public async Task<Outcome<DmContextCheck>> ContextCheckAsync(long userId, long id, CancellationToken ct = default)
+    {
+        switch (await adventures.RoleAsync(id, userId, ct))
+        {
+            case AdventureRole.Host:
+                break;
+            case AdventureRole.Player:
+                return Outcome<DmContextCheck>.NotHost();
+            default:
+                return Outcome<DmContextCheck>.NotFound();
+        }
+        if (await adventures.GetAsync(id, ct) is not { } adventure)
+        {
+            return Outcome<DmContextCheck>.NotFound();
+        }
+        var provider = adventure.Settings.ProviderId is { } providerId ? await providers.GetAsync(providerId, ct) : null;
+        var perToken = provider is null
+            ? TokenEstimates.Seed(adventure.Language)
+            : await calibration.CharsPerTokenAsync(provider.Id, provider.NarrationModel, adventure.Language, ct);
+        var input = OpeningInput.From(adventure, await characters.ListAsync(adventure.Id, ct));
+        var limit = provider is null
+            ? 0
+            : DmPrompts.ActionReadLimit(input, 1, [.. input.Characters.Select(c => new RevealedAction(null, c.Name, false, ""))], provider.ContextSize,
+                DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens), perToken);
+        return Outcome<DmContextCheck>.Ok(new DmContextCheck(DmPrompts.AdventureMinimumContext(input, options.Value.DmMaxTokens, perToken),
+            provider?.ContextSize, limit));
     }
 
     /// <summary>
@@ -535,10 +574,10 @@ public sealed class PlayService(
                 (await turns.GetBibleAsync(id))?.Text ?? string.Empty);
             return;
         }
-        var contextSize = await ContextSizeAsync(providerId);
+        var (contextSize, perToken) = await NarrationAsync(providerId, adventure.Language);
         var maxTokens = DmPrompts.ReplyReserve(contextSize, options.Value.DmMaxTokens);
-        // More than can fit by any estimate: the prompt trims further.
-        var historyChars = Math.Max(0, contextSize - maxTokens) * 4;
+        // More than can fit by any estimate (a calibrated ratio stays below 6): the prompt trims further.
+        var historyChars = Math.Max(0, contextSize - maxTokens) * 6;
         var cast = await characters.ListAsync(id);
         var input = new TurnInput(
             OpeningInput.From(adventure, cast),
@@ -549,13 +588,19 @@ public sealed class PlayService(
             contextSize,
             maxTokens,
             start.Checks,
-            CastChanges.For(cast, start.Job.Round));
+            CastChanges.For(cast, start.Job.Round),
+            perToken);
         runner.Begin(start.Job, providerId, input);
     }
 
-    /// <summary>The context size of the adventure's provider; the default of a new provider if it has none (the call then fails).</summary>
-    private async Task<int> ContextSizeAsync(long? providerId, CancellationToken ct = default) =>
-        providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : 8192;
+    /// <summary>
+    /// The context size of the adventure's provider and its narration model's calibrated characters per token in <paramref name="language"/>
+    /// (ADR-0025); the default of a new provider and the seed if it has none (the call then fails).
+    /// </summary>
+    private async Task<(int ContextSize, double CharsPerToken)> NarrationAsync(long? providerId, string language, CancellationToken ct = default) =>
+        providerId is { } provider && await providers.GetAsync(provider, ct) is { } found
+            ? (found.ContextSize, await calibration.CharsPerTokenAsync(found.Id, found.NarrationModel, language, ct))
+            : (8192, TokenEstimates.Seed(language));
 
     private static Outcome<RoundResponse> Refused(RoundStore.PlayResult result) => result switch
     {

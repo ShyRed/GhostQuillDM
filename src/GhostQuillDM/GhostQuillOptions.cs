@@ -49,10 +49,11 @@ public sealed class GhostQuillOptions
     public TimeSpan CondenseWaitTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Whether the DM turn's prompt reads memory, so that a DM turn waits for an Archivist pass still under way (ADR-0003, ADR-0021). Off until #19
-    /// builds the prompt from memory and turns this on by default: until then the wait would only delay the turn.
+    /// Whether the DM turn's prompt reads memory (#19: threads, round summaries, the scene, entity cards; ADR-0025), so that a DM turn waits for an
+    /// Archivist pass still under way (ADR-0003, ADR-0021). On by default; off, the prompt is built without memory (as before #19) and a turn
+    /// stops a pass whose call would hold it up instead of waiting.
     /// </summary>
-    public bool DmTurnReadsMemory { get; set; }
+    public bool DmTurnReadsMemory { get; set; } = true;
 
     /// <summary>
     /// The longest a DM turn waits, before its prompt is built, for an Archivist pass of its adventure that is still under way, once the prompt
@@ -93,7 +94,10 @@ public sealed class GhostQuillOptions
     /// </summary>
     public long CallLogQueueBytes { get; set; } = 64L * 1024 * 1024;
 
-    /// <summary>The most tokens a DM call (a DM turn or the campaign bible) asks the model for (<c>max_tokens</c>).</summary>
+    /// <summary>
+    /// The most tokens a DM call (a DM turn, the opening or the campaign bible) asks the model for (<c>max_tokens</c>); never more than a quarter
+    /// of the provider's context (<see cref="Turns.DmPrompts.ReplyReserve"/>).
+    /// </summary>
     public int DmMaxTokens { get; set; } = 2048;
 
     /// <summary>
