@@ -209,9 +209,9 @@ public sealed class YourTurnBadgeTests : IDisposable
     private static JsonNode Fixture(string name)
     {
         var list = JsonNode.Parse(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", name)))!.AsArray();
-        foreach (var item in list)
+        foreach (var fields in list.Select(item => item!.AsObject()))
         {
-            item!.AsObject().Remove("createdAt");
+            fields.Remove("createdAt");
         }
         return list;
     }
@@ -220,9 +220,8 @@ public sealed class YourTurnBadgeTests : IDisposable
     private static async Task<JsonNode> Normalized(HttpClient who, long id)
     {
         var list = JsonNode.Parse(await who.GetStringAsync("/api/adventures"))!.AsArray();
-        foreach (var item in list)
+        foreach (var fields in list.Select(item => item!.AsObject()))
         {
-            var fields = item!.AsObject();
             fields.Remove("createdAt");
             if (fields["id"]!.GetValue<long>() == id)
             {
