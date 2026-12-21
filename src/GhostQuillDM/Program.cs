@@ -87,7 +87,9 @@ builder.Services.AddSingleton<ITurnFinalHook, MechanicsHook>();
 builder.Services.AddSingleton<MemoryStore>();
 builder.Services.AddSingleton<EntityCardStore>();
 builder.Services.AddSingleton<CardIndex>();
-builder.Services.AddSingleton<IMemoryRetrieval, NoMemoryRetrieval>();
+// #20's retrieval (ADR-0026); #24's embeddings come in through ISemanticRelevance, not registered until then.
+builder.Services.AddSingleton<IMemoryRetrieval>(sp => new FtsMemoryRetrieval(sp.GetRequiredService<Db>(), sp.GetRequiredService<ILogger<FtsMemoryRetrieval>>(),
+    sp.GetService<ISemanticRelevance>()));
 builder.Services.AddSingleton<DmMemoryReader>();
 builder.Services.AddSingleton<Archivist>();
 builder.Services.AddSingleton<ITurnFinalHook>(sp => sp.GetRequiredService<Archivist>());

@@ -1,5 +1,6 @@
 using System.Runtime;
 using System.Runtime.InteropServices;
+using GhostQuillDM.Data;
 using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
@@ -20,7 +21,7 @@ public sealed record SystemReport(
 /// <summary>
 /// Checks the platform assumptions the design depends on (docs/spec.md §15):
 /// FTS5 with diacritics folding and trigram, and German case-insensitive matching in invariant globalization mode (also by the entity cards'
-/// alias trigger).
+/// alias trigger); and the memory index of #20 as migration 0019 creates it, searched as the retrieval searches it.
 /// </summary>
 public static class SystemChecks
 {
@@ -36,6 +37,7 @@ public static class SystemChecks
         {
             Fts5Unicode61(connection),
             Fts5Trigram(connection),
+            MemorySearchIndex(connection),
         };
         checks.AddRange(GermanCasing());
 
@@ -80,6 +82,40 @@ public static class SystemChecks
             var upper = Count(connection, "SELECT COUNT(*) FROM fts_trigram WHERE fts_trigram MATCH 'HÖHLE'");
             var passed = lower == 1 && upper == 1;
             return new CheckResult(name, passed, passed ? null : $"Substring search: 'höhle' {lower}, 'HÖHLE' {upper}.");
+        }
+        catch (SqliteException ex)
+        {
+            return new CheckResult(name, false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The memory index (#20, ADR-0026) on this native SQLite: migration 0019's script on a scratch <c>memories</c> table (prefix indexes, the
+    /// trigram tokenizer with remove_diacritics, its triggers calling the server's <c>story_normalize</c> under AOT), a decomposed German sentence
+    /// indexed composed, and the retrieval's own queries (<see cref="MemorySearch"/>) with <c>bm25()</c>: a word without its umlaut by prefix, a
+    /// compound's part without its umlaut by trigram, and FTS5 syntax in the text kept as text.
+    /// </summary>
+    private static CheckResult MemorySearchIndex(SqliteConnection connection)
+    {
+        const string name = "fts5_memory_search";
+        try
+        {
+            Db.RegisterFunctions(connection);
+            Execute(connection, "CREATE TABLE memories (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+            Execute(connection, Migrator.Script(19));
+            Execute(connection, "INSERT INTO memories (id, text) VALUES (1, 'Jo\u0308rg fand die Drachenho\u0308hle no\u0308rdlich von Eldmoor.'), (2, 'Die Brücke brach.')");
+            long Found(string table, string? query)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = $"SELECT COUNT(*) FROM {table} WHERE {table} MATCH $query AND bm25({table}) < 0";
+                command.Parameters.AddWithValue("$query", query ?? "");
+                return query is null ? -1 : (long)command.ExecuteScalar()!;
+            }
+            var words = Found("memories_fts", MemorySearch.WordQuery(MemorySearch.Terms("NORDLICHE \"jorg\" NEAR(", "de")));
+            var compound = Found("memories_trigram", MemorySearch.TrigramQuery(MemorySearch.Terms("die hohle -text:x", "de")));
+            var composed = Found("memories_fts", MemorySearch.Quoted("jörg"));
+            var passed = words == 1 && compound == 1 && composed == 1;
+            return new CheckResult(name, passed, passed ? null : $"Memory search: words {words}, compound part {compound}, composed {composed}.");
         }
         catch (SqliteException ex)
         {

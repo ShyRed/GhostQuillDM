@@ -255,6 +255,10 @@ A remark appended to an entity card from one round, with its own visibility; not
 **Memory**:
 A small piece of remembered story: either a round summary or a fact, with an importance score (1–10), a visibility and the entities it concerns, tied to the round it came from. Memory is derived from the event log and can be rebuilt from it.
 
+**Retrieval**:
+How a DM turn's prompt finds the memories its round is about: each memory scored by how recent it is, its importance, how well it matches the words of the round (its actions, the newest DM turn and the current scene; umlauts and case ignored, parts of compounds found) and whether it concerns an entity the round brings in; then the best, whole, as many as the memories' share of the prompt holds, less the round summaries the prompt already shows. DM-only memories are retrieved for the DM only.
+_Avoid_: Search, lookup, RAG
+
 **Fact**:
 A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed"). The entities it concerns are names; a name links to the entity card it is the name or alias of, also a card made later, and stays a name when no card has it.
 

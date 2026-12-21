@@ -436,6 +436,9 @@ public static class CardRules
     private static bool StopWordName(string name, string language) =>
         !name.Contains(' ', StringComparison.Ordinal) && !NameWords.Contains(name.Trim('.', ',', '\'', '’', '-')) && StopWordsOnly(name, language);
 
+    /// <summary>Whether a single word is a stop word of the adventure language (English for any other language): the memory search drops it (#20).</summary>
+    public static bool StopWord(string word, string language) => (StopWords.GetValueOrDefault(language) ?? StopWords["en"]).Contains(word);
+
     /// <summary>Whether a name or alias is made of stop words of the adventure language only (English for any other language).</summary>
     private static bool StopWordsOnly(string name, string language)
     {

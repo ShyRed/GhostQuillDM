@@ -3,9 +3,16 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Data;
 
-/// <summary>Opens connections to the server's SQLite database.</summary>
+/// <summary>
+/// Opens connections to the server's SQLite database, each with foreign keys on and the server's SQL functions registered:
+/// <c>story_normalize(text)</c> is <see cref="StoryNames.Normalize"/>, with which the memory index's triggers index a memory's text (#20,
+/// migration 0019, ADR-0026).
+/// </summary>
 public sealed class Db
 {
+    /// <summary>The SQL function that normalizes a text as story names are (<see cref="StoryNames.Normalize"/>).</summary>
+    public const string NormalizeFunction = "story_normalize";
+
     private readonly string _connectionString;
 
     public Db(string databasePath)
@@ -26,6 +33,7 @@ public sealed class Db
         await using var pragma = connection.CreateCommand();
         pragma.CommandText = "PRAGMA foreign_keys = ON;";
         await pragma.ExecuteNonQueryAsync(ct);
+        RegisterFunctions(connection);
         return connection;
     }
 
@@ -36,8 +44,13 @@ public sealed class Db
         using var pragma = connection.CreateCommand();
         pragma.CommandText = "PRAGMA foreign_keys = ON;";
         pragma.ExecuteNonQuery();
+        RegisterFunctions(connection);
         return connection;
     }
+
+    /// <summary>Registers the server's SQL functions on an open connection (deterministic, so SQLite may use them in triggers and indexes).</summary>
+    public static void RegisterFunctions(SqliteConnection connection) =>
+        connection.CreateFunction<string?, string?>(NormalizeFunction, text => text is null ? null : StoryNames.Normalize(text), isDeterministic: true);
 }
 
 internal static class SqliteExtensions

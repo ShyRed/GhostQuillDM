@@ -4,32 +4,28 @@ namespace GhostQuillDM.Memory;
 public sealed record RoundSummary(int Round, string Text);
 
 /// <summary>
-/// A memory retrieval offers the DM's prompt (#20 fills it, ADR-0011): a fact or summary with its round, importance and visibility, ranked by
-/// the retrieval (best first). The prompt takes whole memories in that order while they fit their cap.
+/// A memory the retrieval offers the DM's prompt (#20, ADR-0011, ADR-0026): a fact or round summary with its round, importance and visibility,
+/// ranked by the retrieval (best first). The prompt takes whole memories in that order while they fit their cap, less those it already shows.
 /// </summary>
 public sealed record RetrievedMemory(long Id, int Round, string Kind, string Text, int Importance, string Visibility);
 
 /// <summary>
-/// What a retrieval is asked for one DM turn: the adventure, the round being written, its language, and the text the turn is about (this round's
-/// actions and the newest rounds), which a retrieval scores memories against.
+/// What a retrieval is asked for one DM turn: the adventure, the round being written, its language, and <see cref="Text"/>, what the turn is
+/// about (this round's actions as the DM reads them, the newest DM turn and the current scene, in that order), which memories are scored against.
+/// <see cref="Cards"/>, <see cref="Matcher"/> and <see cref="Players"/>: the adventure's entity cards as of now with their alias trigger, and the
+/// player characters' names, which tell which entities the current scene has (<see cref="MemoryScoring.SharingEntity"/>).
 /// </summary>
-public sealed record MemoryQuery(long AdventureId, int Round, string Language, string Text);
+public sealed record MemoryQuery(long AdventureId, int Round, string Language, string Text, IReadOnlyList<EntityCard>? Cards = null,
+    AliasMatcher? Matcher = null, IReadOnlyList<string>? Players = null);
 
 /// <summary>
-/// The hook #20 fills (spec §6 Layers, 4: memories retrieved by recency, importance, relevance and entity overlap). Until then
-/// <see cref="NoMemoryRetrieval"/> retrieves nothing and the section stays empty.
+/// The memories layer's retrieval (spec §6 Layers, 4: memories retrieved by recency, importance, relevance and entity overlap), the hook #19 left
+/// for #20: <see cref="FtsMemoryRetrieval"/>.
 /// </summary>
 public interface IMemoryRetrieval
 {
     /// <summary>The memories that bear on the turn, best first; the prompt takes as many as its cap holds.</summary>
     Task<IReadOnlyList<RetrievedMemory>> RetrieveAsync(MemoryQuery query, CancellationToken ct = default);
-}
-
-/// <summary>Retrieves nothing: the memories section of the DM's prompt stays empty until #20.</summary>
-public sealed class NoMemoryRetrieval : IMemoryRetrieval
-{
-    public Task<IReadOnlyList<RetrievedMemory>> RetrieveAsync(MemoryQuery query, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<RetrievedMemory>>([]);
 }
 
 /// <summary>
@@ -42,7 +38,7 @@ public sealed class NoMemoryRetrieval : IMemoryRetrieval
 /// Archivist marked as ending a scene (the current scene is the summaries since the newest of them).</item>
 /// <item><see cref="Cards"/>: the adventure's entity cards as of now, retired ones included, DM-only fields and notes included, and
 /// <see cref="Matcher"/>, the alias trigger over their trigger terms (<see cref="EntityCards.TriggerTerms"/>).</item>
-/// <item><see cref="Memories"/>: what the retrieval offers (#20).</item>
+/// <item><see cref="Memories"/>: what the retrieval offers (#20), best first.</item>
 /// <item><see cref="VerbatimFrom"/> and <see cref="SummariesFrom"/>: where the turns before left the verbatim window and the compacted summaries;
 /// this turn starts there and only moves them on.</item>
 /// </list>

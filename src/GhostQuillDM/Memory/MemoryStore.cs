@@ -248,11 +248,11 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         }
         if (result.Summary is { } summary)
         {
-            await InsertMemoryAsync(connection, transaction, turn, "round_summary", summary, result.SummaryImportance, ArchivistSchema.Public, [], at, ct);
+            await InsertMemoryAsync(connection, transaction, turn, ArchivistSchema.RoundSummary, summary, result.SummaryImportance, ArchivistSchema.Public, [], at, ct);
         }
         foreach (var fact in result.Facts)
         {
-            await InsertMemoryAsync(connection, transaction, turn, "fact", fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
+            await InsertMemoryAsync(connection, transaction, turn, ArchivistSchema.Fact, fact.Text, fact.Importance, fact.Visibility, fact.Entities, at, ct);
         }
         await EntityCardStore.ApplyAsync(connection, transaction, turn, cards.Valid, now, ct);
         await EntityCardStore.SeedNpcsAsync(connection, transaction, turn.AdventureId, turn.Round, now, logger, ct);

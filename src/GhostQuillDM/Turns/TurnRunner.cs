@@ -51,9 +51,12 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
             }, FailAsync, cancel, input.MaxTokens));
     }
 
-    /// <summary>What the turn is about, for the memory retrieval: this round's actions and the newest round's DM turn.</summary>
-    private static string Query(TurnInput turn) =>
-        string.Join("\n", turn.Actions.Where(a => !a.HoldingBack).Select(a => a.Text).Concat(turn.History.TakeLast(1).Select(r => r.Narration)));
+    /// <summary>
+    /// What the turn is about, for the memory retrieval (#20): this round's actions as the DM reads them (an action's condensed version if it has
+    /// one, ADR-0016) and the newest round's DM turn.
+    /// </summary>
+    internal static string Query(TurnInput turn) =>
+        string.Join("\n", turn.Actions.Where(a => !a.HoldingBack).Select(a => a.CondensedText ?? a.Text).Concat(turn.History.TakeLast(1).Select(r => r.Narration)));
 
     /// <summary>
     /// Starts writing <paramref name="job"/>, a regeneration of the opening (round 0), from the opening's prompt with the campaign bible

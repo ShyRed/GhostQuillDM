@@ -307,7 +307,7 @@ public static class DmPrompts
             var listed = (adventure.Npcs ?? []).Where(n => n.Id is not null).Select(n => n.Id!.Value).ToHashSet();
             var cards = TriggeredCards(memory, input, sceneRounds).Where(c => c.CharacterId is not { } id || !listed.Contains(id));
             left -= notes.AddBlock("cards-block", "cards", cards.Select(c => Card(language, c)), cardsRoom);
-            left -= notes.AddBlock("memories-block", "memories", memory.Memories.Select(m => MemoryLine(language, m)),
+            left -= notes.AddBlock("memories-block", "memories", Retrieved(memory, older, end, sceneRounds).Select(m => MemoryLine(language, m)),
                 Math.Min(Share(budget, PromptBudget.MemoriesShare), Math.Max(0, left)));
         }
 
@@ -567,6 +567,19 @@ public static class DmPrompts
                 ? ""
                 : PromptTemplates.Render(language, "card-notes", new Dictionary<string, string> { ["notes"] = string.Join(" / ", notes) }),
         });
+    }
+
+    /// <summary>
+    /// The retrieved memories the memories section may show (#20, ADR-0026), in the retrieval's order: all but the round summaries the prompt shows
+    /// elsewhere. Those are the summaries of the rounds from where the compaction starts on (the summaries section starts at or after it, and every
+    /// round from there is shown compacted or verbatim) and of the current scene's rounds. Facts always may: they hold what a round's text does not
+    /// say, the secrets among it.
+    /// </summary>
+    private static IEnumerable<RetrievedMemory> Retrieved(DmMemory memory, List<PastRound> older, int end, List<RoundSummary> scene)
+    {
+        var shownFrom = Math.Min(memory.SummariesFrom, Math.Min(end, Math.Max(memory.VerbatimFrom, older.Count > 0 ? older[0].Number : end)));
+        var inScene = scene.Select(s => s.Round).ToHashSet();
+        return memory.Memories.Where(m => m.Kind != ArchivistSchema.RoundSummary || (m.Round < shownFrom && !inScene.Contains(m.Round)));
     }
 
     private static string MemoryLine(string language, RetrievedMemory memory) => PromptTemplates.Render(language, "memory-line", new Dictionary<string, string>
