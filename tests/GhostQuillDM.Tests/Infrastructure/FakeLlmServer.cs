@@ -196,14 +196,15 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     /// <summary>
     /// Answers an embeddings request as LM Studio does (docs/research/local-llm-servers.md §3): a vector per input, in order, from
-    /// <see cref="Vector"/>, the requested model named (or <paramref name="model"/>), and usage 0. <paramref name="delay"/> holds the answer back.
+    /// <see cref="Vector"/>, the requested model named (or <paramref name="model"/>), and usage 0. <paramref name="holdUntil"/> holds the answer
+    /// back until it completes, the client gives the request up, or 60 s have passed, so nothing hangs.
     /// </summary>
-    public static Func<HttpContext, Task> Embed(int dimension = 768, string? model = null, TimeSpan? delay = null) => async context =>
+    public static Func<HttpContext, Task> Embed(int dimension = 768, string? model = null, Task? holdUntil = null) => async context =>
     {
         var body = BodyOf(context);
-        if (delay is { } wait)
+        if (holdUntil is not null)
         {
-            await Task.Delay(wait, context.RequestAborted).ContinueWith(_ => { });
+            await Task.WhenAny(holdUntil, Task.Delay(TimeSpan.FromSeconds(60), context.RequestAborted)).ContinueWith(_ => { });
         }
         var inputs = body.GetProperty("input").EnumerateArray().Select(i => i.GetString() ?? "").ToList();
         var reply = new
