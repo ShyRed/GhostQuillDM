@@ -242,6 +242,8 @@ export async function adventureView(app, id) {
       el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
   }
   const finished = adventure.state === 'finished';
+  // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
+  if (isHost && finished) root.append(exportPanel(adventure));
   if (isHost) {
     if (!finished) root.append(contextWarning(id));
     root.append(hostControls(adventure, characters, run, status, providers), usagePanel(id));
@@ -255,6 +257,7 @@ export async function adventureView(app, id) {
   root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
   root.append(isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : settingsSummary(adventure, providers));
   if (isHost) {
+    if (!finished) root.append(exportPanel(adventure));
     root.append(el('section', { class: 'card danger-zone' },
       el('h2', {}, t('adventures.deleteTitle')),
       el('p', { class: 'muted' }, t('adventures.deleteHint')),
@@ -268,6 +271,23 @@ export async function adventureView(app, id) {
       })));
   }
   return root;
+}
+
+/**
+ * The host's export (#26, ADR-0031): the story as Markdown, which holds only what the players saw, and all of the adventure's data as JSON, which
+ * holds everything, the campaign bible and every secret included (so the hint says so to a host who stays surprised). In any state; once the
+ * adventure is finished the card stands first and the story is the primary download. Plain links: the server sends each file as an attachment.
+ */
+export function exportPanel(adventure) {
+  const finished = adventure.state === 'finished';
+  const base = `/api/adventures/${adventure.id}/export`;
+  return el('section', { class: finished ? 'card export-panel export-finished' : 'card export-panel' },
+    el('h2', {}, t('export.title')),
+    el('p', { class: 'muted' }, t(finished ? 'export.finishedIntro' : 'export.intro')),
+    el('div', { class: 'actions' },
+      el('a', { class: finished ? 'btn btn-primary' : 'btn', href: `${base}/markdown`, download: true }, t('export.story')),
+      el('a', { class: 'btn', href: `${base}/json`, download: true }, t('export.data'))),
+    el('small', { class: 'hint' }, t('export.hint')));
 }
 
 /**
@@ -720,7 +740,7 @@ export function adminAdventureRows(adventures, state, sort) {
   return adventures.filter((a) => !state || a.state === state).sort(ADMIN_SORTS[sort] ?? ADMIN_SORTS.activity);
 }
 
-/** Admins: every adventure on the server, with its last activity, token totals and given-up work, its call log, memory and delete. */
+/** Admins: every adventure on the server, with its last activity, token totals and given-up work, its call log, memory, export (#26) and delete. */
 export async function adminAdventuresView() {
   const status = el('div');
   const host = el('div', { class: 'table-wrap' });
@@ -767,6 +787,8 @@ export async function adminAdventuresView() {
         el('td', { class: 'row-actions' },
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/memory` }, t('memory.open')),
+          el('a', { class: 'btn btn-small', href: `/api/admin/adventures/${a.id}/export/markdown`, download: true }, t('export.storyShort')),
+          el('a', { class: 'btn btn-small', href: `/api/admin/adventures/${a.id}/export/json`, download: true }, t('export.dataShort')),
           rebuildButton(a.id, status),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
             try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); await jobs.load(); }

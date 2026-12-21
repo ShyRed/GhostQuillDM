@@ -304,6 +304,8 @@ a.adventure-title:hover { color: var(--accent); }
 .range-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; margin-top: 0.75rem; }
 
 .danger-zone { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
+/* A finished adventure's export (#26) stands out: taking the story along is what is left to do. */
+.export-finished { border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent-soft) 45%, var(--surface)); }
 
 .inline-form { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: flex-end; margin-bottom: 0.3rem; }
 .inline-form .field { margin-bottom: 0; }

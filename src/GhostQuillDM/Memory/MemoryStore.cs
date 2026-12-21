@@ -413,6 +413,15 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
             }
             title = found;
         }
+        return await ViewAsync(connection, transaction, adventureId, title, hook, ct);
+    }
+
+    /// <summary>
+    /// The adventure's memory as admins see it, read in the caller's transaction, so the export (#26) reads it in the same snapshot as the event log.
+    /// </summary>
+    internal static async Task<AdventureMemoryResponse> ViewAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string title,
+        string hook, CancellationToken ct)
+    {
         var rounds = new List<ArchivedRoundView>();
         await using (var find = connection.Command(
             "SELECT round, scene_ended, dropped, archived_at FROM round_archives WHERE adventure_id = $id ORDER BY round", transaction).With("$id", adventureId))

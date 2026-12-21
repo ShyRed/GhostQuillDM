@@ -1,5 +1,7 @@
 using System.Runtime;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using GhostQuillDM.Export;
 using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
@@ -20,7 +22,8 @@ public sealed record SystemReport(
 /// <summary>
 /// Checks the platform assumptions the design depends on (docs/spec.md §15):
 /// FTS5 with diacritics folding and trigram, and German case-insensitive matching in invariant globalization mode (also by the entity cards'
-/// alias trigger); and the memory index of #20 as migration 0019 creates it, searched as the retrieval searches it.
+/// alias trigger); the memory index of #20 as migration 0019 creates it, searched as the retrieval searches it; and the adventure export's JSON (#26,
+/// ADR-0031) read back by its source-generated context as it was written.
 /// </summary>
 public static class SystemChecks
 {
@@ -37,6 +40,7 @@ public static class SystemChecks
             Fts5Unicode61(connection),
             Fts5Trigram(connection),
             MemorySearchIndex(connection),
+            ExportRoundTrip(),
         };
         checks.AddRange(GermanCasing());
 
@@ -123,6 +127,50 @@ public static class SystemChecks
             return new CheckResult(name, passed, passed ? null : $"Memory search: words {word}, compound part {compound}, composed {composed}.");
         }
         catch (SqliteException ex)
+        {
+            return new CheckResult(name, false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The export's contract under AOT (#26): an export with every part filled, nulls, a feed payload and German letters written and read back by
+    /// <see cref="ExportJsonContext"/> gives the same text again, with the letters unescaped.
+    /// </summary>
+    private static CheckResult ExportRoundTrip()
+    {
+        const string name = "export_json_round_trip";
+        var at = new DateTimeOffset(2026, 12, 21, 9, 30, 0, TimeSpan.Zero);
+        using var payload = JsonDocument.Parse("""{"author":"jörg","text":"Wer kommt mit? <b>","at":"2026-12-21T09:30:00+00:00"}""");
+        var export = new AdventureExport(AdventureExport.FormatName, AdventureExport.CurrentVersion, at,
+            new ExportAdventure(1, "Die versunkene Krone", "finished", "de", "jörg", "Ein Königreich steigt aus dem Meer.", "", "", "", "", "heroic",
+                ["Stärke"], -2, 3, 10, 4, null, null, at, null),
+            [new ExportPlayer("jörg", at)],
+            [new ExportCharacter(2, "Mira", "", "", "", [new ExportAttributeValue("Stärke", -1)], 7, 10, false, false, ["vergiftet"], ["Seil"], "", "playing",
+                "jörg", null, null, null, null, null, at, at)],
+            new ExportBible("done", "Geheim.", null, at, null),
+            [new ExportRound(1, at, 0, null, 1, at,
+                [new ExportAction(3, 2, "Mira", "action", "Mira öffnet die Tür.", "none", null, null, at, at)],
+                [new ExportRoll(2, "Mira", "Stärke", 13, -1, 12, 11, false, 1, 0, at)],
+                [new ExportAttempt(1, "generated", false, "done", "Die Tür knarrt.", null, [new ExportTag("hp", "Mira", null, null, -3, null, 2)], null, 100, 20,
+                    "stop", 0, 0, [new ExportReading(3, "full")], at, at)])],
+            new ExportMemory([new ExportArchivedRound(1, false, 0, at)],
+                [new ExportMemoryItem(4, 1, "fact", "Die Drachenhöhle liegt im Norden.", 5, "dm_only", ["Drachenhöhle"], [null])],
+                [new ExportThread(5, "Die Höhle", 1, "open", [new ExportThreadEntry(1, "open", "open", "Wer wohnt dort?")])],
+                [new ExportCard(6, "Drache", "npc", ["der Drache"], "", "public", "active", 1, "archivist", null, [],
+                    [new ExportCardValue(1, "name", "Drache", false, "archivist")], [new ExportCardNote(1, "Er schläft.", "dm_only", "archivist")])],
+                [new ExportChapter(1, 0, 1, "host", "Kapitel eins.", 2, false, at)], [new ExportChapterEnd(1, at)],
+                [new ExportSynopsis(1, 1, "Bisher.", true, at)]),
+            [new ExportFeedEvent(7, "ooc", payload.RootElement.Clone(), at)],
+            new ExportUsage(2, 200, 40, 0, 0));
+        try
+        {
+            var written = JsonSerializer.Serialize(export, ExportJsonContext.File.AdventureExport);
+            var read = JsonSerializer.Deserialize(written, ExportJsonContext.File.AdventureExport);
+            var again = read is null ? "" : JsonSerializer.Serialize(read, ExportJsonContext.File.AdventureExport);
+            var passed = again == written && written.Contains("Königreich", StringComparison.Ordinal) && read?.Feed[0].Data.GetProperty("author").GetString() == "jörg";
+            return new CheckResult(name, passed, passed ? null : "The export's JSON did not read back as it was written.");
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
             return new CheckResult(name, false, ex.Message);
         }

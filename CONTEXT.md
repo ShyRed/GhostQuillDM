@@ -355,6 +355,10 @@ _Avoid_: Config, options (those are the server's startup configuration)
 When an adventure's newest stored feed event happened, or when it was created if it has none; the admins' list of all adventures shows it and is ordered by it.
 _Avoid_: Last played, updated at
 
+**Export**:
+One adventure downloaded by its host (or an admin) as two files: the **story** in Markdown, in the adventure language, with only what every player saw (the actions, rolls and DM turns of each round whose DM turn has started, under chapter headings), and the **data** in JSON, with everything the host may read (the campaign bible, the whole event log, the memory with its secrets, the feed with the OOC chat), in a versioned format. Neither holds an action nobody else has seen yet, anything derived and rebuilt (the memory index, vectors), or anyone's credentials.
+_Avoid_: Backup (that is the whole server's database), dump, download
+
 **Backup**:
 A consistent copy of the server's database that an admin takes with "Backup now" while the server keeps running, kept in the backups folder of the data directory. It does not include the keys folder that decrypts stored API keys.
 _Avoid_: Snapshot, dump, export (an export is one adventure's story or data)
