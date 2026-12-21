@@ -177,8 +177,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
                 // Someone held back (or the turn failed): the host starts the turn.
                 await table.Host.PostAsync($"/api/adventures/{id}/turn", new JsonObject { ["round"] = round.Round }, ct);
             }
-            var settled = await WaitForAsync(async () => await RoundAsync(table, ct) is var r
-                && ((r.Round == round.Round + 1 && r.Phase == Phases.Players) || (r.Round == round.Round && r.Phase == Phases.Failed)) ? r : null,
+            var settled = await WaitForAsync(async () => await RoundAsync(table, ct) is var r && Settled(r, round.Round) ? r : null,
                 options.TurnTimeout, Invariant($"the DM turn of round {round.Round}"), ct);
             if (settled.Phase == Phases.Players)
             {
@@ -208,6 +207,14 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
                 log.WriteLine(Invariant($"  {model} {script.Language}: the chapter just started; the host does not end it after round {round.Round}."));
             }
         }
+    }
+
+    /// <summary>Whether round <paramref name="round"/>'s DM turn has settled: stored (the next round's player phase is open), or failed.</summary>
+    private static bool Settled(RoundView view, int round)
+    {
+        var stored = view.Round == round + 1 && view.Phase == Phases.Players;
+        var failed = view.Round == round && view.Phase == Phases.Failed;
+        return stored || failed;
     }
 
     /// <summary>Rolls every check the DM asked of the player's character, as a player presses Roll before acting.</summary>

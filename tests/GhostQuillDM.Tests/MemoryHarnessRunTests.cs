@@ -42,7 +42,7 @@ public sealed class MemoryHarnessRunTests
                 TurnTimeout = TimeSpan.FromSeconds(30),
                 SettleTimeout = TimeSpan.FromSeconds(30),
             };
-            var log = new StringWriter();
+            using var log = new StringWriter();
 
             var (report, folder) = await Harness.RunAsync(options, log);
 
