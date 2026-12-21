@@ -55,6 +55,13 @@ CREATE TABLE card_notes (
 );
 CREATE INDEX card_notes_card ON card_notes (card_id, round, id);
 
+-- The final rounds a rebuild has queued for the Archivist. Their passes check new card names against the player characters of their round
+-- only, not also against today's (a live pass does, to close the race of a character created while it runs): a character who took a name
+-- later must not cost a card that was valid then (ADR-0023). Kept with the round; a round once rebuilt stays one.
+CREATE TABLE archivist_rebuilds (
+    round_id INTEGER PRIMARY KEY REFERENCES rounds(id) ON DELETE CASCADE
+);
+
 -- Superseded values are kept, never overwritten (ADR-0001): values and notes are only ever added, or dropped by a rebuild. A card's
 -- identity never changes either; only its character link is set by the seeding (and becomes NULL when the character goes with its
 -- adventure).

@@ -2,7 +2,6 @@ using System.Text.Json;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
-using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Characters;
@@ -13,7 +12,7 @@ public sealed class CharacterStore(Db db)
     private const string AllInAdventure = "c.adventure_id = $adventure";
     private const string OneInAdventure = "c.adventure_id = $adventure AND c.id = $id";
 
-    public enum CreateResult { Created, NotPlayer, Finished, CharacterExists, InvalidAttributes, Full, NameTaken, NameOfCard }
+    public enum CreateResult { Created, NotPlayer, Finished, CharacterExists, InvalidAttributes, Full, NameTaken }
 
     /// <summary>
     /// Creates the user's one current character in the adventure, starting at the adventure's max HP. The attribute values are
@@ -70,10 +69,6 @@ public sealed class CharacterStore(Db db)
         if (await NameTakenAsync(connection, transaction, adventureId, details.Name, null, ct))
         {
             return (CreateResult.NameTaken, 0, null, []);
-        }
-        if (await EntityCardStore.NameOfActiveCardAsync(connection, transaction, adventureId, details.Name, ct))
-        {
-            return (CreateResult.NameOfCard, 0, null, []);
         }
         var rules = await ReadAttributeRulesAsync(connection, transaction, adventureId, ct);
         if (CharacterRules.CheckAttributes(values, rules.Names, rules.Min, rules.Max) is not { } checkedValues)
@@ -369,7 +364,7 @@ public sealed class CharacterStore(Db db)
         return (await LoadAsync(connection, transaction, OneInAdventure, adventureId, characterId, ct)).FirstOrDefault();
     }
 
-    public enum UpdateResult { Done, NotFound, NotYours, Finished, NameTaken, NameOfCard, DmTurnRunning }
+    public enum UpdateResult { Done, NotFound, NotYours, Finished, NameTaken, DmTurnRunning }
 
     /// <summary>Replaces the player's fields; only the character's player may, and not once the adventure is finished.</summary>
     public async Task<UpdateResult> UpdateDetailsAsync(long adventureId, long characterId, long userId, CharacterDetails details,
@@ -389,10 +384,6 @@ public sealed class CharacterStore(Db db)
             if (await NameTakenAsync(connection, transaction, adventureId, details.Name, characterId, ct))
             {
                 return UpdateResult.NameTaken;
-            }
-            if (await EntityCardStore.NameOfActiveCardAsync(connection, transaction, adventureId, details.Name, ct))
-            {
-                return UpdateResult.NameOfCard;
             }
             // The DM is writing a turn from the names its prompt showed; its tags are tied to characters by name when it is stored.
             if (await DmTurnRunningAsync(connection, transaction, adventureId, ct))

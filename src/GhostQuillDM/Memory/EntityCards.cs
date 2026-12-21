@@ -85,6 +85,19 @@ public static class EntityCards
     }
 
     /// <summary>
+    /// A card's terms that trigger it (#18, ADR-0023): its name and aliases, less those that are, or are a whole word of, a player character's
+    /// name. The Archivist never gives a card such a term, but a player character can take a card's name later (names are never refused for
+    /// cards' sake, which would tell players of secret cards), or a rebuild can keep an older card: the character's own mentions then never
+    /// bring the card in. #19 uses it too.
+    /// </summary>
+    public static IEnumerable<string> TriggerTerms(EntityCard card, IReadOnlyList<string> players) =>
+        card.Terms.Where(t => !players.Any(p => AliasMatcher.Mentions(p, t)));
+
+    /// <summary>Whether one of a card's terms is, or is a whole word of, a player character's name (logged and marked in the admin view).</summary>
+    public static bool SharesPlayerName(EntityCard card, IReadOnlyList<string> players) =>
+        card.Terms.Any(t => players.Any(p => AliasMatcher.Mentions(p, t)));
+
+    /// <summary>
     /// The card each name stands for, by <see cref="StoryNames.Same"/> with a card's name or alias: how a fact's entity names link to cards
     /// (#18). The Archivist cannot give two cards one name, but an NPC's seeded card may share another card's name: then the active card, then
     /// one linked to a character (so an NPC's own name finds its card), then the newest, is meant, as when the Archivist names a card.

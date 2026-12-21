@@ -65,8 +65,10 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         // The cards as they were in this round, also in a rebuild: later ones (a card seeded or kept from a later round) are not shown or checked.
         var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
         var contextSize = providerId is { } provider && await providers.GetAsync(provider, ct) is { } found ? found.ContextSize : DefaultContextSize;
-        var names = await CharacterNamesAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
-        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names);
+        var names = await CharacterNamesAsync(connection, transaction, turn, ct);
+        var players = await CurrentPlayersAsync(connection, transaction, turn.AdventureId, ct);
+        return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names,
+            players);
     }
 
     /// <summary>
@@ -99,25 +101,39 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
     }
 
     /// <summary>
-    /// The names no card of round <paramref name="round"/> may take or contain as a word (ADR-0023): those of the round's player characters
-    /// (<see cref="PlayerCharactersAsync"/>) and of every character that has a player now. The latter closes the race of a character created
-    /// while the round's pass runs, which the character side cannot see yet. A current player character and a card of an earlier round can
-    /// share a name only through that race, so a rebuild refusing such a card loses nothing that was valid.
+    /// The names no card of the round may take or be a word of (ADR-0023): those of the round's player characters
+    /// (<see cref="PlayerCharactersAsync"/>), and in a live pass also those of every character that has a player now, which closes the race of
+    /// a character created while the pass runs. A pass a rebuild queued (<c>archivist_rebuilds</c>) checks the round's player characters
+    /// only, so a character who took a name later never costs a card that was valid then; the alias trigger leaves such a card out of that
+    /// character's mentions instead (<see cref="EntityCards.TriggerTerms"/>).
     /// </summary>
-    private static async Task<List<string>> CharacterNamesAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+    private static async Task<List<string>> CharacterNamesAsync(SqliteConnection connection, SqliteTransaction transaction, TurnFinal turn,
         CancellationToken ct)
     {
-        var names = await PlayerCharactersAsync(connection, transaction, adventureId, round, ct);
+        var names = await PlayerCharactersAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
+        await using (var rebuilt = connection.Command("SELECT EXISTS (SELECT 1 FROM archivist_rebuilds WHERE round_id = $round)", transaction)
+            .With("$round", turn.RoundId))
+        {
+            if (await rebuilt.ExecuteScalarAsync(ct) is long found && found != 0)
+            {
+                return names;
+            }
+        }
+        names.AddRange((await CurrentPlayersAsync(connection, transaction, turn.AdventureId, ct)).Where(p => !names.Exists(n => StoryNames.Same(n, p))));
+        return names;
+    }
+
+    /// <summary>The names of the characters that have a player now, in the order they were created.</summary>
+    internal static async Task<List<string>> CurrentPlayersAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct)
+    {
+        var names = new List<string>();
         await using var find = connection.Command(
             "SELECT name FROM characters WHERE adventure_id = $id AND user_id IS NOT NULL ORDER BY created_at, id", transaction).With("$id", adventureId);
         await using var reader = await find.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            var name = reader.GetString(0);
-            if (!names.Exists(n => StoryNames.Same(n, name)))
-            {
-                names.Add(name);
-            }
+            names.Add(reader.GetString(0));
         }
         return names;
     }
@@ -208,7 +224,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
         var language = await LanguageAsync(connection, transaction, turn.AdventureId, ct);
         var cards = CardRules.Validate(result.CardRequest, new CardContext(
             await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct),
-            await CharacterNamesAsync(connection, transaction, turn.AdventureId, turn.Round, ct), turn.Round, language));
+            await CharacterNamesAsync(connection, transaction, turn, ct), turn.Round, language));
         var later = cards.Dropped.Count(ArchivistDrops.Counts) - result.Cards.Dropped.Count(ArchivistDrops.Counts);
         if (later > 0)
         {
@@ -339,6 +355,15 @@ public sealed class MemoryStore(Db db, ProviderStore providers)
             .With("$id", adventureId).With("$hook", hook).With("$from", fromRound).With("$now", AdventureStore.Timestamp(now)))
         {
             queued = await enqueue.ExecuteNonQueryAsync(ct);
+        }
+        await using (var mark = connection.Command(
+            """
+            INSERT OR IGNORE INTO archivist_rebuilds (round_id)
+            SELECT id FROM rounds WHERE adventure_id = $id AND number >= $from AND final_dm_turn_id IS NOT NULL
+            """, transaction)
+            .With("$id", adventureId).With("$from", fromRound))
+        {
+            await mark.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
         return new MemoryRebuildResponse(fromRound, queued);

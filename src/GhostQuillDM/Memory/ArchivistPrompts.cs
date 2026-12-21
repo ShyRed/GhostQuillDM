@@ -11,11 +11,12 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 /// Everything one Archivist job reads (ADR-0021): the round's every action in full (never its condensed version; holding back included), its
 /// rolls, the final DM turn's narration (without its tags), the open threads, the player characters' names, the adventure language, and the
 /// adventure's entity cards as of the round (#18; the prompt shows those the round involves, <see cref="ArchivistPrompts.InvolvedCards"/>), and
-/// the character names no card may take (<see cref="NameHolders"/>: the round's player characters and today's).
+/// the character names no card may take (<see cref="NameHolders"/>: the round's player characters, and in a live pass today's too), and the
+/// names of today's player characters (<see cref="Players"/>), whose mentions never trigger a card.
 /// </summary>
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
     IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,
-    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders);
+    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players);
 
 /// <summary>
 /// Builds the Archivist's prompt from the templates of the adventure language (<c>archivist-system</c>, <c>archivist-user</c>,
@@ -40,11 +41,12 @@ public static class ArchivistPrompts
     /// <summary>
     /// The cards the round involves, most involved first, at most <see cref="MaxCards"/> (#18, ADR-0023): those whose name or alias the round's
     /// actions or the narration mention (<see cref="AliasMatcher"/>, in the order of their first mention), then those the open threads mention
-    /// (their titles and newest notes). Retired cards are included, so the Archivist does not create them again.
+    /// (their titles and newest notes). Retired cards are included, so the Archivist does not create them again. A card's term that is a
+    /// player character's name or a word of one is no trigger (<see cref="EntityCards.TriggerTerms"/>).
     /// </summary>
     public static IReadOnlyList<EntityCard> InvolvedCards(ArchivistInput input)
     {
-        var matcher = new AliasMatcher(input.Cards.Select(c => (c.Id, c.Terms)));
+        var matcher = new AliasMatcher(input.Cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, input.Players))));
         var round = string.Join("\n", input.Actions.Where(a => !a.HoldingBack).Select(a => a.Text).Append(input.Narration));
         var threads = string.Join("\n", input.OpenThreads.Select(t => $"{t.Title}\n{t.Note}"));
         var byId = input.Cards.ToDictionary(c => c.Id);
@@ -114,7 +116,8 @@ public static class ArchivistPrompts
         return PromptTemplates.Render(language, "archivist-card", new Dictionary<string, string>
         {
             ["name"] = DmPrompts.UnfencedName(card.Name),
-            ["kind"] = card.Kind,
+            // An NPC's card says so: it may share a name with another card, and the two must be told apart.
+            ["kind"] = card.CharacterId is null ? card.Kind : $"{card.Kind}, {PromptTemplates.Text(language, "archivist-card-former")}",
             ["status"] = card.Status,
             ["visibility"] = card.Visibility,
             ["aliases"] = card.Aliases.Count == 0 ? none : string.Join(", ", card.Aliases.Select(DmPrompts.UnfencedName)),

@@ -48,7 +48,6 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
             CharacterStore.CreateResult.InvalidAttributes => Outcome<Character>.Fail(Failure.Invalid, CharacterErrors.InvalidAttributeValues),
             CharacterStore.CreateResult.Full => Outcome<Character>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
             CharacterStore.CreateResult.NameTaken => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.NameTaken),
-            CharacterStore.CreateResult.NameOfCard => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.NameOfCard),
             _ => Outcome<Character>.NotFound(),
         };
     }
@@ -91,7 +90,6 @@ public sealed class CharacterService(AdventureStore adventures, CharacterStore s
             CharacterStore.UpdateResult.NotYours => Outcome<Character>.Fail(Failure.Forbidden, CharacterErrors.NotYourCharacter),
             CharacterStore.UpdateResult.Finished => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.AdventureFinished),
             CharacterStore.UpdateResult.NameTaken => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.NameTaken),
-            CharacterStore.UpdateResult.NameOfCard => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.NameOfCard),
             CharacterStore.UpdateResult.DmTurnRunning => Outcome<Character>.Fail(Failure.Conflict, CharacterErrors.DmTurnRunning),
             _ => Outcome<Character>.NotFound(),
         };

@@ -21,12 +21,6 @@ public static class CharacterErrors
     /// <summary>Another character of the adventure has this name already, ignoring case: names are how mechanical tags find a character (#13).</summary>
     public const string NameTaken = "character_name_taken";
 
-    /// <summary>
-    /// An active entity card of the adventure has this name or alias (#18): a name stands for one thing, so a player character cannot take an
-    /// NPC's, a place's or another card's name.
-    /// </summary>
-    public const string NameOfCard = "character_name_card";
-
     /// <summary>A rename while the DM writes a turn (#13): its tags find characters by the names its prompt showed, so names wait until it is stored.</summary>
     public const string DmTurnRunning = "dm_turn_running";
 

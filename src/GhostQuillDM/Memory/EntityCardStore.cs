@@ -214,11 +214,11 @@ public sealed class EntityCardStore(Db db)
 
     /// <summary>
     /// Part of a rebuild from round <paramref name="fromRound"/> (ADR-0023): drops what the Archivist derived from that round on, card by card,
-    /// so the passes derive it again. Every card loses the Archivist's notes from that round on. The cards a rebuild keeps (<see cref="Kept"/>:
-    /// an NPC's card, or one the host edited) keep their id, link and the rows no pass derives (the host's, a seeded card's), and of the
-    /// Archivist's values those of the round that created the card, so it keeps its name; their later Archivist values from that round on go
-    /// (an injected retirement is undone, a later rename no longer outranks the rebuilt ones). Of every other card the Archivist's values from
-    /// that round on go, and so do the cards the Archivist created from that round on.
+    /// so the passes derive it again. Every card loses the Archivist's notes and values from that round on, but the cards a rebuild keeps
+    /// (<see cref="Kept"/>: an NPC's card, or one the host edited) keep their id, link and the rows no pass derives (the host's, a seeded card's),
+    /// and an Archivist-made one keeps the values its create operation wrote (the first of each field in its round), so it keeps its name:
+    /// an injected retirement is undone, even one made in the creating reply, and a later rename no longer outranks the rebuilt ones. The cards
+    /// the Archivist created from that round on and does not keep go.
     /// </summary>
     public static async Task DropDerivedAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int fromRound,
         CancellationToken ct = default)
@@ -233,8 +233,13 @@ public sealed class EntityCardStore(Db db)
         }
         await using (var values = connection.Command(
             $"""
-            DELETE FROM card_values WHERE source = 'archivist' AND card_id IN (SELECT e.id FROM entity_cards e WHERE e.adventure_id = $id
-                AND card_values.round >= CASE WHEN {Kept} THEN MAX($from, e.round + 1) ELSE $from END)
+            DELETE FROM card_values WHERE source = 'archivist' AND round >= $from
+            AND card_id IN (SELECT e.id FROM entity_cards e WHERE e.adventure_id = $id)
+            AND NOT EXISTS (
+                SELECT 1 FROM entity_cards e WHERE e.id = card_values.card_id AND e.origin = 'archivist' AND {Kept}
+                AND card_values.round = e.round
+                AND card_values.id = (SELECT MIN(x.id) FROM card_values x
+                                      WHERE x.card_id = e.id AND x.field = card_values.field AND x.source = 'archivist' AND x.round = e.round))
             """, transaction).With("$id", adventureId).With("$from", fromRound))
         {
             await values.ExecuteNonQueryAsync(ct);
@@ -253,17 +258,19 @@ public sealed class EntityCardStore(Db db)
         other.Status == EntityCards.Active && other.Terms.Any(t => card.Terms.Any(u => StoryNames.Same(t, u)));
 
     /// <summary>
-    /// The adventure's cards as admins see them (each card's state now, its pinned fields, whether it shares a name with another active card,
-    /// its whole history and its notes), and the cards themselves, which link the memories' entity names.
+    /// The adventure's cards as admins see them (each card's state now, its pinned fields, whether it shares a name with another active card or
+    /// a player character, its whole history and its notes), and the cards themselves, which link the memories' entity names.
     /// </summary>
     public static async Task<(List<CardView> Views, List<EntityCard> Cards)> ViewAsync(SqliteConnection connection, SqliteTransaction transaction,
         long adventureId, CancellationToken ct = default)
     {
         var rows = await RowsAsync(connection, transaction, adventureId, ct);
         var cards = rows.Select(r => r.Fold()!).ToList();
+        var players = await MemoryStore.CurrentPlayersAsync(connection, transaction, adventureId, ct);
         var views = rows.Zip(cards, (r, card) => new CardView(card.Id, card.Name, card.Kind, [.. card.Aliases], card.Description, card.Visibility,
             card.Status, card.Round, card.Origin, card.CharacterId, [.. EntityCards.Fields.Where(card.IsPinned)], r.Values, r.Notes,
-            card.Status == EntityCards.Active && cards.Exists(o => o.Id != card.Id && SharesName(o, card)))).ToList();
+            card.Status == EntityCards.Active && (cards.Exists(o => o.Id != card.Id && SharesName(o, card)) || EntityCards.SharesPlayerName(card, players))))
+            .ToList();
         return (views, cards);
     }
 
@@ -310,13 +317,4 @@ public sealed class EntityCardStore(Db db)
         }
         return cards;
     }
-
-    /// <summary>
-    /// Whether a name is, or holds as a whole word, an active card's name or alias in the adventure (<see cref="AliasMatcher.Mentions"/>): a
-    /// player character may not take it (#18), so a name stands for one thing and a card never fires on a player character's name ("Jörg
-    /// Stone" while the card "Jörg" exists). Retired cards do not count: the story is done with them.
-    /// </summary>
-    public static async Task<bool> NameOfActiveCardAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, string name,
-        CancellationToken ct = default) =>
-        (await CardsAsync(connection, transaction, adventureId, ct: ct)).Exists(c => c.Status == EntityCards.Active && c.Terms.Any(t => AliasMatcher.Mentions(name, t)));
 }

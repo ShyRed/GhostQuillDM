@@ -413,6 +413,9 @@ public sealed class EntityCardTests : IAsyncDisposable
         Pin(eldmoor.Id, "description", "The host's Eldmoor.", 2);
         var mira = table.App.Scalar("SELECT id FROM characters WHERE name = 'Mira' AND adventure_id = $id", table.Id);
         var seeded = await _app.Services.GetRequiredService<EntityCardStore>().SeedCharacterAsync(table.Id, mira, 2, DateTimeOffset.UtcNow);
+        // A card made in round 2 that the rebuild keeps (the host edited it), named by a word of rounds 1 and 2.
+        InsertCard(95, table.Id, "Acts", kind: "quest", round: 2);
+        Pin(95, "description", "The host's quest.", 2);
         var requests = table.Llm.ArchivistRequests.Count;
 
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
@@ -430,12 +433,13 @@ public sealed class EntityCardTests : IAsyncDisposable
         Assert.Equal((eldmoor.Id, "The host's Eldmoor.", "dm_only"), (kept.Id, kept.Description, kept.Visibility));
         Assert.Equal(eldmoor.History.Count + 1, kept.History.Count);
         Assert.All(memory.Rounds, r => Assert.Equal(0, r.Dropped));
-        // The seeded card stays too; the passes of the rounds before it was made did not see it.
+        // The seeded card stays too, and so does the later one; the pass of a round before a card was made did not see it.
         Assert.Equal(seeded, CardNamed(memory, "Mira").Id);
-        Assert.Equal(3, memory.Cards!.Count);
+        Assert.Equal(95, CardNamed(memory, "Acts").Id);
+        Assert.Equal(4, memory.Cards!.Count);
         var rebuilt = table.Llm.ArchivistRequests.Skip(requests).Select(UserOf).ToList();
-        Assert.DoesNotContain("- Mira (npc", rebuilt.Single(u => u.Contains("Round 1.", StringComparison.Ordinal)));
-        Assert.Contains("- Mira (npc", rebuilt.Single(u => u.Contains("Round 2.", StringComparison.Ordinal)));
+        Assert.DoesNotContain("- Acts (", rebuilt.Single(u => u.Contains("Round 1.", StringComparison.Ordinal)));
+        Assert.Contains("- Acts (quest, active, public)", rebuilt.Single(u => u.Contains("Round 2.", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -471,7 +475,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         var kept = Assert.Single(after.Cards!);
         Assert.Equal((card.Id, "She stayed in Eldmoor."), (kept.Id, Assert.Single(kept.Notes).Text));
         Assert.Equal(1, after.Rounds.Single(r => r.Round == 2).Dropped);
-        Assert.Contains("- Mira (npc, active, public)", UserOf(Assert.Single(RequestsFor(table, 2))));
+        Assert.Contains("- Mira (npc, former player character, active, public)", UserOf(Assert.Single(RequestsFor(table, 2))));
 
         // A rebuild keeps it: it is not the Archivist's.
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
@@ -510,17 +514,17 @@ public sealed class EntityCardTests : IAsyncDisposable
 
     /// <summary>Writes a card directly (an earlier pass's or a test's): its identity, its name, kind and status, and its aliases.</summary>
     private void InsertCard(long id, long adventureId, string name, string kind = "npc", string status = "active", string aliases = "",
-        long? characterId = null)
+        long? characterId = null, int round = 0)
     {
         using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
         connection.Open();
         using var insert = connection.CreateCommand();
         insert.CommandText = """
             INSERT INTO entity_cards (id, adventure_id, round, origin, character_id, linked_round, created_at)
-            VALUES ($card, $adventure, 0, 'archivist', $character, CASE WHEN $character IS NULL THEN NULL ELSE 0 END, 'x');
+            VALUES ($card, $adventure, $round, 'archivist', $character, CASE WHEN $character IS NULL THEN NULL ELSE $round END, 'x');
             INSERT INTO card_values (card_id, round, field, value, source, created_at)
-            VALUES ($card, 0, 'name', $name, 'archivist', 'x'), ($card, 0, 'kind', $kind, 'archivist', 'x'),
-                   ($card, 0, 'status', $status, 'archivist', 'x'), ($card, 0, 'aliases', $aliases, 'archivist', 'x');
+            VALUES ($card, $round, 'name', $name, 'archivist', 'x'), ($card, $round, 'kind', $kind, 'archivist', 'x'),
+                   ($card, $round, 'status', $status, 'archivist', 'x'), ($card, $round, 'aliases', $aliases, 'archivist', 'x');
             """;
         insert.Parameters.AddWithValue("$card", id);
         insert.Parameters.AddWithValue("$adventure", adventureId);
@@ -528,6 +532,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         insert.Parameters.AddWithValue("$kind", kind);
         insert.Parameters.AddWithValue("$status", status);
         insert.Parameters.AddWithValue("$aliases", aliases);
+        insert.Parameters.AddWithValue("$round", round);
         if (characterId is { } character)
         {
             insert.Parameters.AddWithValue("$character", character);
@@ -566,41 +571,38 @@ public sealed class EntityCardTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_player_character_cannot_take_an_active_cards_name_or_alias_and_a_rebuild_checks_a_round_against_its_own_players()
+    public async Task A_player_character_taking_a_cards_name_later_is_never_refused_never_triggers_the_card_and_a_rebuild_keeps_the_card()
     {
-        var table = await Playing("en", "Brann waits.", "Quiet.");
+        var table = await Playing("en", "The smith Kael arrives.", "Kael hammers.", "Quiet.");
         table.Llm.Archivist = ByRound(new Dictionary<int, string>
         {
-            [0] = Result("Brann.", newCards: [NewCard("Brann", aliases: ["Kael"]), NewCard("Old Hesk"), NewCard("Grim"), NewCard("Mira")],
-                retired: [Note("Grim", "Gone.")]),
+            [0] = Result("Kael.", newCards: [NewCard("Kael", description: "The smith.", visibility: "dm_only"), NewCard("Old Hesk"), NewCard("Mira")]),
         });
-        await ArchiveRoundBeforeAsync(table, 1);
+        var archived = await ArchiveRoundBeforeAsync(table, 1);
+        Assert.Equal(["Kael", "Old Hesk"], archived.Cards!.Select(c => c.Name));
+
+        // A late player names their character Kael: character names are never refused for cards' sake (a refusal would tell players the
+        // names of secret cards), so it is created.
         var (carol, carolMe) = await _app.ActiveUser(table.Admin, "carol");
         await carol.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), carolMe);
+        await carol.CreateCharacterOk(table.Id, CharacterApi.Mira("Kael"));
+        await table.ActOk(carol, 2, "Kael strikes the anvil.");
+        await table.ActOk(table.Bob, 2, "Mira watches.");
+        var memory = await table.Admin.WaitForArchivedAsync(table.Id, 1);
 
-        // A late player may not take a card's name or alias (ignoring case, spacing and invisible characters); a retired card's name is free.
-        foreach (var name in new[] { "KAEL", "brann", "Old\u00A0 Hesk", "Bra\u200Bnn" })
-        {
-            var refused = await carol.CreateCharacter(table.Id, CharacterApi.Mira(name));
-            Assert.Equal((HttpStatusCode.Conflict, "character_name_card"), (refused.StatusCode, await refused.ErrorCode()));
-        }
-        var taken = await carol.CreateCharacter(table.Id, CharacterApi.Mira("Mi\u00ADra"));
-        Assert.Equal((HttpStatusCode.Conflict, "character_name_taken"), (taken.StatusCode, await taken.ErrorCode()));
-        await carol.CreateCharacterOk(table.Id, CharacterApi.Mira("Kaelan"));
-        // Nor may a player rename their character to one.
-        var miraSheet = (await table.Bob.Characters(table.Id)).Single(c => c.Name == "Mira");
-        var renamed = await table.Bob.PutAsJsonAsync($"/api/adventures/{table.Id}/characters/{miraSheet.Id}", new { name = "Kael", concept = "x" });
-        Assert.Equal((HttpStatusCode.Conflict, "character_name_card"), (renamed.StatusCode, await renamed.ErrorCode()));
+        // The card is no trigger any more for the name the player character has: round 1 ("Kael hammers.") does not bring it in.
+        Assert.DoesNotContain("- Kael (", UserOf(Assert.Single(RequestsFor(table, 1))));
+        Assert.True(CardNamed(memory, "Kael").SharedName);
+        Assert.Contains(_logs.Messages, m => m.Contains("card_name_player", StringComparison.Ordinal));
 
-        // Mira's player is kicked and Mira written out: today she is nobody's, but a rebuild checks round 0 against the players of round 0, so
-        // the card "Mira" is refused again, and the alias "Kael" stays valid.
+        // Mira's player is kicked and Mira written out. A rebuild checks round 0 against the players of round 0 only: the card "Mira" is
+        // refused again, and the card "Kael" (Kael the player character came later) is derived again.
         Assert.Equal(HttpStatusCode.NoContent,
             (await table.Alice.PostAsJsonAsync($"/api/adventures/{table.Id}/players/{table.BobMe.Id}/kick", new { npc = false, block = false })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
-        var memory = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 1 && m.Jobs.All(j => j.State == "done"), "the rebuild");
-        Assert.Equal(["Brann", "Old Hesk", "Grim"], memory.Cards!.Select(c => c.Name));
-        Assert.Equal(["Kael"], CardNamed(memory, "Brann").Aliases);
-        Assert.Equal(1, memory.Rounds.Single().Dropped);
+        var rebuilt = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 2 && m.Jobs.All(j => j.State == "done"), "the rebuild");
+        Assert.Equal(["Kael", "Old Hesk"], rebuilt.Cards!.Select(c => c.Name));
+        Assert.Equal(1, rebuilt.Rounds.Single(r => r.Round == 0).Dropped);
     }
 
     [Fact]
@@ -770,7 +772,7 @@ public sealed class EntityCardTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Card_names_follow_the_trigger_rules_too_and_a_player_characters_name_may_not_hold_a_cards_name()
+    public async Task Card_names_follow_the_trigger_rules_too()
     {
         var table = await Table.CreateAsync(_app, Sequence(Reply("SECRET-BIBLE"), Reply("The tide turns."), Reply("Quiet.")));
         _tables.Add(table);
@@ -779,7 +781,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         await table.WaitForPhaseAsync(1, "players");
         table.Llm.Archivist = ByRound(new Dictionary<int, string>
         {
-            [0] = Result("Names.", newCards: [NewCard("Vale"), NewCard("the"), NewCard("the old one"), NewCard("Al"), NewCard("Jörg")],
+            [0] = Result("Names.", newCards: [NewCard("Vale"), NewCard("the"), NewCard("Al"), NewCard("Jörg")],
                 updates: [Update("Al", "name", "Corin"), Update("Al", "name", "she")]),
         });
         await table.ActOk(table.Bob, 1, "Mira acts.");
@@ -787,58 +789,67 @@ public sealed class EntityCardTests : IAsyncDisposable
 
         var memory = await table.Admin.WaitForArchivedAsync(table.Id, 0);
 
-        // A short name is fine; a stop-word-only name or a word of a player character's name is not, at creation or by a rename.
+        // A short name is fine; a single stop word or a word of a player character's name is not, at creation or by a rename.
         Assert.Equal(["Al", "Jörg"], memory.Cards!.Select(c => c.Name));
-        Assert.Equal(5, memory.Rounds.Single().Dropped);
-        // The other way round: a player character's name may not hold an active card's name as a word; inside a longer word it may.
-        var (carol, carolMe) = await _app.ActiveUser(table.Admin, "carol");
-        await carol.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), carolMe);
-        var refused = await carol.CreateCharacter(table.Id, CharacterApi.Mira("JÖRG Stone"));
-        Assert.Equal((HttpStatusCode.Conflict, "character_name_card"), (refused.StatusCode, await refused.ErrorCode()));
-        await carol.CreateCharacterOk(table.Id, CharacterApi.Mira("Jörgensen"));
+        Assert.Equal(4, memory.Rounds.Single().Dropped);
+    }
+
+    [Theory]
+    [InlineData("en", new[] { "The Old Man", "The Mine", "Nobody", "Sir", "An", "The Lady" }, new[] { "the", "She" })]
+    [InlineData("de", new[] { "Der Alte", "Herr Mann", "Mann", "Von", "Die Alte" }, new[] { "Er", "der" })]
+    public async Task A_card_name_of_common_words_names_a_thing_but_a_single_stop_word_does_not_and_aliases_stay_stricter(string language, string[] names,
+        string[] refused)
+    {
+        var table = await Playing(language, "Quiet.");
+        table.Llm.Archivist = ByRound(new Dictionary<int, string>
+        {
+            [0] = Result("Names.", newCards: [.. names.Select(n => NewCard(n)), .. refused.Select(n => NewCard(n)),
+                NewCard("Brann", aliases: [language == "de" ? "der Alte" : "the old man"])]),
+        });
+
+        var memory = await ArchiveRoundBeforeAsync(table, 1);
+
+        Assert.Equal(names, memory.Cards!.Select(c => c.Name));
+        Assert.Equal(refused.Length + 1, memory.Rounds.Single().Dropped);
     }
 
     [Fact]
-    public async Task A_repeated_rebuild_adds_no_notes_to_a_kept_card_and_undoes_a_retirement_the_first_pass_made()
+    public async Task A_repeated_rebuild_adds_no_notes_to_a_kept_card_and_undoes_a_retirement_made_with_its_creation()
     {
-        var table = await Playing("en", hostPlays: true, "Mira stays behind.", "Mira waves.", "Quiet.");
+        var table = await Playing("en", "Brann waits.", "Brann waves.", "Quiet.");
+        var creations = 0;
         var passes = 0;
         table.Llm.Archivist = context =>
         {
             var user = BodyOf(context).GetProperty("messages")[1].GetProperty("content").GetString() ?? "";
-            if (user.Contains("Round 1.", StringComparison.Ordinal))
+            if (user.Contains("Round 0.", StringComparison.Ordinal))
             {
-                return Completion(Result("Mira stays.", newCards: [NewCard("Mira", description: "The cartographer who stayed.")]))(context);
+                // The first pass was talked into retiring Brann in the very reply that made his card.
+                var first = Interlocked.Increment(ref creations) == 1;
+                return Completion(Result("Brann.", newCards: [NewCard("Brann", description: "The ferryman.")],
+                    retired: first ? [Note("Brann", "Gone for good.")] : null))(context);
             }
-            if (!user.Contains("Round 2.", StringComparison.Ordinal))
-            {
-                return Completion(QuietRound)(context);
-            }
-            // Round 2 reads differently each time, as a model's reply does; its first pass was talked into retiring Mira.
+            // Round 1 reads differently each time, as a model's reply does.
             var pass = Interlocked.Increment(ref passes);
-            return Completion(Result("Mira waves.", notes: [Note("Mira", $"She waved (pass {pass}).")],
-                retired: pass == 1 ? [Note("Mira", "Gone for good.")] : null))(context);
+            return Completion(Result("Brann waves.", notes: [Note("Brann", $"He waved (pass {pass}).")]))(context);
         };
-        Assert.Equal(HttpStatusCode.NoContent,
-            (await table.Alice.PostAsJsonAsync($"/api/adventures/{table.Id}/players/{table.BobMe.Id}/kick", new { npc = true, block = false })).StatusCode);
-        for (var round = 1; round <= 3; round++)
-        {
-            await table.ActOk(table.Alice, round, $"Corin acts in round {round}.");
-            await table.WaitForPhaseAsync(round + 1, "players");
-        }
-        var first = Assert.Single((await table.Admin.WaitForArchivedAsync(table.Id, 2)).Cards!);
+        await ArchiveRoundBeforeAsync(table, 1);
+        var first = Assert.Single((await ArchiveRoundBeforeAsync(table, 2)).Cards!);
         Assert.Equal("retired", first.Status);
+        // The host edited the card, so a rebuild keeps it (#22's edit, written directly here).
+        Pin(first.Id, "kind", "npc", 1);
 
         for (var rebuild = 1; rebuild <= 2; rebuild++)
         {
             Assert.Equal(HttpStatusCode.OK, (await table.Admin.Rebuild(table.Id)).StatusCode);
-            await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 3 && m.Jobs.All(j => j.State == "done"), "the rebuild");
+            await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 2 && m.Jobs.All(j => j.State == "done"), "the rebuild");
         }
 
-        var card = Assert.Single((await table.Admin.MemoryOk(table.Id)).Cards!);
-        Assert.Equal((first.Id, "active", "Mira", first.CharacterId), (card.Id, card.Status, card.Name, card.CharacterId));
-        Assert.Equal(["She waved (pass 3)."], card.Notes.Select(n => n.Text));
-        Assert.Equal("The cartographer who stayed.", card.Description);
+        var memory = await table.Admin.MemoryOk(table.Id);
+        var card = Assert.Single(memory.Cards!);
+        Assert.Equal((first.Id, "active", "Brann", "The ferryman."), (card.Id, card.Status, card.Name, card.Description));
+        Assert.Equal(["He waved (pass 3)."], card.Notes.Select(n => n.Text));
+        Assert.All(memory.Rounds, r => Assert.Equal(0, r.Dropped));
     }
 
     [Fact]
@@ -888,7 +899,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE card_notes; DROP TABLE card_values; DROP TABLE entity_cards; PRAGMA user_version = 15;";
+            command.CommandText = "DROP TABLE archivist_rebuilds; DROP TABLE card_notes; DROP TABLE card_values; DROP TABLE entity_cards; PRAGMA user_version = 15;";
             command.ExecuteNonQuery();
         }
 

@@ -14,8 +14,8 @@ public sealed record MemoryItem(long Id, int Round, string Kind, string Text, in
 /// <summary>
 /// An entity card as admins see it (#18): its state now (the newest value of each field), the fields whose newest value is pinned, the round
 /// it was created in, where it came from (<c>archivist</c>, or <c>character</c> with the character it was seeded from), its whole history (every
-/// value it was given, oldest first; aliases one per line), its notes, and whether it is active and shares a name with another active card
-/// (<see cref="SharedName"/>: only an NPC's seeded card can, ADR-0023).
+/// value it was given, oldest first; aliases one per line), its notes, and whether it is active and shares a name with another active card or
+/// with a player character (<see cref="SharedName"/>: an NPC's seeded card, or a card whose name a player character took later, ADR-0023).
 /// </summary>
 public sealed record CardView(long Id, string Name, string Kind, List<string> Aliases, string Description, string Visibility, string Status, int Round,
     string Origin, long? CharacterId, List<string> Pinned, List<CardValue> History, List<CardNote> Notes, bool SharedName = false);

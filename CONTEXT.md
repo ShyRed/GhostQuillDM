@@ -85,7 +85,7 @@ _Avoid_: System prompt (that is only one of the messages)
 ### Characters and mechanics
 
 **Character**:
-A player's persona in one adventure; each player has exactly one **current** character per adventure. The player who built it is **the character's player**. A character **loses its player** when they leave or are kicked, when their user is deleted, or when they build a new character after its death; it then stays in the event log, written out or as an NPC, and is no longer anyone's current character. Its name is unique in the adventure (ignoring case): mechanical tags find it by name. It may not be, or hold as a word, an active entity card's name or alias either.
+A player's persona in one adventure; each player has exactly one **current** character per adventure. The player who built it is **the character's player**. A character **loses its player** when they leave or are kicked, when their user is deleted, or when they build a new character after its death; it then stays in the event log, written out or as an NPC, and is no longer anyone's current character. Its name is unique in the adventure (ignoring case): mechanical tags find it by name.
 _Avoid_: PC, avatar, hero
 
 **Written out**:
@@ -214,11 +214,11 @@ The compact memory the DM always sees: rules, campaign bible digest, synopsis, c
 _Avoid_: Main memory, system prompt
 
 **Entity card**:
-The DM's record of one NPC, place, item, faction or quest: its name and the aliases it can be recognised by, its kind, a description, notes, a visibility and whether it is **active** or **retired** (gone from the story for good). The Archivist creates and changes cards; a character turned into an NPC seeds one. Every value a card had stays with its round, so its state as of any round can be read. A **retired** card takes notes only. Its name and aliases are its own: no other card, and no player character, has them (an NPC's seeded card is the one exception: it may share another card's name, and then the NPC's name finds it first).
+The DM's record of one NPC, place, item, faction or quest: its name and the aliases it can be recognised by, its kind, a description, notes, a visibility and whether it is **active** or **retired** (gone from the story for good). The Archivist creates and changes cards; a character turned into an NPC seeds one. Every value a card had stays with its round, so its state as of any round can be read. A **retired** card takes notes only. The Archivist never gives it another card's or a player character's name; a player character may take its name later, and then the character's mentions never bring the card in (an NPC's seeded card may share another card's name too, and the NPC's name finds it first).
 _Avoid_: Lorebook entry, story card, world info
 
 **Alias trigger**:
-A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS, nor ẞ against ß): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases. An alias has at least three letters and is never a common word or part of a player character's name.
+A card's name or alias appearing in a text as a whole word, ignoring case (umlauts too, but not ß against SS, nor ẞ against ß): how the cards a round involves are found. Compounds and inflected forms are other words and belong in the aliases. An alias has at least three letters and is never a common word or part of a player character's name; a term that is part of a player character's name never triggers.
 _Avoid_: Keyword, lore key
 
 **Card note**:

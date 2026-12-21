@@ -376,6 +376,12 @@ public sealed class Archivist(
         {
             return (null, ErrorCodes.NotFound);
         }
+        if (input.Cards.Where(c => EntityCards.SharesPlayerName(c, input.Players)).Select(c => c.Id).ToList() is { Count: > 0 } shared)
+        {
+            // Ids only: names are story text. Such a card is no trigger for the player character's mentions.
+            logger.LogInformation("card_name_player: the card(s) {Cards} of adventure {Adventure} share a name with a player character.",
+                string.Join(", ", shared), turn.AdventureId);
+        }
         try
         {
             if (input.ProviderId is not { } providerId || await providers.GetUtilityTargetAsync(providerId, cancel) is not { } target)

@@ -43,8 +43,9 @@ public sealed record CardContext(IReadOnlyList<EntityCard> Cards, IReadOnlyList<
 /// earlier in the same reply); where two cards answer to a name (a seeded NPC may share another card's name), the active one, then one
 /// linked to a character, then the newest, is meant;</item>
 /// <item>a new name or alias must not be another card's name or alias (retired ones included), nor a whole word of a player character's
-/// name ("Mira" against "Mira Stone"), nor made of stop words of the adventure language only ("the", "Er", "der Alte"): names and aliases are
-/// triggers, and such words would fire on every round; an alias must also hold at least 3 letters;</item>
+/// name ("Mira" against "Mira Stone"); names and aliases are triggers, so a name must not be a single stop word of the adventure language
+/// ("the", "Er"; "The Old Man" and "Nobody" are fine), and an alias must hold at least 3 letters and not be made of stop words only
+/// ("the old one", "der Alte");</item>
 /// <item>fields must be valid: a kind and visibility from their lists, a name and aliases of 1–60 code points, at most 8 aliases, a
 /// description up to 600 and a note of 1–400;</item>
 /// <item>a field whose newest value is pinned (the host's, #22) is never changed: only notes may be added to it. Retiring needs the status
@@ -227,7 +228,7 @@ public static class CardRules
     /// <summary>Why a new card is refused, or null.</summary>
     private static string? NewCard(ArchivistNewCard card, string name, List<string> aliases, string description, List<Working> state, CardContext context)
     {
-        if (!ValidName(name) || StopWordsOnly(name, context.Language))
+        if (!ValidName(name) || StopWordName(name, context.Language))
         {
             return ArchivistDrops.CardName;
         }
@@ -303,7 +304,7 @@ public static class CardRules
     /// <summary>Why an update of <paramref name="field"/> to <paramref name="value"/> is refused, or null.</summary>
     private static string? UpdateError(string field, string value, Working card, List<Working> state, CardContext context) => field switch
     {
-        EntityCards.Name => !ValidName(value) || StopWordsOnly(value, context.Language) ? ArchivistDrops.CardName
+        EntityCards.Name => !ValidName(value) || StopWordName(value, context.Language) ? ArchivistDrops.CardName
             : value == card.Name ? ArchivistDrops.CardUnchanged
             : WordOfCharacter(value, context.Characters) ? ArchivistDrops.CardCharacter
             : Taken([value], card, state, context.Characters),
@@ -401,6 +402,16 @@ public static class CardRules
     /// <summary>An alias holds at least <see cref="AliasMinLetters"/> letters and is not made of stop words of the adventure language only.</summary>
     private static bool ValidAlias(string alias, string language) =>
         alias.EnumerateRunes().Count(Rune.IsLetter) >= AliasMinLetters && !StopWordsOnly(alias, language);
+
+    /// <summary>Words that may be a card's whole name although they are stop words for aliases: names and epithets ("Nobody", "Sir", "Mann").</summary>
+    private static readonly HashSet<string> NameWords = new(StringComparer.OrdinalIgnoreCase) { "an", "nobody", "sir", "mann", "von" };
+
+    /// <summary>
+    /// Whether a card name is a single stop word ("the", "Er"): names of two or more words ("The Old Man", "Der Alte", "The Mine") name a
+    /// thing even when every word is common, and a few stop words are names too (<see cref="NameWords"/>).
+    /// </summary>
+    private static bool StopWordName(string name, string language) =>
+        !name.Contains(' ', StringComparison.Ordinal) && !NameWords.Contains(name.Trim('.', ',', '\'', '’', '-')) && StopWordsOnly(name, language);
 
     /// <summary>Whether a name or alias is made of stop words of the adventure language only (English for any other language).</summary>
     private static bool StopWordsOnly(string name, string language)
