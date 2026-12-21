@@ -26,6 +26,8 @@ const SOON_MS = 500;
 
 const tab = Math.random().toString(36).slice(2);
 const listeners = new Set();
+// Notices that only another tab's screen holds back, by key: told once that tab no longer shows them, while the turn they are about stands.
+const heldBack = new Map();
 let user = null;
 let previous = null;
 let requested = 0;
@@ -130,31 +132,29 @@ function beat() {
   else if (readJson(WATCHING_KEY)?.tab === tab) forget(WATCHING_KEY);
 }
 
-/** What the user looks at in this tab or, said within the last seconds, in another. */
-function watched() {
-  const here = showing();
-  if (here !== null) return here;
+/** What another tab says it shows, if it said so within the last seconds (a time ahead of this tab's clock counts as stale). */
+function shownElsewhere() {
   const there = readJson(WATCHING_KEY);
-  return there && Date.now() - there.at < HEARTBEAT_FRESH_MS ? there.showing : null;
+  if (!there || there.tab === tab) return null;
+  const age = Date.now() - there.at;
+  return age >= 0 && age < HEARTBEAT_FRESH_MS ? there.showing : null;
 }
 
 /** The list screen shows every badge; an adventure's screens show its own news. */
-function onScreen(id) {
-  const seen = watched();
-  return seen === 'list' || seen === id;
-}
+const covers = (seen, id) => seen === 'list' || seen === id;
 
 function noticeKey(notice) {
   return `${notice.id}:${notice.turn ? `${notice.turn.round}.${notice.turn.attempt}` : '-'}:${notice.kind}`;
 }
 
-/** Whether any tab told this notice (or found it on screen) already; otherwise it is recorded as told now. */
-function toldBefore(key) {
+function toldKeys() {
   const told = readJson(TOLD_KEY);
-  const list = Array.isArray(told) ? told : [];
-  if (list.includes(key)) return true;
-  write(TOLD_KEY, JSON.stringify([...list, key].slice(-TOLD_CAP)));
-  return false;
+  return Array.isArray(told) ? told : [];
+}
+
+/** Records a notice as told (or found on screen) for every tab, keeping the newest. */
+function recordTold(key) {
+  write(TOLD_KEY, JSON.stringify([...toldKeys().filter((k) => k !== key), key].slice(-TOLD_CAP)));
 }
 
 function show(notice, key) {
@@ -166,11 +166,14 @@ function show(notice, key) {
       tag: `gq:${key}`,
       lang: language(),
     });
-  } catch {
-    // Android Chrome has the API but makes notifications only from a service worker ("Illegal constructor"): not supported here.
-    failed = true;
-    write(UNSUPPORTED_KEY, '1');
-    schedule();
+  } catch (error) {
+    // Android Chrome has the API but makes notifications only from a service worker ("Illegal constructor"): not supported here. Any
+    // other failure costs this notice only.
+    if (error instanceof TypeError && /illegal constructor/i.test(error.message)) {
+      failed = true;
+      write(UNSUPPORTED_KEY, '1');
+      schedule();
+    }
     return;
   }
   notification.onclick = () => {
@@ -180,10 +183,45 @@ function show(notice, key) {
   };
 }
 
+/**
+ * Tells a notice unless a tab told it already or this tab shows it (both recorded as told). One that only another tab shows is held back,
+ * not recorded: if that tab goes away first, this one tells it after all.
+ */
 function tell(notice) {
   const key = noticeKey(notice);
-  if (toldBefore(key) || onScreen(notice.id)) return;
-  show(notice, key);
+  heldBack.delete(key);
+  if (toldKeys().includes(key)) return;
+  if (!covers(showing(), notice.id) && covers(shownElsewhere(), notice.id)) {
+    heldBack.set(key, notice);
+    return;
+  }
+  recordTold(key);
+  if (!covers(showing(), notice.id)) show(notice, key);
+}
+
+/** Tries the held-back notices again whose adventure still stands at the turn they are about. */
+function tellHeldBack(list) {
+  for (const [key, notice] of heldBack) {
+    const item = list.find((i) => i.id === notice.id);
+    if (item && sameTurn(item, notice)) tell(notice);
+    else heldBack.delete(key);
+  }
+}
+
+/** Whether the list was answered for the signed-in user of this tab; if another user signed in meanwhile, starts from their list. */
+async function sameUser(list) {
+  try {
+    const me = await api('GET', '/api/auth/me');
+    if (me.id === user) return true;
+    user = me.id;
+    previous = list;
+    heldBack.clear();
+    schedule();
+    return false;
+  } catch (error) {
+    if (error.status === 401) stopNotifications();
+    return error.status !== 401;
+  }
 }
 
 /** Takes copy number `seq` of the list, unless a newer one was taken already. Never throws. */
@@ -193,7 +231,13 @@ function apply(list, seq) {
   try {
     const notices = previous ? notificationsFor(previous, list) : [];
     previous = remembered(previous, list);
-    if (notificationState() === 'on') notices.forEach(tell);
+    if (notificationState() === 'on') {
+      tellHeldBack(list);
+      // Telling news costs one check that the answer was for this tab's user (another may have signed in, in another tab).
+      if (notices.length > 0) {
+        sameUser(list).then((same) => { if (same && notificationState() === 'on') notices.forEach(tell); }, () => {});
+      }
+    }
   } catch {
     // A notification must never break a screen.
   }
@@ -258,8 +302,22 @@ export function startNotifications(userId) {
   user = userId;
   if (!listening && typeof window.addEventListener === 'function') {
     listening = true;
-    for (const type of ['focus', 'blur', 'hashchange']) window.addEventListener(type, () => { if (beatTimer !== null) beat(); });
-    document.addEventListener('visibilitychange', () => { if (beatTimer !== null) beat(); });
+    // Notifications turned on (or off) in another tab reach this one: when it comes to the front, and at once through storage events.
+    const wake = () => {
+      schedule();
+      if (beatTimer !== null) beat();
+    };
+    for (const type of ['focus', 'blur', 'hashchange']) window.addEventListener(type, wake);
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('storage', (event) => {
+      if (event.key !== optInKey()) return;
+      wake();
+      if (notificationState() === 'on' && !previous) poll();
+    });
+    // A closed tab no longer shows anything.
+    window.addEventListener('pagehide', () => {
+      if (readJson(WATCHING_KEY)?.tab === tab) forget(WATCHING_KEY);
+    });
   }
   schedule();
   if (notificationState() === 'on' && !previous) poll();
@@ -274,6 +332,7 @@ export function stopNotifications() {
   if (readJson(WATCHING_KEY)?.tab === tab) forget(WATCHING_KEY);
   user = null;
   previous = null;
+  heldBack.clear();
   schedule();
 }
 

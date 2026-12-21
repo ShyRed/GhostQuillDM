@@ -49,10 +49,14 @@ public sealed class NotificationUiTests : IDisposable
             document.visibilityState = 'visible';
             globalThis.focused = false;
             document.hasFocus = () => focused;
-            document.addEventListener = () => {};
+            // Events of the window (focus, storage, pagehide, ...) and the document, fired by the tests.
+            globalThis.windowListeners = {};
+            globalThis.documentListeners = {};
+            document.addEventListener = (type, fn) => (documentListeners[type] ??= []).push(fn);
             globalThis.location = { hash: '#/account' };
             globalThis.window = globalThis;
-            globalThis.addEventListener = () => {};
+            globalThis.addEventListener = (type, fn) => (windowListeners[type] ??= []).push(fn);
+            globalThis.fire = (type, event = {}) => { for (const fn of [...(windowListeners[type] ?? []), ...(documentListeners[type] ?? [])]) fn(event); };
             globalThis.windowFocused = 0;
             globalThis.focus = () => { windowFocused++; };
             // The browser's notifications: what was shown, and how often the user was asked.
@@ -71,10 +75,12 @@ public sealed class NotificationUiTests : IDisposable
             globalThis.list = [];
             globalThis.holdFetches = false;
             globalThis.held = [];
+            globalThis.me = { id: 1 };
             const answer = (body) => ({ status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => body });
             globalThis.fetch = (url) => {
               requests.push(url);
               if (url.startsWith('i18n/')) return Promise.resolve(answer(url === 'i18n/de.json' ? german : english));
+              if (url === '/api/auth/me') return Promise.resolve(answer(me));
               if (!holdFetches) return Promise.resolve(answer(list));
               return new Promise((resolve) => held.push((body) => resolve(answer(body))));
             };
@@ -328,7 +334,8 @@ public sealed class NotificationUiTests : IDisposable
     [Fact]
     public void Clicking_a_notification_opens_the_adventure_in_this_tab()
     {
-        Run("optIn(); observe([item(7, 0, 1)]); observe([item(7, 1, 1, { yourTurn: true })]); shown[0].onclick();");
+        Run("optIn(); observe([item(7, 0, 1)]); observe([item(7, 1, 1, { yourTurn: true })]);");
+        Run("shown[0].onclick();");
 
         Assert.Equal("#/adventures/7/feed|1|true", Run("return `${location.hash}|${windowFocused}|${shown[0].closed}`;"));
     }
@@ -417,5 +424,85 @@ public sealed class NotificationUiTests : IDisposable
         Assert.Equal(1, html.Split("badge badge-pending").Length - 1);
         Assert.Equal(2, html.Split("adventure-item wanted").Length - 1);
         Assert.Equal(2, html.Split("badge-needs").Length - 1);
+    }
+
+    [Fact]
+    public void A_notice_held_back_only_by_another_tabs_screen_is_told_once_that_tab_is_gone()
+    {
+        using var other = new Tab(_storage);
+        other.Run("optIn(); focused = true; location.hash = '#/adventures/1/feed'; tick(3000);");
+        Run("optIn(); observe([item(1, 0, 1)]); observe([item(1, 1, 1, { yourTurn: true })]);");
+        Assert.Equal("", Shown());
+        Assert.DoesNotContain("1:1.1:your_turn", _storage.GetValueOrDefault("gq.notifications.told") ?? "", StringComparison.Ordinal);
+
+        // The other tab is closed: its heartbeat goes with it, and the next copy tells what it held back.
+        other.Run("fire('pagehide');");
+        Assert.False(_storage.ContainsKey("gq.notifications.watching"));
+        Run("observe([item(1, 1, 1, { yourTurn: true })]);");
+
+        Assert.Equal("Your turn: Tale 1 | The DM has written. What do you do?", Shown());
+    }
+
+    [Fact]
+    public void Notifications_turned_on_in_one_tab_reach_the_others()
+    {
+        using var other = new Tab(_storage);
+        Run("startNotifications(1);");
+        other.Run("startNotifications(1); Notification.permission = 'granted';");
+        Assert.Equal("on", Run("return await setNotifications(true);"));
+        Assert.Equal("0", other.Run("return intervals.filter(Boolean).length;"));
+
+        // The browser tells the other tab that the opt-in changed: it polls (at once and every minute) and says what it shows.
+        other.Run("list = [item(1, 0, 1)]; fire('storage', { key: 'gq.notifications.1' });");
+        Assert.Equal("3000,60000|1", other.Run("return `${intervals.filter(Boolean).map((i) => i.ms).sort()}|${listRequests()}`;"));
+    }
+
+    [Fact]
+    public void A_tab_coming_to_the_front_picks_up_notifications_turned_on_elsewhere()
+    {
+        using var other = new Tab(_storage);
+        Run("startNotifications(1); await setNotifications(true);");
+        other.Run("startNotifications(1); Notification.permission = 'granted'; focused = true; location.hash = '#/adventures/2/feed';");
+
+        other.Run("fire('focus');");
+
+        Assert.Equal("3000,60000", other.Run("return `${intervals.filter(Boolean).map((i) => i.ms).sort()}`;"));
+        Assert.Contains("\"showing\":2", _storage["gq.notifications.watching"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void An_answer_for_another_user_signed_in_meanwhile_starts_from_their_list_and_their_own_setting()
+    {
+        Run("optIn(); observe([item(1, 0, 1)]); me = { id: 2 }; observe([item(1, 1, 1, { yourTurn: true })]);");
+
+        Assert.Equal("", Shown());
+        Assert.Equal("off", Run("return notificationState();"));
+    }
+
+    [Fact]
+    public void Another_failure_to_make_a_notification_costs_only_that_notice()
+    {
+        Run("""
+            optIn();
+            globalThis.Real = Notification;
+            Notification = class { constructor() { throw new Error('quota'); } };
+            Notification.permission = 'granted';
+            observe([item(1, 0, 1), item(2, 0, 1)]);
+            observe([item(1, 1, 1, { yourTurn: true }), item(2, 0, 1)]);
+            """);
+        Run("globalThis.Notification = Real; observe([item(1, 1, 1, { yourTurn: true }), item(2, 1, 1)]);");
+
+        Assert.Equal("on|New DM turn: Tale 2 | The DM has written the next turn.", Run("return notificationState();") + "|" + Shown());
+    }
+
+    [Fact]
+    public void A_heartbeat_from_ahead_of_this_tabs_clock_is_stale()
+    {
+        Run("optIn(); observe([item(1, 0, 1)]);");
+        _storage["gq.notifications.watching"] = "{\"tab\":\"other\",\"showing\":1,\"at\":" + (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000) + "}";
+
+        Run("observe([item(1, 1, 1, { yourTurn: true })]);");
+
+        Assert.Equal("Your turn: Tale 1 | The DM has written. What do you do?", Shown());
     }
 }
