@@ -7,7 +7,8 @@
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
 # admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the Archivist's memories,
-# threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), the server settings and a
+# threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), a later DM turn's prompt
+# reading the round summaries and a triggered card with the model's calibration stored (#19), the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
@@ -583,6 +584,34 @@ cards = {c["name"]: c for c in memory["cards"]}
 assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"} and len(cards["Drache"]["notes"]) == 10, memory["cards"]
 assert [h["round"] for h in cards["Drache"]["history"] if h["field"] == "description"] == [0, 2], cards["Drache"]["history"]
 print("rebuild ok")
+PY
+
+echo "== DM prompt with memory: a later DM turn reads the round summaries and a triggered entity card, and the model's calibration is stored (#19)"
+curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" >"$WORK/calls-memory.json"
+MEMORY_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn" and c["round"] == 10))' "$WORK/calls-memory.json")"
+curl -fsS -b "$JAR" "$URL/api/admin/calls/${MEMORY_CALL_ID}" >"$WORK/memory-call.json"
+"$PYTHON" - "$WORK/memory-call.json" <<'PY' || fail "round 10's DM prompt does not read the memory"
+import json, sys
+call = json.load(open(sys.argv[1], encoding="utf-8"))
+prompt = "\n".join(m["content"] for m in call["messages"])
+last = call["messages"][-1]["content"]
+# The newest round's summary is the current scene, in the round's notes before the actions; the cave, which the newest DM turn names, is a card.
+assert "<dm-notes>" in last and "Aktuelle Szene: In Runde 9 handelten" in last, last[:2000]
+assert "### Drachenhöhle (Ort)" in last, last[:2000]
+assert last.index("<dm-notes>") < last.index("Runde 10: was die Spielerfiguren jetzt tun"), last[:2000]
+# The open thread is in the system message.
+assert "<open-threads>" in call["messages"][0]["content"] and "Die Drachenhöhle:" in call["messages"][0]["content"], call["messages"][0]["content"][-2000:]
+print("memory prompt ok")
+PY
+curl -fsS -b "$JAR" "$URL/api/admin/providers" >"$WORK/providers-calibrated.json"
+"$PYTHON" - "$WORK/providers-calibrated.json" <<'PY' || fail "the provider's calibration is not stored"
+import json, sys
+providers = json.load(open(sys.argv[1], encoding="utf-8"))
+fake = next(p for p in providers if p["name"] == "fake")
+german = [c for c in fake["calibrations"] if c["model"] == "fake-7b" and c["language"] == "de"]
+assert german and german[0]["promptSamples"] >= 5 and 2.5 < german[0]["promptCharsPerToken"] < 3.7, fake["calibrations"]
+assert 1024 <= fake["dmContextMinimum"] <= fake["contextSize"], fake
+print("calibration ok")
 PY
 
 echo "== admin tooling: server settings, the adventure list's last activity, a given-up turn final job listed and skipped (#30, new JSON types under AOT)"

@@ -3,7 +3,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
+using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 using static GhostQuillDM.Tests.Infrastructure.MemoryApi;
 
@@ -352,5 +354,46 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         Assert.Empty(small.Calibrations!);
         var (alice, _) = await _app.ActiveUser(admin, "alice");
         Assert.Equal(HttpStatusCode.Forbidden, (await alice.GetAsync("/api/admin/providers/dm-context")).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_card_automaton_is_built_once_per_adventure_and_again_only_when_its_cards_change()
+    {
+        var round0 = Json(new
+        {
+            round_summary = "Quiet.", summary_importance = 2, facts = Array.Empty<object>(), thread_changes = Array.Empty<object>(),
+            new_cards = new[] { new { name = "Drowned Bell", kind = "place", aliases = Array.Empty<string>(), description = "", visibility = "public" } },
+            card_updates = Array.Empty<object>(), card_notes = Array.Empty<object>(), retired_cards = Array.Empty<object>(), scene_ended = false,
+        });
+        var table = await Playing(ByRound(new() { [0] = round0 }), turns: [Reply("Round one.")]);
+        await PlayRoundAsync(table, 1, "Mira rings the Drowned Bell.");
+        var index = _app.Services.GetRequiredService<CardIndex>();
+        var builds = index.Builds;
+
+        var (_, first) = await index.GetAsync(table.Id, ["Mira"]);
+        var (_, again) = await index.GetAsync(table.Id, ["Mira"]);
+        Assert.Same(first, again);
+        Assert.Equal(builds, index.Builds);
+        Assert.Single(first.Find("the Drowned Bell tolls"));
+
+        // A new value (here an alias, as the Archivist or the host would add one) is a change: the automaton is built again.
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO card_values (card_id, round, field, value, source, created_at)
+                SELECT id, 1, 'aliases', 'the bell', 'archivist', '2026-12-21T00:00:00Z' FROM entity_cards WHERE adventure_id = $id
+                """;
+            command.Parameters.AddWithValue("$id", table.Id);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        var (cards, rebuilt) = await index.GetAsync(table.Id, ["Mira"]);
+        Assert.NotSame(first, rebuilt);
+        Assert.Equal(builds + 1, index.Builds);
+        Assert.Equal(["the bell"], cards.Single().Aliases);
+        Assert.Single(rebuilt.Find("the bell tolls"));
+        // Other player characters change which terms trigger: also a new automaton.
+        Assert.NotSame(rebuilt, (await index.GetAsync(table.Id, ["Mira", "Bell"])).Matcher);
     }
 }
