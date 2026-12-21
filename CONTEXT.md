@@ -266,7 +266,7 @@ A single resolved truth about the story, tied to the round it became true (e.g. 
 A few sentences recording what happened in one round.
 
 **Chapter**:
-A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene (once the chapter has three rounds), when the chapter reached the server's chapter fallback (the opening counts for chapter 1), or when the host **ended the chapter** with it. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window), and only once the open chapter has a final round. Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
+A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene (once the chapter has three rounds), when the chapter reached the server's chapter fallback (the opening counts for chapter 1), or when the host **ended the chapter** with it; finishing the adventure ends it with its last final round. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window), and only once the open chapter has a final round. Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
 _Avoid_: Scene, act, session
 
 **Chapter summary**:
@@ -295,11 +295,11 @@ _Avoid_: Reindex, refresh
 Whether a memory, entity card or card note is **public** (players may see it) or **DM-only** (secret).
 
 **Codex**:
-The player-facing record of an adventure's public memory: characters, places, quests, and chapter summaries.
+The player-facing record of an adventure's public memory: the characters, the public entity cards (people, places, items, factions, quests) with their public notes, the chapter summaries and the synopsis. Players never see anything DM-only in it. The host may also show the DM-only entries (cards, notes, threads, facts), or stay surprised, and edits any entry; every edit is pinned.
 _Avoid_: Wiki, journal, lore book
 
 **Pinned**:
-A value of an entity card's field that the host has set by hand; the Archivist treats it as canon and never changes that field, but may still add notes to the card. A rebuild keeps it. A chapter summary or the synopsis may be pinned too: a rebuild keeps a pinned chapter with its rounds, and a pinned synopsis stays the current one, which no refresh replaces.
+A value of an entity card's field that the host has set by hand in the Codex (an edit pins the whole card); the Archivist treats it as canon and never changes that field, but may still add notes to the card. A rebuild keeps it, and no other card may take a name the host gave. A chapter summary or the synopsis the host wrote is pinned too: a rebuild keeps a pinned chapter with its rounds, and a pinned synopsis stays the current one, which no refresh replaces. The host may **unpin** an entry, giving it back to the Archivist.
 _Avoid_: Locked, frozen
 
 ### LLM configuration

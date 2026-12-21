@@ -596,3 +596,26 @@ input[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--d
 .job-item .hint { margin: 0; }
 .job-item .actions { margin-top: 0.25rem; }
 #failed-jobs > div:empty { display: none; }
+
+/* The Codex (#22): one column of cards on phones, the search and the filter side by side from 560px; long model text wraps anywhere and keeps
+   its line breaks. DM-only entries (the host's view of secrets) carry a dashed mark, pinned ones the accent. */
+.codex-controls { display: grid; gap: 0.4rem; }
+.codex-search { display: grid; gap: 0 1rem; }
+.codex-search .field { margin-bottom: 0.3rem; }
+.codex-search select { width: 100%; }
+@media (min-width: 560px) { .codex-search { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); } }
+.codex-controls .actions:empty, .codex > div:empty { display: none; }
+.codex-section { overflow-wrap: anywhere; }
+.codex-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.9rem; }
+.codex-list > li + li { border-top: 1px solid var(--border); padding-top: 0.8rem; }
+.codex-entry { display: grid; gap: 0.3rem; }
+.codex-entry p { margin: 0; }
+.codex-entry h3 { margin: 0; font-size: 1.05rem; }
+.codex-name { font-weight: 600; }
+.codex-text { white-space: pre-line; }
+.codex-notes { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.2rem; font-size: 0.95rem; }
+.codex-tools { margin-top: 0.2rem; }
+.codex-secret { border-left: 3px dashed var(--danger); }
+.codex-form .grid-2 select { width: 100%; }
+.badge-secret { color: var(--danger); border: 1px dashed currentColor; }
+.badge-pinned { color: var(--accent); background: var(--accent-soft); }

@@ -188,7 +188,8 @@ public sealed class LifecycleService(
                         // No DM turn reads its memory any more: its index goes (#20, ADR-0028); a later retrieval would build it again.
                         await MemoryIndex.DropAsync(db, id);
                     }
-                    if (final is not null)
+                    // Finishing may also have queued the close of the last chapter (#22) without a turn becoming final.
+                    if (final is not null || to == AdventureState.Finished)
                     {
                         await finality.RunDueAsync(id);
                     }

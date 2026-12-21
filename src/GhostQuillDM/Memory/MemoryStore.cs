@@ -70,8 +70,10 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         var perToken = found is null ? TokenEstimates.Seed(language) : await calibration.CharsPerTokenAsync(found.Id, found.UtilityModelOrNarration, language, ct);
         var names = await CharacterNamesAsync(connection, transaction, turn, ct);
         var players = await CurrentPlayersAsync(connection, transaction, turn.AdventureId, ct);
+        // The names the host gave cards are taken in every round, also in this one if it is older than the edit (#22, ADR-0030).
+        var hostTerms = await EntityCardStore.HostTermsAsync(connection, transaction, turn.AdventureId, ct);
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names,
-            players, perToken);
+            players, perToken, hostTerms);
     }
 
     /// <summary>
@@ -97,7 +99,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         return characters;
     }
 
-    private static async Task<string> LanguageAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
+    internal static async Task<string> LanguageAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, CancellationToken ct)
     {
         await using var find = connection.Command("SELECT language FROM adventures WHERE id = $id", transaction).With("$id", adventureId);
         return await find.ExecuteScalarAsync(ct) as string ?? "en";
@@ -161,6 +163,27 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         CancellationToken ct) =>
         [.. (await ThreadStatesAsync(connection, transaction, adventureId, ct)).Where(t => t.Status == "open").Select(t => new OpenThread(t.Id, t.Title, t.Note))];
 
+    /// <summary>Every thread of the adventure, oldest first, with its status and newest note: the host's view of secrets in the Codex (#22).</summary>
+    internal static async Task<List<CodexThread>> CodexThreadsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct) =>
+        [.. (await ThreadStatesAsync(connection, transaction, adventureId, ct)).Select(t => new CodexThread(t.Id, t.Title, t.Round, t.Status, t.Note))];
+
+    /// <summary>The adventure's DM-only facts, by round: the host's view of secrets in the Codex (#22).</summary>
+    internal static async Task<List<CodexFact>> SecretFactsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId,
+        CancellationToken ct)
+    {
+        var facts = new List<CodexFact>();
+        await using var find = connection.Command(
+            "SELECT round, text, importance FROM memories WHERE adventure_id = $id AND kind = 'fact' AND visibility = 'dm_only' ORDER BY round, id",
+            transaction).With("$id", adventureId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            facts.Add(new CodexFact(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2)));
+        }
+        return facts;
+    }
+
     /// <summary>Every thread of the adventure with its state: the status and note of its newest entry.</summary>
     private static async Task<List<(long Id, string Title, int Round, string Status, string Note)>> ThreadStatesAsync(SqliteConnection connection,
         SqliteTransaction transaction, long adventureId, CancellationToken ct)
@@ -221,13 +244,14 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
                 open.Remove(change.ThreadId!.Value);
             }
         }
-        // Checked again against the cards and characters of this round as they are now: a value may have been pinned, a card seeded or a
-        // character created while the pass ran. If nothing of the result holds any more, the round is still archived, empty: it was gone through, and
-        // trying it again would ask the same.
+        // Checked again against the cards and characters of this round as they are now: a value may have been pinned, a card seeded, a
+        // character created or a card made or renamed by the host (#22) while the pass ran. If nothing of the result holds any more, the round is
+        // still archived, empty: it was gone through, and trying it again would ask the same.
         var language = await LanguageAsync(connection, transaction, turn.AdventureId, ct);
         var cards = CardRules.Validate(result.CardRequest, new CardContext(
             await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct),
-            await CharacterNamesAsync(connection, transaction, turn, ct), turn.Round, language));
+            await CharacterNamesAsync(connection, transaction, turn, ct), turn.Round, language,
+            await EntityCardStore.HostTermsAsync(connection, transaction, turn.AdventureId, ct)));
         var later = cards.Dropped.Count(ArchivistDrops.Counts) - result.Cards.Dropped.Count(ArchivistDrops.Counts);
         if (later > 0)
         {

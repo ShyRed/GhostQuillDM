@@ -4,6 +4,7 @@ using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Turns;
@@ -297,7 +298,8 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
 
     /// <summary>
     /// Moves the adventure from one of <paramref name="from"/> to <paramref name="to"/> and announces it on the feed. Finishing makes the
-    /// latest DM turn final if it is still in its edit window (<see cref="TurnFinal"/>, ADR-0017), after dropping a regeneration of it.
+    /// latest DM turn final if it is still in its edit window (<see cref="TurnFinal"/>, ADR-0017), after dropping a regeneration of it, and closes
+    /// the open chapter with the newest final round (<see cref="ChapterStore.FinishAsync"/>); the caller then runs the turn final jobs.
     /// </summary>
     public async Task<(ChangeResult Result, List<FeedEvent> Events, TurnFinal? Final)> ChangeStateAsync(long adventureId, AdventureState[] from,
         AdventureState to, DateTimeOffset now, CancellationToken ct = default)
@@ -369,6 +371,11 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
             if (closed is not null)
             {
                 events.Add(closed);
+            }
+            // And its open chapter closes with it, so the Codex has the story's last chapter (#22, ADR-0030).
+            if (hooks.Names.Contains(ChapterHook.HookName))
+            {
+                await ChapterStore.FinishAsync(connection, transaction, adventureId, ChapterHook.HookName, now, ct);
             }
         }
         events.Add(await AppendStateAsync(connection, transaction, adventureId, new AdventureStateEvent(to.ToDb(), now), liveKey, ct));

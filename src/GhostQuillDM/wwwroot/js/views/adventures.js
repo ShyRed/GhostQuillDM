@@ -229,6 +229,7 @@ export async function adventureView(app, id) {
         el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })))),
     el('div', { class: 'actions' },
       el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/feed` }, t('feed.open')),
+      adventure.state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
       el('a', { class: 'btn', href: '#/' }, t('adventures.back'))));
 
   status.dataset.status = '';
