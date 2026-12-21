@@ -500,7 +500,8 @@ public sealed class TurnDeadlineTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, (await table.ForceTurn()).StatusCode);
 
         await table.WaitForPhaseAsync(2, "players");
-        Assert.True(Deadlines.IsScheduled(table.Id));
+        // The turn is stored (and the phase opened) before its timer is set: wait for it, within bounds.
+        await PlayEvents.WaitUntilAsync(() => Deadlines.IsScheduled(table.Id), "the next phase's deadline timer");
         Assert.Equal(3_600_000, (await DeadlineAsync(table)).RemainingMs);
     }
 
@@ -515,7 +516,8 @@ public sealed class TurnDeadlineTests : IDisposable
 
         await table.WaitForPhaseAsync(2, "players");
         Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM dm_turns WHERE auto_retry = 1 AND status = 'done'"));
-        Assert.True(Deadlines.IsScheduled(table.Id));
+        // The turn is stored (and the phase opened) before its timer is set: wait for it, within bounds.
+        await PlayEvents.WaitUntilAsync(() => Deadlines.IsScheduled(table.Id), "the next phase's deadline timer");
         Assert.Equal(3_600_000, (await DeadlineAsync(table)).RemainingMs);
     }
 
