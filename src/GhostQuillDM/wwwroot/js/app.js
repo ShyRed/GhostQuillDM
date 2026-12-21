@@ -11,6 +11,7 @@ import { providersView } from './views/providers.js';
 import { systemView } from './views/system.js';
 import { callDetailView, callLogView } from './views/calls.js';
 import { memoryView } from './views/memory.js';
+import { settingsView } from './views/settings.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -23,12 +24,13 @@ const ROUTES = {
   '/join': joinView,
   '/account': accountView,
   '/admin/users': usersView,
+  '/admin/settings': settingsView,
   '/admin/providers': providersView,
   '/admin/adventures': adminAdventuresView,
   '/admin/system': systemView,
   '/admin/calls': (app) => callLogView(app, null),
 };
-const ADMIN_ROUTES = new Set(['/admin/users', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
+const ADMIN_ROUTES = new Set(['/admin/users', '/admin/settings', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
 
 /** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, or #/adventures/12/characters/3. */
 function paramRoute(path) {
@@ -93,7 +95,7 @@ function renderNav() {
   const current = route();
   const link = (href, label) => el('a', { href: `#${href}`, 'aria-current': current === href ? 'page' : null }, label);
   const admin = me.isAdmin
-    ? [link('/admin/users', t('nav.users')), link('/admin/providers', t('nav.providers')),
+    ? [link('/admin/users', t('nav.users')), link('/admin/settings', t('nav.settings')), link('/admin/providers', t('nav.providers')),
       link('/admin/adventures', t('nav.adminAdventures')), link('/admin/system', t('nav.system'))]
     : [];
   // replaceChildren would print null as text, so admin links are added only for admins.

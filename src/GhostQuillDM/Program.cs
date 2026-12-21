@@ -193,6 +193,7 @@ app.MapCharacterEndpoints();
 app.MapTurnEndpoints();
 app.MapBackupEndpoints();
 app.MapMemoryEndpoints();
+app.MapTurnFinalJobEndpoints();
 
 app.Run();
 return 0;

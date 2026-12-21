@@ -33,7 +33,7 @@ Using the memory in the DM's prompt, and falling back to more raw rounds when it
 ## Consequences
 
 - Every final turn costs one background LLM call on the utility model (two with the JSON chat's retry). An admin sees them in the call log (`archivist`) and the results on the adventure's memory view, DM-only facts included (`GET /api/admin/adventures/{id}/memory`, admins only).
-- A provider that keeps failing leaves the Archivist's job given up after `GhostQuill:TurnFinalMaxAttempts` and holds back the adventure's later rounds; play goes on, and an admin's rebuild (from any round) starts them again. A slow model is never given up for being stopped by waiting turns.
+- A provider that keeps failing leaves the Archivist's job given up after `GhostQuill:TurnFinalMaxAttempts` and holds back the adventure's later rounds; play goes on, and an admin's rebuild (from any round) starts them again, as does retrying the given-up job (#30, ADR-0017). An admin may instead skip it: the later rounds are archived, and the skipped round has no memory until a rebuild from it. A skipped job is not given up, so a rebuild from a later round does not start from it. A slow model is never given up for being stopped by waiting turns.
 - The outbox gains `ReleaseAsync` for slow-work hooks: a run set aside rather than failed (ADR-0017).
 - `ChatJsonAsync` gains an optional validation schema; other callers check against the schema they send, as before.
 - Deleting an adventure deletes its memory; a pass still running then records nothing.

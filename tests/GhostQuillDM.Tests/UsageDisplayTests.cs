@@ -132,7 +132,8 @@ public sealed class UsageDisplayTests
     {
         var adventures = Json(new[]
         {
-            new { id = 7, title = "The Sunken Crown", state = "active", hostName = "alice", playerCount = 1, createdAt = "2026-12-20T10:00:00Z", usage = Estimated },
+            new { id = 7, title = "The Sunken Crown", state = "active", hostName = "alice", playerCount = 1, createdAt = "2026-12-20T10:00:00Z",
+                lastActivityAt = "2026-12-21T10:00:00Z", failedJobs = 0, usage = Estimated },
         });
 
         var html = Run("en", "return (await adminAdventuresView()).html();", new() { ["/api/admin/adventures"] = $"200 {adventures}" });
