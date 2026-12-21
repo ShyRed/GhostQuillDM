@@ -205,6 +205,16 @@ public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt, CondensedA
 /// once made; the viewer's own, until the DM turn starts reveals every roll. <see cref="Deadline"/>: the round's turn deadline (#12) while its
 /// player phase lasts and the adventure has one.
 /// </summary>
+/// <summary>
+/// The host's early warning (#19, <c>GET /api/adventures/{id}/dm-context</c>): the smallest context size with a usable DM prompt for the adventure
+/// as it is, and its provider's context size (null without a provider); <see cref="TooSmall"/> when every DM turn would fail with
+/// <c>context_too_small</c>.
+/// </summary>
+public sealed record DmContextCheck(int Minimum, int? ContextSize)
+{
+    public bool TooSmall => ContextSize < Minimum;
+}
+
 public sealed record RoundResponse(
     long? RoundId,
     int? Round,

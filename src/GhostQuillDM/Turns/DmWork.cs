@@ -3,6 +3,7 @@ using System.Text;
 using GhostQuillDM.Adventures;
 using GhostQuillDM.Feed;
 using GhostQuillDM.Llm;
+using GhostQuillDM.Memory;
 using Microsoft.Extensions.Options;
 
 namespace GhostQuillDM.Turns;
@@ -50,6 +51,7 @@ public sealed class DmWork(
     FeedHub hub,
     AdventureCommandQueue queue,
     TurnDeadlines deadlines,
+    CardIndex cards,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options,
     IHostApplicationLifetime lifetime,
@@ -99,10 +101,11 @@ public sealed class DmWork(
 
     /// <summary>
     /// Cancels the adventure's DM work in progress, if any (the adventure was finished or deleted): its queued call never runs, a
-    /// running one stops, and it records nothing.
+    /// running one stops, and it records nothing. The adventure's entity cards leave the DM's card index (#19): nobody plays it any more.
     /// </summary>
     public void Cancel(long adventureId)
     {
+        cards.Forget(adventureId);
         CancellationTokenSource? cancel;
         lock (_lock)
         {

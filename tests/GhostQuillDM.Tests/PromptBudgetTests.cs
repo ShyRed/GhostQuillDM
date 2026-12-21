@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Memory;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
@@ -116,14 +117,17 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         string[] order =
         [
             "You are the Dungeon Master", "SECRET-BIBLE", "<character-sheets>", "<open-threads>", "Find the Drowned Bell: Nobody knows", "The tide turns.",
-            "<dm-notes>", "Current scene: The party gathered at the Grey Tower.", "### Drowned Bell (place)", "### Vael (person, (secret))",
-            "VAEL-SECRET-NOTE (secret)", "### Grey Tower (place)", "Round 1: what the player characters do now", "Mira listens for the bell",
+            "<dm-notes>", "### Drowned Bell (place)", "### Vael (person, secret)", "VAEL-SECRET-NOTE (secret)", "Round 1: what the player characters do now",
+            "Mira listens for the bell",
         ];
         var positions = order.Select(marker => (marker, at: all.IndexOf(marker, StringComparison.Ordinal))).ToList();
         Assert.All(positions, p => Assert.True(p.at >= 0, $"{p.marker} is missing."));
         Assert.Equal(positions.OrderBy(p => p.at).Select(p => p.marker), order);
         Assert.Contains("VAEL-SECRET-DESC", all);
         Assert.DoesNotContain("KEY-NEVER-MENTIONED", all);
+        // Round 0 is still verbatim, so its summary is no scene yet, and the tower only it names brings no card in.
+        Assert.DoesNotContain("Current scene", all);
+        Assert.DoesNotContain("TOWER-DESC", all);
 
         // Nothing of the DM's memory reaches a player: not the round, the adventure, the sheets, nor the feed's replay.
         var seen = new List<string>
@@ -161,7 +165,10 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         var prompts = table.DmRequests.Skip(2).Select(r => r.Body.GetProperty("messages").GetRawText()).ToList();
         Assert.Equal(3, prompts.Count);
         Assert.Equal(prompts[1], prompts[2]);
-        Assert.Contains("SUMMARY-1 happened.", prompts[2]);
+        // Both attempts read the memory and recorded the same window.
+        Assert.Equal(2, table.App.Scalar(
+            "SELECT COUNT(*) FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.adventure_id = $id AND r.number = 2 AND d.verbatim_from = 0 AND d.summaries_from = 0",
+            table.Id));
     }
 
     [Fact]
@@ -312,7 +319,7 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         await table.HostPlaysAsync();
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
-        await SetProviderAsync(table, 8192, utilityContextSize: 4096, utilityModel: "fake-utility");
+        await SetProviderAsync(table, 8192, utilityContextSize: 2048, utilityModel: "fake-utility");
         var limit = (await table.Round(table.Bob)).ActionReadLimit!.Value;
         var paragraphs = string.Join("\n\n", Enumerable.Range(1, 60).Select(n => $"Paragraph {n}. " + string.Concat(Enumerable.Repeat("Mira runs on. ", 10))));
         Assert.True(paragraphs.Length > limit);
@@ -326,7 +333,7 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         }
         Assert.Equal(("done", null), (condensed?.State, condensed?.Error));
 
-        // The narration model's 8,192 tokens would hold the action in one condense prompt; the utility model's 4,096 do not, so it is condensed
+        // The narration model's 8,192 tokens would hold the action in one condense prompt; the utility model's 2,048 do not, so it is condensed
         // in parts.
         Assert.True(table.CondenseRequests.Count > 1, $"{table.CondenseRequests.Count} condense calls.");
     }
@@ -393,7 +400,94 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         Assert.Equal(builds + 1, index.Builds);
         Assert.Equal(["the bell"], cards.Single().Aliases);
         Assert.Single(rebuilt.Find("the bell tolls"));
+        // A character link set in place (an NPC's card) bumps the version too.
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE entity_cards SET linked_round = 1, character_id = (SELECT MIN(id) FROM characters) WHERE adventure_id = $id";
+            command.Parameters.AddWithValue("$id", table.Id);
+            command.ExecuteNonQuery();
+        }
+        var (linkedCards, linked) = await index.GetAsync(table.Id, ["Mira"]);
+        Assert.NotSame(rebuilt, linked);
+        Assert.NotNull(linkedCards.Single().CharacterId);
         // Other player characters change which terms trigger: also a new automaton.
-        Assert.NotSame(rebuilt, (await index.GetAsync(table.Id, ["Mira", "Bell"])).Matcher);
+        Assert.NotSame(linked, (await index.GetAsync(table.Id, ["Mira", "Bell"])).Matcher);
+    }
+
+    /// <summary>A call log entry as the writer hands it to the calibration: a finished call of the table's adventure on <c>fake-7b</c>.</summary>
+    private static CallRecord Call(Table table, string prompt, int promptTokens, string outcome = CallOutcomes.Ok, int? status = null, string? error = null,
+        string response = "", int completionTokens = 0) =>
+        new(DateTimeOffset.UtcNow, table.ProviderId, "fake", new LlmCallInfo(LlmPurposes.DmTurn, table.Id, 1, 1), null, "fake-7b", "fake-7b",
+            [new ChatMessage("user", prompt)], 2048, response, null, "stop", promptTokens, completionTokens, 0, false, 10, 1, 0, outcome, status, error);
+
+    [Fact]
+    public async Task A_server_reporting_a_fraction_of_its_tokens_cannot_inflate_the_budgets_and_a_context_overflow_resets_the_estimate()
+    {
+        var table = await Playing(Completion(QuietRound));
+        var calibration = _app.Services.GetRequiredService<TokenCalibrationStore>();
+        var prompt = new string('x', 4000);
+
+        // 40% of the real tokens (the server counts only those it did not cache): 8 characters per token is no measurement.
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, (4000 / 8) + 8, response: new string('r', 400), completionTokens: 100)));
+        Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
+        var row = Assert.Single(await calibration.ListAsync(table.ProviderId));
+        Assert.Equal((null, 0, 1), (row.PromptCharsPerToken, row.PromptSamples, row.OutputSamples));
+        // Real samples stay within 0.6 to 1.6 times the seed, and are used less the margin.
+        for (var n = 0; n < 5; n++)
+        {
+            await calibration.ObserveAsync(Call(table, prompt, (4000 / 4) + 8));
+        }
+        Assert.Equal(3.6, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+
+        // The server refuses a prompt sized by it as too long: back to the seed; once more, the seed less the margin.
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 0, LlmErrors.ContextOverflow)));
+        Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 0, LlmErrors.HttpError, 400, "the request exceeds the available context size")));
+        Assert.Equal(2.85, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+        Assert.Equal(2, (await calibration.ListAsync(table.ProviderId)).Single().Overflows);
+        // Another HTTP 400 is not about the context.
+        Assert.False(await calibration.ObserveAsync(Call(table, prompt, 0, LlmErrors.HttpError, 400, "bad request")));
+    }
+
+    [Fact]
+    public async Task The_host_learns_when_the_adventure_as_it_is_needs_more_context_than_its_provider_has()
+    {
+        var table = await Playing(Completion(QuietRound));
+        var fits = await table.Alice.GetFromJsonAsync<JsonElement>($"/api/adventures/{table.Id}/dm-context");
+        Assert.False(fits.GetProperty("tooSmall").GetBoolean());
+        Assert.Equal(8192, fits.GetProperty("contextSize").GetInt32());
+
+        await SetProviderAsync(table, 2048);
+        var small = await table.Alice.GetFromJsonAsync<JsonElement>($"/api/adventures/{table.Id}/dm-context");
+
+        Assert.True(small.GetProperty("tooSmall").GetBoolean());
+        Assert.InRange(small.GetProperty("minimum").GetInt32(), 2049, 8192);
+        // Players do not see it (the host's), outsiders do not learn that the adventure exists.
+        Assert.Equal(HttpStatusCode.Forbidden, (await table.Bob.GetAsync($"/api/adventures/{table.Id}/dm-context")).StatusCode);
+        var (stranger, _) = await _app.ActiveUser(table.Admin, "carol");
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync($"/api/adventures/{table.Id}/dm-context")).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_card_index_forgets_a_finished_adventure_and_keeps_only_the_most_recently_used_ones()
+    {
+        var table = await Playing(Completion(QuietRound), turns: [Reply("Round one.")]);
+        var index = _app.Services.GetRequiredService<CardIndex>();
+        await PlayRoundAsync(table, 1);
+        await index.GetAsync(table.Id, ["Mira"]);
+        Assert.True(index.Holds(table.Id));
+
+        Assert.Equal(HttpStatusCode.OK, (await table.Lifecycle("finish")).StatusCode);
+        Assert.False(index.Holds(table.Id));
+
+        await index.GetAsync(table.Id, ["Mira"]);
+        foreach (var other in Enumerable.Range(10_000, CardIndex.Capacity))
+        {
+            await index.GetAsync(other, []);
+        }
+        Assert.False(index.Holds(table.Id));
+        Assert.True(index.Holds(10_000 + CardIndex.Capacity - 1));
     }
 }

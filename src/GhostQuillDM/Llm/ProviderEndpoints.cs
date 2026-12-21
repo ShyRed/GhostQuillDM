@@ -79,24 +79,36 @@ public static class ProviderEndpoints
         return TypedResults.Ok(views);
     }
 
-    private static Ok<DmContextInfo> DmContext(IOptions<GhostQuillOptions> options) =>
-        TypedResults.Ok(new DmContextInfo(Minimum(options.Value.DmMaxTokens, _ => null), options.Value.DmMaxTokens));
+    /// <summary>
+    /// The smallest usable context for <paramref name="model"/> as the narration model of provider <paramref name="providerId"/>, by that model's
+    /// calibration there; by the seeds for a new provider or a model never measured (the form asks again as the admin types another model).
+    /// </summary>
+    private static async Task<Ok<DmContextInfo>> DmContext(long? providerId, string? model, TokenCalibrationStore calibration,
+        IOptions<GhostQuillOptions> options, CancellationToken ct)
+    {
+        var calibrations = providerId is { } id && !string.IsNullOrWhiteSpace(model) ? await calibration.ListAsync(id, ct) : [];
+        return TypedResults.Ok(new DmContextInfo(Minimum(options.Value.DmMaxTokens, calibrations, model?.Trim() ?? ""), options.Value.DmMaxTokens));
+    }
 
     /// <summary>The provider with its usable minimum context and its calibrations.</summary>
     private static async Task<ProviderView> ViewAsync(Provider p, TokenCalibrationStore calibration, int dmMaxTokens, CancellationToken ct)
     {
         var calibrations = await calibration.ListAsync(p.Id, ct);
-        double? Calibrated(string language) =>
-            calibrations.Find(c => c.Model == p.NarrationModel && c.Language == language) is { } found
-                ? TokenEstimates.Effective(language, found.PromptCharsPerToken)
-                : null;
         return new ProviderView(p.Id, p.Name, p.BaseUrl, p.HasApiKey, p.NarrationModel, p.UtilityModel, p.ContextSize, p.MaxParallel, p.UtilityContextSize,
-            Minimum(dmMaxTokens, Calibrated), dmMaxTokens, calibrations);
+            Minimum(dmMaxTokens, calibrations, p.NarrationModel), dmMaxTokens, calibrations);
     }
 
-    /// <summary>The smallest context with a usable DM prompt in both adventure languages (<see cref="DmPrompts.MinimumContext"/>).</summary>
-    private static int Minimum(int dmMaxTokens, Func<string, double?> charsPerToken) =>
-        Languages.Supported.Max(language => DmPrompts.MinimumContext(language, dmMaxTokens, charsPerToken(language)));
+    /// <summary>
+    /// The smallest context with a usable DM prompt in both adventure languages (<see cref="DmPrompts.MinimumContext"/>), by <paramref name="model"/>'s
+    /// calibration among <paramref name="calibrations"/> (as <see cref="TokenCalibrationStore.CharsPerTokenAsync"/> uses it), or the seeds.
+    /// </summary>
+    private static int Minimum(int dmMaxTokens, List<CalibrationView> calibrations, string model) =>
+        Languages.Supported.Max(language => DmPrompts.MinimumContext(language, dmMaxTokens,
+            calibrations.Find(c => c.Model == model && c.Language == language) is { } found
+                ? TokenEstimates.Effective(language, found.PromptCharsPerToken, found.Overflows)
+                : null));
+
+
 
     private static async Task<Results<Created<ProviderView>, BadRequest<ApiError>>> Create(
         ProviderInput input, ProviderStore store, LlmJobQueue queue, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,

@@ -32,13 +32,16 @@ export async function providersView() {
     const context = input('contextSize', { type: 'number', min: 1024, step: 1024, value: provider?.contextSize ?? 8192 });
     const utilityContext = input('utilityContextSize', { type: 'number', min: 1024, step: 1024, value: provider?.utilityContextSize ?? '',
       placeholder: t('providers.utilityContextSame') });
-    let minimum = provider?.dmContextMinimum;
-    if (!minimum) {
-      try { minimum = (await api('GET', '/api/admin/providers/dm-context')).dmContextMinimum; } catch { minimum = 0; }
-    }
+    // The minimum by the typed narration model's calibration (the seeds for a new provider or a model never measured).
+    const minimumFor = async (model) => {
+      const query = provider ? `?providerId=${provider.id}&model=${encodeURIComponent(model)}` : '';
+      try { return (await api('GET', `/api/admin/providers/dm-context${query}`)).dmContextMinimum; } catch { return 0; }
+    };
+    let minimum = provider?.dmContextMinimum || await minimumFor(provider?.narrationModel ?? '');
     const warning = el('div', { 'aria-live': 'polite' });
     const warn = () => warning.replaceChildren(...[contextWarning(Number(context.value), minimum)].filter(Boolean));
     context.addEventListener('input', warn);
+    narration.addEventListener('change', async () => { minimum = await minimumFor(narration.value.trim()); warn(); });
     warn();
     const parallel = input('maxParallel', { type: 'number', min: 1, max: 64, value: provider?.maxParallel ?? 1 });
     const formStatus = el('div');
@@ -258,8 +261,10 @@ export function contextWarning(contextSize, minimum) {
 export function calibrationLines(provider) {
   const list = provider.calibrations ?? [];
   if (list.length === 0) return el('p', { class: 'muted' }, t('providers.calibrationNone'));
-  return el('ul', { class: 'plain-list' }, list.map((c) => el('li', { class: 'muted' }, t('providers.calibrationLine', {
-    model: c.model, language: t(`adventures.language.${c.language}`), ratio: formatNumber(Math.round(c.promptCharsPerToken * 100) / 100),
-    calls: formatNumber(c.promptSamples),
-  }))));
+  return el('ul', { class: 'plain-list' }, list.map((c) => el('li', { class: 'muted' }, c.promptCharsPerToken == null
+    ? t('providers.calibrationReset', { model: c.model, language: t(`adventures.language.${c.language}`), overflows: formatNumber(c.overflows) })
+    : t('providers.calibrationLine', {
+      model: c.model, language: t(`adventures.language.${c.language}`), ratio: formatNumber(Math.round(c.promptCharsPerToken * 100) / 100),
+      calls: formatNumber(c.promptSamples),
+    }))));
 }

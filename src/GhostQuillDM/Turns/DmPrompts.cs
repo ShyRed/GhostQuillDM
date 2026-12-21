@@ -257,8 +257,14 @@ public static class DmPrompts
         }
         var left = room - kept.Sum(k => k.Cost(overhead)) - limits.Sum();
 
-        // 5. The triggered cards and the retrieved memories, whole, within their caps; the NPCs' card memory goes with their sheets, out of the
-        // cards' room (its cards may be secret, so the read limit never counts on it).
+        // 5. The compacted rounds' summaries the turns before showed are set aside first (within their cap), so the section never has to shrink
+        // for this turn's cards; a compaction this turn frees far more of the verbatim rounds' room than its summaries take. Then the triggered
+        // cards and the retrieved memories, whole, within their caps; the NPCs' card memory goes with their sheets, out of the cards' room (its
+        // cards may be secret, so the read limit never counts on it).
+        var summariesClaim = memory is null ? 0 : Math.Clamp(SummariesCost(language,
+                [.. memory.Summaries.Where(s => s.Round >= memory.SummariesFrom && s.Round < Math.Min(end, memory.VerbatimFrom))]),
+            0, Math.Min(Share(budget, PromptBudget.SummariesShare), Math.Max(0, left)));
+        left -= summariesClaim;
         if (memory is not null)
         {
             var cardsRoom = Math.Min(Share(budget, PromptBudget.CardsShare), Math.Max(0, left));
@@ -297,19 +303,33 @@ public static class DmPrompts
         }
         else
         {
-            (verbatim, earlier, var from, var sfrom) = Compacted(language, memory, olderShown, end, Math.Max(0, left), overhead,
+            (verbatim, earlier, var from, var sfrom) = Compacted(language, memory, olderShown, end, Math.Max(0, left) + summariesClaim, overhead,
                 Share(budget, PromptBudget.SummariesShare));
             (verbatimFrom, summariesFrom) = (from, sfrom);
             var hidden = verbatim.Select(v => v.Round.Number).Concat(memory.Summaries.Where(s => s.Round >= sfrom && s.Round < from).Select(s => s.Round))
                 .ToHashSet();
             notes.Scene(Scene(language, [.. sceneRounds.Where(s => !hidden.Contains(s.Round))], sceneClaim - notes.Wrapper));
         }
-        left -= verbatim.Sum(v => v.Cost(overhead)) + Length(earlier);
+        // The verbatim rounds own the rest while any older round is not shown verbatim (the window grows into it); only beyond that may the bible
+        // and the sheets take more, so their cut never moves with the window between compactions.
+        left = verbatim.Count < older.Count ? 0 : left + summariesClaim - verbatim.Sum(v => v.Cost(overhead)) - Length(earlier);
+        // What the bible and the sheets take beyond their caps is measured as cut, so a space trimmed at a cut never makes it more than is left.
+        var bibleCost = Length(OrNone(language, CutEnd(bible, bibleCap, marker)));
         var bibleShown = BibleWithin(bible, bibleCap, Math.Max(0, left), Math.Max(1, Share(budget, PromptBudget.BibleStep)));
-        left -= Math.Max(0, bibleShown - Math.Min(Length(bible), bibleCap));
-        if (left > 0 && sheetsShown.Length < SheetsWithin(adventure, sheets, int.MaxValue / 2, marker).Length)
+        while (bibleShown > bibleCap && Length(OrNone(language, CutEnd(bible, bibleShown, marker))) - bibleCost > left)
         {
-            sheetsShown = SheetsWithin(adventure, sheets, sheetsCap + left, marker);
+            bibleShown = Math.Max(bibleCap, bibleShown - Math.Max(1, Share(budget, PromptBudget.BibleStep)));
+        }
+        left -= Length(OrNone(language, CutEnd(bible, bibleShown, marker))) - bibleCost;
+        for (var wide = sheetsCap + left; left > 0 && wide > sheetsCap && sheetsShown.Length < SheetsWithin(adventure, sheets, int.MaxValue / 2, marker).Length;
+            wide -= Math.Max(1, (wide - sheetsCap) / 2))
+        {
+            var wider = SheetsWithin(adventure, sheets, wide, marker);
+            if (wider.Length - sheetsShown.Length <= left)
+            {
+                sheetsShown = wider;
+                break;
+            }
         }
 
         var system = TurnSystem(adventure, OrNone(language, CutEnd(bible, bibleShown, marker)), sheetsShown.Characters, sheetsShown.Npcs, synopsis, threads,
@@ -375,18 +395,21 @@ public static class DmPrompts
     /// window and the summaries now start. Both starts are recorded with the attempt and only move on:
     /// <list type="bullet">
     /// <item>The verbatim window starts where the turns before left it (or at the oldest round loaded). When it and the summaries section do not
-    /// fit <paramref name="room"/>, its oldest rounds are compacted at once, until it fills at most half of what the summaries leave, so it then
-    /// grows for several rounds before it moves again. Only a round with a summary is compacted.</item>
+    /// fit <paramref name="room"/>, its oldest rounds leave it at once, until it fills at most half of what the summaries leave, so it then grows
+    /// for several rounds before it moves again. A round that leaves it is compacted into its summary if it has one.</item>
     /// <item>The summaries section shows the summaries from its own start up to the window's. When they pass their cap, its oldest half is dropped
     /// at once. It depends on nothing else, so it stays the same, byte for byte, between compactions.</item>
-    /// <item>A round between the two starts that has no summary (the Archivist is behind, or dropped it) is shown verbatim: more raw rounds, never
-    /// a hole. Only if they do not fit are the oldest of them left out, and only then, as a last resort, the window's oldest rounds.</item>
+    /// <item>A round between the two starts that has no summary (the Archivist is behind, or dropped it as invalid) is shown verbatim before the
+    /// window: more raw rounds, never a hole. Only if they do not fit are the oldest of them left out, and only then, as a last resort, the
+    /// window's oldest rounds. The window does not wait for them (nor move back once they are summarized).</item>
     /// </list>
     /// </summary>
     private static (List<Shown> Verbatim, string Earlier, int From, int SummariesFrom) Compacted(string language, DmMemory memory, List<Shown> older,
         int end, int room, int overhead, int cap)
     {
         var summaries = memory.Summaries.ToDictionary(s => s.Round);
+        // The summaries' cap, or less when not even that is left: then their oldest half goes at once too, and stays gone.
+        cap = Math.Min(cap, room);
         var from = Math.Min(end, Math.Max(memory.VerbatimFrom, older.Count > 0 ? older[0].Round.Number : end));
         List<Shown> Window(int start) => [.. older.Where(r => r.Round.Number >= start)];
         List<RoundSummary> Before(int start, int stop) => [.. memory.Summaries.Where(s => s.Round >= start && s.Round < stop)];
@@ -403,7 +426,8 @@ public static class DmPrompts
         var sfrom = Capped(Math.Min(memory.SummariesFrom, from), from);
         if (Window(from).Sum(r => r.Cost(overhead)) + SummariesCost(language, Before(sfrom, from)) > room)
         {
-            while (Window(from) is { Count: > 0 } window && summaries.ContainsKey(window[0].Round.Number)
+            // A round without a summary that the window leaves stays verbatim before it (below), so the window never waits for the Archivist.
+            while (Window(from) is { Count: > 0 } window
                 && window.Sum(r => r.Cost(overhead)) > (room - SummariesCost(language, Before(Capped(sfrom, from), from))) / 2)
             {
                 from = window.Count > 1 ? window[1].Round.Number : end;

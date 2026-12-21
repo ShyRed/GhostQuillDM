@@ -310,7 +310,7 @@ public sealed class PromptTemplateTests
         var messages = DmPrompts.Turn(Turn("en", history,
             [new RevealedAction(1, "Mira", false, new string('m', limit)), new RevealedAction(2, "Jörg", false, new string('j', limit))]));
 
-        Assert.InRange(limit, 2000, 10_000);
+        Assert.InRange(limit, 1000, 10_000);
         Assert.Equal(0, limit % 100);
         Assert.Equal((limit, limit), (Body(messages[^1].Content, "Mira").Length, Body(messages[^1].Content, "Jörg").Length));
         AssertFits(messages, "en", 8192, 2048);

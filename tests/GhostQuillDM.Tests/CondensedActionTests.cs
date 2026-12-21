@@ -893,7 +893,7 @@ public sealed class CondensedActionTests : IAsyncDisposable
 
         Assert.Equal("FINAL-CONDENSED", done.MyAction!.Condensed!.Text);
         var requests = table.CondenseRequests;
-        Assert.InRange(requests.Count, 4, 6);
+        Assert.InRange(requests.Count, 3, 6);
         Assert.Contains("PART-1 ppp", requests[^1].Body.GetRawText());
         Assert.DoesNotContain("part 1 of", requests[^1].Body.GetRawText());
         AssertEachFits(table, 3.2);

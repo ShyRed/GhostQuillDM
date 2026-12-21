@@ -184,7 +184,7 @@ A shorter version of a long action that the DM reads in place of the original (u
 _Avoid_: Summary (that word is for memory)
 
 **Read limit**:
-About how many characters of an action the DM reads at least in a round: its share of the prompt if every character with a player writes at length, worked out without the secret campaign bible and the memory. An action longer than it is condensed.
+About how many characters of an action the DM reads at least in a round: its share of the prompt if every character with a player writes at length, worked out from what players may know (not the secret campaign bible or the memory). The DM's prompt always keeps it. An action longer than it is condensed.
 _Avoid_: Quota, budget (that is the whole prompt's)
 
 **OOC chat**:
@@ -226,19 +226,19 @@ The compact memory the DM always sees: rules, campaign bible digest, synopsis, c
 _Avoid_: Main memory, system prompt
 
 **Prompt budget**:
-How much of the provider's context a DM turn's prompt may fill: the context less the reply's reserve, counted in characters by the model's characters per token. Each section of the prompt has a **cap**, a share of the budget; what a section does not need flows on, to the campaign bible and the sheets beyond their caps first, then to the recent rounds verbatim. When a usable prompt cannot be built, the turn fails as "context too small".
+How much of the provider's context a DM turn's prompt may fill: the context less the reply's reserve, counted in characters by the model's characters per token. Each section of the prompt has a **cap**, a share of the budget; what a section does not need flows to the recent rounds verbatim, and only what they leave to the campaign bible and the sheets beyond their caps. When a usable prompt cannot be built, the turn fails as "context too small".
 _Avoid_: Quota, token limit
 
 **Verbatim window**:
-The recent rounds a DM turn's prompt shows as they were played. The last full round and the one before are always in it. When it no longer fits, its oldest half is **compacted** at once: replaced by those rounds' round summaries, so the start of the prompt stays the same for several rounds. A round the Archivist has not summarized yet stays in it.
+The recent rounds a DM turn's prompt shows as they were played. The last full round and the one before are always in it. When it no longer fits, its oldest rounds are **compacted** at once, at least half of it: replaced by their round summaries, so the start of the prompt stays the same for several rounds. Where it starts, and where the summaries shown start, is kept with each DM turn. A round without a summary (the Archivist has not written one) is never compacted and stays verbatim.
 _Avoid_: History, context window
 
 **Current scene**:
-Where the story stands now, as the DM's notes for a round show it: the summary of the newest round (until chapters bring scene cards).
+Where the story stands now, as the DM's notes for a round show it (until chapters bring scene cards): the summaries of the rounds since the Archivist last marked a scene as ended, those the prompt does not already show; often nothing.
 _Avoid_: Location, situation
 
 **Calibration**:
-A provider model's measured characters per token in one adventure language, learned from the token counts its server reports for the DM's and the Archivist's calls, and used, less a margin, to size prompts. Until a model is calibrated, cautious estimates per language are used.
+A provider model's measured characters per token in one adventure language, learned from the token counts its server reports for the DM's and the Archivist's calls, kept within a range around the cautious estimate per language, and used, less a margin, to size prompts. Until a model is calibrated, and again after its server refused a prompt as too long, the cautious estimate is used.
 _Avoid_: Tokenizer, token count
 
 **Entity card**:

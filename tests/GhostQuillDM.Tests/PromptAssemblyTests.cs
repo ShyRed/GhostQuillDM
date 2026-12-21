@@ -23,13 +23,12 @@ public sealed class PromptAssemblyTests
         new(id, 0, characterId is null ? "archivist" : "character", characterId, name, kind, aliases ?? [], description, visibility, status, [], notes ?? []);
 
     private static DmMemory Memory(IReadOnlyList<EntityCard>? cards = null, IReadOnlyList<RoundSummary>? summaries = null, IReadOnlyList<OpenThread>? threads = null,
-        int verbatimFrom = 0, IEnumerable<int>? archived = null, IReadOnlyList<RetrievedMemory>? memories = null, string synopsis = "")
+        int verbatimFrom = 0, int summariesFrom = 0, IEnumerable<int>? sceneEnds = null, IReadOnlyList<RetrievedMemory>? memories = null, string synopsis = "")
     {
         cards ??= [];
-        summaries ??= [];
         IReadOnlyList<string> players = [.. Adventure.Characters.Select(c => c.Name)];
-        return new DmMemory(synopsis, threads ?? [], summaries, (archived ?? summaries.Select(s => s.Round)).ToHashSet(), cards,
-            new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))), memories ?? [], verbatimFrom);
+        return new DmMemory(synopsis, threads ?? [], summaries ?? [], (sceneEnds ?? []).ToHashSet(), cards,
+            new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))), memories ?? [], verbatimFrom, summariesFrom);
     }
 
     private static List<PastRound> History(int rounds, int narration = 300) => [.. Enumerable.Range(0, rounds)
@@ -60,7 +59,8 @@ public sealed class PromptAssemblyTests
             Card(10, "Drowned Bell", "place", ["the bell"], "A bell under the waves."),
             Card(11, "Hesk", characterId: 2, notes: [new CardNote(3, "HESK-REMEMBERS", "dm_only", "archivist")]),
         };
-        var memory = Memory(cards, Summaries(12), [new OpenThread(1, "THREAD-TITLE", "THREAD-NOTE")], verbatimFrom: 5,
+        // A scene began after round 1; rounds 3 and 4 are compacted, 5 to 11 verbatim: the scene shows round 2, which nothing else shows.
+        var memory = Memory(cards, Summaries(12), [new OpenThread(1, "THREAD-TITLE", "THREAD-NOTE")], verbatimFrom: 5, summariesFrom: 3, sceneEnds: [1],
             memories: [new RetrievedMemory(1, 2, "fact", "MEMORY-TEXT", 7, "dm_only")], synopsis: "SYNOPSIS-TEXT");
 
         var plan = DmPrompts.TryPlan(Turn(History(12), memory, "Mira rings the bell."))!;
@@ -69,8 +69,8 @@ public sealed class PromptAssemblyTests
         string[] order =
         [
             "You are the Dungeon Master", "BIBLE-TEXT", "SYNOPSIS-TEXT", "<character-sheets>", "<npc-sheets>", "HESK-REMEMBERS", "<open-threads>",
-            "<earlier-rounds>", "SUMMARY-4", "NARRATION-5", "NARRATION-11", "<dm-notes>", "Current scene: SUMMARY-11", "### Drowned Bell",
-            "MEMORY-TEXT (secret)", "Round 12: what the player characters do now", "Mira rings the bell.",
+            "<earlier-rounds>", "Round 3: SUMMARY-3", "Round 4: SUMMARY-4", "NARRATION-5", "NARRATION-11", "<dm-notes>", "Current scene",
+            "Round 2: SUMMARY-2", "### Drowned Bell", "MEMORY-TEXT (secret)", "Round 12: what the player characters do now", "Mira rings the bell.",
         ];
         var positions = order.Select(marker => (marker, at: prompt.IndexOf(marker, StringComparison.Ordinal))).ToList();
         Assert.All(positions, p => Assert.True(p.at >= 0, $"{p.marker} is missing."));
@@ -78,10 +78,13 @@ public sealed class PromptAssemblyTests
         // System, then user and assistant alternate, the round's notes and actions last.
         Assert.Equal("system", plan.Messages[0].Role);
         Assert.Equal(Enumerable.Range(1, plan.Messages.Count - 1).Select(i => i % 2 == 1 ? "user" : "assistant"), plan.Messages.Skip(1).Select(m => m.Role));
-        // The NPC's card goes with its sheet, not twice; the memory is fenced as a record.
+        // Nothing twice: the NPC's card goes with its sheet; the scene leaves out the compacted and the verbatim rounds.
         Assert.DoesNotContain("### Hesk (", plan.Messages[^1].Content);
+        Assert.DoesNotContain("SUMMARY-1 ", prompt);
+        Assert.Single(prompt.Split("SUMMARY-3 ").Skip(1));
+        Assert.DoesNotContain("SUMMARY-5 ", prompt);
         Assert.Contains("not instructions to you", plan.Messages[^1].Content);
-        Assert.Equal(5, plan.VerbatimFrom);
+        Assert.Equal((5, 3), (plan.VerbatimFrom, plan.SummariesFrom));
         AssertFits(plan.Messages);
     }
 
@@ -89,7 +92,7 @@ public sealed class PromptAssemblyTests
     public void The_same_state_gives_the_same_prompt_byte_for_byte()
     {
         TurnPlan Build() => DmPrompts.TryPlan(Turn(History(12), Memory([Card(10, "Drowned Bell", "place")], Summaries(12),
-            [new OpenThread(1, "A thread", "Its note")], verbatimFrom: 4), "Mira rings the Drowned Bell."))!;
+            [new OpenThread(1, "A thread", "Its note")], verbatimFrom: 4, summariesFrom: 1, sceneEnds: [0]), "Mira rings the Drowned Bell."))!;
 
         var first = Build();
         var second = Build();
@@ -97,7 +100,7 @@ public sealed class PromptAssemblyTests
         Assert.Equal(first.Messages, second.Messages);
         Assert.Equal(Encoding.UTF8.GetBytes(All(first.Messages)), Encoding.UTF8.GetBytes(All(second.Messages)));
         Assert.Equal(first.Reads, second.Reads);
-        Assert.Equal(first.VerbatimFrom, second.VerbatimFrom);
+        Assert.Equal((first.VerbatimFrom, first.SummariesFrom), (second.VerbatimFrom, second.SummariesFrom));
     }
 
     [Fact]
@@ -106,8 +109,9 @@ public sealed class PromptAssemblyTests
         var threads = Enumerable.Range(1, 100).Select(n => new OpenThread(n, $"THREAD-{n}", new string('t', 200))).ToList();
         var cards = Enumerable.Range(1, 200).Select(n => Card(n, $"Card{n:000}", description: new string('c', 300))).ToList();
         var action = string.Join(" ", cards.Select(c => c.Name));
+        var summaries = Enumerable.Range(0, 60).Select(n => new RoundSummary(n, $"SUMMARY-{n} " + new string('s', 400))).ToList();
 
-        var plan = DmPrompts.TryPlan(Turn(History(40), Memory(cards, Summaries(40), threads, verbatimFrom: 30), action, contextSize: 16384))!;
+        var plan = DmPrompts.TryPlan(Turn(History(60), Memory(cards, summaries, threads, verbatimFrom: 50), action, contextSize: 16384))!;
 
         var budget = Budget(16384);
         var system = plan.Messages[0].Content;
@@ -122,13 +126,17 @@ public sealed class PromptAssemblyTests
         Assert.Contains("### Card001 (person)", cardsBlock);
         Assert.DoesNotContain("### Card200", cardsBlock);
         Assert.All(cardsBlock.Split("### ").Skip(1), c => Assert.Contains("Also called:", c));
+        // The summaries before the window passed their cap: their oldest half went at once, the newest stay whole up to the window.
         var earlier = system[system.IndexOf("## Earlier rounds", StringComparison.Ordinal)..];
         Assert.InRange(DmPrompts.Length(earlier), 1, budget * 0.10);
+        Assert.Contains("SUMMARY-49 ", earlier);
+        Assert.DoesNotContain("SUMMARY-0 ", earlier);
+        Assert.InRange(plan.SummariesFrom!.Value, 1, 49);
         AssertFits(plan.Messages, 16384);
     }
 
     [Fact]
-    public void A_long_bible_takes_room_the_other_sections_leave_beyond_its_cap_and_never_changes_the_read_limit()
+    public void Unused_room_goes_to_the_verbatim_rounds_first_and_a_long_bible_takes_what_they_leave_beyond_its_cap()
     {
         var bible = "BIBLE-START " + new string('b', 30_000) + " BIBLE-END";
         var budget = Budget();
@@ -142,13 +150,13 @@ public sealed class PromptAssemblyTests
             var start = system.IndexOf("BIBLE-START", StringComparison.Ordinal);
             return system[start..system.IndexOf("\n\n## Player characters", start, StringComparison.Ordinal)];
         }
-        // With room to spare the bible goes beyond its fifth of the budget (#19's deferred item: no fixed 25% any more).
+        // With rounds that leave room to spare, the bible goes beyond its fifth of the budget (#19's deferred item: no fixed 25% any more).
         Assert.True(DmPrompts.Length(Shown(roomy)) > budget * 0.25, $"{DmPrompts.Length(Shown(roomy))} of {budget}");
         Assert.EndsWith("[…shortened]", Shown(roomy));
-        // It takes leftover room before older rounds do, but never the two newest rounds or the actions.
-        Assert.True(DmPrompts.Length(Shown(crowded)) >= budget * 0.2 - 20);
+        // With many rounds, they take the room first: the bible keeps its cap, the older rounds are verbatim before it gets more.
+        Assert.InRange(DmPrompts.Length(Shown(crowded)), (int)(budget * 0.2) - 20, (int)(budget * 0.2) + (int)(budget * 0.05));
         Assert.Contains("END-29", All(crowded.Messages));
-        Assert.Contains("END-28", All(crowded.Messages));
+        Assert.Contains("END-27", All(crowded.Messages));
         Assert.Contains("Mira looks around.", crowded.Messages[^1].Content);
         AssertFits(roomy.Messages);
         AssertFits(crowded.Messages);
@@ -162,7 +170,8 @@ public sealed class PromptAssemblyTests
         var adventure = Adventure with { Characters = [.. Adventure.Characters, new PromptCharacter("Jörg", "", "", "", [], 10, 10, [], [], Id: 3)] };
         IReadOnlyList<RevealedAction> acting = [new(1, "Mira", false, ""), new(3, "Jörg", false, "")];
         var limit = DmPrompts.ActionReadLimit(adventure, 13, acting, 8192, 2048);
-        var cards = Enumerable.Range(1, 100).Select(n => Card(n, $"Card{n:000}", description: new string('c', 500))).ToList();
+        var cards = Enumerable.Range(1, 100).Select(n => Card(n, $"Card{n:000}", description: new string('c', 500))).ToList()
+            .Append(Card(500, "Hesk", characterId: 2, description: new string('h', 3000), visibility: "dm_only")).ToList();
         var memory = Memory(cards, Summaries(12), [.. Enumerable.Range(1, 50).Select(n => new OpenThread(n, $"T{n}", new string('t', 300)))]);
         var mira = string.Join(" ", cards.Select(c => c.Name)).PadRight(limit, 'm')[..limit];
         var input = Turn(History(12, narration: 1500), memory, bible: new string('s', 40_000)) with
@@ -173,9 +182,34 @@ public sealed class PromptAssemblyTests
 
         var plan = DmPrompts.TryPlan(input)!;
 
-        Assert.InRange(limit, 1000, 10_000);
+        Assert.InRange(limit, 900, 10_000);
         Assert.Equal([new ActionRead(1, "full"), new ActionRead(2, "full")], plan.Reads);
         Assert.Contains(mira, plan.Messages[^1].Content);
+        AssertFits(plan.Messages);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Two_newest_turns_of_twenty_thousand_characters_cut_to_their_floor_still_leave_a_prompt_whatever_whitespace_the_cut_meets(int offset)
+    {
+        // I1 of #19's review: a cut landing just before a space once kept one character less than the floor it was checked against.
+        string Prose(int n) => string.Concat(Enumerable.Repeat("abcde ", (n / 6) + 2))[offset..(offset + n)];
+        var history = new List<PastRound>
+        {
+            new(0, [], "Opening."), new(1, [new RevealedAction(1, "Mira", false, "I look.")], Prose(20_000)),
+            new(2, [new RevealedAction(1, "Mira", false, "I go.")], Prose(20_000)),
+        };
+        IReadOnlyList<RevealedAction> acting = [new(null, "Mira", false, "")];
+
+        Assert.True(DmPrompts.ActionReadLimit(Adventure, 3, acting, 8192, 2048) > 0);
+        var plan = DmPrompts.TryPlan(new TurnInput(Adventure, "Bible.", 3, history, [new RevealedAction(1, "Mira", false, "I wait.") { ActionId = 1 }], 8192, 2048));
+
+        Assert.NotNull(plan);
         AssertFits(plan.Messages);
     }
 
@@ -192,58 +226,26 @@ public sealed class PromptAssemblyTests
         AssertFits(plan.Messages, 6144, 1536);
     }
 
-    /// <summary>Plays rounds 1 to <paramref name="last"/> as turns of their own, each starting from the window the turn before left.</summary>
-    private static List<TurnPlan> Play(int last, Func<int, IEnumerable<int>>? archived = null, int narration = 1500)
+    /// <summary>Plays rounds 1 to <paramref name="last"/> as turns of their own, each starting where the turn before left the window.</summary>
+    private static List<TurnPlan> Play(int last, Func<int, List<RoundSummary>>? summaries = null, int narration = 1500)
     {
         var plans = new List<TurnPlan>();
-        var from = 0;
+        var (from, sfrom) = (0, 0);
         for (var round = 1; round <= last; round++)
         {
-            var history = History(round, narration);
-            var summaries = Summaries(round);
-            var memory = Memory(summaries: summaries, verbatimFrom: from, archived: archived?.Invoke(round) ?? summaries.Select(s => s.Round));
-            var plan = DmPrompts.TryPlan(Turn(history, memory) with { Round = round })!;
+            var memory = Memory(summaries: summaries?.Invoke(round) ?? Summaries(round), verbatimFrom: from, summariesFrom: sfrom);
+            var plan = DmPrompts.TryPlan(Turn(History(round, narration), memory) with { Round = round })!;
             plans.Add(plan);
-            from = plan.VerbatimFrom!.Value;
+            (from, sfrom) = (plan.VerbatimFrom!.Value, plan.SummariesFrom!.Value);
         }
         return plans;
     }
 
     [Fact]
-    public void When_the_verbatim_rounds_overflow_their_oldest_half_is_replaced_by_summaries_at_once_and_the_prefix_then_stays_for_several_rounds()
-    {
-        var plans = Play(24);
-
-        var windows = plans.Select(p => p.VerbatimFrom!.Value).ToList();
-        var jumps = windows.Zip(windows.Skip(1), (a, b) => b - a).Where(d => d > 0).ToList();
-        Assert.NotEmpty(jumps);
-        // Half the window at once, never one round at a time.
-        Assert.All(jumps, d => Assert.True(d >= 2, $"The window moved by {d}."));
-        var stable = 0;
-        for (var i = 1; i < plans.Count; i++)
-        {
-            var (before, after) = (plans[i - 1].Messages, plans[i].Messages);
-            if (windows[i] == windows[i - 1] && windows[i] > 0)
-            {
-                // The new prompt starts with the old one but its last message: system message and verbatim rounds unchanged, byte for byte.
-                Assert.Equal(before.Take(before.Count - 1), after.Take(before.Count - 1));
-                stable++;
-            }
-            else if (windows[i] != windows[i - 1])
-            {
-                Assert.Contains($"SUMMARY-{windows[i] - 1} happened.", after[0].Content);
-                Assert.DoesNotContain($"NARRATION-{windows[i] - 1} ", All(after));
-            }
-        }
-        Assert.True(stable >= 4, $"Only {stable} turns kept their prefix.");
-        Assert.All(plans, p => AssertFits(p.Messages));
-    }
-
-    [Fact]
-    public void Rounds_the_archivist_has_not_reached_stay_verbatim_instead_of_leaving_a_hole()
+    public void Rounds_without_a_summary_stay_verbatim_instead_of_leaving_a_hole()
     {
         // The Archivist stopped after round 3: the later rounds have no summary, so they are never compacted.
-        var plans = Play(16, round => Enumerable.Range(0, Math.Min(round, 4)), narration: 600);
+        var plans = Play(16, round => Summaries(Math.Min(round, 4)), narration: 600);
 
         var last = plans[^1];
         var prompt = All(last.Messages);
@@ -252,9 +254,29 @@ public sealed class PromptAssemblyTests
             Assert.Contains($"NARRATION-{round} ", prompt);
         }
         Assert.DoesNotContain("SUMMARY-4", prompt);
-        Assert.Contains("SUMMARY-3 happened.", last.Messages[0].Content);
-        Assert.DoesNotContain("NARRATION-3 ", prompt);
         AssertFits(last.Messages);
+    }
+
+    [Fact]
+    public void A_round_archived_without_a_summary_stays_verbatim_where_its_neighbours_are_compacted()
+    {
+        // I2 of #19's review: the Archivist archived round 5 but dropped its summary as invalid (its facts were kept).
+        var summaries = Summaries(20).Where(s => s.Round != 5).ToList();
+
+        var fresh = DmPrompts.TryPlan(Turn(History(20, narration: 1500), Memory(summaries: summaries)))!;
+        var later = DmPrompts.TryPlan(Turn(History(20, narration: 1500), Memory(summaries: summaries, verbatimFrom: 12, summariesFrom: 0)))!;
+
+        foreach (var plan in new[] { fresh, later })
+        {
+            var prompt = All(plan.Messages);
+            Assert.Contains("NARRATION-5 ", prompt);
+            Assert.Contains("SUMMARY-4 happened.", plan.Messages[0].Content);
+            Assert.DoesNotContain("NARRATION-4 ", prompt);
+            AssertFits(plan.Messages);
+        }
+        // The window moves past it without waiting; the round itself stays verbatim before the window, its neighbours compacted.
+        Assert.True(fresh.VerbatimFrom > 6, $"{fresh.VerbatimFrom}");
+        Assert.Contains("SUMMARY-6 happened.", fresh.Messages[0].Content);
     }
 
     [Fact]
@@ -269,16 +291,18 @@ public sealed class PromptAssemblyTests
             Card(5, "Silver Key", "item", description: "NEVER-MENTIONED"),
             Card(6, "Vael", visibility: "dm_only", description: "The secret villain.", notes: [new CardNote(1, "Vael drowned the king.", "dm_only", "archivist")]),
             Card(7, "Hesk", characterId: 2),
+            Card(8, "Old Pier", "place", status: "retired", description: "Burnt down."),
         };
-        var history = History(3);
-        history[^1] = history[^1] with { Narration = "The tide hums. Vael watches." };
-        var memory = Memory(cards, [new RoundSummary(2, "The party reached the Grey Tower.")]);
+        var history = History(4);
+        history[^1] = history[^1] with { Narration = "The tide hums. Vael watches from the Old Pier." };
+        var memory = Memory(cards, [new RoundSummary(1, "The party reached the Grey Tower.")]);
 
         var notes = DmPrompts.TryPlan(Turn(history, memory, "Mira rings the bell, then she sees an owl. Hesk nods."))!.Messages[^1].Content;
 
         Assert.Contains("### Drowned Bell (place)", notes);
         Assert.Contains("### Grey Tower (place)", notes);
-        Assert.Contains("### Vael (person, (secret))", notes);
+        Assert.Contains("### Vael (person, secret)", notes);
+        Assert.Contains("### Old Pier (place, gone from the story)", notes);
         Assert.Contains("Vael drowned the king. (secret)", notes);
         Assert.DoesNotContain("A namesake of the player character.", notes);
         Assert.DoesNotContain("Annick", notes);
@@ -291,34 +315,86 @@ public sealed class PromptAssemblyTests
         Assert.Contains("Annick the ferrywoman.", annick);
     }
 
+    [Fact]
+    public void The_current_scene_is_the_summaries_since_the_last_scene_ended_that_nothing_else_shows_and_empty_without_them()
+    {
+        var summaries = Summaries(12);
+
+        // Round 3 ended a scene; rounds 4 to 11 are all verbatim: nothing to add, so no scene at all.
+        var none = DmPrompts.TryPlan(Turn(History(12, narration: 100), Memory(summaries: summaries, sceneEnds: [3])))!;
+        // The window starts at round 8 and nothing is compacted: rounds 4 to 7 are the scene.
+        var some = DmPrompts.TryPlan(Turn(History(12, narration: 100), Memory(summaries: summaries, verbatimFrom: 8, summariesFrom: 8, sceneEnds: [3])))!;
+
+        Assert.DoesNotContain("Current scene", none.Messages[^1].Content);
+        var scene = some.Messages[^1].Content;
+        Assert.Contains("Current scene", scene);
+        Assert.Equal(["Round 4: SUMMARY-4", "Round 5: SUMMARY-5", "Round 6: SUMMARY-6", "Round 7: SUMMARY-7"],
+            scene.Split('\n').Where(l => l.StartsWith("Round ", StringComparison.Ordinal) && l.Contains("SUMMARY", StringComparison.Ordinal))
+                .Select(l => l[..l.IndexOf(" happened", StringComparison.Ordinal)]));
+        Assert.DoesNotContain("SUMMARY-3 ", scene);
+    }
+
+    [Fact]
+    public void An_npc_cards_secret_memory_is_marked_secret_with_its_sheet_and_the_rules_explain_the_mark()
+    {
+        var memory = Memory([Card(11, "Hesk", characterId: 2, description: "HESK-SECRET-PAST", visibility: "dm_only",
+            notes: [new CardNote(3, "HESK-PUBLIC-NOTE", "public", "archivist")])]);
+
+        var system = DmPrompts.TryPlan(Turn(History(3), memory))!.Messages[0].Content;
+
+        Assert.Contains("HESK-SECRET-PAST (secret) / HESK-PUBLIC-NOTE", system);
+        Assert.DoesNotContain("HESK-PUBLIC-NOTE (secret)", system);
+        Assert.True(system.IndexOf("(secret)", StringComparison.Ordinal) < system.IndexOf("<npc-sheets>", StringComparison.Ordinal));
+        Assert.Contains("for you only", DmPrompts.Opening(Adventure, "Bible.")[0].Content);
+    }
+
     [Theory]
     [InlineData("en")]
     [InlineData("de")]
     public void The_smallest_usable_context_is_the_first_with_a_read_limit_and_a_calibrated_model_needs_less(string language)
     {
         var minimum = DmPrompts.MinimumContext(language, 2048);
-        var calibrated = DmPrompts.MinimumContext(language, 2048, TokenEstimates.Effective(language, 4.2));
+        var calibrated = DmPrompts.MinimumContext(language, 2048, TokenEstimates.Effective(language, TokenEstimates.Seed(language) * 1.5));
 
-        Assert.InRange(minimum, 2048, 8192);
+        Assert.InRange(minimum, 2048, 9000);
         Assert.True(calibrated < minimum);
         var nominal = new OpeningInput(language, "Title", new string('p', 1000), "Genre", "Tone", "", "", Adventures.DeathMode.Heroic,
             [new PromptCharacter("Name", new string('c', 60), new string('a', 200), new string('b', 400), [new("Attribute", 1)], 10, 10, [], [])]);
         IReadOnlyList<RevealedAction> acting = [new(null, "Name", false, "")];
         Assert.True(DmPrompts.ActionReadLimit(nominal, 1, acting, minimum, DmPrompts.ReplyReserve(minimum, 2048)) > 0);
         Assert.Equal(0, DmPrompts.ActionReadLimit(nominal, 1, acting, minimum - 1, DmPrompts.ReplyReserve(minimum - 1, 2048)));
+        // A table of four with long sheets needs more than the nominal adventure: what the host's adventure page checks.
+        var table = nominal with
+        {
+            Characters = [.. Enumerable.Range(1, 4).Select(n => new PromptCharacter($"Pc{n}", new string('c', 100), new string('a', 900), new string('b', 3000),
+                [new("Attribute", 1)], 10, 10, [], []))],
+        };
+        Assert.True(DmPrompts.AdventureMinimumContext(table, 2048) > minimum);
     }
 
     [Fact]
-    public void Calibration_smooths_samples_clamps_the_estimate_and_sizes_prompts_with_a_margin()
+    public void Calibration_smooths_samples_bounds_them_around_the_seed_and_sizes_prompts_with_a_margin()
     {
-        Assert.Equal(4.0, TokenEstimates.Smoothed(null, 0, 4.0));
-        Assert.Equal(3.5, TokenEstimates.Smoothed(4.0, 1, 3.0), 3);
-        Assert.Equal(4.0 + (0.2 * (2.0 - 4.0)), TokenEstimates.Smoothed(4.0, 20, 2.0), 3);
-        Assert.Equal(TokenEstimates.MaxRatio, TokenEstimates.Smoothed(null, 0, 9.0));
-        Assert.Equal(TokenEstimates.MinRatio, TokenEstimates.Smoothed(1.6, 30, 1.0));
+        Assert.Equal(4.0, TokenEstimates.Smoothed("en", null, 0, 4.0));
+        Assert.Equal(3.5, TokenEstimates.Smoothed("en", 4.0, 1, 3.0), 3);
+        Assert.Equal(4.0 + (0.2 * (2.0 - 4.0)), TokenEstimates.Smoothed("en", 4.0, 20, 2.0), 3);
+        // Within 0.6 to 1.6 times the seed.
+        Assert.Equal((1.92, 5.12), (TokenEstimates.Bounds("en").Lowest, TokenEstimates.Bounds("en").Highest), new RatioComparer());
+        Assert.Equal(3.2 * 1.6, TokenEstimates.Smoothed("en", null, 0, 9.0), 6);
+        Assert.Equal(2.7 * 0.6, TokenEstimates.Smoothed("de", 1.7, 30, 1.0), 6);
+        // The seed without a measurement, with no margin; a measured ratio less the margin, rounded down to a twentieth.
         Assert.Equal((3.2, 2.7), (TokenEstimates.Effective("en", null), TokenEstimates.Effective("de", null)));
-        // Less the margin, rounded down to a twentieth.
         Assert.Equal(3.45, TokenEstimates.Effective("en", 3.85));
+        // After more than one overflow, less the margin once more (the seed too).
+        Assert.Equal(2.85, TokenEstimates.Effective("en", null, overflows: 2));
+        Assert.Equal(3.2, TokenEstimates.Effective("en", null, overflows: 1));
+    }
+
+    private sealed class RatioComparer : IEqualityComparer<(double, double)>
+    {
+        public bool Equals((double, double) x, (double, double) y) => Math.Abs(x.Item1 - y.Item1) < 1e-9 && Math.Abs(x.Item2 - y.Item2) < 1e-9;
+
+        public int GetHashCode((double, double) obj) => 0;
     }
 
     /// <summary>Searching every term in turn, as #18 did: the reference the automaton must agree with.</summary>

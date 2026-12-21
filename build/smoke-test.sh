@@ -38,7 +38,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+# On failure, the server's last log lines go along (the work folder is removed on exit), with the time, so a hang or a crash can be told apart.
+fail() {
+  echo "SMOKE FAIL ($(date -u +%H:%M:%S)): $*" >&2
+  if [[ -f "$WORK/server.log" ]]; then echo "-- last lines of the server log:" >&2; tail -n 60 "$WORK/server.log" >&2; fi
+  if [[ -n "$PID" ]] && ! kill -0 "$PID" 2>/dev/null; then echo "-- the server process is gone" >&2; fi
+  exit 1
+}
 
 start() {
   "$BIN" >"$WORK/server.log" 2>&1 &
@@ -523,10 +529,18 @@ echo
 grep -q '"status":"npc","formerPlayer":{"id":[0-9]*,"username":"late"},"departure":"kicked","departureOpen":true' "$WORK/cast.json" \
   || fail "the kicked player's character is not an NPC"
 grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"},"departure":"left"' "$WORK/cast.json" || fail "the leaver's character is not written out"
+# Round 10's DM turn runs on a smaller narration context, so its older rounds no longer fit verbatim and are compacted into their round
+# summaries (#19, checked below); the utility model keeps 8,192 tokens for the Archivist.
+PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
+  "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null || fail "the provider's context could not be made smaller"
 # The host is the only player left: their action starts round 10's DM turn, which is told about the changes and lists the NPC.
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":10,"text":"Die Wache bleibt allein."}' "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
   || fail "round 10's action was refused"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":11,"phase":"players"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep -q '"round":11,"phase":"players"' || fail "round 10's DM turn did not come on the smaller context"
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":8192}" "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null \
+  || fail "the provider's context could not be restored"
 curl -sS -N --max-time 3 -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$WORK/cast-feed.txt" || true
 grep -q 'event: player_joined' "$WORK/cast-feed.txt" || fail "no player_joined event in the feed"
 grep -q 'event: character_joined' "$WORK/cast-feed.txt" || fail "no character_joined event in the feed"
@@ -601,7 +615,7 @@ assert [h["round"] for h in cards["Drache"]["history"] if h["field"] == "descrip
 print("rebuild ok")
 PY
 
-echo "== DM prompt with memory: a later DM turn reads the round summaries and a triggered entity card, and the model's calibration is stored (#19)"
+echo "== DM prompt with memory: a later DM turn reads its compacted older rounds' summaries and a triggered entity card, and the model's calibration is stored (#19)"
 curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" >"$WORK/calls-memory.json"
 MEMORY_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn" and c["round"] == 10))' "$WORK/calls-memory.json")"
 curl -fsS -b "$JAR" "$URL/api/admin/calls/${MEMORY_CALL_ID}" >"$WORK/memory-call.json"
@@ -610,12 +624,15 @@ import json, sys
 call = json.load(open(sys.argv[1], encoding="utf-8"))
 prompt = "\n".join(m["content"] for m in call["messages"])
 last = call["messages"][-1]["content"]
-# The newest round's summary is the current scene, in the round's notes before the actions; the cave, which the newest DM turn names, is a card.
-assert "<dm-notes>" in last and "Aktuelle Szene: In Runde 9 handelten" in last, last[:2000]
-assert "### Drachenhöhle (Ort)" in last, last[:2000]
+system = call["messages"][0]["content"]
+# On the smaller context the older rounds are compacted: round 7 is there as its summary, and the opening is no longer verbatim.
+assert "<earlier-rounds>" in system and "Runde 7: In Runde 7 handelten" in system, system[-3000:]
+assert not any(m["role"] == "assistant" and "Willkommen, Reisende" in m["content"] for m in call["messages"]), [m["content"][:60] for m in call["messages"]]
+# The cave, which the newest DM turn names, is a card in the round's notes, before the actions.
+assert "<dm-notes>" in last and "### Drachenhöhle (Ort)" in last, last[:2000]
 assert last.index("<dm-notes>") < last.index("Runde 10: was die Spielerfiguren jetzt tun"), last[:2000]
 # The open thread is in the system message.
-assert "<open-threads>" in call["messages"][0]["content"] and "Die Drachenhöhle:" in call["messages"][0]["content"], call["messages"][0]["content"][-2000:]
+assert "<open-threads>" in system and "Die Drachenhöhle:" in system, system[-2000:]
 print("memory prompt ok")
 PY
 curl -fsS -b "$JAR" "$URL/api/admin/providers" >"$WORK/providers-calibrated.json"

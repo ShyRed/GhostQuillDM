@@ -31,6 +31,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(ProviderView))]
 [JsonSerializable(typeof(List<ProviderView>))]
 [JsonSerializable(typeof(DmContextInfo))]
+[JsonSerializable(typeof(DmContextCheck))]
 [JsonSerializable(typeof(ProviderInput))]
 [JsonSerializable(typeof(StreamEvent))]
 [JsonSerializable(typeof(JsonTestReply))]

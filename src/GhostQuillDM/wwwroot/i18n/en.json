@@ -84,6 +84,8 @@
   "providers.calibrationTitle": "Measured characters per token",
   "providers.calibrationNone": "Not measured yet: the DM sizes its prompts by cautious estimates until the server has reported the tokens of a few calls.",
   "providers.calibrationLine": "{model}, {language}: {ratio} characters per token, from {calls} calls",
+  "providers.calibrationReset": "{model}, {language}: back to the cautious estimate after the server refused {overflows} prompt(s) as too long for its context",
+  "adventures.contextTooSmall": "This adventure needs a context of at least about {minimum} tokens for a usable DM turn, but its provider has {size}: every DM turn would fail as \"context too small\". Pick a provider with a larger context, or shorten the premise or the character sheets.",
   "providers.maxParallel": "Max parallel calls",
   "providers.test": "Test",
   "providers.testTitle": "Test stream: {name}",

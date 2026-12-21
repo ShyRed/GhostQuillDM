@@ -53,7 +53,7 @@ public sealed class UsageDisplayTests
             $$"""
             import { setLanguage } from './js/i18n.js';
             import { usageFacts, usageLoader, usageTotal } from './js/views/usage.js';
-            import { adminAdventuresView } from './js/views/adventures.js';
+            import { adminAdventuresView, contextWarning as adventureContextWarning } from './js/views/adventures.js';
             import { calibrationLines, contextWarning, providersView } from './js/views/providers.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
@@ -225,11 +225,36 @@ public sealed class UsageDisplayTests
     public void The_providers_form_shows_what_the_server_measured_of_each_model(string language, string line, string none)
     {
         var shown = Run(language, """
-            const provider = { calibrations: [{ model: 'fake-7b', language: 'en', promptCharsPerToken: 3.8512, promptSamples: 12 }] };
+            const provider = { calibrations: [{ model: 'fake-7b', language: 'en', promptCharsPerToken: 3.8512, promptSamples: 12 },
+              { model: 'fake-utility', language: 'en', promptCharsPerToken: null, promptSamples: 0, overflows: 1 }] };
             return calibrationLines(provider).html() + '|' + calibrationLines({ calibrations: [] }).html();
             """);
 
         Assert.Contains($"<li class=\"muted\">{line}</li>", shown);
         Assert.Contains(none, shown);
+        Assert.Contains(language == "de" ? "fake-utility, Englisch: wieder vorsichtig geschätzt" : "fake-utility, English: back to the cautious estimate", shown);
+    }
+
+    [Theory]
+    [InlineData("en", "This adventure needs a context of at least about [en:6021] tokens for a usable DM turn, but its provider has [en:2048]")]
+    [InlineData("de", "Dieses Abenteuer braucht für einen brauchbaren DM-Zug einen Kontext von mindestens etwa [de:6021] Tokens, sein Anbieter hat aber [de:2048]")]
+    public void The_hosts_adventure_page_warns_when_the_adventure_needs_more_context_than_its_provider_has(string language, string warning)
+    {
+        var replies = new Dictionary<string, string>
+        {
+            ["/api/adventures/7/dm-context"] = "200 " + Json(new { minimum = 6021, contextSize = 2048, tooSmall = true }),
+            ["/api/adventures/8/dm-context"] = "200 " + Json(new { minimum = 6021, contextSize = 8192, tooSmall = false }),
+        };
+
+        var shown = Run(language, """
+            const small = adventureContextWarning(7);
+            const fits = adventureContextWarning(8);
+            for (let i = 0; i < 20; i++) await Promise.resolve();
+            return small.html() + '|' + fits.html();
+            """, replies);
+
+        Assert.Contains(warning, shown);
+        Assert.Contains("<p class=\"msg msg-error\" role=\"alert\">", shown);
+        Assert.EndsWith("|<div aria-live=\"polite\"></div>", shown);
     }
 }

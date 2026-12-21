@@ -84,6 +84,8 @@
   "providers.calibrationTitle": "Gemessene Zeichen pro Token",
   "providers.calibrationNone": "Noch nicht gemessen: Der DM bemisst seine Prompts vorsichtig geschätzt, bis der Server die Tokens einiger Aufrufe gemeldet hat.",
   "providers.calibrationLine": "{model}, {language}: {ratio} Zeichen pro Token, aus {calls} Aufrufen",
+  "providers.calibrationReset": "{model}, {language}: wieder vorsichtig geschätzt, nachdem der Server {overflows} Prompt(s) als zu lang für seinen Kontext abgelehnt hat",
+  "adventures.contextTooSmall": "Dieses Abenteuer braucht für einen brauchbaren DM-Zug einen Kontext von mindestens etwa {minimum} Tokens, sein Anbieter hat aber {size}: Jeder DM-Zug würde mit „Kontext zu klein“ scheitern. Wähle einen Anbieter mit größerem Kontext oder kürze die Prämisse oder die Charakterbögen.",
   "providers.maxParallel": "Max. parallele Aufrufe",
   "providers.test": "Testen",
   "providers.testTitle": "Test-Stream: {name}",
