@@ -4,15 +4,27 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Memory;
 
+/// <summary>What an <see cref="ISemanticRelevance"/> answers when it has nothing to compare: no memory gets a cosine.</summary>
+public static class SemanticRelevance
+{
+    public static readonly IReadOnlyDictionary<long, double> None = new Dictionary<long, double>();
+}
+
 /// <summary>
-/// The seam for the optional embeddings of #24 (ADR-0011): a semantic relevance per memory, the cosine similarity of its vector with the turn's
-/// text, in [0, 1]. The retrieval takes the larger of it and the full-text relevance (<see cref="MemoryScoring.Relevance"/>). None is registered
-/// until #24, so relevance is full-text only.
+/// The optional embeddings of #24 (ADR-0011, ADR-0029): the cosine similarity of each memory's vector with the turn's text, which the retrieval
+/// adds to the score with its own weight (<see cref="MemoryScoring.SimilarityWeight"/>). <see cref="EmbeddingRelevance"/> answers it; it answers
+/// nothing (an empty map) for an adventure whose provider has no embeddings endpoint or no vectors yet of its current model and scheme, and when
+/// the query cannot be embedded in time, so the retrieval is then the full-text one exactly.
 /// </summary>
 public interface ISemanticRelevance
 {
-    /// <summary>The similarity of each of the adventure's memories (by id) with <paramref name="text"/>; those left out score 0.</summary>
-    Task<IReadOnlyDictionary<long, double>> RelevanceAsync(long adventureId, string text, CancellationToken ct = default);
+    // The name is #20's seam's (ADR-0026); what it gives is the embeddings' cosine, CONTEXT.md's "Embeddings".
+
+    /// <summary>
+    /// The cosine similarity with the query's text (<see cref="MemoryQuery.Text"/>) of each of the adventure's memories that has a vector of the
+    /// current model and scheme, by id; the others are left out. Never throws but for cancellation of <paramref name="ct"/>.
+    /// </summary>
+    Task<IReadOnlyDictionary<long, double>> RelevanceAsync(MemoryQuery query, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -21,8 +33,9 @@ public interface ISemanticRelevance
 /// relevance and entity overlap (<see cref="MemoryScoring"/>), best first, at most <see cref="MemoryQuery.Limit"/>; the prompt fills its section
 /// from them.
 /// The store query (<see cref="SearchAsync"/>) reads the memories' rounds, importance and entity names while the two full-text searches
-/// (<see cref="MemorySearch"/>) run; then the texts of the best are read. An FTS5 error never fails the turn: the search counts as having found
-/// nothing (its code is logged, never the query).
+/// (<see cref="MemorySearch"/>) run, and the optional semantic relevance (<see cref="ISemanticRelevance"/>, #24) embeds the query meanwhile; then
+/// the texts of the best are read. An FTS5 error never fails the turn: the search counts as having found nothing (its code is logged, never the
+/// query). Nor do the embeddings: whatever they throw, the retrieval goes on without it.
 /// </summary>
 public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger, ISemanticRelevance? semantic = null) : IMemoryRetrieval
 {
@@ -41,7 +54,23 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     public async Task<IReadOnlyList<RetrievedMemory>> RetrieveAsync(MemoryQuery query, CancellationToken ct = default)
     {
         var terms = MemorySearch.Terms(query.Sources, query.Language, query.Players);
-        var found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
+        // The query is embedded and compared while the store is searched, so its time hides behind the search's: on the thread pool, as
+        // Microsoft.Data.Sqlite's async calls run synchronously.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var similar = Task.Run(() => SimilarAsync(query, stop.Token), CancellationToken.None);
+        Found? found = null;
+        try
+        {
+            found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
+        }
+        finally
+        {
+            if (found is null)
+            {
+                // Cancelled: the query's embedding is needed no longer.
+                await stop.CancelAsync();
+            }
+        }
         if (found.Failed is { } code)
         {
             logger.LogWarning("The index or the full-text search of the memory retrieval of adventure {Adventure} failed ({Code}); round {Round} is "
@@ -51,20 +80,49 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         var eligible = found.Candidates.Where(c => c.Kind != ArchivistSchema.RoundSummary || query.ShownFrom is not { } from || c.Round < from).ToList();
         if (eligible.Count == 0)
         {
+            await stop.CancelAsync();
+            await similar;
             return [];
         }
         var text = query.Text;
-        var similar = semantic is null ? null : await semantic.RelevanceAsync(query.AdventureId, text, ct);
+        var cosines = await similar;
         var sharing = MemoryScoring.SharingEntity(found.Entities, query.Cards ?? [], query.Matcher ?? new AliasMatcher([]), query.Players ?? [], text);
         var ranked = MemoryScoring.Rank([.. eligible.Select(c => c with
         {
             SharesEntity = sharing.Contains(c.Id),
-            Semantic = similar is not null && similar.TryGetValue(c.Id, out var cosine) ? cosine : null,
+            Cosine = cosines.TryGetValue(c.Id, out var cosine) ? cosine : null,
         })], query.Round).Take(query.Limit).ToList();
         var texts = await TextsAsync(db, ranked.Select(r => r.Memory.Id), ct);
         return [.. ranked.Where(r => texts.ContainsKey(r.Memory.Id))
             .Select(r => new RetrievedMemory(r.Memory.Id, r.Memory.Round, r.Memory.Kind, texts[r.Memory.Id], r.Memory.Importance, r.Memory.Visibility))];
     }
+
+    /// <summary>
+    /// The embeddings' cosines of the memories, or none: without an <see cref="ISemanticRelevance"/>, when it is stopped (the retrieval needs it no
+    /// longer), and when it fails, which is logged by the exception's type and never fails the turn.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<long, double>> SimilarAsync(MemoryQuery query, CancellationToken ct)
+    {
+        if (semantic is null)
+        {
+            return SemanticRelevance.None;
+        }
+        try
+        {
+            return await semantic.RelevanceAsync(query, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return SemanticRelevance.None;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning("The embeddings' similarity of round {Round} of adventure {Adventure} failed ({Error}); it is scored without it.", query.Round,
+                query.AdventureId, ex.GetType().Name);
+            return SemanticRelevance.None;
+        }
+    }
+
 
     /// <summary>What the store found: every candidate with its full-text scores, the memories' entity names, and the SQLite error code of a failed search.</summary>
     public sealed record Found(IReadOnlyList<MemoryCandidate> Candidates, IReadOnlyList<(long MemoryId, string Name)> Entities, int? Failed = null);

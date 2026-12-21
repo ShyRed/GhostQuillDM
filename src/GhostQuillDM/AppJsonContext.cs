@@ -36,6 +36,7 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(StreamEvent))]
 [JsonSerializable(typeof(JsonTestReply))]
 [JsonSerializable(typeof(JsonTestResponse))]
+[JsonSerializable(typeof(EmbeddingTestResponse))]
 [JsonSerializable(typeof(CallLogPage))]
 [JsonSerializable(typeof(CallDetail))]
 [JsonSerializable(typeof(UsageTotals))]

@@ -44,6 +44,16 @@ export async function providersView() {
     narration.addEventListener('change', async () => { minimum = await minimumFor(narration.value.trim()); warn(); });
     warn();
     const parallel = input('maxParallel', { type: 'number', min: 1, max: 64, value: provider?.maxParallel ?? 1 });
+    // The optional embeddings endpoint (#24): retrieval adds a cosine score while it has a model; empty fields mean full-text search only.
+    const embeddingUrl = input('embeddingBaseUrl', { type: 'url', placeholder: t('providers.embeddingBaseUrlSame'), value: provider?.embeddingBaseUrl ?? '' });
+    const embeddingModel = input('embeddingModel', { value: provider?.embeddingModel ?? '', placeholder: 'text-embedding-nomic-embed-text-v1.5' });
+    const embeddingDimension = input('embeddingDimension', { type: 'number', min: 1, max: 8192, value: provider?.embeddingDimension ?? '', placeholder: '768' });
+    const embeddingPrefix = el('select', { name: 'embeddingPrefix' },
+      ['none', 'nomic'].map((scheme) => el('option', { value: scheme, selected: scheme === (provider?.embeddingPrefix ?? 'none') },
+        t(`providers.embeddingPrefix.${scheme}`))));
+    const embeddingKey = input('embeddingApiKey', { type: 'password', autocomplete: 'off',
+      placeholder: provider?.hasEmbeddingApiKey ? t('providers.apiKeyKeep') : t('providers.embeddingApiKeyNone') });
+    const clearEmbeddingKey = input('clearEmbeddingApiKey', { type: 'checkbox' });
     const formStatus = el('div');
 
     const form = el('form', { class: 'card', novalidate: true },
@@ -60,6 +70,19 @@ export async function providersView() {
       warning,
       provider ? el('div', { class: 'stack' }, el('h3', {}, t('providers.calibrationTitle')), calibrationLines(provider)) : null,
       provider?.hasApiKey ? el('label', { class: 'switch-row' }, clearKey, el('span', {}, t('providers.clearApiKey'))) : null,
+      el('fieldset', { class: 'fieldset' },
+        el('legend', {}, t('providers.embeddingsTitle')),
+        el('small', { class: 'hint' }, t('providers.embeddingsIntro')),
+        el('div', { class: 'grid-2' },
+          field(t('providers.embeddingModel'), embeddingModel, t('providers.embeddingModelHint')),
+          field(t('providers.embeddingDimension'), embeddingDimension, t('providers.embeddingDimensionHint')),
+          field(t('providers.embeddingBaseUrl'), embeddingUrl, t('providers.embeddingBaseUrlHint')),
+          field(t('providers.embeddingPrefix'), embeddingPrefix, t('providers.embeddingPrefixHint')),
+          field(t('providers.embeddingApiKey'), embeddingKey, t('providers.embeddingApiKeyHint'))),
+        provider?.hasEmbeddingApiKey
+          ? el('label', { class: 'switch-row' }, clearEmbeddingKey, el('span', {}, t('providers.clearEmbeddingApiKey'))) : null,
+        message('info', t('providers.embeddingsEvict')),
+        message('info', t('providers.embeddingsGerman'))),
       formStatus,
       el('div', { class: 'actions' },
         el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save')),
@@ -72,12 +95,16 @@ export async function providersView() {
         narrationModel: narration.value, utilityModel: utility.value || null,
         contextSize: Number(context.value) || null, maxParallel: Number(parallel.value) || null,
         utilityContextSize: Number(utilityContext.value) || null,
+        embeddingBaseUrl: embeddingUrl.value.trim() || null, embeddingModel: embeddingModel.value.trim() || null,
+        embeddingDimension: Number(embeddingDimension.value) || null, embeddingPrefix: embeddingPrefix.value,
+        embeddingApiKey: embeddingKey.value || null, clearEmbeddingApiKey: clearEmbeddingKey.checked,
       };
       try {
-        if (provider) await api('PUT', `/api/admin/providers/${provider.id}`, body);
-        else await api('POST', '/api/admin/providers', body);
+        const saved = provider ? await api('PUT', `/api/admin/providers/${provider.id}`, body) : await api('POST', '/api/admin/providers', body);
         formHost.replaceChildren();
         await load();
+        // The embeddings key goes only to the server it was entered for (#24): a save that moved the endpoint without a new key forgot it.
+        status.replaceChildren(...(saved?.embeddingKeyForgotten ? [message('info', t('providers.embeddingKeyForgotten', { name: saved.name }))] : []));
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
       }
@@ -138,7 +165,32 @@ export async function providersView() {
       el('div', { class: 'actions' }, start, stop),
       output,
       info),
-    jsonTest(provider));
+    jsonTest(provider),
+    embeddingTest(provider));
+  }
+
+  /** The embeddings test (#24): the endpoint embeds a short text; the result says its dimension, the model that answered and the latency. */
+  function embeddingTest(provider) {
+    const result = el('div', { 'aria-live': 'polite' });
+    const run = el('button', { type: 'button', class: 'btn', disabled: !provider.embeddingModel }, t('providers.embeddingTestStart'));
+    run.addEventListener('click', async () => {
+      run.disabled = true;
+      result.replaceChildren(el('p', { class: 'muted' }, t('providers.embeddingTestRunning')));
+      try {
+        result.replaceChildren(embeddingTestResult(await api('POST', `/api/admin/providers/${provider.id}/test-embeddings`)));
+      } catch (error) {
+        result.replaceChildren(message('error', errorText(error.code)));
+      }
+      run.disabled = false;
+      refreshUsageSoon();
+    });
+    return el('section', { class: 'card' },
+      el('h2', {}, t('providers.embeddingTestTitle')),
+      el('p', { class: 'muted' }, provider.embeddingModel
+        ? t('providers.embeddingTestIntro', { model: provider.embeddingModel, dimension: formatNumber(provider.embeddingDimension) })
+        : t('providers.embeddingTestNone')),
+      el('div', { class: 'actions' }, run),
+      result);
   }
 
   /** The structured-output test: the utility model answers a small JSON schema through the fallback chain. */
@@ -189,7 +241,9 @@ export async function providersView() {
       el('tbody', {}, providers.map((p) => el('tr', {},
         el('td', {}, p.name),
         el('td', { class: 'mono' }, p.baseUrl),
-        el('td', { class: 'mono' }, p.narrationModel),
+        el('td', { class: 'mono' }, p.narrationModel,
+          p.embeddingModel ? [' ', el('small', { class: 'badge' }, t('providers.embeddingsBadge'))] : null,
+          embeddingFailure(p)),
         el('td', { class: 'num' }, formatNumber(p.contextSize),
           p.dmContextMinimum > p.contextSize ? [' ', el('small', { class: 'badge badge-danger' }, t('providers.contextTooSmallShort'))] : null),
         el('td', {}, p.hasApiKey ? t('providers.hasKey') : '—'),
@@ -216,6 +270,34 @@ export async function providersView() {
     el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node));
   view.cleanup = stopStream;
   return view;
+}
+
+/**
+ * What the embeddings test found (#24): the dimension, answering model and latency, or why its vectors would not be used (another dimension
+ * than configured, another model) or the call failed.
+ */
+export function embeddingTestResult(answer) {
+  const nodes = [];
+  if (answer.error === 'embedding_dimension_mismatch') {
+    nodes.push(message('error', t('providers.embeddingTestDimension', {
+      dimension: formatNumber(answer.dimension), configured: formatNumber(answer.configuredDimension) })));
+  } else if (answer.modelSubstituted) {
+    nodes.push(message('error', t('providers.testSubstituted', { answered: answer.answeringModel, requested: answer.requestedModel })));
+  } else if (answer.error) {
+    nodes.push(message('error', errorText(answer.error)));
+    if (answer.message) nodes.push(el('pre', { class: 'error-detail' }, answer.message));
+  } else {
+    nodes.push(message('success', t('providers.embeddingTestDone', {
+      dimension: formatNumber(answer.dimension), model: answer.answeringModel ?? answer.requestedModel, ms: formatNumber(answer.latencyMs) })));
+  }
+  return el('div', { class: 'stack' }, nodes);
+}
+
+/** The newest failure of a provider's background embedding (#24), since its last success or save, as a warning under its models; or nothing. */
+export function embeddingFailure(provider) {
+  if (!provider.embeddingError) return null;
+  return el('small', { class: 'badge badge-danger', title: errorText(provider.embeddingError) },
+    t('providers.embeddingsFailing', { error: errorText(provider.embeddingError), at: formatDate(provider.embeddingErrorAt) }));
 }
 
 /** A provider's name in the usage table, marked when it is no longer the name of a provider with that id. */

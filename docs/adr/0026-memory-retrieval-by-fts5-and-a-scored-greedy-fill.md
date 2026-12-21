@@ -62,7 +62,7 @@ How the weights trade off:
 
 The weights are named constants in `MemoryScoring`, and tests pin their effect. Ties go to the lower memory id.
 
-**The seam for #24.** `ISemanticRelevance`, absent until #24, gives a memory's cosine similarity with the turn's text in [0, 1]. Relevance is then the larger of it and the full-text relevance (research §3's `max(norm BM25, cosine)`). Nothing else changes when it comes.
+**The seam for #24.** `ISemanticRelevance` gives a memory's cosine similarity with the turn's text. This ADR planned to take the larger of it and the full-text relevance (research §3's `max(norm BM25, cosine)`). #24 instead adds it with a weight of its own, relative to the candidates' mean and best cosine, and only for memories with a vector: [ADR-0029](0029-optional-embeddings-add-a-weighted-cosine-from-vectors-made-in-the-background.md). Without vectors, nothing changes.
 
 ## Greedy fill without duplicates, and a system message that does not move with it
 
@@ -93,7 +93,7 @@ Measured by `MemoryRetrievalSpeedTests`, run alone after the parallel tests, on 
 - The worst case, a vocabulary of 50 story words so every memory matches nearly every term: about 19 ms.
 - Ten times the server's memories, nine more adventures as large: the same, 16–19 ms.
 
-The test fails above 40 and 60 ms, and when ten times the server's memories cost more than about twice as much.
+The test fails above 150 ms, and when ten times the server's memories cost more than about twice as much. It runs everywhere, CI included. The absolute bound has generous headroom for slow shared runners (one took 51 ms against an earlier bound of 40 ms), so it only catches an order-of-magnitude regression. The relative bound pins the scaling. It compares the fastest of each side's 15 runs, which a runner busy with something else for a while rarely slows, where the median of one side alone could be.
 
 ## Considered options
 
