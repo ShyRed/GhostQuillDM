@@ -62,6 +62,20 @@ public sealed record AdventureSummary(
     int JoinRequestCount,
     DateTimeOffset CreatedAt);
 
+/// <summary>
+/// An adventure in the admins' list of every adventure (#30): who hosts it, its state and players, when it was created, its last activity
+/// (when its newest stored feed event happened, or its creation if it has none) and how many of its turn final jobs were given up.
+/// </summary>
+public sealed record AdminAdventureSummary(
+    long Id,
+    string Title,
+    AdventureState State,
+    string HostName,
+    int PlayerCount,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset LastActivityAt,
+    int FailedJobs);
+
 public static class AdventureText
 {
     public static string ToDb(this AdventureState state) => state switch
@@ -124,7 +138,6 @@ public static class AdventureRules
     public const int MaxAttributes = 12;
     public const int AttributeLimit = 10;     // attribute values lie within −10…+10
     public const int DefaultMaxPlayers = 4;
-    public const int CeilingLimit = 20;       // highest ceiling an admin may set
     public const int DefaultMaxHp = 10;
     public const int MaxHpLimit = 100;        // max HP lies within 1…100
 
@@ -141,8 +154,6 @@ public static class AdventureRules
 
     /// <summary>Free text: line breaks and tabs are fine, other control characters (NUL, escape, bell, …) are not.</summary>
     public static bool IsCleanText(string? text) => text is null || !text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t'));
-
-    public static bool IsValidCeiling(int ceiling) => ceiling is >= 1 and <= CeilingLimit;
 
     /// <summary>
     /// The highest max players the host may save: the ceiling, or the adventure's current value if an admin has since

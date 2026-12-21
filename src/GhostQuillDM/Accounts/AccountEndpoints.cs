@@ -171,23 +171,19 @@ public static class AccountEndpoints
     private static async Task<Ok<ServerSettings>> GetSettings(SettingsStore settings, CancellationToken ct) =>
         TypedResults.Ok(ServerSettings.From(await settings.GetAsync(ct)));
 
-    /// <summary>A partial update: fields left out keep their value. The settings change in one transaction.</summary>
+    /// <summary>
+    /// A partial update: fields left out keep their value. Every given setting is checked first, so one out of range refuses the whole save
+    /// (with that setting's code); then they change in one transaction.
+    /// </summary>
     private static async Task<Results<Ok<ServerSettings>, BadRequest<ApiError>>> PutSettings(
         ServerSettingsInput input, SettingsStore settings, CallLogPruner pruner, CancellationToken ct)
     {
-        if (input.MaxPlayersCeiling is { } ceiling && !AdventureRules.IsValidCeiling(ceiling))
+        var change = input.ToChange();
+        if (SettingsStore.Validate(change) is { } error)
         {
-            return TypedResults.BadRequest(new ApiError(AdventureErrors.InvalidMaxPlayersCeiling));
+            return TypedResults.BadRequest(new ApiError(error));
         }
-        if (input.ActionMaxLength is { } cap && !SettingsStore.IsValidActionMaxLength(cap))
-        {
-            return TypedResults.BadRequest(new ApiError(Turns.PlayErrors.InvalidActionMaxLength));
-        }
-        if (input.CallLogRetentionDays is { } days && !SettingsStore.IsValidCallLogRetention(days))
-        {
-            return TypedResults.BadRequest(new ApiError(CallLogErrors.InvalidCallLogRetention));
-        }
-        var saved = await settings.UpdateAsync(input.RegistrationOpen, input.MaxPlayersCeiling, input.ActionMaxLength, input.CallLogRetentionDays, ct);
+        var saved = await settings.UpdateAsync(change, ct);
         if (input.CallLogRetentionDays is not null)
         {
             // A shorter retention applies soon rather than at the next scheduled pruning, without holding up the request.

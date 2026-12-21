@@ -1,4 +1,5 @@
 using System.Globalization;
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using Microsoft.Data.Sqlite;
@@ -166,7 +167,8 @@ public sealed class UserStore(Db db, TimeProvider clock)
     /// Deletes the user, unless that would leave no active admin or they host an adventure others take part in. In the same transaction they
     /// leave every adventure they play in that is not finished, as a player who leaves (#14, ADR-0022): their character there loses its player
     /// and is written out (the host may keep it as an NPC instead, and the DM's next turn is told), and their unrevealed action and rolls are
-    /// deleted. In a finished adventure, which is read-only, their character only loses its player (the foreign key). Returns those departures,
+    /// deleted. In a finished adventure, whose story is over, their character is written out as deleted quietly (#30): no DM turn is told (no
+    /// <c>left_round</c>) and no event is added, as migration 0015 did for older rows. Returns the departures of the adventures not finished,
     /// for the rest of leaving to run in each adventure's queue.
     /// </summary>
     public async Task<(ChangeResult Result, IReadOnlyList<Departure> Departures)> DeleteWithDeparturesAsync(long id, CancellationToken ct = default)
@@ -208,6 +210,16 @@ public sealed class UserStore(Db db, TimeProvider clock)
         {
             departures.Add(new Departure(adventure, username, await CharacterStore.DetachAsync(connection, transaction, adventure, id,
                 CharacterStatuses.WrittenOut, Departures.Deleted, clock.GetUtcNow(), ct)));
+        }
+        // A finished adventure's story is over: its character is written out as deleted, as migration 0015 did for older rows, without a round
+        // whose DM turn is told (no left_round) and without telling anyone.
+        await using (var finished = connection.Command(
+            """
+            UPDATE characters SET user_id = NULL, former_user_id = $id, status = 'written_out', departure = 'deleted', updated_at = $now
+            WHERE user_id = $id AND status = 'playing' AND adventure_id IN (SELECT a.id FROM adventures a WHERE a.state = 'finished' AND a.host_id <> $id)
+            """, transaction).With("$id", id).With("$now", AdventureStore.Timestamp(clock.GetUtcNow())))
+        {
+            await finished.ExecuteNonQueryAsync(ct);
         }
         await using var delete = connection.Command("DELETE FROM users WHERE id = $id" + KeepsAnAdmin + HostsNoSharedAdventure, transaction).With("$id", id);
         if (await delete.ExecuteNonQueryAsync(ct) == 0)

@@ -740,6 +740,40 @@ public sealed class ArchivistTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_skipped_round_has_no_memory_until_a_rebuild_from_it_and_a_rebuild_from_a_later_round_leaves_it_out()
+    {
+        UseApp(NewApp(maxAttempts: 1));
+        var table = await Playing("en", false, Reply("Round one."), Reply("Round two."), Reply("Round three."));
+        table.Llm.Archivist = HttpError(500, """{"error":{"message":"model not loaded"}}""");
+        await PlayRoundsAsync(table, 2);
+        await table.Admin.WaitForMemoryAsync(table.Id, m => m.Jobs.Exists(j => j is { Round: 0, State: "failed" }), "round 0 given up");
+        table.Llm.Archivist = Completion(QuietRound);
+        var job = _app.Scalar("SELECT id FROM turn_final_jobs WHERE hook = 'archivist' AND round = 0");
+
+        // Skipped: the later round is archived, round 0 is not.
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.PostAsync($"/api/admin/turn-final-jobs/{job}/skip", null)).StatusCode);
+        var skipped = await table.Admin.WaitForArchivedAsync(table.Id, 1);
+        Assert.Equal([1], skipped.Rounds.Select(r => r.Round));
+        Assert.Equal([(0, "skipped"), (1, "done")], skipped.Jobs.Select(j => (j.Round, j.State)));
+
+        // A rebuild from a later round does not start from the skipped one (it holds nothing back), and leaves it without memory.
+        await table.ActOk(table.Bob, 3, "Mira acts in round 3.");
+        await table.WaitForPhaseAsync(4, "players");
+        await table.Admin.WaitForArchivedAsync(table.Id, 2);
+        var later = await table.Admin.Rebuild(table.Id, fromRound: 2);
+        Assert.Equal(new RebuildFromRow(2, 1), await later.Content.ReadFromJsonAsync<RebuildFromRow>());
+        var afterLater = await table.Admin.WaitForArchivedAsync(table.Id, 2);
+        Assert.Equal([1, 2], afterLater.Rounds.Select(r => r.Round));
+
+        // A rebuild from it queues it again with the rest, and the round gets its memory.
+        var from0 = await table.Admin.Rebuild(table.Id, fromRound: 0);
+        Assert.Equal(new RebuildFromRow(0, 3), await from0.Content.ReadFromJsonAsync<RebuildFromRow>());
+        var rebuilt = await table.Admin.WaitForMemoryAsync(table.Id, m => m.Rounds.Count == 3, "rounds 0 to 2 archived again");
+        Assert.Equal([0, 1, 2], rebuilt.Rounds.Select(r => r.Round));
+        Assert.All(rebuilt.Jobs, j => Assert.Equal("done", j.State));
+    }
+
+    [Fact]
     public async Task A_malformed_rebuild_body_is_refused_with_an_error_code()
     {
         var table = await Playing("en", false);

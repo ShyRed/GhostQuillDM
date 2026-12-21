@@ -28,7 +28,6 @@ public static class AdventureErrors
     public const string AlreadyJoined = "already_joined";
     public const string AdventureFull = "adventure_full";
     public const string NotHost = "not_host";
-    public const string InvalidMaxPlayersCeiling = "invalid_max_players_ceiling";
     public const string InvalidCharacters = "invalid_characters";
     public const string NotInSetup = "not_in_setup";
     public const string AdventureFinished = "adventure_finished";
@@ -152,6 +151,9 @@ public sealed record InviteCodeResponse(string InviteCode);
 /// <summary>A provider as offered in the setup form: no URL, models or key.</summary>
 public sealed record ProviderChoice(long Id, string Name);
 
-/// <summary>An adventure in the admin's list, with its token totals over all its calls (#29).</summary>
+/// <summary>
+/// An adventure in the admin's list, with its last activity (its newest stored feed event, or its creation), how many of its turn final jobs
+/// were given up (#30) and its token totals over all its calls (#29).
+/// </summary>
 public sealed record AdminAdventureItem(long Id, string Title, string State, string HostName, int PlayerCount, DateTimeOffset CreatedAt,
-    UsageTotals Usage);
+    DateTimeOffset LastActivityAt, int FailedJobs, UsageTotals Usage);

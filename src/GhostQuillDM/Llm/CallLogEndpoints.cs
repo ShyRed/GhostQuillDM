@@ -4,12 +4,6 @@ using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace GhostQuillDM.Llm;
 
-public static class CallLogErrors
-{
-    /// <summary>The call log's retention is outside 1–365 days.</summary>
-    public const string InvalidCallLogRetention = "invalid_call_log_retention";
-}
-
 /// <summary>
 /// The admins' call log inspector (spec §7, ADR-0020): per adventure, the calls newest first, and each call with its prompt and reply.
 /// Also the token totals per provider (#29). Admins only: hosts and players get 403 like on every admin endpoint; a host sees only

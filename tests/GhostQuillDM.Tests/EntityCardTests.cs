@@ -957,7 +957,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         var admin = _app.Browser();
         (await admin.Login("admin")).EnsureSuccessStatusCode();
 
-        Assert.Equal(16, _app.Scalar("PRAGMA user_version"));
+        Assert.Equal(GhostQuillDM.Data.Migrator.Scripts().Max(s => s.Number), _app.Scalar("PRAGMA user_version"));
         var memory = await admin.MemoryOk(id);
         Assert.Equal("A quiet round.", Assert.Single(memory.Memories).Text);
         Assert.Empty(memory.Cards!);
