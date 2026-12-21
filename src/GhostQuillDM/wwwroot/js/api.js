@@ -8,7 +8,8 @@ export class ApiError extends Error {
   }
 }
 
-const FALLBACK = { 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 429: 'too_many_requests' };
+/** The error code of a refused request that names none, by its status. */
+export const FALLBACK = { 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 429: 'too_many_requests' };
 
 export async function api(method, url, body) {
   let response;

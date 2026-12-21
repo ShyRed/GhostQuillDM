@@ -933,6 +933,66 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$URL/api/adm
 [[ "$(curl -fsS -b "$JAR" "$URL/api/admin/turn-final-jobs")" == "[]" ]] || fail "the skipped job is still listed"
 memory | grep_q '"round":9,"state":"skipped"' || fail "the skipped job is not marked skipped"
 
+echo "== export: the host downloads the finished adventure's Markdown story and its JSON data, admins too, the player who left cannot (#26, the export's JSON contract under AOT)"
+EXPORT_URL="$URL/api/adventures/${ADVENTURE_ID}/export"
+# An export reads the whole adventure, feed included: as long as the server's slower work may take.
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -D "$WORK/export-md.headers" -o "$WORK/export.md" "$EXPORT_URL/markdown" || fail "the Markdown export failed"
+grep -qi '^content-disposition: attachment; filename=die-versunkene-krone\.md' "$WORK/export-md.headers" || fail "the Markdown export is not a download"
+grep -qi '^cache-control: no-store' "$WORK/export-md.headers" || fail "the Markdown export may be cached"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -o "$WORK/export.json" "$EXPORT_URL/json" || fail "the JSON export failed"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -o "$WORK/export-admin.json" "$URL/api/admin/adventures/${ADVENTURE_ID}/export/json" || fail "the admins' JSON export failed"
+for FORMAT in markdown json; do
+  # The player left in #14's section: an outsider now, who learns nothing of the adventure.
+  STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$EXPORT_URL/$FORMAT")"
+  [[ "$STATUS" == "404" ]] || fail "a former player's $FORMAT export returned $STATUS instead of 404"
+  STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/export/$FORMAT")"
+  [[ "$STATUS" == "403" ]] || fail "a non-admin's $FORMAT export on the admins' route returned $STATUS instead of 403"
+  STATUS="$(curl -s -o /dev/null -w '%{http_code}' "$EXPORT_URL/$FORMAT")"
+  [[ "$STATUS" == "401" ]] || fail "an anonymous $FORMAT export returned $STATUS instead of 401"
+done
+"$PYTHON" - "$WORK/export.md" "$WORK/export.json" "$WORK/export-admin.json" "$LLM_PORT" <<'PY' || fail "the export is wrong"
+import json, sys
+story = open(sys.argv[1], encoding="utf-8").read()
+# The story in the adventure language, under its chapters' headings, without anything DM-only or the OOC chat.
+assert story.startswith("# Die versunkene Krone\n"), story[:200]
+for heading in ("## Charaktere\n", "## Kapitel 1\n", "### Eröffnung\n", "### Runde 1\n", "## Kapitel 2\n", "### Runde 10\n"):
+    assert heading in story, (heading, story[:2000])
+assert story.index("## Kapitel 1\n") < story.index("### Eröffnung\n") < story.index("### Runde 1\n") < story.index("## Kapitel 2\n"), story[:2000]
+for secret in ("Der König lebt", "Der Drache regt sich", "schon bemerkt", "[[", "first-ooc", "Die Drachenhöhle:"):
+    assert secret not in story, secret
+data = json.load(open(sys.argv[2], encoding="utf-8"))
+assert json.load(open(sys.argv[3], encoding="utf-8"))["adventure"]["id"] == data["adventure"]["id"]
+assert (data["format"], data["version"]) == ("ghostquill-adventure", 1), (data["format"], data["version"])
+assert list(data) == ["format", "version", "exportedAt", "adventure", "players", "characters", "bible", "rounds", "memory", "feed", "usage"], list(data)
+assert list(data["memory"]) == ["archivedRounds", "memories", "threads", "cards", "chapters", "chapterEnds", "synopses"], list(data["memory"])
+adventure = data["adventure"]
+assert (adventure["title"], adventure["state"], adventure["language"], adventure["host"]) == ("Die versunkene Krone", "finished", "de", "smoke"), adventure
+assert adventure["premise"] == "Ein Königreich steigt aus dem Meer." and adventure["attributes"] == ["Kraft", "Witz"], adventure
+assert data["characters"] and all(c["attributes"] for c in data["characters"]), data["characters"]
+assert "Der König lebt" in data["bible"]["text"], data["bible"]
+rounds = data["rounds"]
+assert [r["number"] for r in rounds][:11] == list(range(11)), [r["number"] for r in rounds]
+assert all(any(a["status"] == "done" for a in r["attempts"]) for r in rounds[:11]), rounds[:11]
+assert any(a["kind"] == "edited" for r in rounds for a in r["attempts"]), "no edited attempt"
+assert any(r["rolls"] for r in rounds) and any(t["kind"] == "check" for r in rounds for a in r["attempts"] for t in a["mechanics"]), "no roll or tag"
+memory = data["memory"]
+assert [r["round"] for r in memory["archivedRounds"]] == list(range(11)), memory["archivedRounds"]
+assert any(m["visibility"] == "dm_only" for m in memory["memories"]), "no DM-only memory"
+assert memory["threads"] and memory["threads"][0]["history"], memory["threads"]
+dragon = next(c for c in memory["cards"] if c["name"] == "Drache")
+assert any(v["source"] == "host" and v["pinned"] for v in dragon["values"]) and all(n["visibility"] == "dm_only" for n in dragon["notes"]), dragon
+assert [(c["firstRound"], c["lastRound"]) for c in memory["chapters"]] == [(0, 1), (2, 10)], memory["chapters"]
+assert len(memory["synopses"]) == 2 and memory["synopses"][-1]["throughRound"] == 10, memory["synopses"]
+assert any(e["type"] == "ooc" and "first-ooc" in e["data"]["text"] for e in data["feed"]), "no OOC chat in the feed"
+assert data["usage"]["calls"] > 0, data["usage"]
+text = open(sys.argv[2], encoding="utf-8").read()
+# Letters as they are, never a credential, the provider's address, a vector or the memory index.
+assert "Königreich" in text and "\\u00F6" not in text
+for absent in ("smoke-key", f"127.0.0.1:{sys.argv[4]}", "passwordHash", "inviteCode", "vector", "memory_words_"):
+    assert absent not in text, absent
+print("export ok")
+PY
+
 echo "== backup now: SQLite online backup into the data directory, listed (native SQLite backup API under AOT)"
 CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/backups" | tee "$WORK/backup.json"
 echo
