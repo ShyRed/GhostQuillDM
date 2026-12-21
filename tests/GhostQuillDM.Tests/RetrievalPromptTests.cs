@@ -314,7 +314,7 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = "DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; "
+            command.CommandText = EmbeddingTests.UndoMigration0021 + " DROP TRIGGER memories_version_insert; DROP TRIGGER memories_version_delete; DROP TABLE memory_versions; "
                 + $"DROP TABLE memory_indexes; DROP TABLE IF EXISTS {MemoryIndex.WordsTable(id)}; DROP TABLE IF EXISTS {MemoryIndex.TrigramsTable(id)}; "
                 + "PRAGMA user_version = 18;";
             command.ExecuteNonQuery();

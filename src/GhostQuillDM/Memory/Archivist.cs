@@ -356,6 +356,8 @@ public sealed class Archivist(
             {
                 await Finality.CompleteAsync(run, (connection, transaction) => MemoryStore.ApplyAsync(connection, transaction, turn, result, clock.GetUtcNow(),
                     logger));
+                // The round's new memories get their vectors in the background, if the provider has an embeddings endpoint (#24).
+                services.GetService<MemoryEmbedder>()?.Kick();
                 return;
             }
         }

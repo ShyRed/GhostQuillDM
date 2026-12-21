@@ -33,6 +33,12 @@ holds "scene-end" ends the scene; one holding "archivist-fail" gets HTTP 500 (th
 for trying a DM turn that waits for it.
 Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
 answers an unknown model with the one it has loaded (for trying the provider test's warning).
+POST /v1/embeddings (#24) answers as LM Studio does: a vector per input, in order, usage 0. A vector is the input's words (lower case, without
+a "search_document: " / "search_query: " prefix) hashed into FAKE_LLM_EMBEDDING_DIMENSION dimensions (default 768) and L2-normalised, so texts
+that share words are alike; a few words stand for others ("Himmelsreif" for "Sternenkrone", "Lindwurm" for "Drache", "wyrm" for "dragon"), so a
+memory can be found by its meaning without a word the full-text search would find; such a word weighs 20 times as much as another, as the
+one thing a short text is about. An input holding "embed-fail" gets HTTP 500, and an
+embedding model named "wrong-model" is answered by "fake-loaded-model" (for trying the model substitution check).
 """
 import hashlib
 import threading
@@ -247,6 +253,26 @@ def usage(messages, reply):
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
 
 
+EMBEDDING_DIMENSION = int(os.environ.get("FAKE_LLM_EMBEDDING_DIMENSION", "768"))
+SYNONYMS = {"himmelsreif": "sternenkrone", "lindwurm": "drache", "wyrm": "dragon"}
+
+
+def embedding(text):
+    """A deterministic stand-in for an embedding (see above)."""
+    for prefix in ("search_document: ", "search_query: "):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    vector = [0.0] * EMBEDDING_DIMENSION
+    for word in re.findall(r"[^\W_]+", text.lower()):
+        weight = 20.0 if word in SYNONYMS or word in SYNONYMS.values() else 1.0
+        word = SYNONYMS.get(word, word)
+        bucket = int.from_bytes(hashlib.md5(word.encode("utf-8")).digest()[:4], "little") % EMBEDDING_DIMENSION
+        vector[bucket] += weight
+    vector[0] += 0.01
+    length = sum(v * v for v in vector) ** 0.5
+    return [v / length for v in vector]
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
@@ -262,6 +288,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = json.loads(self.rfile.read(length) or b"{}")
+        if self.path.endswith("/embeddings"):
+            inputs = body.get("input", [])
+            inputs = [inputs] if isinstance(inputs, str) else inputs
+            if any("embed-fail" in text for text in inputs):
+                self.answer(500, {"error": {"message": "model not loaded"}})
+                return
+            self.answer(200, {
+                "object": "list",
+                "data": [{"object": "embedding", "embedding": embedding(text), "index": i} for i, text in enumerate(inputs)],
+                "model": answering_model(body),
+                "usage": {"prompt_tokens": 0, "total_tokens": 0},
+            })
+            return
         messages = body.get("messages", [{}])
         prompt = messages[-1].get("content", "")
         if body.get("stream") is False:

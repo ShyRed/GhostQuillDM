@@ -9,7 +9,8 @@
 # admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the adventure list's "your turn" and
 # "needs you" badges for a player and the host (#28), the Archivist's memories,
 # threads and entity cards (with their history) of every final turn, read back by the admin and rebuilt (#17, #18), a later DM turn's prompt
-# reading the round summaries and a triggered card with the model's calibration stored (#19) and retrieved facts (#20), the server settings and a
+# reading the round summaries and a triggered card with the model's calibration stored (#19) and retrieved facts (#20), a provider's embeddings
+# endpoint tested, the memories embedded in the background and a later DM turn's retrieval lifted by the cosine (#24), the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
 # configuration. Needs bash, curl, python and
 # openssl. Usage: build/smoke-test.sh <path-to-binary>
@@ -26,6 +27,9 @@ export GhostQuill__DataDirectory="$WORK/data"
 export Urls="$URL"
 # Turn deadlines (#12) may be as short as 2 seconds here, so one passes during the test; the server's minimum is 5 minutes.
 export GhostQuill__TurnDeadlineMinimum="00:00:02"
+# The background embedding of memories (#24) looks for memories without a vector every second and backfills ten calls a second.
+export GhostQuill__EmbeddingSweepInterval="00:00:01"
+export GhostQuill__EmbeddingBatchInterval="00:00:00.100"
 PID=""
 LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
@@ -535,14 +539,60 @@ grep -q '"status":"npc","formerPlayer":{"id":[0-9]*,"username":"late"},"departur
 grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"},"departure":"left"' "$WORK/cast.json" || fail "the leaver's character is not written out"
 # Round 10's DM turn runs on a smaller narration context, so its older rounds no longer fit verbatim and are compacted into their round
 # summaries (#19, checked below); the utility model keeps 8,192 tokens for the Archivist.
+# From here on the provider has an embeddings endpoint too (#24): the fake LLM's, with nomic's prefixes.
 PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""
+PROVIDER_BODY+=",\"embeddingModel\":\"text-embedding-nomic-embed-text-v1.5\",\"embeddingDimension\":768,\"embeddingPrefix\":\"nomic\""
+
+echo "== embeddings: the provider's embeddings endpoint is tested, the adventure's memories are embedded in the background, and round 10's retrieval adds the cosine (#24, new JSON types and float parsing under AOT)"
+# Two facts of round 8 of the least importance, alike in all the full-text search and the score see (round, the cave as their entity, as many
+# words and letters) but for one word: the cosine alone can tell them apart. The fake LLM's "Himmelsreif", in round 10's action, means its "Sternenkrone" to the
+# vectors. Without the cosine they tie, and the tie goes to the older: the "Silbermantel".
+for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/memory" | grep_q '"rounds":\[[^]]*"round":8,' && break; sleep 0.2; done
+"$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "could not add round 8's facts"
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=30) as db:
+    db.execute("PRAGMA foreign_keys = ON")
+    for thing in ("Silbermantel", "Sternenkrone"):
+        (memory,) = db.execute("INSERT INTO memories (adventure_id, round_id, round, kind, text, importance, visibility, created_at) "
+                               "SELECT adventure_id, round_id, round, 'fact', ?, 1, 'public', 'x' FROM round_archives WHERE adventure_id = ? AND round = 8 "
+                               "RETURNING id", (f"Die {thing} liegt in der Drachenhöhle.", int(sys.argv[2]))).fetchone()
+        db.execute("INSERT INTO memory_entities (memory_id, position, name) VALUES (?, 0, 'Drachenhöhle')", (memory,))
+PY
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
-  "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null || fail "the provider's context could not be made smaller"
+  "$URL/api/admin/providers/${PROVIDER_ID}" >"$WORK/provider-embeddings.json" || fail "the provider's context could not be made smaller"
+grep -q '"embeddingModel":"text-embedding-nomic-embed-text-v1.5","embeddingDimension":768,"embeddingPrefix":"nomic"' "$WORK/provider-embeddings.json" \
+  || fail "the provider's embeddings endpoint was not saved"
+curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER_ID}/test-embeddings" | tee "$WORK/embedding-test.json"
+echo
+grep -q '"requestedModel":"text-embedding-nomic-embed-text-v1.5","configuredDimension":768,"dimension":768,"answeringModel":"text-embedding-nomic-embed-text-v1.5","modelSubstituted":false,"latencyMs":[0-9]' \
+  "$WORK/embedding-test.json" || fail "the embeddings test did not report the dimension, model and latency"
+# The memories archived before the endpoint are backfilled in the background, 16 to a call.
+"$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "the adventure's memories were not embedded"
+import sqlite3, sys, time
+for _ in range(150):
+    with sqlite3.connect(sys.argv[1], timeout=30) as db:
+        (missing,) = db.execute("SELECT COUNT(*) FROM memories m WHERE m.adventure_id = ? AND NOT EXISTS (SELECT 1 FROM memory_vectors v "
+                                "WHERE v.memory_id = m.id AND v.model = 'text-embedding-nomic-embed-text-v1.5' AND v.dimension = 768 AND v.prefix = 'nomic' "
+                                "AND length(v.vector) = 3072)", (int(sys.argv[2]),)).fetchone()
+    if missing == 0:
+        break
+    time.sleep(0.2)
+assert missing == 0, missing
+print("vectors ok")
+PY
 # The host is the only player left: their action starts round 10's DM turn, which is told about the changes and lists the NPC.
-curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":10,"text":"Die Wache bleibt allein."}' "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d '{"round":10,"text":"Die Wache bleibt allein und sucht den Himmelsreif."}' "$URL/api/adventures/${ADVENTURE_ID}/action" >/dev/null \
   || fail "round 10's action was refused"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":11,"phase":"players"' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":11,"phase":"players"' || fail "round 10's DM turn did not come on the smaller context"
+# Its retrieval embedded the query (with nomic's query prefix): in the call log as an "embedding" call of round 10 that worked.
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" | grep_q '"purpose":"embedding"[^}]*"round":10,' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" >"$WORK/calls-embedding.json"
+QUERY_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "embedding" and c["round"] == 10 and c["outcome"] == "ok"))' "$WORK/calls-embedding.json")" \
+  || fail "round 10's query embedding is not in the call log"
+curl -fsS -b "$JAR" "$URL/api/admin/calls/${QUERY_CALL_ID}" >"$WORK/query-call.json"
+grep -q '"messages":\[{"role":"input","content":"search_query: Die Wache bleibt allein und sucht den Himmelsreif.' "$WORK/query-call.json" \
+  || fail "round 10's query embedding did not embed the round with the query prefix"
 curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":8192}" "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null \
   || fail "the provider's context could not be restored"
 curl -sS -N --max-time 3 -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/events" >"$WORK/cast-feed.txt" || true
@@ -660,6 +710,13 @@ assert all(int(re.match(r"^- Runde (\d+): ", line).group(1)) < 10 for line in re
 assert any(re.match(r"^- Runde \d+: .* hat die Drachenhöhle betreten\.$", line) for line in remembered), remembered
 assert any(re.match(r"^- Runde \d+: Der Drache hat .* schon bemerkt\. \(geheim\)$", line) for line in remembered), remembered
 assert not any("handelten" in line and f"Runde {n}:" in line for line in remembered for n in range(start - 1, 10)), remembered
+# The embeddings' cosine (#24): of round 8's twin facts, which tie without it (and then the older, the Silbermantel, goes first), the one the
+# round means to the vectors comes first.
+crown = "- Runde 8: Die Sternenkrone liegt in der Drachenhöhle."
+cloak = "- Runde 8: Die Silbermantel liegt in der Drachenhöhle."
+assert crown in remembered and (cloak not in remembered or remembered.index(crown) < remembered.index(cloak)), remembered
+print(f"cosine: the Sternenkrone is line {remembered.index(crown) + 1} of {len(remembered)}, the Silbermantel "
+      + (f"line {remembered.index(cloak) + 1}" if cloak in remembered else "not retrieved"))
 print("memory prompt ok")
 PY
 curl -fsS -b "$JAR" "$URL/api/admin/providers" >"$WORK/providers-calibrated.json"

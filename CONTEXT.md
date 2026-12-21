@@ -256,7 +256,7 @@ A remark appended to an entity card from one round, with its own visibility; not
 A small piece of remembered story: either a round summary or a fact, with an importance score (1–10), a visibility and the entities it concerns, tied to the round it came from. Memory is derived from the event log and can be rebuilt from it.
 
 **Retrieval**:
-How a DM turn's prompt finds the memories its round is about. Each memory is scored by how recent it is, its importance, how well it matches the words of the round, and whether it concerns an entity the round brings in. The round's words come from its actions, the newest DM turn and the current scene; umlauts and case are ignored, and parts of compounds are found. Then the best memories go into the prompt, whole, as many as the memories' share of the prompt holds, less the round summaries the prompt already shows. DM-only memories are retrieved for the DM only. The word matching is retrieval's **search**, which runs over the adventure's own memories only.
+How a DM turn's prompt finds the memories its round is about. Each memory is scored by how recent it is, its importance, how well it matches the words of the round, and whether it concerns an entity the round brings in. The round's words come from its actions, the newest DM turn and the current scene; umlauts and case are ignored, and parts of compounds are found. Then the best memories go into the prompt, whole, as many as the memories' share of the prompt holds, less the round summaries the prompt already shows. DM-only memories are retrieved for the DM only. The word matching is retrieval's **search**, which runs over the adventure's own memories only; a provider's optional **embeddings** add how alike each memory and the round are.
 _Avoid_: Lookup, RAG, memory search (for the whole of it)
 
 **Fact**:
@@ -319,11 +319,11 @@ One call to a provider's model, waiting its turn in that provider's job queue al
 _Avoid_: Request, task
 
 **Interactive job**:
-An LLM job someone is waiting on: a DM turn, the campaign bible while the adventure starts, or an admin's provider test. It goes ahead of background jobs.
+An LLM job someone is waiting on: a DM turn, the campaign bible while the adventure starts, a DM turn's query embedding, or an admin's provider test. It goes ahead of background jobs.
 _Avoid_: Foreground job, urgent job
 
 **Background job**:
-An LLM job no one is waiting on (Archivist, condensing, summaries). It yields to interactive jobs, for as long as they keep coming.
+An LLM job no one is waiting on (Archivist, condensing, summaries, embedding memories). It yields to interactive jobs, for as long as they keep coming.
 _Avoid_: Batch job, async job
 
 **Call log**:
@@ -337,6 +337,10 @@ _Avoid_: Cost, consumption
 **JSON chat**:
 An LLM call whose reply is one JSON object matching a schema, used for structured background work (the Archivist). It steps down a **fallback chain** of **JSON modes** (`json_schema`, `json_object`, then none with the schema in the prompt) when the server rejects one, remembers the mode that works per provider and model, and tries once more when the reply does not match the schema.
 _Avoid_: Structured output call, function call
+
+**Embeddings**:
+A provider's optional endpoint that turns a memory, or a round's query, into a vector: its model, the vectors' dimension and a prefix scheme. With it, retrieval also scores how alike each memory and the round are (their **cosine**), less than a match of words; without it, or before the memories have vectors of the current model and scheme, retrieval is the search alone. Memories are embedded in the background after they are archived, and those from before the endpoint are **backfilled**; a change of model or scheme makes them be embedded again.
+_Avoid_: Semantic search, RAG, vector index
 
 **Model substitution**:
 A provider answering with another model than the one asked for (LM Studio does so for an unknown model id); the call log records the model that answered, and the provider test warns.

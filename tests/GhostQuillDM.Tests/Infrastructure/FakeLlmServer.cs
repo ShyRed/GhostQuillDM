@@ -74,6 +74,17 @@ public sealed class FakeLlmServer : IAsyncDisposable
             }
             await server.Script(context);
         });
+        app.MapPost("/v1/embeddings", async context =>
+        {
+            var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.Body);
+            lock (server!._requestsLock)
+            {
+                server._embeddingRequests.Add(new CapturedRequest(
+                    context.Request.Headers.Authorization.ToString() is { Length: > 0 } auth ? auth : null, context.Request.ContentLength, null, body));
+            }
+            context.Items[BodyKey] = body;
+            await server.Embeddings(context);
+        });
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         server = new FakeLlmServer(app, address + "/v1") { Script = script };
@@ -104,6 +115,90 @@ public sealed class FakeLlmServer : IAsyncDisposable
             }
         }
     }
+
+    private readonly List<CapturedRequest> _embeddingRequests = [];
+
+    /// <summary>The requests to <c>/v1/embeddings</c> so far (#24), kept apart from <see cref="Requests"/>.</summary>
+    public IReadOnlyList<CapturedRequest> EmbeddingRequests
+    {
+        get
+        {
+            lock (_requestsLock)
+            {
+                return [.. _embeddingRequests];
+            }
+        }
+    }
+
+    /// <summary>The inputs of the embedding requests so far, each request's in order.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> EmbeddingInputs =>
+        [.. EmbeddingRequests.Select(r => (IReadOnlyList<string>)[.. r.Body.GetProperty("input").EnumerateArray().Select(i => i.GetString()!)])];
+
+    /// <summary>How the server answers <c>/v1/embeddings</c>; by default with <see cref="Embed"/>'s vectors of 768 dimensions.</summary>
+    public Func<HttpContext, Task> Embeddings { get; set; } = Embed();
+
+    /// <summary>
+    /// Answers an embeddings request as LM Studio does (docs/research/local-llm-servers.md §3): a vector per input, in order, from
+    /// <see cref="Vector"/>, the requested model named (or <paramref name="model"/>), and usage 0. <paramref name="delay"/> holds the answer back.
+    /// </summary>
+    public static Func<HttpContext, Task> Embed(int dimension = 768, string? model = null, TimeSpan? delay = null) => async context =>
+    {
+        var body = BodyOf(context);
+        if (delay is { } wait)
+        {
+            await Task.Delay(wait, context.RequestAborted).ContinueWith(_ => { });
+        }
+        var inputs = body.GetProperty("input").EnumerateArray().Select(i => i.GetString() ?? "").ToList();
+        var reply = new
+        {
+            @object = "list",
+            data = inputs.Select((text, index) => new { @object = "embedding", embedding = Vector(text, dimension), index }).ToArray(),
+            model = model ?? body.GetProperty("model").GetString(),
+            usage = new { prompt_tokens = 0, total_tokens = 0 },
+        };
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(reply));
+    };
+
+    /// <summary>
+    /// A deterministic stand-in for an embedding: the text's words (lower case, without a <c>search_document:</c> / <c>search_query:</c> prefix)
+    /// hashed into the dimensions, L2-normalised, so texts sharing words have a high cosine and others a low one. A word of
+    /// <see cref="Synonyms"/> counts as the word it stands for, so a test can make two texts alike for the vectors without a word the full-text
+    /// search would find in both: "wyrm" means "dragon" to it, as to an embedding model.
+    /// </summary>
+    public static float[] Vector(string text, int dimension = 768)
+    {
+        var vector = new float[dimension];
+        foreach (var prefix in new[] { "search_document: ", "search_query: " })
+        {
+            if (text.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                text = text[prefix.Length..];
+            }
+        }
+        var words = System.Text.RegularExpressions.Regex.Matches(text.ToLowerInvariant(), @"[\p{L}\p{N}-]+").Select(m => m.Value);
+        foreach (var word in words)
+        {
+            var concept = Synonyms.GetValueOrDefault(word, word);
+            var hash = 2166136261u;
+            foreach (var c in concept)
+            {
+                hash = (hash ^ c) * 16777619u;
+            }
+            vector[hash % (uint)dimension] += 1;
+        }
+        vector[0] += 0.01f;
+        var length = (float)Math.Sqrt(vector.Sum(v => v * v));
+        return [.. vector.Select(v => v / length)];
+    }
+
+    /// <summary>The words <see cref="Vector"/> reads as others (as the fake-llm.py of the smoke test does).</summary>
+    public static readonly IReadOnlyDictionary<string, string> Synonyms = new Dictionary<string, string>
+    {
+        ["wyrm"] = "dragon",
+        ["lindwurm"] = "drache",
+        ["hoard"] = "treasure",
+    };
 
     /// <summary>How the server answers the Archivist's requests; by default with <see cref="QuietRound"/>, a valid result.</summary>
     public Func<HttpContext, Task> Archivist { get; set; } = Completion(QuietRound);

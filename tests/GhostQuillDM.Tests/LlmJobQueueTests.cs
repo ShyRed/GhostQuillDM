@@ -280,6 +280,30 @@ public sealed class LlmJobQueueTests
     }
 
     [Fact]
+    public async Task Embeddings_calls_wait_in_a_lane_of_their_own_that_the_providers_limit_applies_to_as_well()
+    {
+        // The provider's one chat slot is taken: a query's embedding (#24), on a server of its own, does not wait for it.
+        var log = new EventLog();
+        var chat = TestJob.Start(_queue, Job(LlmJobPriority.Interactive, adventure: 1), "dm turn", log);
+        await chat.Started;
+        var query = TestJob.Start(_queue, new LlmJob(Provider, LlmJobPriority.Interactive, Embeddings: true), "query", log);
+        await query.Started;
+        // Within the lane, the limit and the priorities hold: a background batch waits for the query, and the query's lane takes no chat call.
+        var batch = TestJob.Start(_queue, new LlmJob(Provider, LlmJobPriority.Background, Embeddings: true), "batch", log, autoFinish: true);
+        var condensing = TestJob.Start(_queue, Job(), "condensing", log, autoFinish: true);
+        Assert.Equal(1, _queue.QueuedCount(Provider, embeddings: true));
+        Assert.Equal(1, _queue.QueuedCount(Provider));
+        Assert.False(batch.HasStarted || condensing.HasStarted);
+        // Saving the provider sets both lanes' limit.
+        _queue.SetMaxParallel(Provider, 2);
+        await Task.WhenAll(batch.Started, condensing.Started);
+
+        chat.Finish();
+        query.Finish();
+        await TestJob.All(chat, query, batch, condensing);
+    }
+
+    [Fact]
     public async Task A_removed_provider_starts_afresh_with_the_stored_limit()
     {
         _queue.SetMaxParallel(Provider, 1);

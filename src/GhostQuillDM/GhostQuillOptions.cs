@@ -101,6 +101,28 @@ public sealed class GhostQuillOptions
     public int DmMaxTokens { get; set; } = 2048;
 
     /// <summary>
+    /// How long a DM turn's retrieval waits for its query to be embedded (#24, ADR-0029) before it goes on without the embeddings, once the call
+    /// has left the queue; the full-text search runs meanwhile, so a query embedded in time costs the turn next to nothing. A cold embedding
+    /// model (LM Studio loads one on its first call, some 11 s) misses it, and the turn's retrieval is the full-text one.
+    /// </summary>
+    public TimeSpan EmbeddingQueryTimeout { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>The longest one call that embeds memories in the background may run once it has left the queue (#24).</summary>
+    public TimeSpan EmbeddingCallTimeout { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// How long the background embedding of memories (#24) waits between two calls while it has memories to embed: the bounded rate at which the
+    /// memories of an adventure written before its provider had an embeddings endpoint are backfilled (16 a call).
+    /// </summary>
+    public TimeSpan EmbeddingBatchInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>How often the background embedding of memories looks for memories without a vector, besides when it is told of new ones (#24).</summary>
+    public TimeSpan EmbeddingSweepInterval { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long the background embedding leaves a provider alone after one of its calls failed, unless the provider is saved (#24).</summary>
+    public TimeSpan EmbeddingRetryDelay { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
     /// How often an idle adventure stream sends a keep-alive; each one also re-checks that the user may still follow the adventure.
     /// </summary>
     public TimeSpan FeedKeepAlive { get; set; } = TimeSpan.FromSeconds(15);

@@ -2,6 +2,7 @@ using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using GhostQuillDM.Accounts;
+using GhostQuillDM.Memory;
 using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
@@ -28,10 +29,20 @@ public sealed record JsonTestResponse(string RequestedModel, string? Mode = null
 /// <summary>
 /// A provider as the admin's providers page shows it (#19): its settings, the smallest context size that leaves a usable DM prompt with
 /// <c>GhostQuill:DmMaxTokens</c> for its narration model (<see cref="DmContextMinimum"/>, by its calibration, the worse of the two adventure
-/// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0025).
+/// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0025); and its optional
+/// embeddings endpoint (#24, ADR-0029).
 /// </summary>
 public sealed record ProviderView(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize,
-    int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations);
+    int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations, string? EmbeddingBaseUrl = null,
+    bool HasEmbeddingApiKey = false, string? EmbeddingModel = null, int? EmbeddingDimension = null, string EmbeddingPrefix = EmbeddingPrefixes.None);
+
+/// <summary>
+/// The result of the embeddings test (#24): the model asked for and the dimension configured; the dimension of the vector that came back, the model
+/// that answered (and whether it is another one), how long the call took from the request (milliseconds, the queue included); or the error code
+/// (<c>embeddings_not_configured</c>, <c>embedding_dimension_mismatch</c>, <c>embedding_model_substituted</c>, or the call's) and its message.
+/// </summary>
+public sealed record EmbeddingTestResponse(string? RequestedModel, int? ConfiguredDimension, int? Dimension = null, string? AnsweringModel = null,
+    bool ModelSubstituted = false, long? LatencyMs = null, string? Error = null, string? Message = null);
 
 /// <summary>The smallest usable context for a provider without calibration (the seeds), for the form of a new provider.</summary>
 public sealed record DmContextInfo(int DmContextMinimum, int DmMaxTokens);
@@ -53,6 +64,7 @@ public static class ProviderEndpoints
         providers.MapDelete("/{id:long}", Delete);
         providers.MapGet("/{id:long}/test-stream", TestStream);
         providers.MapPost("/{id:long}/test-json", TestJson);
+        providers.MapPost("/{id:long}/test-embeddings", TestEmbeddings);
     }
 
     /// <summary>The schema of the structured-output test: a string, an enum and a bounded integer, all enforced by grammar where supported.</summary>
@@ -95,7 +107,8 @@ public static class ProviderEndpoints
     {
         var calibrations = await calibration.ListAsync(p.Id, ct);
         return new ProviderView(p.Id, p.Name, p.BaseUrl, p.HasApiKey, p.NarrationModel, p.UtilityModel, p.ContextSize, p.MaxParallel, p.UtilityContextSize,
-            Minimum(dmMaxTokens, calibrations, p.NarrationModel), dmMaxTokens, calibrations);
+            Minimum(dmMaxTokens, calibrations, p.NarrationModel), dmMaxTokens, calibrations, p.EmbeddingBaseUrl, p.HasEmbeddingApiKey, p.EmbeddingModel,
+            p.EmbeddingDimension, p.EmbeddingPrefix);
     }
 
     /// <summary>
@@ -112,33 +125,42 @@ public static class ProviderEndpoints
 
     private static async Task<Results<Created<ProviderView>, BadRequest<ApiError>>> Create(
         ProviderInput input, ProviderStore store, LlmJobQueue queue, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,
-        CancellationToken ct)
+        MemoryEmbedder embedder, CancellationToken ct)
     {
-        if (!ProviderStore.IsValid(input))
+        if (Invalid(input) is { } invalid)
         {
-            return TypedResults.BadRequest(new ApiError(ErrorCodes.InvalidProvider));
+            return TypedResults.BadRequest(invalid);
         }
         var provider = await store.CreateAsync(input, ct);
         // The queue may already have met this id (SQLite reuses the ids of deleted rows), so tell it the limit now.
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
+        embedder.Kick(provider.Id);
         return TypedResults.Created($"/api/admin/providers/{provider.Id}", await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
     }
 
     private static async Task<Results<Ok<ProviderView>, BadRequest<ApiError>, NotFound<ApiError>>> Update(
         long id, ProviderInput input, ProviderStore store, LlmJobQueue queue, TokenCalibrationStore calibration, IOptions<GhostQuillOptions> options,
-        CancellationToken ct)
+        MemoryEmbedder embedder, CancellationToken ct)
     {
-        if (!ProviderStore.IsValid(input))
+        if (Invalid(input) is { } invalid)
         {
-            return TypedResults.BadRequest(new ApiError(ErrorCodes.InvalidProvider));
+            return TypedResults.BadRequest(invalid);
         }
         if (await store.UpdateAsync(id, input, ct) is not { } provider)
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
+        // Its memories may now be embedded (an endpoint added or fixed, a model or scheme changed): at once, without waiting out a back-off.
+        embedder.Kick(provider.Id);
         return TypedResults.Ok(await ViewAsync(provider, calibration, options.Value.DmMaxTokens, ct));
     }
+
+    /// <summary>Why a provider cannot be saved: <c>invalid_provider</c>, or <c>invalid_embeddings</c> for its embeddings endpoint (#24); null if it can.</summary>
+    private static ApiError? Invalid(ProviderInput input) =>
+        !ProviderStore.IsValid(input) ? new ApiError(ErrorCodes.InvalidProvider)
+        : !ProviderStore.IsValidEmbeddings(input) ? new ApiError(ErrorCodes.InvalidEmbeddings)
+        : null;
 
     private static async Task<Results<NoContent, NotFound<ApiError>>> Delete(long id, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
     {
@@ -217,6 +239,52 @@ public static class ProviderEndpoints
         catch (HttpRequestException ex)
         {
             return TypedResults.Ok(new JsonTestResponse(requested, Error: LlmErrors.ConnectionFailed, Message: ex.Message));
+        }
+    }
+
+    /// <summary>What the embeddings test embeds, as a memory is embedded (with the scheme's document prefix).</summary>
+    internal const string EmbeddingTestText = "The lighthouse keeper hid the silver key under the third step.";
+
+    /// <summary>
+    /// Embeds a short text on the provider's embeddings endpoint (#24), as an interactive LLM job of purpose <c>embedding</c> (an admin is waiting),
+    /// and reports the dimension, the answering model and the latency; a wrong dimension or another model is reported as its error code, as
+    /// memories would never be embedded so. Errors come back as codes in the body, like the other tests'.
+    /// </summary>
+    private static async Task<Results<Ok<EmbeddingTestResponse>, NotFound<ApiError>>> TestEmbeddings(long id, ProviderStore store, LlmGateway llm,
+        TimeProvider clock, IOptions<GhostQuillOptions> options, CancellationToken ct)
+    {
+        EmbeddingTarget? target;
+        try
+        {
+            target = await store.GetEmbeddingTargetAsync(id, ct);
+        }
+        catch (CryptographicException)
+        {
+            return TypedResults.Ok(new EmbeddingTestResponse(null, null, Error: "api_key_unreadable"));
+        }
+        if (target is null)
+        {
+            return await store.GetAsync(id, ct) is null
+                ? TypedResults.NotFound(new ApiError(ErrorCodes.NotFound))
+                : TypedResults.Ok(new EmbeddingTestResponse(null, null, Error: EmbeddingErrors.NotConfigured));
+        }
+        var (requested, configured) = (target.Endpoint.Model, target.Dimension);
+        var started = clock.GetTimestamp();
+        try
+        {
+            var result = await llm.EmbedAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.Embedding),
+                [EmbeddingPrefixes.Document(target.Prefix) + EmbeddingTestText], options.Value.EmbeddingCallTimeout, ct);
+            var latency = (long)clock.GetElapsedTime(started).TotalMilliseconds;
+            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, result.Dimension, result.Model,
+                result.Model is { Length: > 0 } answered && !LlmModels.Same(requested, answered), latency, result.Problem));
+        }
+        catch (LlmException ex)
+        {
+            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, Error: ex.Code, Message: ex.Message));
+        }
+        catch (HttpRequestException ex)
+        {
+            return TypedResults.Ok(new EmbeddingTestResponse(requested, configured, Error: LlmErrors.ConnectionFailed, Message: ex.Message));
         }
     }
 
