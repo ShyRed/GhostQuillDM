@@ -279,7 +279,9 @@ public sealed partial class PromptPropertyTests
             {
                 afterClose = false;
             }
-            (before, from, sfrom) = (plan, plan.VerbatimFrom!.Value, plan.SummariesFrom!.Value);
+            Assert.NotNull(plan.VerbatimFrom);
+            Assert.NotNull(plan.SummariesFrom);
+            (before, from, sfrom) = (plan, plan.VerbatimFrom.Value, plan.SummariesFrom.Value);
         }
         Assert.True(closes >= 3, $"Only {closes} closes between compactions.");
         Assert.True(keptAfterClose >= 3, $"Only {keptAfterClose} turns after a close kept the prefix.");
@@ -333,7 +335,9 @@ public sealed partial class PromptPropertyTests
             Assert.Equal(without.Messages.Take(without.Messages.Count - 1), with.Messages.Take(with.Messages.Count - 1));
             Assert.Equal((without.VerbatimFrom, without.SummariesFrom), (with.VerbatimFrom, with.SummariesFrom));
             chapterLines += Regex.IsMatch(with.Messages[0].Content, language == "de" ? @"^Kapitel \d+ \(Runden" : @"^Chapter \d+ \(rounds", RegexOptions.Multiline) ? 1 : 0;
-            (from, sfrom) = (with.VerbatimFrom!.Value, with.SummariesFrom!.Value);
+            Assert.NotNull(with.VerbatimFrom);
+            Assert.NotNull(with.SummariesFrom);
+            (from, sfrom) = (with.VerbatimFrom.Value, with.SummariesFrom.Value);
         }
         // The chronological record keeps its room below 12k too: chapters appear among the compacted rounds.
         Assert.True(chapterLines > 10, $"Only {chapterLines} turns showed a chapter by its summary.");
@@ -366,11 +370,15 @@ public sealed partial class PromptPropertyTests
                 [new RevealedAction(1, "Mira", false, Words(random, random.Next(20, 1500), language)) { ActionId = round }], context,
                 DmPrompts.ReplyReserve(context, 2048), Memory: new DmMemory("", [], summaries, [], [], new AliasMatcher([]), [], from, sfrom)))!;
             var all = string.Join("\n", plan.Messages.Select(m => m.Content));
+            // A prompt with memory records both starts.
+            Assert.NotNull(plan.VerbatimFrom);
+            Assert.NotNull(plan.SummariesFrom);
+            var (window, section) = (plan.VerbatimFrom.Value, plan.SummariesFrom.Value);
             // Every round without a summary from where the section starts up to the window is there verbatim.
-            missing.AddRange(Enumerable.Range(plan.SummariesFrom!.Value, Math.Max(0, plan.VerbatimFrom!.Value - plan.SummariesFrom.Value))
+            missing.AddRange(Enumerable.Range(section, Math.Max(0, window - section))
                 .Where(n => n % 12 == 5 && n >= history.TakeLast(60).First().Number && !all.Contains($"TURN-{n}-START ", StringComparison.Ordinal))
                 .Select(n => $"turn {round}: round {n}"));
-            (from, sfrom) = (plan.VerbatimFrom!.Value, plan.SummariesFrom!.Value);
+            (from, sfrom) = (window, section);
         }
         Assert.True(missing.Count == 0, string.Join("\n", missing.Take(20)));
     }
