@@ -15,9 +15,10 @@
 # DM-only and the host's pinned edit of a card that a later Archivist pass and the rebuild keep, and finishing closing the last chapter (#22),
 # the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
-# configuration. Needs bash, curl, python and
-# openssl. Usage: build/smoke-test.sh <path-to-binary>
+# configuration. Needs bash, curl, python, openssl and GNU coreutils' timeout. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
+# fail() writes to the script's own stderr, kept here: a timeout ending the test inside a command run with 2>/dev/null still says why.
+exec 3>&2
 # On Windows (Git Bash), MSYS2_ARG_CONV_EXCL='*' would stop the conversion of /tmp paths for the native curl: unset it here.
 unset MSYS2_ARG_CONV_EXCL
 
@@ -38,17 +39,25 @@ LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-# Waits for a process told to stop, killing it if it is still there after 30 s: a hung shutdown must not hang the test (#57).
+# Waits for a process told to stop (await_exit <pid> <name>): one still there after EXIT_TIME seconds is killed, and the call returns 1, so
+# a hung shutdown can neither hang the test nor pass unnoticed (#57).
+EXIT_TIME=30
 await_exit() {
-  local deadline=$((SECONDS + 30))
+  local deadline=$((SECONDS + EXIT_TIME)) hung=0
   while kill -0 "$1" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.2; done
-  if kill -0 "$1" 2>/dev/null; then echo "-- process $1 did not stop within 30 s: killed" >&2; kill -KILL "$1" 2>/dev/null || true; fi
+  if kill -0 "$1" 2>/dev/null; then
+    hung=1
+    echo "-- the $2 (process $1) did not stop within ${EXIT_TIME} s: killed" >&3
+    kill -KILL "$1" 2>/dev/null || true
+  fi
   wait "$1" 2>/dev/null || true
+  return "$hung"
 }
 
+# On the way out a hung process is killed and reported, and the exit goes on.
 cleanup() {
-  if [[ -n "$PID" ]]; then kill "$PID" 2>/dev/null || true; await_exit "$PID"; fi
-  if [[ -n "$LLM_PID" ]]; then kill "$LLM_PID" 2>/dev/null || true; await_exit "$LLM_PID"; fi
+  if [[ -n "$PID" ]]; then kill "$PID" 2>/dev/null || true; await_exit "$PID" server || true; fi
+  if [[ -n "$LLM_PID" ]]; then kill "$LLM_PID" 2>/dev/null || true; await_exit "$LLM_PID" "fake LLM server" || true; fi
   # Streams still being read when a step failed would keep files of the work folder open.
   jobs -p | xargs -r kill 2>/dev/null || true
   rm -rf "$WORK"
@@ -57,26 +66,40 @@ trap cleanup EXIT
 
 # On failure, the server's last log lines go along (the work folder is removed on exit), with the time, so a hang or a crash can be told apart.
 fail() {
-  echo "SMOKE FAIL ($(date -u +%H:%M:%S)): $*" >&2
-  if [[ -f "$WORK/server.log" ]]; then echo "-- last lines of the server log:" >&2; tail -n 60 "$WORK/server.log" >&2; fi
-  if [[ -n "$PID" ]] && ! kill -0 "$PID" 2>/dev/null; then echo "-- the server process is gone" >&2; fi
+  echo "SMOKE FAIL ($(date -u +%H:%M:%S)): $*" >&3
+  if [[ -f "$WORK/server.log" ]]; then echo "-- last lines of the server log:" >&3; tail -n 60 "$WORK/server.log" >&3; fi
+  if [[ -n "$PID" ]] && ! kill -0 "$PID" 2>/dev/null; then echo "-- the server process is gone" >&3; fi
   exit 1
 }
 
-# Every request is bounded (#57), so a stalled connection or reply fails its step instead of hanging the job: CURL_MAX_TIME for a plain
-# request, SLOW_TIME (as CURL_MAX_TIME=$SLOW_TIME curl ...) for one that waits on the server's work (an LLM call, a backup). A call passing
-# its own --max-time (a stream read for a while, a probe in a wait loop) expects it to run out: its bound comes last and wins, unreported.
-# Otherwise a timeout names its line and URL and ends the test, also from a poll loop or a pipe. A request in the background runs as
-# "command curl" with its own --max-time: through this function, killing it would leave the real curl running.
+# For a command run under timeout (fail_bounded $? <what> <message>): says it ran past its limit when timeout stopped it (exit 124).
+fail_bounded() {
+  if (( $1 == 124 )); then fail "$2 ran past its ${SLOW_TIME} s limit"; fi
+  fail "$3"
+}
+
+# Every request is bounded (#57), so a stalled connection or reply fails its step instead of hanging the job: CONNECT_TIME to connect, and
+# CURL_MAX_TIME in all for a plain request or SLOW_TIME (as CURL_MAX_TIME=$SLOW_TIME curl ...) for one that waits on the server's work (an LLM
+# call, a backup). A call passing its own --max-time or -m (a stream read for a while, a probe in a wait loop with PROBE_TIME) expects it to
+# run out: its bound comes last and wins, unreported. Otherwise a timeout names the script's line and the URL (the last argument) and ends the
+# test, also from a poll loop or a pipe. A request in the background runs as "command curl" with its own --max-time: through this function,
+# killing it would leave the real curl running.
+CONNECT_TIME=10
 CURL_MAX_TIME=60
 SLOW_TIME=180
+PROBE_TIME=5
 curl() {
-  local rc=0
-  command curl --connect-timeout 10 --max-time "$CURL_MAX_TIME" "$@" || rc=$?
-  if (( rc == 28 )) && [[ " $* " != *" --max-time "* ]]; then
-    echo "line ${BASH_LINENO[0]}: ${*: -1} did not answer within ${CURL_MAX_TIME} s" >"$WORK/timed-out.txt"
-    kill -USR1 $$
-  fi
+  local rc=0 arg where
+  command curl --connect-timeout "$CONNECT_TIME" --max-time "$CURL_MAX_TIME" "$@" || rc=$?
+  (( rc == 28 )) || return "$rc"
+  for arg in "$@"; do
+    case "$arg" in --max-time | --max-time=* | -m | -m[0-9]*) return "$rc" ;; esac
+  done
+  # The script's own line; a call made in a helper names the helper and its line too.
+  where="line ${BASH_LINENO[-2]}"
+  if (( ${#FUNCNAME[@]} > 2 )); then where+=" (in ${FUNCNAME[1]}, line ${BASH_LINENO[0]})"; fi
+  echo "${where}: ${*: -1} did not answer (curl exit 28, limits: connect ${CONNECT_TIME} s / max ${CURL_MAX_TIME} s)" >"$WORK/timed-out.txt"
+  kill -USR1 $$
   return "$rc"
 }
 trap 'fail "request timed out, $(cat "$WORK/timed-out.txt")"' USR1
@@ -84,12 +107,12 @@ trap 'fail "request timed out, $(cat "$WORK/timed-out.txt")"' USR1
 start() {
   "$BIN" >"$WORK/server.log" 2>&1 &
   PID=$!
-  wait_for curl -fsS --max-time 5 "$URL/health" && return 0
+  wait_for curl -fsS --max-time "$PROBE_TIME" "$URL/health" && return 0
   cat "$WORK/server.log" >&2
   fail "server did not become healthy within ${WAIT_TIME} s"
 }
 
-stop() { kill "$PID"; await_exit "$PID"; PID=""; }
+stop() { kill "$PID"; await_exit "$PID" server || fail "the server did not stop within ${EXIT_TIME} s of SIGTERM"; PID=""; }
 
 # grep -q for the end of a pipe: it reads the whole input before it answers. grep -q stops at its first match, and with pipefail the curl
 # writing into it then fails with "broken pipe" whenever the body is larger than the pipe's buffer (the i18n dictionaries are), as on Linux CI.
@@ -106,8 +129,11 @@ wait_for() {
   return 1
 }
 
+# On Windows, timeout must be Git Bash's /usr/bin/timeout (GNU coreutils), ahead of System32's timeout.exe on the PATH.
+timeout --version >/dev/null 2>&1 || fail "GNU coreutils' timeout is needed (on Windows, Git Bash's /usr/bin ahead of System32 on the PATH)"
+
 echo "== self-check"
-timeout "$SLOW_TIME" "$BIN" --self-check | tee "$WORK/self-check.json" || fail "the self-check failed or ran past ${SLOW_TIME} s"
+timeout "$SLOW_TIME" "$BIN" --self-check | tee "$WORK/self-check.json" || fail_bounded $? "the self-check" "the self-check failed"
 grep -q '"nativeAot":true' "$WORK/self-check.json" || fail "binary is not native AOT"
 grep -q '"allPassed":true' "$WORK/self-check.json" || fail "platform checks failed"
 
@@ -142,7 +168,7 @@ PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || fail "python is needed for the fake LLM server"
 "$PYTHON" "$HERE/fake-llm.py" "$LLM_PORT" &
 LLM_PID=$!
-wait_for curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
+wait_for curl -fsS --max-time "$PROBE_TIME" -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
   || fail "fake LLM server did not start"
 curl -fsS -b "$JAR" -H 'Content-Type: application/json' \
   -d "{\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"apiKey\":\"smoke-key\",\"narrationModel\":\"fake-7b\"}" \
@@ -650,7 +676,7 @@ echo
 grep -q '"requestedModel":"text-embedding-nomic-embed-text-v1.5","configuredDimension":768,"dimension":768,"answeringModel":"text-embedding-nomic-embed-text-v1.5","modelSubstituted":false,"latencyMs":[0-9]' \
   "$WORK/embedding-test.json" || fail "the embeddings test did not report the dimension, model and latency"
 # The memories archived before the endpoint are backfilled in the background, 16 to a call.
-timeout "$SLOW_TIME" "$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail "the adventure's memories were not embedded"
+timeout "$SLOW_TIME" "$PYTHON" - "$GhostQuill__DataDirectory/ghostquill.db" "$ADVENTURE_ID" <<'PY' || fail_bounded $? "the wait for the memories' vectors" "the adventure's memories were not embedded"
 import sqlite3, sys, time
 for _ in range(150):
     with sqlite3.connect(sys.argv[1], timeout=30) as db:
@@ -927,6 +953,6 @@ MSYS2_ARG_CONV_EXCL="/CN" openssl req -x509 -newkey rsa:2048 -nodes -days 1 -sub
   exec "$BIN"
 ) >"$WORK/https.log" 2>&1 &
 PID=$!
-wait_for curl -fsSk --max-time 5 "https://127.0.0.1:${HTTPS_PORT}/health" || { cat "$WORK/https.log" >&2; fail "HTTPS endpoint did not answer"; }
+wait_for curl -fsSk --max-time "$PROBE_TIME" "https://127.0.0.1:${HTTPS_PORT}/health" || { cat "$WORK/https.log" >&2; fail "HTTPS endpoint did not answer"; }
 
 echo "SMOKE OK"

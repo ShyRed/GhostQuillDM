@@ -15,6 +15,7 @@ jobs:
     name: GitHub release and container image
     needs: build
     runs-on: ubuntu-24.04
+    # Packaging and the multi-platform image take a few minutes; a hung step must not run to the 6-hour default (#57).
     timeout-minutes: 30
     permissions:
       contents: write
