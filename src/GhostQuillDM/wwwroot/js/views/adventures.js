@@ -35,7 +35,7 @@ function attentionBadges(a) {
       t(`adventures.needs.${need}`))));
 }
 
-function adventureList(adventures) {
+export function adventureList(adventures) {
   if (adventures.length === 0) return el('p', { class: 'muted' }, t('adventures.none'));
   return el('ul', { class: 'adventure-list' }, adventures.map((a) => {
     const meta = el('div', { class: 'adventure-meta' },

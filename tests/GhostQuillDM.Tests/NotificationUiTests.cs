@@ -6,7 +6,7 @@ namespace GhostQuillDM.Tests;
 /// <summary>
 /// Browser notifications while a tab is open (#28, wwwroot/js/notify.js): only after the user opts in (permission asked from the toggle,
 /// never on load, remembered per browser), worked out from two snapshots of the adventure list, never for a focused tab that shows the
-/// adventure, in the UI language, and a click opens the adventure. The real ES modules run in a JavaScript engine with a stand-in for the
+/// adventure, in the UI language, and a click opens the adventure; and the list's badges, as text in the UI language. The real ES modules run in a JavaScript engine with a stand-in for the
 /// browser's <c>Notification</c> that records what it is asked to show, the minimal DOM of <see cref="StoryPanelTests"/> and both dictionaries.
 /// </summary>
 public sealed class NotificationUiTests : IDisposable
@@ -55,6 +55,9 @@ public sealed class NotificationUiTests : IDisposable
         globalThis.item = (id, round, attempt, more = {}) =>
           ({ id, title: `Tale ${id}`, state: 'active', role: 'player', yourTurn: false, turn: { round, attempt }, ...more });
         globalThis.optIn = () => { Notification.permission = 'granted'; stored['gq.notifications'] = 'on'; };
+        // A rendered node as tags with their class and attributes around its text.
+        globalThis.html = (node) => node.tag === undefined ? node.textContent : `<${node.tag}${node.className ? ` class="${node.className}"` : ''}${
+          Object.entries(node.attributes).map(([k, v]) => ` ${k}="${v}"`).join('')}>${node.childNodes.map(html).join('')}</${node.tag}>`;
         """;
 
     private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()));
@@ -69,7 +72,8 @@ public sealed class NotificationUiTests : IDisposable
         _engine.Modules.Add("harness", """
             import * as notify from './js/notify.js';
             import { setLanguage } from './js/i18n.js';
-            Object.assign(globalThis, notify, { setLanguage });
+            import { adventureList } from './js/views/adventures.js';
+            Object.assign(globalThis, notify, { setLanguage, adventureList });
             await setLanguage('en');
             """);
         _engine.Modules.Import("harness");
@@ -222,5 +226,33 @@ public sealed class NotificationUiTests : IDisposable
         Run("optIn(); observe([item(1, 0, 1)]); stopNotifications(); observe([item(1, 1, 1, { yourTurn: true })]);");
 
         Assert.Equal("", Shown());
+    }
+
+    [Theory]
+    [InlineData("en", "Your turn", "Needs you: the DM turn failed, retry it", "Needs you: the turn deadline passed with nobody acting",
+        "Latest DM turn still editable")]
+    [InlineData("de", "Du bist dran", "Braucht dich: DM-Zug fehlgeschlagen, erneut versuchen", "Braucht dich: Zugfrist abgelaufen, niemand hat gehandelt",
+        "Letzter DM-Zug noch bearbeitbar")]
+    public void The_list_shows_what_waits_for_the_user_as_badges_with_text_in_the_UI_language(string language, string yourTurn, string retry,
+        string deadline, string editWindow)
+    {
+        var html = Run($$"""
+            await setLanguage('{{language}}');
+            const list = adventureList([
+              item(1, 1, 1, { yourTurn: true }),
+              item(2, 1, 1, { role: 'host', needs: ['retry', 'join_requests', 'deadline_waiting'], joinRequestCount: 2, editWindow: true }),
+              item(3, 1, 1),
+            ]);
+            return html(list);
+            """);
+
+        Assert.Contains($"<a class=\"badge badge-turn\" href=\"#/adventures/1/feed\">{yourTurn}</a>", html, StringComparison.Ordinal);
+        Assert.Contains($"<a class=\"badge badge-needs\" href=\"#/adventures/2/feed\">{retry}</a>", html, StringComparison.Ordinal);
+        Assert.Contains($"<a class=\"badge badge-needs\" href=\"#/adventures/2\">{deadline}</a>", html, StringComparison.Ordinal);
+        Assert.Contains($"<span class=\"edit-window-note\">{editWindow}</span>", html, StringComparison.Ordinal);
+        // Join requests keep their own count badge, once; an adventure that waits for nobody gets no badge and no stripe.
+        Assert.Equal(1, html.Split("badge badge-pending").Length - 1);
+        Assert.Equal(2, html.Split("adventure-item wanted").Length - 1);
+        Assert.Equal(2, html.Split("badge-needs").Length - 1);
     }
 }
