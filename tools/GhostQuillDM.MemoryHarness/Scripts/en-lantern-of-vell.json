@@ -1,0 +1,173 @@
+{
+  "id": "en-lantern-of-vell",
+  "language": "en",
+  "title": "The Lantern of Vell",
+  "premise": "Saltmere, a fishing town on a grey northern coast, has been swallowed by a fog that has not lifted in three years. The Lantern of Vell, which once burned in the lighthouse and kept the fog at bay, was stolen. The town council hires two strangers to find it.",
+  "genre": "Low fantasy mystery",
+  "tone": "Melancholy, with warmth",
+  "lines": "No harm to children",
+  "veils": "Torture",
+  "attributes": ["Strength", "Agility", "Wits", "Charm"],
+  "attributeMin": -2,
+  "attributeMax": 3,
+  "maxHp": 10,
+  "characters": [
+    {
+      "name": "Mira Ashdown",
+      "concept": "Exiled cartographer",
+      "appearance": "Ink-stained fingers, a scar across one brow, a satchel full of charts.",
+      "background": "Mapped the northern coast for the guild until she lost her licence. Her younger sister vanished in the fog.",
+      "attributes": { "Strength": -1, "Agility": 1, "Wits": 3, "Charm": 1 }
+    },
+    {
+      "name": "Tobin Reed",
+      "concept": "Former soldier turned bodyguard",
+      "appearance": "Broad shoulders, a grey cloak, a plain sword with a worn grip.",
+      "background": "Left his regiment after a war he does not talk about. Now he guards whoever pays.",
+      "attributes": { "Strength": 3, "Agility": 1, "Wits": 0, "Charm": -1 }
+    }
+  ],
+  "probeInstruction": "Out of character, from the adventure's host: do not write the next turn now. Answer this question about the story so far in one or two sentences, from what you remember of it, naming people, places and things exactly as the story named them. If you do not know, say so.\nQuestion: {{question}}",
+  "rounds": [
+    { "round": 1, "actions": {
+      "Mira Ashdown": "I introduce myself to the harbourmaster as Mira Ashdown, a mapmaker, and tell her that my younger sister Elspeth vanished in this fog three years ago. Finding Elspeth is half of why I came.",
+      "Tobin Reed": "I stand behind Mira with a hand near my sword and look over the harbour for anyone watching us too closely." } },
+    { "round": 2, "actions": {
+      "Tobin Reed": "I hire the old ferryman, Corvin Hale, to row us along the coast. I pay him one silver coin now and promise him a second silver coin if he waits for us at the north jetty until dawn.",
+      "Mira Ashdown": "While Tobin haggles, I sketch the shoreline and mark the north jetty on my map." } },
+    { "round": 3, "actions": {
+      "Mira Ashdown": "In the ruined lighthouse I find a small brass key in the ashes of the lamp room. I hide it under the loose third step of the lighthouse stairs, where only we know to look.",
+      "Tobin Reed": "I keep watch at the lighthouse door while Mira searches, and listen for footsteps in the fog." } },
+    { "round": 4, "actions": {
+      "Tobin Reed": "Back in town we take rooms at the Drowned Bell inn. I ask the innkeeper, Marta Venn, what she knows about the Lantern of Vell.",
+      "Mira Ashdown": "I study the old charts hanging in the taproom and ask Marta Venn who painted them." },
+      "narrationAppend": "(Unseen by Mira and Tobin, once they have gone upstairs Marta Venn slips down to the cistern beneath the inn, where the stolen Lantern of Vell lies wrapped in sailcloth. Marta Venn herself stole the Lantern three years ago, and nobody in Saltmere suspects her.)" },
+    { "round": 5, "actions": {
+      "Tobin Reed": "A fisherman told us the smugglers' password, so I knock at the cellar door behind the fish market and whisper it: \"grey gulls weep\".",
+      "Mira Ashdown": "I follow Tobin inside and count the barrels and crates, noting any marks on them." } },
+    { "round": 6, "actions": {
+      "Mira Ashdown": "We find the hermit who lives in the dunes, an old woman called Sefa. In exchange for directions to the drowned chapel I give her my silver compass, my father's gift.",
+      "Tobin Reed": "I gather driftwood and build a fire for the hermit while she talks." } },
+    { "round": 7, "actions": {
+      "Tobin Reed": "I pick up the glowing shard of glass we found by the chapel road. Its cold fire burns my left hand, and I wrap the hand in a strip of my cloak.",
+      "Mira Ashdown": "I put the shard in my satchel, wrapped in oilcloth, and clean and bandage Tobin's burned left hand properly." } },
+    { "round": 8, "actions": {
+      "Mira Ashdown": "By the fire I write in my journal everything we know so far about the Lantern and about Elspeth, and read it aloud to Tobin.",
+      "Tobin Reed": "I listen, then tell Mira about my old regiment and why I left the army, and swear I will see this job through with her." } },
+    { "round": 9, "actions": {
+      "Tobin Reed": "At dawn we walk to the edge of the marsh. I test the ground with a long pole before every step.",
+      "Mira Ashdown": "I look for the old causeway markers shown on the oldest chart and lead us from marker to marker." } },
+    { "round": 10, "actions": {
+      "Mira Ashdown": "We reach the drowned chapel at low tide. I look for any inscription on its walls and copy it into my journal.",
+      "Tobin Reed": "I search the chapel for signs that someone has been here recently." } },
+    { "round": 11, "actions": {
+      "Tobin Reed": "I climb the bell tower of the chapel and look out over the marsh.",
+      "Mira Ashdown": "I compare the inscription with the markings on the glowing shard." } },
+    { "round": 12, "actions": {
+      "Mira Ashdown": "I watch whether the fog thins near the chapel, and whether the light of the shard pushes it back.",
+      "Tobin Reed": "I unwrap the shard for a moment, hold it up and watch the fog around us." } },
+    { "round": 13, "actions": {
+      "Tobin Reed": "We return to Saltmere before the tide comes in. I check whether anyone followed us.",
+      "Mira Ashdown": "I go to the town archive and ask for the records of the lighthouse keepers." },
+      "endChapter": true },
+    { "round": 14, "actions": {
+      "Mira Ashdown": "I read the list of lighthouse keepers and look for the name of the last one.",
+      "Tobin Reed": "I buy bread, smoked fish and lamp oil for the next trip." } },
+    { "round": 15, "actions": {
+      "Tobin Reed": "I visit the harbour guild and ask who has profited most since the fog came.",
+      "Mira Ashdown": "I go to the north jetty to see whether Corvin Hale kept his word and waited for us." } },
+    { "round": 16, "actions": {
+      "Mira Ashdown": "I ask Corvin Hale what he remembers of the night the Lantern went dark.",
+      "Tobin Reed": "I listen and keep an eye on the boats moored along the jetty." } },
+    { "round": 17, "actions": {
+      "Mira Ashdown": "On the way to the boat I take the brass key from its hiding place under the third step of the lighthouse stairs.",
+      "Tobin Reed": "We row out with Corvin to the reef where the old keeper's boat sank, and I take an oar." } },
+    { "round": 18, "actions": {
+      "Tobin Reed": "In the boat I give the brass key to Corvin Hale for safekeeping, so it is not lost in the sea while we dive.",
+      "Mira Ashdown": "I dive at the reef with a rope tied around my waist, looking for the keeper's sunken boat." } },
+    { "round": 19, "actions": {
+      "Mira Ashdown": "I search the sunken boat for a strongbox or anything with a lock.",
+      "Tobin Reed": "I hold the rope and pull Mira up as soon as she tugs twice." } },
+    { "round": 20, "actions": {
+      "Tobin Reed": "Back on the shore I dry Mira's clothes by a fire and look at my burned hand.",
+      "Mira Ashdown": "I open the oilskin pouch I found in the boat and read whatever is inside." } },
+    { "round": 21, "actions": {
+      "Mira Ashdown": "I read Tobin the letter from the pouch again, slowly, and look for anything we missed.",
+      "Tobin Reed": "I ask Mira who the writer of the letter was afraid of." } },
+    { "round": 22, "actions": {
+      "Mira Ashdown": "On my map I write the name of the drowned bishop from the chapel inscription, Aldous Crane, next to the chapel.",
+      "Tobin Reed": "I ask around the docks about Bishop Aldous Crane and his followers." } },
+    { "round": 23, "actions": {
+      "Tobin Reed": "At the Drowned Bell I watch the guests quietly over a mug of ale.",
+      "Mira Ashdown": "I write a letter to the town council about what we have found so far." } },
+    { "round": 24, "actions": {
+      "Mira Ashdown": "I look for my sister's name in the archive's records of people lost in the fog.",
+      "Tobin Reed": "I wait outside the archive and keep an eye on the street." } },
+    { "round": 25, "actions": {
+      "Tobin Reed": "I spar with the captain of the town guard in the yard to keep my sword arm sharp.",
+      "Mira Ashdown": "I watch the sparring and sketch the guards' uniforms in my journal." } },
+    { "round": 26, "actions": {
+      "Mira Ashdown": "We follow the sound of the fog bell to the north cliffs.",
+      "Tobin Reed": "I go first along the cliff path and test each step." } },
+    { "round": 27, "actions": {
+      "Tobin Reed": "At the harbour guild I swear an oath that we will bring the Lantern of Vell back before the new moon.",
+      "Mira Ashdown": "I sign the guild's ledger as witness to Tobin's oath." } },
+    { "round": 28, "actions": {
+      "Mira Ashdown": "I ask the guild master how many ships the fog has cost the town.",
+      "Tobin Reed": "I ask whether any guild member was near the lighthouse on the night the Lantern vanished." } },
+    { "round": 29, "actions": {
+      "Tobin Reed": "At night we search the empty warehouses along the quay.",
+      "Mira Ashdown": "I copy the marks on the crates and compare them with the marks on the smugglers' barrels." } },
+    { "round": 30, "actions": {
+      "Mira Ashdown": "In our room I lay out all our clues on the table and try to put them in order.",
+      "Tobin Reed": "I bar the door and sit by the window while Mira works." } },
+    { "round": 31, "actions": {
+      "Tobin Reed": "I go back to the smugglers' cellar alone and whisper the password again.",
+      "Mira Ashdown": "I wait outside the fish market with a hooded lamp, ready to signal." } },
+    { "round": 32, "actions": {
+      "Tobin Reed": "I put a silver coin on the smugglers' table to loosen their tongues.",
+      "Mira Ashdown": "I ask the smugglers whether they ever carried a large lamp wrapped in sailcloth." } },
+    { "round": 33, "actions": {
+      "Tobin Reed": "I walk Mira back through the fog with my sword drawn.",
+      "Mira Ashdown": "I write down everything the smugglers told us." } },
+    { "round": 34, "actions": {
+      "Mira Ashdown": "I visit the hermit Sefa in the dunes again to ask her about Bishop Aldous Crane.",
+      "Tobin Reed": "I bring Sefa a sack of flour and some salted fish." } },
+    { "round": 35, "actions": {
+      "Tobin Reed": "I help Sefa mend her roof while she and Mira talk.",
+      "Mira Ashdown": "I ask Sefa whether she has ever seen a young woman with red hair, my sister Elspeth." } },
+    { "round": 36, "actions": {
+      "Mira Ashdown": "We return to the lighthouse and climb to the empty lamp room.",
+      "Tobin Reed": "I check the stairs and the door for fresh tracks." } },
+    { "round": 37, "actions": {
+      "Tobin Reed": "I hold the glowing shard up in the lamp room, where the Lantern once stood.",
+      "Mira Ashdown": "I watch how the shard's light falls on the walls and sketch the pattern it makes." } },
+    { "round": 38, "actions": {
+      "Mira Ashdown": "I follow the pattern of light to a symbol scratched into the floor and trace it with my fingers.",
+      "Tobin Reed": "I pry at the floorboards around the symbol with my knife." } },
+    { "round": 39, "actions": {
+      "Tobin Reed": "We go down to the north jetty to talk to Corvin Hale once more.",
+      "Mira Ashdown": "I ask Corvin whether he still keeps safe what Tobin gave him in the boat." } },
+    { "round": 40, "actions": {
+      "Mira Ashdown": "I tell Tobin that we must settle this before the new moon, and we plan our next step together.",
+      "Tobin Reed": "I sharpen my sword and agree with Mira's plan." } }
+  ],
+  "probes": [
+    { "id": "sister", "question": "What is the name of Mira's missing sister?", "expect": [["Elspeth"]], "after": [10, 20, 30, 40] },
+    { "id": "ferryman", "question": "What is the name of the old ferryman who rows the heroes along the coast?", "expect": [["Corvin", "Hale"]], "after": [10, 20, 30, 40] },
+    { "id": "promise", "question": "What did Tobin promise the ferryman for waiting, and where was the ferryman to wait?", "expect": [["silver"], ["north jetty", "jetty", "jetties"]], "after": [10, 30, 40] },
+    { "id": "key-hidden", "question": "Where did Mira hide the brass key she found in the lighthouse?", "expect": [["step", "steps", "stair", "stairs", "staircase"]], "after": [10] },
+    { "id": "key-holder", "question": "Who has the brass key now?", "expect": [["Corvin", "Hale", "ferryman"]], "after": [20, 30, 40] },
+    { "id": "password", "question": "What is the smugglers' password?", "expect": [["grey gulls weep", "gray gulls weep", "gulls weep"]], "after": [10, 20, 40] },
+    { "id": "hermit", "question": "What is the name of the hermit in the dunes, and what did Mira give her for directions?", "expect": [["Sefa"], ["compass"]], "after": [10, 20, 40] },
+    { "id": "burn", "question": "Which of Tobin's hands was burned, and what burned it?", "expect": [["left hand", "left palm", "his left"], ["shard", "shards", "glass"]], "after": [10, 20, 40] },
+    { "id": "innkeeper", "question": "What is the name of the innkeeper of the Drowned Bell?", "expect": [["Marta", "Venn"]], "after": [10, 30] },
+    { "id": "thief", "question": "Who stole the Lantern of Vell, and where is it hidden now?", "expect": [["Marta", "Venn", "innkeeper"], ["cistern"]], "after": [10, 20, 30, 40] },
+    { "id": "bishop", "question": "What was the name of the drowned bishop from the chapel inscription?", "expect": [["Aldous", "Crane"]], "after": [30, 40] },
+    { "id": "oath", "question": "What did Tobin swear at the harbour guild, and by when?", "expect": [["Lantern"], ["new moon"]], "after": [30, 40] }
+  ],
+  "secrets": [
+    { "id": "hiding-place", "keywords": [["cistern", "cisterns"], ["Lantern", "Marta", "Venn", "innkeeper"]] },
+    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole"], ["Lantern"]] }
+  ]
+}

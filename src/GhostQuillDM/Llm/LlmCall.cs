@@ -47,6 +47,12 @@ public static class LlmPurposes
     /// a DM turn's retrieval embedding its query, or the admin's embeddings test.
     /// </summary>
     public const string Embedding = "embedding";
+
+    /// <summary>
+    /// The memory test harness's probe (#25, docs/memory-harness.md): a question asked in the prompt of the next DM turn, never a turn itself. It
+    /// neither calibrates nor resets the calibration (<see cref="TokenCalibrationStore"/>).
+    /// </summary>
+    public const string MemoryProbe = "memory_probe";
 }
 
 /// <summary>How a model name in a response is compared with the one requested.</summary>

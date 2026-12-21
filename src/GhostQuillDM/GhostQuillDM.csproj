@@ -28,6 +28,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="GhostQuillDM.Tests" />
+    <!-- The memory test harness (#25) builds its probes from the DM turn's own prompt assembly. -->
+    <InternalsVisibleTo Include="GhostQuillDM.MemoryHarness" />
   </ItemGroup>
 
 </Project>

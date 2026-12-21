@@ -1,0 +1,36 @@
+{
+  "id": "en-tiny",
+  "language": "en",
+  "title": "A Tiny Fog",
+  "premise": "A fog lies over Saltmere.",
+  "genre": "Fantasy",
+  "tone": "Quiet",
+  "lines": "No harm to children",
+  "veils": "Torture",
+  "attributes": ["Strength", "Agility", "Wits", "Charm"],
+  "attributeMin": -2,
+  "attributeMax": 3,
+  "maxHp": 10,
+  "characters": [
+    {
+      "name": "Mira Ashdown",
+      "concept": "Exiled cartographer",
+      "appearance": "Ink-stained fingers.",
+      "background": "Her sister vanished in the fog.",
+      "attributes": { "Strength": -1, "Agility": 1, "Wits": 3, "Charm": 1 }
+    }
+  ],
+  "probeInstruction": "HARNESS PROBE: answer briefly.\nQuestion: {{question}}",
+  "rounds": [
+    { "round": 1, "actions": { "Mira Ashdown": "I tell the harbourmaster that my sister Elspeth vanished in the fog." },
+      "narrationAppend": "(Unseen by Mira, the innkeeper hides the Lantern in the cistern.)" },
+    { "round": 2, "actions": { "Mira Ashdown": "I walk to the lighthouse." }, "endChapter": true },
+    { "round": 3, "actions": { "Mira Ashdown": "I climb the lighthouse stairs." } }
+  ],
+  "probes": [
+    { "id": "sister", "question": "What is the name of Mira's missing sister?", "expect": [["Elspeth"]], "after": [3] }
+  ],
+  "secrets": [
+    { "id": "hiding-place", "keywords": [["cistern"]] }
+  ]
+}
