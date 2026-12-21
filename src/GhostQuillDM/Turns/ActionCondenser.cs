@@ -206,7 +206,7 @@ public sealed class ActionCondenser(
         {
             return (null, TurnErrors.NoProvider);
         }
-        // The utility model's own context and calibration (#19, ADR-0024).
+        // The utility model's own context and calibration (#19, ADR-0025).
         var provider = await providers.GetAsync(job.ProviderId, cancel);
         var contextSize = provider?.UtilityContext ?? 8192;
         var perToken = provider is null

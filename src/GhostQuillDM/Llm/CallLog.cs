@@ -245,7 +245,7 @@ public sealed class CallLog(ILogger<CallLog> logger, IOptions<GhostQuillOptions>
 
 /// <summary>
 /// Writes the call log's entries to the database as they come, one at a time, and calibrates the provider's model from each entry's usage
-/// (<see cref="TokenCalibrationStore.ObserveAsync"/>, ADR-0024). A failed write is logged (its exception type only, never the entry's text) and
+/// (<see cref="TokenCalibrationStore.ObserveAsync"/>, ADR-0025). A failed write is logged (its exception type only, never the entry's text) and
 /// the entry dropped; the writer keeps going whatever fails.
 /// </summary>
 public sealed class CallLogWriter(CallLog log, CallLogStore store, TokenCalibrationStore calibration, ILogger<CallLogWriter> logger) : BackgroundService

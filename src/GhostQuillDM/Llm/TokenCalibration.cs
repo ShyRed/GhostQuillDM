@@ -4,14 +4,14 @@ using GhostQuillDM.Data;
 namespace GhostQuillDM.Llm;
 
 /// <summary>
-/// A provider model's calibration in one adventure language (ADR-0024), as admins see it: the measured characters per token of its prompts
+/// A provider model's calibration in one adventure language (ADR-0025), as admins see it: the measured characters per token of its prompts
 /// and of its replies (reasoning left out), each with the number of calls it was measured from.
 /// </summary>
 public sealed record CalibrationView(string Model, string Language, double PromptCharsPerToken, int PromptSamples, double? OutputCharsPerToken,
     int OutputSamples, DateTimeOffset UpdatedAt);
 
 /// <summary>
-/// How text is counted in tokens before a call (spec §6, ADR-0024, docs/research/local-llm-servers.md §5): characters (Unicode code points)
+/// How text is counted in tokens before a call (spec §6, ADR-0025, docs/research/local-llm-servers.md §5): characters (Unicode code points)
 /// per token, a cautious seed per adventure language until a provider's model is calibrated from the usage its server reports.
 /// </summary>
 public static class TokenEstimates
@@ -70,7 +70,7 @@ public static class TokenEstimates
 }
 
 /// <summary>
-/// The token calibration in the database (migration 0018, ADR-0024): per provider, model and adventure language, the smoothed characters per
+/// The token calibration in the database (migration 0018, ADR-0025): per provider, model and adventure language, the smoothed characters per
 /// token of prompts and replies. The call log's writer feeds it each finished call (<see cref="ObserveAsync"/>); the DM's prompt, condensing, the
 /// tag extraction and the Archivist read it (<see cref="CharsPerTokenAsync"/>).
 /// </summary>

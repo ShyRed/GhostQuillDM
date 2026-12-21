@@ -54,7 +54,7 @@ public sealed class UsageDisplayTests
             import { setLanguage } from './js/i18n.js';
             import { usageFacts, usageLoader, usageTotal } from './js/views/usage.js';
             import { adminAdventuresView } from './js/views/adventures.js';
-            import { providersView } from './js/views/providers.js';
+            import { calibrationLines, contextWarning, providersView } from './js/views/providers.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
         return engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString();
@@ -190,5 +190,46 @@ public sealed class UsageDisplayTests
         Assert.Contains("<td>Alpha box</td>", html);
         Assert.Contains("Add provider", html);
         Assert.Contains("<p class=\"muted\">The token usage could not be loaded.</p>", html);
+    }
+
+    [Theory]
+    [InlineData("en", "too small", "A context of [en:2048] tokens leaves no room for a usable DM turn", "at least about [en:5000] tokens")]
+    [InlineData("de", "zu klein", "Ein Kontext von [de:2048] Tokens lässt keinen Platz für einen brauchbaren DM-Zug", "mindestens etwa [de:5000] Tokens")]
+    public void The_providers_page_warns_of_a_context_too_small_for_a_usable_dm_turn(string language, string badge, string warning, string minimum)
+    {
+        var replies = new Dictionary<string, string>
+        {
+            ["/api/admin/providers"] = "200 " + Json(new object[]
+            {
+                new { id = 1, name = "Tiny box", baseUrl = "http://127.0.0.1:1/v1", hasApiKey = false, narrationModel = "m", contextSize = 2048, maxParallel = 1,
+                    dmContextMinimum = 5000, calibrations = Array.Empty<object>() },
+                new { id = 2, name = "Big box", baseUrl = "http://127.0.0.1:2/v1", hasApiKey = false, narrationModel = "m", contextSize = 8192, maxParallel = 1,
+                    dmContextMinimum = 5000, calibrations = Array.Empty<object>() },
+            }),
+        };
+
+        var html = Run(language, "return (await providersView()).html();", replies);
+        var shown = Run(language, "return contextWarning(2048, 5000).html() + '|' + (contextWarning(8192, 5000) === null);");
+
+        Assert.Contains($"<td class=\"num\">[{language}:2048] <small class=\"badge badge-danger\">{badge}</small></td>", html);
+        Assert.Contains($"<td class=\"num\">[{language}:8192]</td>", html);
+        Assert.Contains(warning, shown);
+        Assert.Contains(minimum, shown);
+        Assert.StartsWith("<p class=\"msg msg-error\" role=\"alert\">", shown);
+        Assert.EndsWith("|true", shown);
+    }
+
+    [Theory]
+    [InlineData("en", "fake-7b, English: [en:3.85] characters per token, from [en:12] calls", "Not measured yet")]
+    [InlineData("de", "fake-7b, Englisch: [de:3.85] Zeichen pro Token, aus [de:12] Aufrufen", "Noch nicht gemessen")]
+    public void The_providers_form_shows_what_the_server_measured_of_each_model(string language, string line, string none)
+    {
+        var shown = Run(language, """
+            const provider = { calibrations: [{ model: 'fake-7b', language: 'en', promptCharsPerToken: 3.8512, promptSamples: 12 }] };
+            return calibrationLines(provider).html() + '|' + calibrationLines({ calibrations: [] }).html();
+            """);
+
+        Assert.Contains($"<li class=\"muted\">{line}</li>", shown);
+        Assert.Contains(none, shown);
     }
 }

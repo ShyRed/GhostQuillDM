@@ -13,7 +13,7 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 /// adventure's entity cards as of the round (#18; the prompt shows those the round involves, <see cref="ArchivistPrompts.InvolvedCards"/>), and
 /// the character names no card may take (<see cref="NameHolders"/>: the round's player characters, and in a live pass today's too), and the
 /// names of today's player characters (<see cref="Players"/>), whose mentions never trigger a card. <see cref="ContextSize"/> is the utility
-/// model's context and <see cref="CharsPerToken"/> its calibration in the adventure language (#19, ADR-0024; the seed without one).
+/// model's context and <see cref="CharsPerToken"/> its calibration in the adventure language (#19, ADR-0025; the seed without one).
 /// </summary>
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
     IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,

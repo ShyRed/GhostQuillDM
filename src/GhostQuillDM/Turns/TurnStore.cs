@@ -171,7 +171,7 @@ public sealed class TurnStore(Db db, TurnFinalHooks hooks)
     /// feed event, which ends the attempt's live text, and opens the next round's player phase (ADR-0015) unless a regeneration finds it
     /// open already. If the adventure finished meanwhile, the turn is not shown: the attempt is recorded as failed
     /// (<c>adventure_finished</c>) and null returned. <paramref name="verbatimFrom"/>: the oldest round of the prompt's verbatim window (#19,
-    /// ADR-0024), from which the next turn starts its own.
+    /// ADR-0025), from which the next turn starts its own.
     /// </summary>
     public async Task<FeedEvent?> RecordTurnAsync(TurnJob job, string text, TokenUsage? usage, string? finishReason, DateTimeOffset now,
         IReadOnlyList<ActionRead>? reads = null, ExtractedTags? mechanics = null, CancellationToken ct = default, int? verbatimFrom = null)

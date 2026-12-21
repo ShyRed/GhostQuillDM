@@ -557,7 +557,7 @@ public sealed class PlayService(
 
     /// <summary>
     /// The context size of the adventure's provider and its narration model's calibrated characters per token in <paramref name="language"/>
-    /// (ADR-0024); the default of a new provider and the seed if it has none (the call then fails).
+    /// (ADR-0025); the default of a new provider and the seed if it has none (the call then fails).
     /// </summary>
     private async Task<(int ContextSize, double CharsPerToken)> NarrationAsync(long? providerId, string language, CancellationToken ct = default) =>
         providerId is { } provider && await providers.GetAsync(provider, ct) is { } found

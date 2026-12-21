@@ -59,7 +59,7 @@ public static class CondensePrompts
 
     /// <summary>
     /// How many characters of action text one condense prompt can hold on a context of <paramref name="contextSize"/> tokens (the utility
-    /// model's, #19), by <paramref name="charsPerToken"/> (its calibration, ADR-0024; the language's seed without one): the context less the
+    /// model's, #19), by <paramref name="charsPerToken"/> (its calibration, ADR-0025; the language's seed without one): the context less the
     /// reply's tokens for <paramref name="limit"/>, the two messages' overhead and the instructions (measured with the longer, part template).
     /// At least 0.
     /// </summary>

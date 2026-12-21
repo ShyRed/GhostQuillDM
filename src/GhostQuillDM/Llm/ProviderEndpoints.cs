@@ -28,7 +28,7 @@ public sealed record JsonTestResponse(string RequestedModel, string? Mode = null
 /// <summary>
 /// A provider as the admin's providers page shows it (#19): its settings, the smallest context size that leaves a usable DM prompt with
 /// <c>GhostQuill:DmMaxTokens</c> for its narration model (<see cref="DmContextMinimum"/>, by its calibration, the worse of the two adventure
-/// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0024).
+/// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0025).
 /// </summary>
 public sealed record ProviderView(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize,
     int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations);

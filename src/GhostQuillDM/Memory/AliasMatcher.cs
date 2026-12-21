@@ -7,7 +7,7 @@ namespace GhostQuillDM.Memory;
 /// <summary>
 /// The alias trigger of entity cards (#18, spec §6, ADR-0009, ADR-0023): a card is mentioned in a text where its name or one of its aliases
 /// appears as a whole word, compared ordinal ignore-case. #18 uses it to give the Archivist the cards a round involves; #19 puts cards into the
-/// DM's prompt with it, on the DM turn's path, so it is one precompiled automaton (ADR-0024).
+/// DM's prompt with it, on the DM turn's path, so it is one precompiled automaton (ADR-0025).
 /// <list type="bullet">
 /// <item>Ordinal ignore-case folds umlauts and other letters with a simple case mapping ("JÖRG" is "jörg"), also in the invariant globalization
 /// mode the server runs in, but it never treats "ß" and "SS" as equal ("Straße" is not "STRASSE"): an alias list should hold both spellings
@@ -19,7 +19,7 @@ namespace GhostQuillDM.Memory;
 /// <item>The text and the terms are normalized as every story name is (<see cref="StoryNames"/>): NFC, so a decomposed "Jo\u0308rg" is
 /// "Jörg"; format characters such as a soft hyphen or a zero-width space are dropped; runs of whitespace count as one space, so a name
 /// broken over a line still matches. The capital "ẞ" is not folded to "ß".</item>
-/// <item>Efficient (#19, ADR-0024): every term of every entry goes into one Aho-Corasick automaton over the upper-cased text, built once (the
+/// <item>Efficient (#19, ADR-0025): every term of every entry goes into one Aho-Corasick automaton over the upper-cased text, built once (the
 /// card index keeps it per adventure until its cards change, <see cref="CardIndex"/>), so a text is read once however many cards and aliases
 /// there are. Each match the automaton reports is checked again with the ordinal ignore-case comparison and the word boundaries, so it finds
 /// exactly what searching each term in turn would.</item>

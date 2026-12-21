@@ -64,7 +64,7 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         var open = await OpenThreadsAsync(connection, transaction, turn.AdventureId, ct);
         // The cards as they were in this round, also in a rebuild: later ones (a card seeded or kept from a later round) are not shown or checked.
         var cards = await EntityCardStore.CardsAsync(connection, transaction, turn.AdventureId, turn.Round, ct);
-        // The utility model's own context and calibration (#19, ADR-0024).
+        // The utility model's own context and calibration (#19, ADR-0025).
         var found = providerId is { } provider ? await providers.GetAsync(provider, ct) : null;
         var contextSize = found?.UtilityContext ?? DefaultContextSize;
         var perToken = found is null ? TokenEstimates.Seed(language) : await calibration.CharsPerTokenAsync(found.Id, found.UtilityModelOrNarration, language, ct);

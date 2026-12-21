@@ -1,7 +1,7 @@
 namespace GhostQuillDM.Turns;
 
 /// <summary>
-/// The section caps of the DM turn's prompt (spec §6 "Prompt assembly and budgets", ADR-0024), as shares of the input budget: the provider's
+/// The section caps of the DM turn's prompt (spec §6 "Prompt assembly and budgets", ADR-0025), as shares of the input budget: the provider's
 /// context size less the reply reserve, in characters by the calibrated estimate (<see cref="Llm.TokenEstimates"/>). A cap is a cap, not a
 /// reservation: what a section does not need flows on, to the campaign bible and the sheets beyond their caps first, then to the recent rounds
 /// verbatim. Defaults chosen after docs/research/dm-memory.md's example budget for 16k, with the bible and sheets at the size #9 gave them room

@@ -31,7 +31,16 @@ public sealed class EditWindowRecoveryTests : IDisposable
         }
     }
 
-    private TestApp App(RecordingFinalHook hook) => new(dataDirectory: _directory, services: s => s.AddSingleton<ITurnFinalHook>(hook));
+    /// <summary>
+    /// The server with <paramref name="hook"/> beside the mechanics, but without the Archivist: its pass of round 0 runs in the background and, when
+    /// the first server stops in the middle of it, resumes at the next start and races the job under test there (and, since #19, the DM turn of
+    /// round 1 waits for it). These tests are about the outbox across a stop, so only hooks that finish inside their job take part.
+    /// </summary>
+    private TestApp App(RecordingFinalHook hook) => new(dataDirectory: _directory, services: s =>
+    {
+        TestApp.WithoutArchivist(s);
+        s.AddSingleton<ITurnFinalHook>(hook);
+    });
 
     /// <summary>
     /// Plays until round <paramref name="round"/>'s DM turn is written and in its edit window (round 1 by default), runs

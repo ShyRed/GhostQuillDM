@@ -6,7 +6,7 @@ namespace GhostQuillDM.Memory;
 
 /// <summary>
 /// The entity cards of each adventure as of now, with their alias trigger (<see cref="AliasMatcher"/>) built once over every card's trigger terms
-/// (#19, ADR-0024). Kept per adventure and built again only when its cards change: a stamp read with the cards (the count and newest id of the
+/// (#19, ADR-0025). Kept per adventure and built again only when its cards change: a stamp read with the cards (the count and newest id of the
 /// adventure's cards, values and notes, and the character links) tells, since rows are only ever added, or dropped by a rebuild, whose new rows
 /// get new ids. The player characters' names are part of the key, as they decide which terms trigger (<see cref="EntityCards.TriggerTerms"/>).
 /// </summary>

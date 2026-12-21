@@ -3,7 +3,7 @@ using GhostQuillDM.Data;
 namespace GhostQuillDM.Memory;
 
 /// <summary>
-/// Reads the memory a DM turn's prompt shows (#19, spec §6, ADR-0024; <see cref="DmMemory"/>): the open threads, the round summaries and which
+/// Reads the memory a DM turn's prompt shows (#19, spec §6, ADR-0025; <see cref="DmMemory"/>): the open threads, the round summaries and which
 /// rounds are archived, the entity cards as of now with their trigger (<see cref="CardIndex"/>), the verbatim window the turns before left, and
 /// what the retrieval offers (<see cref="IMemoryRetrieval"/>, #20). DM-only facts and card fields are read too: they are for the DM; nothing here
 /// reaches players.

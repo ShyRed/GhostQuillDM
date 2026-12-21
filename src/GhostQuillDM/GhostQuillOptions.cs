@@ -49,7 +49,7 @@ public sealed class GhostQuillOptions
     public TimeSpan CondenseWaitTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>
-    /// Whether the DM turn's prompt reads memory (#19: threads, round summaries, the scene, entity cards; ADR-0024), so that a DM turn waits for an
+    /// Whether the DM turn's prompt reads memory (#19: threads, round summaries, the scene, entity cards; ADR-0025), so that a DM turn waits for an
     /// Archivist pass still under way (ADR-0003, ADR-0021). On by default; off, the prompt is built without memory (as before #19) and a turn
     /// stops a pass whose call would hold it up instead of waiting.
     /// </summary>

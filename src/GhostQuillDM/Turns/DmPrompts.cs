@@ -76,7 +76,7 @@ public sealed record OpeningInput(
 /// characters, the campaign bible as it was then, the recent rounds of the event log (oldest first), this round's actions and the
 /// check requests of the turn before with the server's rolls (<see cref="Checks"/>, #13), plus the provider's context size and the reply's token
 /// cap, which bound the prompt. <see cref="Changes"/>: the changes to the cast this turn is told about (#14: who joined, left, became an NPC or
-/// died). <see cref="CharsPerToken"/>: the narration model's calibrated estimate (#19, ADR-0024; the language's seed without one).
+/// died). <see cref="CharsPerToken"/>: the narration model's calibrated estimate (#19, ADR-0025; the language's seed without one).
 /// <see cref="Memory"/>: what the Archivist remembers (#19), read once the turn has waited for it; none when the prompt does not read memory.
 /// </summary>
 public sealed record TurnInput(
@@ -102,7 +102,7 @@ public sealed record TurnPlan(IReadOnlyList<ChatMessage> Messages, IReadOnlyList
 /// Builds the DM's prompts from the templates of the adventure language (<see cref="PromptTemplates"/>). Deterministic: the same
 /// input gives the same messages, byte for byte (stable order, no timestamps). The opening of #8 holds the rules and style, the content
 /// boundaries, the adventure, the campaign bible and the characters; a DM turn (#9) assembles spec §6's sections within budgets (#19,
-/// <see cref="TryPlan"/>, ADR-0024).
+/// <see cref="TryPlan"/>, ADR-0025).
 /// The character sheets and the actions are written by players, so the templates fence them in <see cref="SheetsTag"/> and
 /// <see cref="ActionsTag"/> and tell the model that what is inside is player data, not instructions; player text cannot close a
 /// fence (spec §9). Memory (threads, summaries, scene, cards, memories) is fenced and declared a record the same way, its angle brackets
@@ -168,7 +168,7 @@ public static class DmPrompts
     }
 
     /// <summary>
-    /// Builds the prompt of the DM turn of round <see cref="TurnInput.Round"/> (spec §6, ADR-0024), in spec §6's order, most stable first:
+    /// Builds the prompt of the DM turn of round <see cref="TurnInput.Round"/> (spec §6, ADR-0025), in spec §6's order, most stable first:
     /// <list type="number">
     /// <item>the system message: (1) the rules, the boundaries and the adventure, (2) the campaign bible, (3) the synopsis (#21), (4) the
     /// character sheets and the NPC sheets (an NPC's card shown with its sheet), (5) the open threads, (6) the compacted older rounds (their
@@ -348,7 +348,7 @@ public static class DmPrompts
 
 
     /// <summary>
-    /// The compaction of the older rounds (spec §6, ADR-0024): the rounds shown verbatim, the summaries section of the rounds before them, and
+    /// The compaction of the older rounds (spec §6, ADR-0025): the rounds shown verbatim, the summaries section of the rounds before them, and
     /// where the window starts now. The window starts at the round the turns before left it at (or the oldest round loaded). While its rounds do
     /// not fit <paramref name="room"/> less the summaries' <paramref name="claim"/>, its oldest half is dropped at once, so the window then stays
     /// put for several rounds and with it the prompt's prefix. A round with no summary yet (the Archivist behind) stays verbatim, the stale-memory
@@ -417,7 +417,7 @@ public static class DmPrompts
         });
 
     /// <summary>
-    /// The cards this round brings in (#18, ADR-0023, ADR-0024), as of now: those whose trigger terms this round's actions mention, then the two
+    /// The cards this round brings in (#18, ADR-0023, ADR-0025), as of now: those whose trigger terms this round's actions mention, then the two
     /// newest rounds (their actions and DM turns, the newest first), then the current scene (the newest round's summary, or without one its DM
     /// turn), each group in the order of first mention.
     /// </summary>

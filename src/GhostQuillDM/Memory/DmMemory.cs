@@ -33,7 +33,7 @@ public sealed class NoMemoryRetrieval : IMemoryRetrieval
 }
 
 /// <summary>
-/// The memory a DM turn's prompt reads (#19, spec §6, ADR-0024), read once the turn has waited for the Archivist:
+/// The memory a DM turn's prompt reads (#19, spec §6, ADR-0025), read once the turn has waited for the Archivist:
 /// <list type="bullet">
 /// <item><see cref="Synopsis"/>: the synopsis of the story so far (#21; empty until then).</item>
 /// <item><see cref="Threads"/>: the open threads, oldest first.</item>
