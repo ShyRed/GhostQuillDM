@@ -1,4 +1,5 @@
 using System.Globalization;
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Data;
 using Microsoft.Data.Sqlite;
@@ -208,6 +209,16 @@ public sealed class UserStore(Db db, TimeProvider clock)
         {
             departures.Add(new Departure(adventure, username, await CharacterStore.DetachAsync(connection, transaction, adventure, id,
                 CharacterStatuses.WrittenOut, Departures.Deleted, clock.GetUtcNow(), ct)));
+        }
+        // A finished adventure's story is over: its character is written out as deleted, as migration 0015 did for older rows, without a round
+        // whose DM turn is told (no left_round) and without telling anyone.
+        await using (var finished = connection.Command(
+            """
+            UPDATE characters SET user_id = NULL, former_user_id = $id, status = 'written_out', departure = 'deleted', updated_at = $now
+            WHERE user_id = $id AND status = 'playing' AND adventure_id IN (SELECT a.id FROM adventures a WHERE a.state = 'finished' AND a.host_id <> $id)
+            """, transaction).With("$id", id).With("$now", AdventureStore.Timestamp(clock.GetUtcNow())))
+        {
+            await finished.ExecuteNonQueryAsync(ct);
         }
         await using var delete = connection.Command("DELETE FROM users WHERE id = $id" + KeepsAnAdmin + HostsNoSharedAdventure, transaction).With("$id", id);
         if (await delete.ExecuteNonQueryAsync(ct) == 0)

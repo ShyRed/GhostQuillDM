@@ -3,7 +3,9 @@ using System.Net.Http.Json;
 using GhostQuillDM.Tests.Infrastructure;
 using GhostQuillDM.Turns;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 
 namespace GhostQuillDM.Tests;
@@ -26,9 +28,14 @@ public sealed class MembershipTests : IAsyncDisposable
     private const string Opening = "The tide turns.";
     private readonly List<Table> _tables = [];
     private readonly ScriptedDice _dice = new(12, 3);
+    private readonly CapturedLogs _logs = new();
     private readonly TestApp _app;
 
-    public MembershipTests() => _app = new TestApp(services: s => s.AddSingleton<IDice>(_dice));
+    public MembershipTests() => _app = new TestApp(services: s =>
+    {
+        s.AddSingleton<IDice>(_dice);
+        s.AddSingleton<ILoggerProvider>(_logs);
+    });
 
     public async ValueTask DisposeAsync()
     {
@@ -546,7 +553,7 @@ public sealed class MembershipTests : IAsyncDisposable
     {
         var (table, _, _) = await Playing();
         // A long feed of big events: bob's replay pages through it slowly, as over a slow link, while he reads nothing.
-        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_app.DatabasePath}"))
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
         {
             connection.Open();
             using var insert = connection.CreateCommand();
@@ -574,7 +581,7 @@ public sealed class MembershipTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Deleting_a_user_is_like_leaving_in_an_adventure_under_way_and_leaves_a_finished_one_as_it_was()
+    public async Task Deleting_a_user_is_like_leaving_in_an_adventure_under_way_and_quietly_writes_out_their_character_in_a_finished_one()
     {
         var (table, carol, carolMe) = await Playing(turns: Reply("The sea answers."));
         var finished = await table.Alice.CreateAdventureOk("Long Ago");
@@ -595,9 +602,47 @@ public sealed class MembershipTests : IAsyncDisposable
         Assert.Contains("\"deleted\":true", left.Data);
         await hostStream.UntilAsync("dm_turn_started");
         Assert.Equal(("written_out", "deleted"), ((await Sheet(table, "Ivo")).Status, (await Sheet(table, "Ivo")).Departure));
-        // The finished adventure is read-only: its character only lost its player.
+        // The finished adventure's story is over: its character is written out as deleted, as migration 0015 did for older rows, but no DM turn
+        // is told (no left_round) and its feed gets nothing.
         Assert.Equal(1, _app.Scalar(
-            "SELECT COUNT(*) FROM characters WHERE adventure_id = $id AND user_id IS NULL AND status = 'playing' AND departure IS NULL AND left_round IS NULL",
+            "SELECT COUNT(*) FROM characters WHERE adventure_id = $id AND user_id IS NULL AND status = 'written_out' AND departure = 'deleted' AND left_round IS NULL",
             finished.Id));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND type = 'player_left'", finished.Id));
+    }
+
+    [Fact]
+    public async Task Deleting_a_user_finishes_their_leaving_everywhere_even_when_a_follow_up_in_one_adventure_fails()
+    {
+        var (table, carol, carolMe) = await Playing(turns: Reply("The sea answers."));
+        var second = await table.Alice.CreateAdventureOk("Second");
+        await carol.JoinOk(table.Alice, second, carolMe);
+        await carol.CreateCharacterOk(second.Id, CharacterApi.Mira("Ivo"));
+        // Telling the first adventure fails after the deletion committed (a disk error, say); its message must not reach the log.
+        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                CREATE TRIGGER test_player_left_fails BEFORE INSERT ON feed_events
+                WHEN NEW.adventure_id = {table.Id} AND NEW.type = 'player_left'
+                BEGIN SELECT RAISE(ABORT, 'SECRET-DISK-TROUBLE'); END;
+                """;
+            command.ExecuteNonQuery();
+        }
+        await using var hostStream = await table.Stream(table.Alice);
+        await using var carolStream = await table.Stream(carol);
+        await table.ActOk(table.Bob, 1, "Mira rows.");
+
+        var deleted = await table.Admin.DeleteAsync($"/api/admin/users/{carolMe.Id}");
+
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        // In the first adventure the other follow-ups still ran: carol's stream ends, and the round, which waited only for Ivo, starts.
+        Assert.True(await carolStream.DrainUntilEndAsync(TimeSpan.FromSeconds(3)));
+        await hostStream.UntilAsync("dm_turn_started");
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND type = 'player_left'", table.Id));
+        // The second adventure is told as usual.
+        Assert.Equal(1, _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND type = 'player_left'", second.Id));
+        Assert.Contains(_logs.Messages, m => m.Contains("SqliteException", StringComparison.Ordinal) && m.Contains($"adventure {table.Id}", StringComparison.Ordinal));
+        Assert.DoesNotContain(_logs.Messages, m => m.Contains("SECRET-DISK-TROUBLE", StringComparison.Ordinal));
     }
 }

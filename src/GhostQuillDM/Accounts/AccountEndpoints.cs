@@ -1,3 +1,4 @@
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Data;
 using GhostQuillDM.Llm;
 using Microsoft.AspNetCore.Authentication;

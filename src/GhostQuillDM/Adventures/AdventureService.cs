@@ -41,7 +41,8 @@ public sealed record AdventureDetails(
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
-    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, UserStore users, TimeProvider clock)
+    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, UserStore users, TimeProvider clock,
+    ILogger<AdventureService> logger)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
     {
@@ -260,20 +261,51 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         foreach (var departure in departures)
         {
             var id = departure.AdventureId;
-            // The user is gone already: finish their leaving even if this request is cancelled now.
+            // The user is gone already: finish their leaving even if this request is cancelled now. Each follow-up runs on its own, so one that
+            // fails (logged with its exception type only) neither fails the request nor skips the others or the other adventures.
             await queue.RunAsync(id, async () =>
             {
-                var appended = await store.RecordDeletedPlayerAsync(departure, userId, clock.GetUtcNow());
-                AfterRemoval(id, userId, departure.Character?.DroppedActions ?? []);
+                FeedEvent? appended = null;
+                await FollowUpAsync(id, "telling everyone", async () => appended = await store.RecordDeletedPlayerAsync(departure, userId, clock.GetUtcNow()));
+                await FollowUpAsync(id, "ending their streams", () =>
+                {
+                    feed.CloseUser(id, userId);
+                    return Task.CompletedTask;
+                });
+                foreach (var action in departure.Character?.DroppedActions ?? [])
+                {
+                    await FollowUpAsync(id, "stopping a condense job", () =>
+                    {
+                        condenser.Cancel(action);
+                        return Task.CompletedTask;
+                    });
+                }
                 if (appended is not null)
                 {
-                    feed.Publish(id, appended);
+                    await FollowUpAsync(id, "publishing the event", () =>
+                    {
+                        feed.Publish(id, appended);
+                        return Task.CompletedTask;
+                    });
                 }
-                await rounds.StartIfEveryoneActedAsync(id);
+                await FollowUpAsync(id, "starting the round", () => rounds.StartIfEveryoneActedAsync(id));
                 return true;
             }, CancellationToken.None);
         }
         return result;
+    }
+
+    /// <summary>One follow-up of a user's deletion in an adventure; a failure is logged with the exception's type only (its message may quote text).</summary>
+    private async Task FollowUpAsync(long adventureId, string what, Func<Task> work)
+    {
+        try
+        {
+            await work();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError("Deleting a user: {What} failed in adventure {Adventure} with {Exception}.", what, adventureId, ex.GetType().Name);
+        }
     }
 
     /// <summary>The host lets a blocked user ask to join again (#14).</summary>
