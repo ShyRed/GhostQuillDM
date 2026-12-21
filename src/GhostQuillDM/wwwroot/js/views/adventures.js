@@ -597,7 +597,7 @@ export async function adminAdventuresView() {
   }
 
   function render() {
-    const shown = adventures.filter((a) => !stateFilter.value || a.state === stateFilter.value).sort(ADMIN_SORTS[sortBy.value]);
+    const shown = adventures.filter((a) => !stateFilter.value || a.state === stateFilter.value).sort(ADMIN_SORTS[sortBy.value] ?? ADMIN_SORTS.activity);
     if (adventures.length === 0) {
       host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNone')));
       return;
