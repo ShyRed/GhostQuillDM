@@ -394,6 +394,23 @@ public sealed class ExportTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_title_in_other_letters_names_the_download_in_ascii_and_in_its_own_letters()
+    {
+        var (admin, _) = await _app.Admin();
+        var (alice, _) = await _app.ActiveUser(admin, "alice");
+        var adventure = await alice.CreateAdventureOk("Die Höhle des Drachen", "de");
+
+        foreach (var (format, extension) in new[] { ("markdown", "md"), ("json", "json") })
+        {
+            var disposition = (await Export(alice, adventure.Id, format)).Content.Headers.ContentDisposition
+                ?? throw new InvalidOperationException("No Content-Disposition.");
+            Assert.Equal("attachment", disposition.DispositionType);
+            Assert.Equal($"die-hoehle-des-drachen.{extension}", disposition.FileName?.Trim('"'));
+            Assert.Equal($"die-höhle-des-drachen.{extension}", disposition.FileNameStar);
+        }
+    }
+
+    [Fact]
     public async Task Every_state_exports_from_setup_to_finished()
     {
         var table = await Table.CreateAsync(_app, Sequence([Reply("SECRET-BIBLE"), Reply("OPENING-TEXT The tide turns."), Reply("NARRATION-1.")]));

@@ -97,7 +97,7 @@ public sealed partial class MarkdownExportTests
     {
         var markdown = MarkdownStory.Render(Story(narration: @"A \<img src=x> and \\<b>."));
 
-        Assert.Contains(@"A \\\<img src=x> and \\\\\<b>.", markdown);
+        Assert.Contains(@"A \\\<img src\=x> and \\\\\<b>.", markdown);
         Assert.Contains(@"<p>A \&lt;img src=x&gt; and \\&lt;b&gt;.</p>", Markdown.ToHtml(markdown, CommonMark));
     }
 
@@ -109,6 +109,11 @@ public sealed partial class MarkdownExportTests
     [InlineData("https://evil.example/path")]
     [InlineData("www.evil.example")]
     [InlineData("bob@evil.example")]
+    [InlineData("mailto:bob@x.example")]
+    [InlineData("Write to MAILTO:bob@x.example now.")]
+    [InlineData("tel:123")]
+    [InlineData("xmpp:mira@x.example")]
+    [InlineData("ftp://files.example/map")]
     public void Images_and_links_stay_text(string text)
     {
         foreach (var html in new[] { Story(narration: text), Story(action: text), Story(title: text), Story(character: text) }.Select(Rendered))
@@ -178,12 +183,39 @@ public sealed partial class MarkdownExportTests
         Assert.Contains("<blockquote>\n<p><strong>Mira:</strong></p>\n<ul>\n<li>rope</li>", Rendered(Story(action: "- rope\n- hook")));
     }
 
+    /// <summary>
+    /// Extensions of the viewers a story is shared into (GitHub, Obsidian, VS Code; Markdig's advanced pipeline renders most of them): highlights,
+    /// insertions, superscripts and math stay text, and so do Obsidian's hidden <c>%%</c> comments.
+    /// </summary>
+    [Theory]
+    [InlineData("a ==mark== b", "==mark==")]
+    [InlineData("x ++ins++ y", "++ins++")]
+    [InlineData("a^b^c", "a^b^c")]
+    [InlineData("E is $$y$$ here", "$$y$$")]
+    [InlineData("costs $x$ and $5", "$x$ and $5")]
+    [InlineData("a %%hidden%% b", "%%hidden%%")]
+    [InlineData("H~2~O", "H~2~O")]
+    public void Viewer_extensions_stay_text(string text, string literal)
+    {
+        foreach (var html in new[] { Story(narration: text), Story(action: text), Story(title: text), Story(character: text) }.Select(Rendered))
+        {
+            foreach (var tag in new[] { "<a", "<mark", "<ins", "<sup", "<sub", "<span", "<math", "<del" })
+            {
+                Assert.DoesNotContain(tag, html);
+            }
+            Assert.Contains(literal, html);
+        }
+    }
+
     [Fact]
     public void Plain_text_reads_as_written()
     {
         var html = Rendered(Story(narration: "Mira's map (old, torn): 3 roads; 50% fog! Is it \"north\"? A+B=C, a_b and 2*3."));
 
         Assert.Contains("<p>Mira's map (old, torn): 3 roads; 50% fog! Is it &quot;north&quot;? A+B=C, a_b and 2*3.</p>", html);
+        // The file itself reads too: ordinary punctuation gets no backslash, only what could be markup.
+        Assert.Contains("Mira's map (old, torn): 3 roads; 50% fog! Is it \"north\"? A+B\\=C, a\\_b and 2\\*3. At 12:30, note: done.",
+            MarkdownStory.Render(Story(narration: "Mira's map (old, torn): 3 roads; 50% fog! Is it \"north\"? A+B=C, a_b and 2*3. At 12:30, note: done.")));
     }
 
     [Fact]

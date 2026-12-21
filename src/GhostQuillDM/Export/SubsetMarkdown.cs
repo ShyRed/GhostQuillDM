@@ -15,8 +15,14 @@ public static partial class SubsetMarkdown
 {
     private const int MaxQuoteDepth = 8;
 
-    /// <summary>Characters escaped wherever they stand: they start inline markup other than the subset's, or escape it.</summary>
-    private const string AlwaysEscaped = "\\`*_[]<~|@";
+    /// <summary>
+    /// Characters escaped wherever they stand: they start inline markup other than the subset's, or escape it, in CommonMark or in the viewers'
+    /// extensions (<c>~</c> strikethrough and subscript, <c>=</c> highlight, <c>^</c> superscript, <c>$</c> math, <c>@</c> an email's autolink).
+    /// </summary>
+    private const string AlwaysEscaped = "\\`*_[]<~|@$^=";
+
+    /// <summary>Characters escaped where they are doubled: <c>++</c> marks an insertion, <c>%%</c> an Obsidian comment that hides its text.</summary>
+    private const string EscapedWhenDoubled = "+%";
 
     /// <summary>The ASCII punctuation CommonMark lets a backslash escape: one of them at a line's start is escaped, so no block can begin.</summary>
     private const string AsciiPunctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
@@ -97,7 +103,7 @@ public static partial class SubsetMarkdown
         while (i < lines.Length)
         {
             var line = lines[i];
-            if (line.Trim().Length == 0)
+            if (JsTrim(line).Length == 0)
             {
                 i++;
             }
@@ -120,7 +126,7 @@ public static partial class SubsetMarkdown
                     // Indented lines continue the item.
                     while (i < lines.Length && Continued().IsMatch(lines[i]) && !IsListItem(lines[i]))
                     {
-                        item.Add(lines[i++].Trim());
+                        item.Add(JsTrim(lines[i++]));
                     }
                     items.Add([.. item.Select(ParseInline)]);
                 }
@@ -129,9 +135,9 @@ public static partial class SubsetMarkdown
             else
             {
                 var paragraph = new List<List<Inline>>();
-                while (i < lines.Length && lines[i].Trim().Length > 0 && !IsQuote(lines[i]) && !IsListItem(lines[i]))
+                while (i < lines.Length && JsTrim(lines[i]).Length > 0 && !IsQuote(lines[i]) && !IsListItem(lines[i]))
                 {
-                    paragraph.Add(ParseInline(lines[i++].Trim()));
+                    paragraph.Add(ParseInline(JsTrim(lines[i++])));
                 }
                 blocks.Add(new Paragraph(paragraph));
             }
@@ -217,6 +223,21 @@ public static partial class SubsetMarkdown
         return -1;
     }
 
+    /// <summary>The text without the white space at either end, as JavaScript's <c>trim()</c> takes it (a byte order mark too, unlike .NET's).</summary>
+    private static string JsTrim(string text)
+    {
+        var (from, to) = (0, text.Length);
+        while (from < to && IsSpace(text[from]))
+        {
+            from++;
+        }
+        while (to > from && IsSpace(text[to - 1]))
+        {
+            to--;
+        }
+        return text[from..to];
+    }
+
     private static bool NextIs(string text, int at, char ch) => at < text.Length && text[at] == ch;
 
     private static bool IsSpace(char c) => char.IsWhiteSpace(c) || c == '\uFEFF';
@@ -290,7 +311,7 @@ public static partial class SubsetMarkdown
 
     /// <summary>
     /// Text escaped so it stays text: the characters of <see cref="AlwaysEscaped"/>, an entity's <c>&amp;</c>, at a line's start its first ASCII
-    /// punctuation and the <c>.</c> or <c>)</c> after a number (an ordered list), and the parts of GitHub's autolinks (<c>://</c>, <c>www.</c>);
+    /// punctuation and the <c>.</c> or <c>)</c> after a number (an ordered list), doubled <c>+</c> and <c>%</c>, a scheme's colon and <c>www.</c>;
     /// with <paramref name="hash"/> every <c>#</c> too (a heading's closing marks).
     /// </summary>
     /// <summary>Whether the character at <paramref name="i"/> could start markup other than the subset's, and so gets a backslash.</summary>
@@ -305,7 +326,26 @@ public static partial class SubsetMarkdown
         {
             return Entity().IsMatch(text.AsSpan(i));
         }
+        if (EscapedWhenDoubled.Contains(c, StringComparison.Ordinal))
+        {
+            return (i > 0 && text[i - 1] == c) || (i + 1 < text.Length && text[i + 1] == c);
+        }
+        if (c == ':')
+        {
+            return SchemeColon(text, i);
+        }
         return lineStart && i == 0 && AsciiPunctuation.Contains(c, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A colon right after a letter and right before something other than a space: where an autolink's scheme ends (<c>https://</c>,
+    /// <c>mailto:</c>, <c>tel:</c>). "12:30" and "note: done" keep theirs.
+    /// </summary>
+    private static bool SchemeColon(string text, int i)
+    {
+        var afterLetter = i > 0 && char.IsAsciiLetter(text[i - 1]);
+        var beforeText = i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]);
+        return afterLetter && beforeText;
     }
 
     private static string EscapeText(string text, bool lineStart, bool hash)
@@ -324,6 +364,6 @@ public static partial class SubsetMarkdown
         {
             result = result.Insert(number.Length, "\\");
         }
-        return Www().Replace(result.Replace("://", "\\://", StringComparison.Ordinal), match => match.Value[..3] + "\\.");
+        return Www().Replace(result, match => match.Value[..3] + "\\.");
     }
 }

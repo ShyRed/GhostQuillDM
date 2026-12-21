@@ -30,7 +30,7 @@ public sealed class ExportUiTests
           if (url.startsWith('i18n/')) return { ok: true, json: async () => JSON.parse(dictionaries[url.includes('/de.') ? 'de' : 'en']) };
           const reply = replies[url] ?? '500';
           const [status, body] = [Number(reply.slice(0, 3)), reply.slice(4)];
-          return { status, ok: status < 400, headers: { get: () => (body ? 'application/json' : 'text/plain') }, json: async () => JSON.parse(body) };
+          return { status, ok: status < 400, headers: { get: () => (body ? 'application/json' : 'text/plain') }, json: async () => JSON.parse(body), blob: async () => body };
         };
         """;
 
@@ -150,6 +150,28 @@ public sealed class ExportUiTests
 
         Assert.Contains("msg-error", html);
         Assert.Contains(text, html);
+    }
+
+    [Fact]
+    public void A_downloaded_export_stays_readable_for_a_minute_or_until_the_next_one_starts()
+    {
+        var shown = Run("en", """
+            const created = [], revoked = [], delays = [], clicks = [];
+            globalThis.URL = { createObjectURL: () => { created.push(`blob:${created.length}`); return created.at(-1); }, revokeObjectURL: (u) => revoked.push(u) };
+            globalThis.setTimeout = (f, ms) => { delays.push(ms); return delays.length; };
+            document.body = { append: () => {} };
+            const proto = Object.getPrototypeOf(el('a'));
+            proto.click = function () { clicks.push(this.html()); };
+            proto.remove = () => {};
+            const note = el('div');
+            await saveExport('/api/adventures/7/export/markdown', note);
+            const afterFirst = revoked.length;
+            await saveExport('/api/adventures/7/export/markdown', note);
+            return JSON.stringify({ created, revoked, afterFirst, delays, clicks: clicks.length, note: note.html() });
+            """, new() { ["/api/adventures/7/export/markdown"] = "200 # The Sunken Crown" });
+
+        // iOS Safari reads the file only once the user confirms: it is not revoked at once, but after a minute or when the next export starts.
+        Assert.Equal("""{"created":["blob:0","blob:1"],"revoked":["blob:0"],"afterFirst":0,"delays":[60000,60000],"clicks":2,"note":"<div></div>"}""", shown);
     }
 
     [Theory]

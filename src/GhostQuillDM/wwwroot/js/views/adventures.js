@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
@@ -273,8 +273,17 @@ export async function adventureView(app, id) {
   return root;
 }
 
-/** The error code a refused request answers with, or the status's own (as api.js names them). */
-const STATUS_CODES = { 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 429: 'too_many_requests' };
+// The object URL of the newest export handed to the browser. iOS Safari reads it only once the user confirms the download, so it is revoked a
+// minute later, or when the next export starts, whichever comes first.
+const KEEP_EXPORT_MS = 60_000;
+let handedOver = null;
+
+function revokeExport() {
+  if (!handedOver) return;
+  clearTimeout(handedOver.timer);
+  URL.revokeObjectURL(handedOver.href);
+  handedOver = null;
+}
 
 /** The file name a download's Content-Disposition gives: its UTF-8 filename* if there is one, else its filename. */
 function downloadName(disposition) {
@@ -292,6 +301,7 @@ function downloadName(disposition) {
  */
 export async function saveExport(url, note) {
   note.replaceChildren();
+  revokeExport();
   let response;
   try {
     response = await fetch(url, { credentials: 'same-origin' });
@@ -302,7 +312,7 @@ export async function saveExport(url, note) {
   if (!response.ok) {
     const isJson = (response.headers.get('content-type') || '').includes('json');
     const data = isJson ? await response.json().catch(() => null) : null;
-    note.replaceChildren(message('error', errorText(data?.error ?? STATUS_CODES[response.status] ?? 'server_error')));
+    note.replaceChildren(message('error', errorText(data?.error ?? FALLBACK[response.status] ?? 'server_error')));
     return;
   }
   const href = URL.createObjectURL(await response.blob());
@@ -310,12 +320,32 @@ export async function saveExport(url, note) {
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  handedOver = { href, timer: setTimeout(revokeExport, KEEP_EXPORT_MS) };
 }
 
-/** A link to an export: it works as a plain download, and a click fetches it first to say why when it is refused. */
+/** A click that asks for something of its own (a new tab or window, the context menu's save): left to the browser, as for any link. */
+const ownClick = (event) => event.button !== 0 || ['ctrlKey', 'metaKey', 'shiftKey', 'altKey'].some((key) => event[key]);
+
+/**
+ * A link to an export: it works as a plain download (a long press, a modified click), and a plain click fetches it first to say why when it is
+ * refused; a second click while that runs does nothing.
+ */
 function exportLink(className, href, label, note) {
-  return el('a', { class: className, href, download: true, onclick: (event) => { event.preventDefault(); saveExport(href, note); } }, label);
+  let running = false;
+  return el('a', {
+    class: className, href, download: true,
+    onclick: async (event) => {
+      if (ownClick(event)) return;
+      event.preventDefault();
+      if (running) return;
+      running = true;
+      try {
+        await saveExport(href, note);
+      } finally {
+        running = false;
+      }
+    },
+  }, label);
 }
 
 /**
