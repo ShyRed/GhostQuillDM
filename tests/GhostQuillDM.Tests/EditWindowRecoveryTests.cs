@@ -117,7 +117,11 @@ public sealed class EditWindowRecoveryTests : IDisposable
         using (var after = App(hook))
         {
             (await after.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
-            await PlayEvents.WaitUntilAsync(() => hook.Finals.Count > 0, "the resumed job");
+            // The outbox resumes the job at startup, in the background: wait for its outcome in the database (done, or given up), with a bound
+            // generous enough for a loaded machine, rather than for the hook within a fixed time.
+            await PlayEvents.WaitUntilAsync(
+                () => after.Text("SELECT state FROM turn_final_jobs WHERE adventure_id = $id AND hook = 'recording' AND round = 1", id) is "done" or "failed",
+                "the resumed job's outcome", TimeSpan.FromSeconds(60));
             var final = Assert.Single(hook.Finals);
             Assert.Equal((id, 1, "Round one."), (final.AdventureId, final.Round, final.Text));
         }

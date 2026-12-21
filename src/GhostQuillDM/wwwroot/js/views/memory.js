@@ -1,6 +1,7 @@
-// The admins' view of an adventure's memory (#17, ADR-0021): what the Archivist derived from each final round (summaries, facts with
-// importance, visibility and entities, threads with their history) and its jobs, with the rebuild. DM-only facts are shown, marked: only
-// admins see this page. Every text is model or player text, so it is set as text, never as Markdown or HTML.
+// The admins' view of an adventure's memory (#17, ADR-0021; entity cards #18, ADR-0023): what the Archivist derived from each final round
+// (summaries, facts with importance, visibility and entities, threads with their history, entity cards with their history and notes) and its
+// jobs, with the rebuild. DM-only facts, cards and notes are shown, marked: only admins see this page (the players' Codex is #22). Every text
+// is model or player text, so it is set as text, never as Markdown or HTML.
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
@@ -50,16 +51,85 @@ function threadsCard(memory) {
           entry.note)))))));
 }
 
-function factItem(fact) {
+function visibilityBadge(visibility) {
+  return el('span', { class: `badge ${visibility === 'dm_only' ? 'badge-warning' : 'badge-active'}` }, label('memory.visibility', visibility));
+}
+
+/** A fact's entity names; those that stand for an entity card are bold and name the card in their tooltip. */
+function entityNames(fact, cards) {
+  return fact.entities.flatMap((name, i) => {
+    const card = cards.get(fact.entityCards?.[i]);
+    return [i > 0 ? ', ' : '', card ? el('strong', { title: t('memory.linkedCard', { name: card.name }) }, name) : name];
+  });
+}
+
+function factItem(fact, cards) {
   return el('li', { class: 'memory-fact' },
     el('span', {}, fact.text),
     el('span', { class: 'memory-tags' },
       el('span', { class: 'badge' }, t('memory.importance', { importance: fact.importance })),
-      el('span', { class: `badge ${fact.visibility === 'dm_only' ? 'badge-warning' : 'badge-active'}` }, label('memory.visibility', fact.visibility)),
-      fact.entities.length > 0 ? el('span', { class: 'muted' }, t('memory.entities', { names: fact.entities.join(', ') })) : null));
+      visibilityBadge(fact.visibility),
+      fact.entities.length > 0 ? el('span', { class: 'muted' }, t('memory.about'), ' ', entityNames(fact, cards)) : null));
 }
 
-function roundCard(round, memories) {
+/** One value of a card's history as a line: the round, the field and its value (aliases one per line in the API, shown as a list). */
+function historyItem(value) {
+  const shown = value.field === 'aliases' ? (value.value === '' ? t('memory.card.noAliases') : value.value.split('\n').join(', '))
+    : value.field === 'kind' ? label('memory.kind', value.value)
+      : value.field === 'status' ? label('memory.cardStatus', value.value)
+        : value.field === 'visibility' ? label('memory.visibility', value.value)
+          : value.value;
+  return el('li', {},
+    el('span', { class: 'muted' }, `${t('memory.round', { round: value.round })} · ${label('memory.field', value.field)}: `),
+    shown,
+    value.pinned ? [' ', el('span', { class: 'badge badge-warning' }, t('memory.pinned'))] : null,
+    value.source === 'archivist' ? null : [' ', el('span', { class: 'muted' }, `(${label('memory.source', value.source)})`)]);
+}
+
+/**
+ * A folding section that stays open across the view's reloads (it polls while the Archivist works): `opened` holds the keys of the open
+ * ones, kept by the view.
+ */
+function folding(opened, key, summary, content) {
+  return el('details', {
+    class: 'memory-details',
+    open: opened.has(key),
+    ontoggle: (event) => (event.target.open ? opened.add(key) : opened.delete(key)),
+  }, el('summary', {}, summary), content);
+}
+
+function cardItem(card, facts, opened) {
+  const about = facts.filter((f) => (f.entityCards ?? []).includes(card.id));
+  return el('li', { class: `memory-card${card.status === 'retired' ? ' memory-retired' : ''}` },
+    el('div', { class: 'memory-head' },
+      el('strong', {}, card.name),
+      el('span', { class: 'badge' }, label('memory.kind', card.kind)),
+      el('span', { class: `badge ${card.status === 'retired' ? 'badge-locked' : 'badge-active'}` }, label('memory.cardStatus', card.status)),
+      visibilityBadge(card.visibility),
+      card.origin === 'character' ? el('span', { class: 'badge badge-state' }, t('memory.card.fromCharacter')) : null,
+      card.sharedName ? el('span', { class: 'badge badge-warning', title: t('memory.card.sharedNameHint') }, t('memory.card.sharedName')) : null),
+    card.aliases.length > 0 ? el('p', { class: 'muted' }, t('memory.card.aliases', { names: card.aliases.join(', ') })) : null,
+    card.description ? el('p', {}, card.description) : null,
+    el('p', { class: 'muted' }, t('memory.card.created', { round: card.round }),
+      card.pinned.length > 0 ? [' · ', t('memory.card.pinnedFields', { fields: card.pinned.map((f) => label('memory.field', f)).join(', ') })] : null),
+    card.notes.length === 0 ? null : el('ol', { class: 'memory-history' }, card.notes.map((note) => el('li', {},
+      el('span', { class: 'muted' }, `${t('memory.round', { round: note.round })}: `), note.text, ' ', visibilityBadge(note.visibility)))),
+    folding(opened, `history-${card.id}`, t('memory.card.history', { count: card.history.length }),
+      el('ol', { class: 'memory-history' }, card.history.map(historyItem))),
+    about.length === 0 ? null : folding(opened, `facts-${card.id}`, t('memory.card.facts', { count: about.length }),
+      el('ul', { class: 'memory-history' }, about.map((f) => el('li', {},
+        el('span', { class: 'muted' }, `${t('memory.round', { round: f.round })}: `), f.text, ' ', visibilityBadge(f.visibility))))));
+}
+
+function cardsCard(memory, opened) {
+  const facts = memory.memories.filter((m) => m.kind === 'fact');
+  return el('section', { class: 'card' },
+    el('h2', {}, t('memory.cards')),
+    memory.cards.length === 0 ? el('p', { class: 'muted' }, t('memory.noCards')) : el('ul', { class: 'memory-list memory-cards' },
+      memory.cards.map((card) => cardItem(card, facts, opened))));
+}
+
+function roundCard(round, memories, cards) {
   const summary = memories.find((m) => m.kind === 'round_summary');
   const facts = memories.filter((m) => m.kind === 'fact');
   return el('section', { class: 'card memory-round' },
@@ -68,7 +138,7 @@ function roundCard(round, memories) {
       round.sceneEnded ? el('span', { class: 'badge badge-state' }, t('memory.sceneEnded')) : null,
       round.dropped > 0 ? el('span', { class: 'badge badge-warning' }, t('memory.dropped', { count: round.dropped })) : null),
     summary ? el('p', {}, summary.text, ' ', el('span', { class: 'badge' }, t('memory.importance', { importance: summary.importance }))) : null,
-    facts.length > 0 ? el('ul', { class: 'memory-list' }, facts.map(factItem)) : null);
+    facts.length > 0 ? el('ul', { class: 'memory-list' }, facts.map((fact) => factItem(fact, cards))) : null);
 }
 
 /**
@@ -90,19 +160,23 @@ export async function memoryView(app, adventureId) {
 
   let timer = null;
   let stopped = false;
+  // The cards' open history and facts sections, by card, kept across reloads.
+  const opened = new Set();
 
   async function load() {
     clearTimeout(timer);
     const memory = await api('GET', `/api/admin/adventures/${adventureId}/memory`);
     heading.textContent = t('memory.title', { title: memory.title });
     const rounds = [...memory.rounds].reverse();
+    const cards = new Map(memory.cards.map((card) => [card.id, card]));
     body.replaceChildren(
       jobsCard(memory),
       threadsCard(memory),
+      cardsCard(memory, opened),
       el('h2', {}, t('memory.rounds')),
       rounds.length === 0
         ? el('p', { class: 'muted' }, t('memory.none'))
-        : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round)))));
+        : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round), cards))));
     // Look again soon while the Archivist works or a job is due within moments; slowly while jobs only wait for a later try; not at all
     // when nothing is left to do.
     const delay = nextLook(memory.jobs);

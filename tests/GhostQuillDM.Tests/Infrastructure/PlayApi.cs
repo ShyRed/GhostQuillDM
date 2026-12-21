@@ -258,10 +258,10 @@ public static class PlayEvents
         }
     }
 
-    /// <summary>Waits until <paramref name="condition"/> holds, at most 10 seconds.</summary>
-    public static async Task WaitUntilAsync(Func<bool> condition, string what)
+    /// <summary>Waits until <paramref name="condition"/> holds, at most 10 seconds (or <paramref name="bound"/>).</summary>
+    public static async Task WaitUntilAsync(Func<bool> condition, string what, TimeSpan? bound = null)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        var deadline = DateTime.UtcNow + (bound ?? TimeSpan.FromSeconds(10));
         while (!condition())
         {
             if (DateTime.UtcNow > deadline)

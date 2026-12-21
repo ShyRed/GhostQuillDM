@@ -9,10 +9,14 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 
 /// <summary>
 /// Everything one Archivist job reads (ADR-0021): the round's every action in full (never its condensed version; holding back included), its
-/// rolls, the final DM turn's narration (without its tags), the open threads, the player characters' names, and the adventure language.
+/// rolls, the final DM turn's narration (without its tags), the open threads, the player characters' names, the adventure language, and the
+/// adventure's entity cards as of the round (#18; the prompt shows those the round involves, <see cref="ArchivistPrompts.InvolvedCards"/>), and
+/// the character names no card may take (<see cref="NameHolders"/>: the round's player characters, and in a live pass today's too), and the
+/// names of today's player characters (<see cref="Players"/>), whose mentions never trigger a card.
 /// </summary>
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
-    IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads);
+    IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,
+    IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players);
 
 /// <summary>
 /// Builds the Archivist's prompt from the templates of the adventure language (<c>archivist-system</c>, <c>archivist-user</c>,
@@ -28,6 +32,27 @@ public static class ArchivistPrompts
     /// </summary>
     public static int MaxTokens(int contextSize) => Math.Max(256, Math.Min(4000, contextSize / 2));
 
+    /// <summary>The most cards the Archivist is shown for one round.</summary>
+    public const int MaxCards = 12;
+
+    /// <summary>The most notes shown per card: its newest.</summary>
+    public const int NotesPerCard = 2;
+
+    /// <summary>
+    /// The cards the round involves, most involved first, at most <see cref="MaxCards"/> (#18, ADR-0023): those whose name or alias the round's
+    /// actions or the narration mention (<see cref="AliasMatcher"/>, in the order of their first mention), then those the open threads mention
+    /// (their titles and newest notes). Retired cards are included, so the Archivist does not create them again. A card's term that is a
+    /// player character's name or a word of one is no trigger (<see cref="EntityCards.TriggerTerms"/>).
+    /// </summary>
+    public static IReadOnlyList<EntityCard> InvolvedCards(ArchivistInput input)
+    {
+        var matcher = new AliasMatcher(input.Cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, input.Players))));
+        var round = string.Join("\n", input.Actions.Where(a => !a.HoldingBack).Select(a => a.Text).Append(input.Narration));
+        var threads = string.Join("\n", input.OpenThreads.Select(t => $"{t.Title}\n{t.Note}"));
+        var byId = input.Cards.ToDictionary(c => c.Id);
+        return [.. matcher.Find(round).Concat(matcher.Find(threads)).Distinct().Take(MaxCards).Select(id => byId[id])];
+    }
+
     /// <summary>
     /// The messages for <paramref name="input"/>. Actions are read in full; only if the round would not fit the provider's context at all (by the
     /// DM prompt's estimate, after the reply's tokens) are the longest actions cut to an equal share, ending in the cut marker, so the round is
@@ -39,8 +64,9 @@ public static class ArchivistPrompts
         var marker = PromptTemplates.Text(language, "cut-marker");
         var system = PromptTemplates.Text(language, "archivist-system");
         var texts = input.Actions.Select(a => a.HoldingBack ? "" : DmPrompts.UnfencedName(a.Text.Trim())).ToArray();
-        var empty = User(input, Render(language, input.Actions, new string[texts.Length]));
         var budget = (int)Math.Floor(Math.Max(0, input.ContextSize - MaxTokens(input.ContextSize)) * DmPrompts.CharsPerToken(language));
+        var cards = Cards(language, InvolvedCards(input), budget / 4);
+        var empty = User(input, Render(language, input.Actions, new string[texts.Length]), cards);
         var fixedLength = DmPrompts.Length(LlmGateway.WithSchema([new ChatMessage("system", system)], ArchivistSchema.Schema, language)[0].Content)
             + DmPrompts.Length(empty) + (2 * (int)Math.Ceiling(DmPrompts.MessageOverheadTokens * DmPrompts.CharsPerToken(language)));
         var lengths = texts.Select(DmPrompts.Length).ToArray();
@@ -53,11 +79,55 @@ public static class ArchivistPrompts
         return
         [
             new ChatMessage("system", system),
-            new ChatMessage("user", User(input, Render(language, input.Actions, texts))),
+            new ChatMessage("user", User(input, Render(language, input.Actions, texts), cards)),
         ];
     }
 
-    private static string User(ArchivistInput input, string actions)
+    /// <summary>
+    /// The involved cards as the prompt shows them (<c>archivist-card</c>), most involved first, as many as fit in <paramref name="room"/>
+    /// characters (a quarter of the prompt's budget, so the round itself keeps most of it).
+    /// </summary>
+    private static string Cards(string language, IReadOnlyList<EntityCard> cards, int room)
+    {
+        var shown = new List<string>();
+        var used = 0;
+        foreach (var text in cards.Select(c => Card(language, c)))
+        {
+            used += DmPrompts.Length(text) + 1;
+            if (used > room)
+            {
+                break;
+            }
+            shown.Add(text);
+        }
+        return shown.Count == 0 ? PromptTemplates.Text(language, "none") : string.Join("\n", shown);
+    }
+
+    /// <summary>One card: its name, kind, status, visibility, aliases, description, pinned fields and newest notes; model text unfenced.</summary>
+    private static string Card(string language, EntityCard card)
+    {
+        var none = PromptTemplates.Text(language, "none");
+        var notes = card.Notes.TakeLast(NotesPerCard).Select(n => PromptTemplates.Render(language, "archivist-card-note", new Dictionary<string, string>
+        {
+            ["round"] = n.Round.ToString(CultureInfo.InvariantCulture),
+            ["visibility"] = n.Visibility,
+            ["text"] = DmPrompts.Unfenced(n.Text),
+        })).ToList();
+        return PromptTemplates.Render(language, "archivist-card", new Dictionary<string, string>
+        {
+            ["name"] = DmPrompts.UnfencedName(card.Name),
+            // An NPC's card says so: it may share a name with another card, and the two must be told apart.
+            ["kind"] = card.CharacterId is null ? card.Kind : $"{card.Kind}, {PromptTemplates.Text(language, "archivist-card-former")}",
+            ["status"] = card.Status,
+            ["visibility"] = card.Visibility,
+            ["aliases"] = card.Aliases.Count == 0 ? none : string.Join(", ", card.Aliases.Select(DmPrompts.UnfencedName)),
+            ["description"] = card.Description.Length == 0 ? none : DmPrompts.Unfenced(card.Description),
+            ["pinned"] = card.Pinned.Count == 0 ? none : string.Join(", ", EntityCards.Fields.Where(card.IsPinned)),
+            ["notes"] = notes.Count == 0 ? none : string.Join(" / ", notes),
+        });
+    }
+
+    private static string User(ArchivistInput input, string actions, string cards)
     {
         var language = input.Language;
         return PromptTemplates.Render(language, "archivist-user", new Dictionary<string, string>(StringComparer.Ordinal)
@@ -74,6 +144,7 @@ public static class ArchivistPrompts
                     ["title"] = DmPrompts.Unfenced(t.Title),
                     ["note"] = DmPrompts.Unfenced(t.Note),
                 }))),
+            ["cards"] = cards,
             ["actions"] = actions,
             ["checks"] = Rolls(language, input.Rolls),
             ["narration"] = DmPrompts.Unfenced(input.Narration.Trim()),
