@@ -762,5 +762,20 @@
   "memory.job.skipped": "übersprungen",
   "settings.unchanged": "Nichts geändert.",
   "error.hook_not_registered": "Diese Arbeit gehört zu einem Teil des Servers, den es nicht mehr gibt; sie lässt sich nicht erneut versuchen, nur überspringen.",
-  "jobs.hookGone": "Ihren Teil des Servers gibt es nicht mehr: Sie lässt sich nicht erneut versuchen, nur überspringen."
+  "jobs.hookGone": "Ihren Teil des Servers gibt es nicht mehr: Sie lässt sich nicht erneut versuchen, nur überspringen.",
+  "adventures.yourTurn": "Du bist dran",
+  "adventures.needs.retry": "Braucht dich: DM-Zug fehlgeschlagen, erneut versuchen",
+  "adventures.needs.deadline_waiting": "Braucht dich: Zugfrist abgelaufen, niemand hat gehandelt",
+  "adventures.editWindow": "Letzter DM-Zug noch bearbeitbar",
+  "notify.toggle": "Benachrichtigungen in diesem Browser",
+  "notify.hint": "Solange ein Tab von GhostQuillDM offen ist, sagt dir dieser Browser, wenn du dran bist, wenn der DM geschrieben hat und als Host, wenn ein DM-Zug fehlgeschlagen ist. Die Einstellung gilt für dein Konto in diesem Browser.",
+  "notify.denied": "Dieser Browser blockiert Benachrichtigungen für diese Seite. Erlaube sie in den Website-Einstellungen des Browsers und schalte sie dann hier ein.",
+  "notify.unsaved": "Dieser Browser speichert keine Daten für diese Seite und kann sich die Einstellung nicht merken: Benachrichtigungen bleiben aus.",
+  "notify.unsupported": "Dieser Browser kann keine Benachrichtigungen anzeigen.",
+  "notify.your_turn.title": "Du bist dran: {title}",
+  "notify.your_turn.body": "Der DM hat geschrieben. Was tust du?",
+  "notify.dm_turn.title": "Neuer DM-Zug: {title}",
+  "notify.dm_turn.body": "Der DM hat den nächsten Zug geschrieben.",
+  "notify.failed.title": "In Gedanken versunken: {title}",
+  "notify.failed.body": "Der DM-Zug ist fehlgeschlagen. Öffne das Abenteuer, um ihn erneut zu versuchen."
 }

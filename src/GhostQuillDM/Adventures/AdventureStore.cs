@@ -158,15 +158,32 @@ public sealed class AdventureStore(Db db)
         return requests;
     }
 
-    /// <summary>Adventures the user hosts, plays in or has a join request for; newest first.</summary>
+    /// <summary>
+    /// Adventures the user hosts, plays in or has a join request for, newest first, each with what the list says about its newest round
+    /// (<see cref="AdventureAttention"/>, #28). One query, however long the list: the newest round (<c>cur</c>), the newest DM turn the DM wrote
+    /// (<c>td</c>, its round <c>tr</c>) and everything about them are found by index per adventure, never by walking the rounds.
+    /// </summary>
     public async Task<List<AdventureSummary>> ListForUserAsync(long userId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command(
             $"""
             SELECT a.id, a.title, a.state, a.language, {Role} AS role, u.username, {PlayerCount}, a.max_players,
-                   (SELECT COUNT(*) FROM join_requests r WHERE r.adventure_id = a.id), a.created_at
+                   (SELECT COUNT(*) FROM join_requests r WHERE r.adventure_id = a.id), a.created_at,
+                   (SELECT d.status FROM dm_turns d WHERE d.round_id = cur.id ORDER BY d.attempt DESC LIMIT 1),
+                   EXISTS (SELECT 1 FROM rounds p JOIN dm_turns pd ON pd.round_id = p.id
+                           WHERE p.adventure_id = a.id AND p.number = cur.number - 1 AND pd.status = 'pending'),
+                   EXISTS (SELECT 1 FROM characters c WHERE c.adventure_id = a.id AND c.user_id = $user AND c.dead = 0 AND c.hp > 0
+                             AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.character_id = c.id)),
+                   cur.deadline_passed_at IS NOT NULL AND a.turn_deadline_seconds IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.kind = 'action'),
+                   tr.number, td.attempt, td.id IS NOT NULL AND tr.final_dm_turn_id IS NULL, cur.id
             FROM adventures a JOIN users u ON u.id = a.host_id
+            LEFT JOIN rounds cur ON cur.id = (SELECT n.id FROM rounds n WHERE n.adventure_id = a.id ORDER BY n.number DESC LIMIT 1)
+            LEFT JOIN dm_turns td ON td.id = (SELECT d.id FROM rounds r JOIN dm_turns d ON d.round_id = r.id
+                                              WHERE r.adventure_id = a.id AND d.status = 'done' AND d.kind <> 'edited'
+                                              ORDER BY r.number DESC, d.attempt DESC LIMIT 1)
+            LEFT JOIN rounds tr ON tr.id = td.round_id
             WHERE role IS NOT NULL
             ORDER BY a.created_at DESC, a.id DESC
             """).With("$user", userId);
@@ -174,19 +191,40 @@ public sealed class AdventureStore(Db db)
         var list = new List<AdventureSummary>();
         while (await reader.ReadAsync(ct))
         {
+            var state = AdventureText.ParseState(reader.GetString(2));
             list.Add(new AdventureSummary(
                 Id: reader.GetInt64(0),
                 Title: reader.GetString(1),
-                State: AdventureText.ParseState(reader.GetString(2)),
+                State: state,
                 Language: reader.GetString(3),
                 Role: AdventureText.ParseRole(reader.GetString(4)),
                 HostName: reader.GetString(5),
                 PlayerCount: reader.GetInt32(6),
                 MaxPlayers: reader.GetInt32(7),
                 JoinRequestCount: reader.GetInt32(8),
-                CreatedAt: ParseTime(reader.GetString(9))));
+                CreatedAt: ParseTime(reader.GetString(9)),
+                Attention: Attention(reader, state)));
         }
         return list;
+    }
+
+    /// <summary>
+    /// Reads <see cref="AdventureAttention"/> from the columns of <see cref="ListForUserAsync"/>, from 10 on. The player phase is open when the
+    /// newest round has no attempt at its DM turn and the turn before it is not being regenerated (as <c>RoundStore.CurrentAsync</c> reads it);
+    /// only an Active adventure takes actions or a Retry.
+    /// </summary>
+    private static AdventureAttention Attention(SqliteDataReader reader, AdventureState state)
+    {
+        var status = reader.GetNullableString(10);
+        var regenerating = reader.GetBoolean(11);
+        var active = state == AdventureState.Active;
+        var open = active && !reader.IsDBNull(17) && status is null && !regenerating;
+        return new AdventureAttention(
+            YourTurn: open && reader.GetBoolean(12),
+            RetryNeeded: active && status == "failed",
+            DeadlineWaiting: open && reader.GetBoolean(13),
+            EditWindow: state is AdventureState.Active or AdventureState.Paused && reader.GetBoolean(16) && !regenerating,
+            Turn: reader.IsDBNull(14) ? null : new TurnMarker(reader.GetInt32(14), reader.GetInt32(15)));
     }
 
     /// <summary>
