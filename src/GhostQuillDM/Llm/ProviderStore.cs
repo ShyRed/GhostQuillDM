@@ -5,6 +5,11 @@ using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Llm;
 
+/// <summary>
+/// An LLM provider as admins configure it (spec §7). <see cref="UtilityContextSize"/> is the utility model's own context size (#19), null when
+/// it has the provider's <see cref="ContextSize"/>; condensing, the tag extraction and the Archivist size their prompts by
+/// <see cref="UtilityContext"/>.
+/// </summary>
 public sealed record Provider(
     long Id,
     string Name,
@@ -13,7 +18,17 @@ public sealed record Provider(
     string NarrationModel,
     string? UtilityModel,
     int ContextSize,
-    int MaxParallel);
+    int MaxParallel,
+    int? UtilityContextSize = null)
+{
+    /// <summary>The model background work runs on: the utility model, or the narration model when none is named.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string UtilityModelOrNarration => UtilityModel ?? NarrationModel;
+
+    /// <summary>The utility model's context size: its own, or the provider's.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int UtilityContext => UtilityContextSize ?? ContextSize;
+}
 
 /// <summary>One model of a provider, which provider's job queue its calls wait in, and the provider's name (for the call log).</summary>
 public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint, string ProviderName = "");
@@ -26,14 +41,15 @@ public sealed record ProviderInput(
     string? NarrationModel,
     string? UtilityModel,
     int? ContextSize,
-    int? MaxParallel);
+    int? MaxParallel,
+    int? UtilityContextSize = null);
 
 /// <summary>LLM providers configured by admins. API keys are encrypted at rest with Data Protection.</summary>
 public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection, TimeProvider clock)
 {
     private readonly IDataProtector _protector = dataProtection.CreateProtector("GhostQuillDM.Providers.ApiKey.v1");
 
-    private const string Columns = "id, name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel";
+    private const string Columns = "id, name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, utility_context_size";
 
     public static bool IsValid(ProviderInput input) =>
         !string.IsNullOrWhiteSpace(input.Name)
@@ -41,6 +57,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         && Uri.TryCreate(input.BaseUrl, UriKind.Absolute, out var uri)
         && uri.Scheme is "http" or "https"
         && input.ContextSize is null or (>= 1024 and <= 2_000_000)
+        && input.UtilityContextSize is null or (>= 1024 and <= 2_000_000)
         && input.MaxParallel is null or (>= 1 and <= 64);
 
     public async Task<List<Provider>> ListAsync(CancellationToken ct = default)
@@ -106,8 +123,9 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         await using var connection = await db.OpenAsync(ct);
         await using var command = connection.Command(
             """
-            INSERT INTO providers (name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, created_at)
-            VALUES ($name, $url, $key, $narration, $utility, $context, $parallel, $created)
+            INSERT INTO providers (name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, utility_context_size,
+                created_at)
+            VALUES ($name, $url, $key, $narration, $utility, $context, $parallel, $utilityContext, $created)
             RETURNING id
             """);
         Bind(command, input);
@@ -126,7 +144,7 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         await using var command = connection.Command(
             $"""
             UPDATE providers SET name = $name, base_url = $url, narration_model = $narration, utility_model = $utility,
-                context_size = $context, max_parallel = $parallel{keySql}
+                context_size = $context, max_parallel = $parallel, utility_context_size = $utilityContext{keySql}
             WHERE id = $id
             """).With("$id", id);
         Bind(command, input);
@@ -150,7 +168,8 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         .With("$narration", input.NarrationModel!.Trim())
         .With("$utility", string.IsNullOrWhiteSpace(input.UtilityModel) ? null : input.UtilityModel.Trim())
         .With("$context", input.ContextSize ?? 8192)
-        .With("$parallel", input.MaxParallel ?? 1);
+        .With("$parallel", input.MaxParallel ?? 1)
+        .With("$utilityContext", input.UtilityContextSize);
 
     private static Provider Read(SqliteDataReader r) => new(
         Id: r.GetInt64(0),
@@ -160,5 +179,6 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         NarrationModel: r.GetString(4),
         UtilityModel: r.GetNullableString(5),
         ContextSize: r.GetInt32(6),
-        MaxParallel: r.GetInt32(7));
+        MaxParallel: r.GetInt32(7),
+        UtilityContextSize: r.IsDBNull(8) ? null : r.GetInt32(8));
 }

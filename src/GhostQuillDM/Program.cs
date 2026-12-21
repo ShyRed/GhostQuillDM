@@ -66,6 +66,7 @@ builder.Services.AddSingleton(services => new LlmClient(LlmClient.CreateHttpClie
 builder.Services.AddSingleton(sp => new LlmJobQueue(sp.GetRequiredService<ProviderStore>().GetMaxParallelAsync));
 builder.Services.AddSingleton<CallLog>();
 builder.Services.AddSingleton<CallLogStore>();
+builder.Services.AddSingleton<TokenCalibrationStore>();
 builder.Services.AddHostedService<CallLogWriter>();
 builder.Services.AddSingleton<CallLogPruner>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CallLogPruner>());
