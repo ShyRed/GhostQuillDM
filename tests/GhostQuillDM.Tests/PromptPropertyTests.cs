@@ -247,13 +247,16 @@ public sealed partial class PromptPropertyTests
         var random = new Random(9);
         var failures = new List<string>();
         var compared = 0;
-        foreach (var language in new[] { "de", "en" })
-        foreach (var context in new[] { 4096, 6144, 8192, 16384 })
-        foreach (var players in new[] { 2, 3, 4 })
-        foreach (var sheet in new[] { 400, 1300 })
-        foreach (var bibleLength in new[] { 2000, 8000 })
-        foreach (var narration in new[] { 600, 1500, 3000 })
-        foreach (var action in new[] { 100, 400, 1500 })
+        var shapes =
+            from language in new[] { "de", "en" }
+            from context in new[] { 4096, 6144, 8192, 16384 }
+            from players in new[] { 2, 3, 4 }
+            from sheet in new[] { 400, 1300 }
+            from bibleLength in new[] { 2000, 8000 }
+            from narration in new[] { 600, 1500, 3000 }
+            from action in new[] { 100, 400, 1500 }
+            select (language, context, players, sheet, bibleLength, narration, action);
+        foreach (var (language, context, players, sheet, bibleLength, narration, action) in shapes)
         {
             var adventure = Table(random, language, players, sheet);
             var history = Enumerable.Range(0, 6).Select(r => new PastRound(r,
