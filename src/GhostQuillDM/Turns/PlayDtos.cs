@@ -207,12 +207,18 @@ public sealed record OwnAction(string Text, DateTimeOffset UpdatedAt, CondensedA
 /// </summary>
 /// <summary>
 /// The host's early warning (#19, <c>GET /api/adventures/{id}/dm-context</c>): the smallest context size with a usable DM prompt for the adventure
-/// as it is, and its provider's context size (null without a provider); <see cref="TooSmall"/> when every DM turn would fail with
-/// <c>context_too_small</c>.
+/// as it is, its provider's context size (null without a provider), and the read limit on it (<see cref="ReadLimit"/>, per action, for the
+/// characters it has now). <see cref="TooSmall"/> when every DM turn would fail with <c>context_too_small</c>; <see cref="Cramped"/> when the DM
+/// would read less than <see cref="ComfortableReadLimit"/> characters of each action (German tables of three or four at 8k): 16k is recommended.
 /// </summary>
-public sealed record DmContextCheck(int Minimum, int? ContextSize)
+public sealed record DmContextCheck(int Minimum, int? ContextSize, int ReadLimit = 0)
 {
+    /// <summary>The least read limit worth playing with: below it nearly every action is condensed to a few sentences.</summary>
+    public const int ComfortableReadLimit = 500;
+
     public bool TooSmall => ContextSize < Minimum;
+
+    public bool Cramped => !TooSmall && ContextSize is not null && ReadLimit < ComfortableReadLimit;
 }
 
 public sealed record RoundResponse(

@@ -86,6 +86,8 @@
   "providers.calibrationLine": "{model}, {language}: {ratio} characters per token, from {calls} calls",
   "providers.calibrationReset": "{model}, {language}: back to the cautious estimate after the server refused {overflows} prompt(s) as too long for its context",
   "adventures.contextTooSmall": "This adventure needs a context of at least about {minimum} tokens for a usable DM turn, but its provider has {size}: every DM turn would fail as \"context too small\". Pick a provider with a larger context, or shorten the premise or the character sheets.",
+  "providers.contextHint": "A context of {size} tokens is enough for small tables, but German tables of three or four players then get only a few hundred characters of each action read in full. 16k (16,384) is recommended.",
+  "adventures.contextCramped": "At its provider's {size} tokens of context the DM reads only about {limit} characters of each action; longer actions are condensed to a few sentences. A provider with 16k (16,384) is recommended for this table.",
   "providers.maxParallel": "Max parallel calls",
   "providers.test": "Test",
   "providers.testTitle": "Test stream: {name}",

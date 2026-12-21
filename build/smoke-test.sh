@@ -619,14 +619,21 @@ echo "== DM prompt with memory: a later DM turn reads its compacted older rounds
 curl -fsS -b "$JAR" "$URL/api/admin/adventures/${ADVENTURE_ID}/calls" >"$WORK/calls-memory.json"
 MEMORY_CALL_ID="$("$PYTHON" -c 'import json, sys; print(next(c["id"] for c in json.load(open(sys.argv[1], encoding="utf-8"))["calls"] if c["purpose"] == "dm_turn" and c["round"] == 10))' "$WORK/calls-memory.json")"
 curl -fsS -b "$JAR" "$URL/api/admin/calls/${MEMORY_CALL_ID}" >"$WORK/memory-call.json"
-"$PYTHON" - "$WORK/memory-call.json" <<'PY' || fail "round 10's DM prompt does not read the memory"
-import json, sys
+"$PYTHON" - "$WORK/memory-call.json" "$GhostQuill__DataDirectory/ghostquill.db" <<'PY' || fail "round 10's DM prompt does not read the memory"
+import json, re, sqlite3, sys
 call = json.load(open(sys.argv[1], encoding="utf-8"))
+# Where round 10's verbatim window started, as the server recorded it (whatever the calibration made of the smaller context).
+with sqlite3.connect(sys.argv[2], timeout=30) as db:
+    (start,) = db.execute("SELECT d.verbatim_from FROM dm_turns d JOIN rounds r ON r.id = d.round_id WHERE r.number = 10 AND d.status = 'done' "
+                          "ORDER BY d.attempt DESC LIMIT 1").fetchone()
 prompt = "\n".join(m["content"] for m in call["messages"])
 last = call["messages"][-1]["content"]
 system = call["messages"][0]["content"]
-# On the smaller context the older rounds are compacted: round 7 is there as its summary, and the opening is no longer verbatim.
-assert "<earlier-rounds>" in system and "Runde 7: In Runde 7 handelten" in system, system[-3000:]
+# On the smaller context the older rounds are compacted: the window starts later, the round before it is there as its summary, and the opening
+# is no longer verbatim.
+assert start and start > 0, start
+assert "<earlier-rounds>" in system and f"Runde {start - 1}: In Runde {start - 1} handelten" in system, (start, system[-3000:])
+assert all(int(n) < start for n in re.findall(r"^Runde (\d+): ", system[system.index("<earlier-rounds>\n"):], re.M)), (start, system[-3000:])
 assert not any(m["role"] == "assistant" and "Willkommen, Reisende" in m["content"] for m in call["messages"]), [m["content"][:60] for m in call["messages"]]
 # The cave, which the newest DM turn names, is a card in the round's notes, before the actions.
 assert "<dm-notes>" in last and "### Drachenhöhle (Ort)" in last, last[:2000]

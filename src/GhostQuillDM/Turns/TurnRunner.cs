@@ -15,7 +15,7 @@ namespace GhostQuillDM.Turns;
 /// regenerate again (ADR-0017).
 /// </summary>
 public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser condenser, Archivist archivist, DmMemoryReader memory,
-    TurnDeadlines deadlines, FeedHub hub, TimeProvider clock, IOptions<GhostQuillOptions> options)
+    TurnDeadlines deadlines, FeedHub hub, TimeProvider clock, IOptions<GhostQuillOptions> options, ILogger<TurnRunner> logger)
 {
     /// <summary>
     /// Starts writing attempt <paramref name="job"/>. Call it from the command that started the turn, after its commit. Before the
@@ -40,7 +40,14 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
                     turn = turn with { Memory = await memory.ReadAsync(job.AdventureId, job.Round, input.Adventure.Language,
                         [.. input.Adventure.Characters.Select(c => c.Name)], Query(turn), cancel) };
                 }
-                return DmPrompts.TryPlan(turn) is { } plan ? new TurnPrompt(plan.Messages, plan.Reads, plan.VerbatimFrom, plan.SummariesFrom) : null;
+                if (DmPrompts.TryPlan(turn, out var failure) is { } plan)
+                {
+                    return new TurnPrompt(plan.Messages, plan.Reads, plan.VerbatimFrom, plan.SummariesFrom);
+                }
+                // The turn fails as context_too_small; the log says which check refused (a code, no story text).
+                logger.LogInformation("The DM turn of round {Round} of adventure {Adventure} has no prompt on a context of {Context} tokens: {Reason}", job.Round,
+                    job.AdventureId, input.ContextSize, failure);
+                return null;
             }, FailAsync, cancel, input.MaxTokens));
     }
 

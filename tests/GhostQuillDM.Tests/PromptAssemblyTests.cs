@@ -378,9 +378,9 @@ public sealed class PromptAssemblyTests
         Assert.Equal(4.0, TokenEstimates.Smoothed("en", null, 0, 4.0));
         Assert.Equal(3.5, TokenEstimates.Smoothed("en", 4.0, 1, 3.0), 3);
         Assert.Equal(4.0 + (0.2 * (2.0 - 4.0)), TokenEstimates.Smoothed("en", 4.0, 20, 2.0), 3);
-        // Within 0.6 to 1.6 times the seed.
-        Assert.Equal((1.92, 5.12), (TokenEstimates.Bounds("en").Lowest, TokenEstimates.Bounds("en").Highest), new RatioComparer());
-        Assert.Equal(3.2 * 1.6, TokenEstimates.Smoothed("en", null, 0, 9.0), 6);
+        // Within 0.6 to 1.3 times the seed.
+        Assert.Equal((1.92, 4.16), (TokenEstimates.Bounds("en").Lowest, TokenEstimates.Bounds("en").Highest), new RatioComparer());
+        Assert.Equal(3.2 * 1.3, TokenEstimates.Smoothed("en", null, 0, 9.0), 6);
         Assert.Equal(2.7 * 0.6, TokenEstimates.Smoothed("de", 1.7, 30, 1.0), 6);
         // The seed without a measurement, with no margin; a measured ratio less the margin, rounded down to a twentieth.
         Assert.Equal((3.2, 2.7), (TokenEstimates.Effective("en", null), TokenEstimates.Effective("de", null)));

@@ -434,7 +434,7 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
         var row = Assert.Single(await calibration.ListAsync(table.ProviderId));
         Assert.Equal((null, 0, 1), (row.PromptCharsPerToken, row.PromptSamples, row.OutputSamples));
-        // Real samples stay within 0.6 to 1.6 times the seed, and are used less the margin.
+        // Real samples stay within 0.6 to 1.3 times the seed, and are used less the margin.
         for (var n = 0; n < 5; n++)
         {
             await calibration.ObserveAsync(Call(table, prompt, (4000 / 4) + 8));
@@ -458,6 +458,9 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         var fits = await table.Alice.GetFromJsonAsync<JsonElement>($"/api/adventures/{table.Id}/dm-context");
         Assert.False(fits.GetProperty("tooSmall").GetBoolean());
         Assert.Equal(8192, fits.GetProperty("contextSize").GetInt32());
+        // One English player at 8k: the DM reads plenty of each action, no need for more.
+        Assert.InRange(fits.GetProperty("readLimit").GetInt32(), 500, 20_000);
+        Assert.False(fits.GetProperty("cramped").GetBoolean());
 
         await SetProviderAsync(table, 2048);
         var small = await table.Alice.GetFromJsonAsync<JsonElement>($"/api/adventures/{table.Id}/dm-context");
@@ -489,5 +492,34 @@ public sealed class PromptBudgetTests : IAsyncDisposable
         }
         Assert.False(index.Holds(table.Id));
         Assert.True(index.Holds(10_000 + CardIndex.Capacity - 1));
+    }
+
+    [Fact]
+    public async Task A_server_reporting_three_quarters_of_its_tokens_is_ignored_and_a_prompt_that_fills_the_context_steps_down_like_an_overflow()
+    {
+        var table = await Playing(Completion(QuietRound));
+        var calibration = _app.Services.GetRequiredService<TokenCalibrationStore>();
+        var prompt = new string('x', 4000);
+
+        // R4 of #19's re-review: the model really packs 3.2 characters per token, the server reports 75% of them (the rest from its cache).
+        for (var n = 0; n < 5; n++)
+        {
+            await calibration.ObserveAsync(Call(table, prompt, (int)(4000 / 3.2 * 0.75) + 8));
+        }
+        Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
+
+        // Honest samples raise the estimate; then a call whose prompt and reply cap reach the provider's 8,192 tokens resets it, a second steps down.
+        for (var n = 0; n < 5; n++)
+        {
+            await calibration.ObserveAsync(Call(table, prompt, (4000 / 4) + 8));
+        }
+        Assert.Equal(3.6, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2048)));
+        Assert.Equal(3.2, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"));
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, 8192 - 2000)));
+        Assert.Equal(2.85, await calibration.CharsPerTokenAsync(table.ProviderId, "fake-7b", "en"), 6);
+        // A prompt with room to spare is an ordinary sample.
+        Assert.True(await calibration.ObserveAsync(Call(table, prompt, (4000 / 3) + 8)));
+        Assert.Equal(2, (await calibration.ListAsync(table.ProviderId)).Single().Overflows);
     }
 }

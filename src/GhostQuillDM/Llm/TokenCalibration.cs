@@ -27,14 +27,15 @@ public static class TokenEstimates
     public const double SafetyMargin = 0.1;
 
     /// <summary>
-    /// The bounds of a sample, and of the estimate, as multiples of the language's seed. Tokenizers differ by about a third (research §5: Gemma
-    /// packs 10–15% more than Granite, which packs more than the seed); a server that reports a fraction of the tokens (only the ones not cached,
-    /// or after silently cutting the prompt to a smaller loaded context) would otherwise inflate every budget. A sample outside them is not a
+    /// The bounds of a sample, and of the estimate, as multiples of the language's seed: down to 0.6, up to 1.3 (research §5: the measured
+    /// models packed up to 1.3 times the seed in prose; Gemma 10–15% more than Granite). The upper bound is tight on purpose: a server that reports
+    /// a fraction of the tokens (only those it did not cache, or after silently cutting the prompt to a smaller loaded context) would otherwise
+    /// inflate every budget, and a budget too large fails calls while one too small only shortens the prompt. A sample outside them is not a
     /// measurement and is ignored.
     /// </summary>
     public const double LowestFactor = 0.6;
 
-    public const double HighestFactor = 1.6;
+    public const double HighestFactor = 1.3;
 
     /// <summary>
     /// The weight of a new sample once the running mean has settled: the first samples are averaged (weight 1/n), later ones smoothed with this
@@ -124,7 +125,8 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
     /// prompt's code points over its prompt tokens less <see cref="TokenEstimates.MessageOverheadTokens"/> per message, and the reply's code points
     /// over its completion tokens less the reasoning tokens (a reasoning model's thinking is not reply text); samples outside
     /// <see cref="TokenEstimates.Bounds"/> are ignored. A call the server refused as too long for its context (<c>context_overflow</c>, or an HTTP
-    /// 400 that says so) resets the key's prompt estimate to the seed and counts the overflow. Returns whether anything was stored.
+    /// 400 that says so), or one whose reported prompt tokens and reply cap reach the model's context (the prompt barely fitted, or the server
+    /// cut it silently), resets the key's prompt estimate to the seed and counts the overflow. Returns whether anything was stored.
     /// </summary>
     public async Task<bool> ObserveAsync(CallRecord record, CancellationToken ct = default)
     {
@@ -132,7 +134,7 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
         {
             return false;
         }
-        var overflow = IsOverflow(record);
+        var overflow = IsOverflow(record) || await FillsContextAsync(record, ct);
         if (!overflow && (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || !Calibrating.Contains(record.Call.Purpose)
             || record.PromptTokens is null))
         {
@@ -207,6 +209,28 @@ public sealed class TokenCalibrationStore(Db db, TimeProvider clock)
         }
         await transaction.CommitAsync(ct);
         return true;
+    }
+
+    /// <summary>
+    /// Whether a successful call's reported prompt tokens and reply cap reach the context of the model it ran on (the narration model's for the
+    /// DM's calls, the utility model's for the rest): the estimate it was sized by was too high.
+    /// </summary>
+    private async Task<bool> FillsContextAsync(CallRecord record, CancellationToken ct)
+    {
+        if (record.Outcome != CallOutcomes.Ok || record.UsageEstimated || record.PromptTokens is not { } prompt || record.MaxTokens is not { } reply)
+        {
+            return false;
+        }
+        await using var connection = await db.OpenAsync(ct);
+        await using var find = connection.Command("SELECT context_size, COALESCE(utility_context_size, context_size) FROM providers WHERE id = $id")
+            .With("$id", record.ProviderId);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+        {
+            return false;
+        }
+        var narration = record.Call.Purpose is LlmPurposes.DmTurn or LlmPurposes.Regeneration or LlmPurposes.Opening or LlmPurposes.Bible;
+        return prompt + reply >= reader.GetInt32(narration ? 0 : 1);
     }
 
     /// <summary>Whether the server refused the call's prompt as too long for its context: a classified overflow, or an HTTP 400 that names the context.</summary>

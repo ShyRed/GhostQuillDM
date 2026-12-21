@@ -4,6 +4,7 @@ using GhostQuillDM.Adventures;
 using GhostQuillDM.Characters;
 using GhostQuillDM.Llm;
 using GhostQuillDM.Memory;
+using GhostQuillDM.Tests.Infrastructure;
 using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Tests;
@@ -97,7 +98,8 @@ public sealed partial class PromptPropertyTests
             var bible = Words(random, random.Next(4) switch { 0 => 1, 1 => 500, 2 => 5000, _ => 20_000 }, language);
             var input = new TurnInput(adventure, bible, rounds == 0 ? 1 : rounds, history, actions, context, maxTokens, checks, changes, perToken, memory);
             var acting = pcs.Select(c => new RevealedAction(null, c.Name, false, "")).ToList();
-            var limit = DmPrompts.ActionReadLimit(adventure, input.Round, acting, context, maxTokens, perToken, checks, changes);
+            var limit = DmPrompts.ActionReadLimit(adventure, input.Round, acting, context, maxTokens, perToken, checks, changes,
+                synopsis: memory is { Synopsis.Length: > 0 });
             var plan = DmPrompts.TryPlan(input);
             var shape = $"case {n}: {language} context {context} reply {maxTokens} pcs {pcs.Count} rounds {rounds} memory {memory is not null} limit {limit}";
             if (plan is null)
@@ -119,7 +121,8 @@ public sealed partial class PromptPropertyTests
             {
                 failures.Add($"{shape}: the premise is not whole");
             }
-            foreach (var round in history.TakeLast(2))
+            // Both newest DM turns where the read limit promises room; at least the newest where a prompt could only be built without the other.
+            foreach (var round in history.TakeLast(limit > 0 ? 2 : 1))
             {
                 var tail = round.Narration.Length > 60 ? round.Narration[^60..] : round.Narration;
                 if (!plan.Messages.Any(m => m.Role == "assistant" && m.Content.EndsWith(tail.TrimEnd(), StringComparison.Ordinal)))
@@ -209,5 +212,78 @@ public sealed partial class PromptPropertyTests
         Assert.True(compactions <= mostCompactions, $"{compactions} compactions in 120 turns.");
         Assert.True(kept >= 119 - mostCompactions, $"Only {kept} turns kept the prefix.");
         Assert.True(compactions > 0, "The game never compacted.");
+    }
+
+    /// <summary>A table for the comparison with #9: its characters with sheets of about <paramref name="sheet"/> characters, and a 900-character premise.</summary>
+    private static OpeningInput Table(Random random, string language, int players, int sheet) =>
+        new(language, "Die versunkene Krone", Words(random, 900, language), "Fantasy", "Wehmütig", "", "", DeathMode.Heroic,
+            [.. Enumerable.Range(1, players).Select(i => new PromptCharacter($"Figur{i}", Words(random, 60, language), Words(random, sheet / 3, language),
+                Words(random, sheet * 2 / 3, language), [new AttributeValue("Witz", 1)], 10, 10, [], [], Id: i))]);
+
+    [Fact]
+    public void The_reviewers_german_table_at_8k_gets_a_prompt_as_it_did_before_19()
+    {
+        // R1 of #19's re-review: two players with long sheets, a bible past its cap, two newest DM turns of 1,500 characters, 400-character actions.
+        var random = new Random(1);
+        var adventure = Table(random, "de", 2, 1300);
+        var history = new List<PastRound>
+        {
+            new(0, [], Words(random, 1500, "de")),
+            new(1, [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, false, Words(random, 400, "de")))], Words(random, 1500, "de")),
+        };
+        var input = new TurnInput(adventure, Words(random, 8000, "de"), 2, history,
+            [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, false, Words(random, 400, "de")) { ActionId = c.Id })], 8192, 2048);
+
+        Assert.True(NineOracle.TryTurn(input, out _, out _));
+        var plan = DmPrompts.TryPlan(input, out var failure);
+
+        Assert.True(plan is not null, failure);
+        Assert.All(plan.Reads, r => Assert.Equal("full", r.Reading));
+    }
+
+    [Fact]
+    public void Wherever_the_prompt_of_9_was_built_this_one_is_too_and_a_refusal_says_which_check_refused()
+    {
+        var random = new Random(9);
+        var failures = new List<string>();
+        var compared = 0;
+        foreach (var language in new[] { "de", "en" })
+        foreach (var context in new[] { 4096, 6144, 8192, 16384 })
+        foreach (var players in new[] { 2, 3, 4 })
+        foreach (var sheet in new[] { 400, 1300 })
+        foreach (var bibleLength in new[] { 2000, 8000 })
+        foreach (var narration in new[] { 600, 1500, 3000 })
+        foreach (var action in new[] { 100, 400, 1500 })
+        {
+            var adventure = Table(random, language, players, sheet);
+            var history = Enumerable.Range(0, 6).Select(r => new PastRound(r,
+                r == 0 ? [] : [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, false, Words(random, action, language)))],
+                Words(random, narration, language))).ToList();
+            var summaries = history.Select(r => new RoundSummary(r.Number, Words(random, 400, language))).ToList();
+            var memory = random.Next(2) == 0
+                ? null
+                : new DmMemory("", [new OpenThread(1, Words(random, 40, language), Words(random, 200, language))], summaries, new HashSet<int>(), [],
+                    new AliasMatcher([]), [], 0);
+            var input = new TurnInput(adventure, Words(random, bibleLength, language), 6, history,
+                [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, random.Next(6) == 0, Words(random, action, language)) { ActionId = c.Id })],
+                context, DmPrompts.ReplyReserve(context, 2048), Memory: memory);
+            var before = NineOracle.TryTurn(input, out _, out _);
+            var plan = DmPrompts.TryPlan(input, out var failure);
+            var shape = $"{language} {context} players {players} sheets {sheet} bible {bibleLength} narration {narration} action {action} memory {memory is not null}";
+            if (before)
+            {
+                compared++;
+                if (plan is null)
+                {
+                    failures.Add($"{shape}: #9 built a prompt, this one refused ({failure})");
+                }
+            }
+            if (plan is null && failure is not (DmPrompts.TooLittleRoom or DmPrompts.FloorsDoNotFit))
+            {
+                failures.Add($"{shape}: no prompt and no reason");
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+        Assert.True(compared > 500, $"Only {compared} shapes had a prompt before #19.");
     }
 }

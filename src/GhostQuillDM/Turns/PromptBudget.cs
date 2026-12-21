@@ -35,10 +35,10 @@ public static class PromptBudget
 
     /// <summary>
     /// The share of the public room (the budget less the fixed text at its longest, the sheets as players wrote them, the caps of the bible,
-    /// synopsis, threads and scene, and the two newest rounds at their floors) this round's actions always get when they need it, shared equally:
+    /// threads and scene, the synopsis's when there is one, and the two newest rounds at their floors) this round's actions always get when they need it, shared equally:
     /// what the read limit promises each acting character, whatever the secret bible and the memory hold.
     /// </summary>
-    public const double ActionsShare = 0.5;
+    public const double ActionsShare = 2.0 / 3;
 
     /// <summary>
     /// The most a past round's actions together take, as a share of the budget (not of the room, which changes every turn: the prefix must not), so

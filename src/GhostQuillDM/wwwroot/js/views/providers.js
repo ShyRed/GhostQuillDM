@@ -39,7 +39,7 @@ export async function providersView() {
     };
     let minimum = provider?.dmContextMinimum || await minimumFor(provider?.narrationModel ?? '');
     const warning = el('div', { 'aria-live': 'polite' });
-    const warn = () => warning.replaceChildren(...[contextWarning(Number(context.value), minimum)].filter(Boolean));
+    const warn = () => warning.replaceChildren(...[contextWarning(Number(context.value), minimum) ?? contextHint(Number(context.value))].filter(Boolean));
     context.addEventListener('input', warn);
     narration.addEventListener('change', async () => { minimum = await minimumFor(narration.value.trim()); warn(); });
     warn();
@@ -255,6 +255,15 @@ function providerUsage(report) {
 export function contextWarning(contextSize, minimum) {
   if (!(contextSize > 0) || !(minimum > 0) || contextSize >= minimum) return null;
   return message('error', t('providers.contextTooSmall', { size: formatNumber(contextSize), minimum: formatNumber(minimum) }));
+}
+
+/**
+ * Below 16k a usable context still leaves German tables of three or four players a few hundred characters or less of each action (ADR-0025):
+ * the form recommends 16k, as the spec does.
+ */
+export function contextHint(contextSize) {
+  if (!(contextSize > 0) || contextSize >= 16384) return null;
+  return message('info', t('providers.contextHint', { size: formatNumber(contextSize) }));
 }
 
 /** What the server measured of the provider's models (ADR-0025): characters per token per model and adventure language. */

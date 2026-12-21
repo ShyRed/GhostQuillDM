@@ -86,6 +86,8 @@
   "providers.calibrationLine": "{model}, {language}: {ratio} Zeichen pro Token, aus {calls} Aufrufen",
   "providers.calibrationReset": "{model}, {language}: wieder vorsichtig geschätzt, nachdem der Server {overflows} Prompt(s) als zu lang für seinen Kontext abgelehnt hat",
   "adventures.contextTooSmall": "Dieses Abenteuer braucht für einen brauchbaren DM-Zug einen Kontext von mindestens etwa {minimum} Tokens, sein Anbieter hat aber {size}: Jeder DM-Zug würde mit „Kontext zu klein“ scheitern. Wähle einen Anbieter mit größerem Kontext oder kürze die Prämisse oder die Charakterbögen.",
+  "providers.contextHint": "Ein Kontext von {size} Tokens reicht für kleine Runden, aber bei deutschen Runden mit drei oder vier Spielenden liest der DM dann nur wenige hundert Zeichen jeder Handlung vollständig. Empfohlen sind 16k (16.384).",
+  "adventures.contextCramped": "Mit den {size} Tokens Kontext seines Anbieters liest der DM nur etwa {limit} Zeichen jeder Handlung; längere Handlungen werden auf wenige Sätze verdichtet. Für diese Runde ist ein Anbieter mit 16k (16.384) empfohlen.",
   "providers.maxParallel": "Max. parallele Aufrufe",
   "providers.test": "Testen",
   "providers.testTitle": "Test-Stream: {name}",

@@ -79,7 +79,8 @@ public sealed class PlayService(
     /// About how many characters of an action the DM reads at least in round <paramref name="round"/>
     /// (<see cref="DmPrompts.ActionReadLimit"/>): what <see cref="RoundResponse.ActionReadLimit"/> reports, and the limit beyond
     /// which an action is condensed. Players may read it, so it is worked out without the secret campaign bible and memory, but with the round's
-    /// check requests and cast changes, which the turn's prompt holds too. 0 when the context is too small for a usable prompt.
+    /// check requests and cast changes, which the turn's prompt holds too (no synopsis exists until #21, which must pass whether one does). 0 when the
+    /// context is too small for a usable prompt.
     /// </summary>
     private async Task<int> ReadLimitAsync(Adventure adventure, int round, CancellationToken ct = default)
     {
@@ -116,8 +117,12 @@ public sealed class PlayService(
             ? TokenEstimates.Seed(adventure.Language)
             : await calibration.CharsPerTokenAsync(provider.Id, provider.NarrationModel, adventure.Language, ct);
         var input = OpeningInput.From(adventure, await characters.ListAsync(adventure.Id, ct));
+        var limit = provider is null
+            ? 0
+            : DmPrompts.ActionReadLimit(input, 1, [.. input.Characters.Select(c => new RevealedAction(null, c.Name, false, ""))], provider.ContextSize,
+                DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens), perToken);
         return Outcome<DmContextCheck>.Ok(new DmContextCheck(DmPrompts.AdventureMinimumContext(input, options.Value.DmMaxTokens, perToken),
-            provider?.ContextSize));
+            provider?.ContextSize, limit));
     }
 
     /// <summary>

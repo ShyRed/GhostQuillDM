@@ -54,7 +54,7 @@ public sealed class UsageDisplayTests
             import { setLanguage } from './js/i18n.js';
             import { usageFacts, usageLoader, usageTotal } from './js/views/usage.js';
             import { adminAdventuresView, contextWarning as adventureContextWarning } from './js/views/adventures.js';
-            import { calibrationLines, contextWarning, providersView } from './js/views/providers.js';
+            import { calibrationLines, contextHint, contextWarning, providersView } from './js/views/providers.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
         return engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString();
@@ -243,18 +243,26 @@ public sealed class UsageDisplayTests
         var replies = new Dictionary<string, string>
         {
             ["/api/adventures/7/dm-context"] = "200 " + Json(new { minimum = 6021, contextSize = 2048, tooSmall = true }),
-            ["/api/adventures/8/dm-context"] = "200 " + Json(new { minimum = 6021, contextSize = 8192, tooSmall = false }),
+            ["/api/adventures/8/dm-context"] = "200 " + Json(new { minimum = 6021, contextSize = 16384, readLimit = 2600, tooSmall = false, cramped = false }),
+            ["/api/adventures/9/dm-context"] = "200 " + Json(new { minimum = 6021, contextSize = 8192, readLimit = 300, tooSmall = false, cramped = true }),
         };
 
         var shown = Run(language, """
             const small = adventureContextWarning(7);
             const fits = adventureContextWarning(8);
+            const cramped = adventureContextWarning(9);
             for (let i = 0; i < 20; i++) await Promise.resolve();
-            return small.html() + '|' + fits.html();
+            return small.html() + '|' + fits.html() + '|' + cramped.html() + '|' + contextHint(8192).html() + '|' + (contextHint(16384) === null);
             """, replies);
 
-        Assert.Contains(warning, shown);
-        Assert.Contains("<p class=\"msg msg-error\" role=\"alert\">", shown);
-        Assert.EndsWith("|<div aria-live=\"polite\"></div>", shown);
+        var parts = shown.Split('|');
+        Assert.Contains(warning, parts[0]);
+        Assert.Contains("<p class=\"msg msg-error\" role=\"alert\">", parts[0]);
+        Assert.Equal("<div aria-live=\"polite\"></div>", parts[1]);
+        Assert.Contains($"[{language}:300]", parts[2]);
+        Assert.Contains("16k (16", parts[2]);
+        Assert.Contains("<p class=\"msg msg-info\" role=\"status\">", parts[3]);
+        Assert.Contains("16k (16", parts[3]);
+        Assert.Equal("true", parts[4]);
     }
 }

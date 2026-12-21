@@ -199,8 +199,29 @@ public static class DmPrompts
     /// Without memory, older rounds go in newest first while they fit (#9). Null when the context is too small for a usable prompt; never when the
     /// read limit for the same adventure and round is above zero.
     /// </summary>
-    public static TurnPlan? TryPlan(TurnInput input)
+    public static TurnPlan? TryPlan(TurnInput input) => TryPlan(input, out _);
+
+    /// <summary>
+    /// <see cref="TryPlan(TurnInput)"/>, saying why there is no prompt: <see cref="TooLittleRoom"/> (the core block leaves less than the minimum room)
+    /// or <see cref="FloorsDoNotFit"/> (the newest rounds and this round's actions do not fit even at their floors). Before the turn fails, what is
+    /// least needed gives way, so a prompt is built wherever #9 built one: first the memory (the prompt is built as #9 built it, older rounds
+    /// newest first; the window and summaries recorded before stay for the next turn), then the guarantee of the round before the newest one (it
+    /// goes in only if it fits, as #9 had it). The failure is the last attempt's.
+    /// </summary>
+    public static TurnPlan? TryPlan(TurnInput input, out string? failure)
     {
+        if (Plan(input, PromptBudget.VerbatimRounds, out failure) is { } plan)
+        {
+            return plan;
+        }
+        var bare = input with { Memory = null };
+        return (input.Memory is null ? null : Plan(bare, PromptBudget.VerbatimRounds, out failure)) ?? Plan(bare, 1, out failure);
+    }
+
+    /// <summary>The prompt with <paramref name="newest"/> rounds always verbatim, or null and why.</summary>
+    private static TurnPlan? Plan(TurnInput input, int newest, out string? failure)
+    {
+        failure = null;
         var adventure = input.Adventure;
         var language = adventure.Language;
         var marker = PromptTemplates.Text(language, "cut-marker");
@@ -209,7 +230,7 @@ public static class DmPrompts
         var overhead = Overhead(perToken);
         var memory = input.Memory;
         var history = input.History;
-        var guaranteed = history.Skip(Math.Max(0, history.Count - PromptBudget.VerbatimRounds)).ToList();
+        var guaranteed = history.Skip(Math.Max(0, history.Count - newest)).ToList();
         var older = history.Take(history.Count - guaranteed.Count).ToList();
         var end = guaranteed.Count > 0 ? guaranteed[0].Number : input.Round;
 
@@ -234,15 +255,21 @@ public static class DmPrompts
             - Length(threads) - sceneClaim;
         if (room < MinRoom(budget, input.Actions.Count(a => !a.HoldingBack)))
         {
+            failure = TooLittleRoom;
             return null;
         }
-        var minimum = PublicActionsRoom(adventure, input.Round, input.Checks ?? [], input.Changes ?? [], perToken, input.ContextSize, input.MaxTokens);
+        var minimum = PublicActionsRoom(adventure, input.Round, input.Checks ?? [], input.Changes ?? [], perToken, input.ContextSize, input.MaxTokens,
+            synopsis.Length > 0);
+        // Whatever the read limit promises, every action keeps at least its floor: the newest rounds give way for that too (down to theirs).
+        var floors = input.Actions.Sum(a => Math.Min(Length(Chosen(a)), MinKeptPerPart));
 
         // 3–4. The two newest rounds verbatim and this round's actions: the reading rule decides the actions' texts against the room they could
         // have; the newest rounds give way to what they need, but never below the promised minimum.
         var pastActions = Share(budget, PromptBudget.PastActionsShare);
         var kept = guaranteed.Select(r => new Shown(r, Asked(language, r, pastActions, marker), r.Narration)).ToList();
-        var (texts, limits, condensed) = Fitted(input.Actions, Math.Max(minimum, room - kept.Sum(k => k.Cost(overhead))));
+        // As #9 did, the actions may take up to half the room before the newest DM turns are cut for them.
+        var half = Math.Min(input.Actions.Sum(a => Length(Chosen(a))), room / 2);
+        var (texts, limits, condensed) = Fitted(input.Actions, Math.Max(Math.Max(Math.Max(minimum, floors), half), room - kept.Sum(k => k.Cost(overhead))));
         if (kept.Sum(k => k.Cost(overhead)) > room - limits.Sum())
         {
             kept = GiveWay(language, kept, kept.Sum(k => k.Cost(overhead)) - (room - limits.Sum()), overhead, marker);
@@ -253,6 +280,7 @@ public static class DmPrompts
         }
         if (texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any())
         {
+            failure = FloorsDoNotFit;
             return null;
         }
         var left = room - kept.Sum(k => k.Cost(overhead)) - limits.Sum();
@@ -353,6 +381,12 @@ public static class DmPrompts
             }))];
         return new TurnPlan(messages, reads, verbatimFrom, summariesFrom);
     }
+
+    /// <summary>Why <see cref="TryPlan(TurnInput, out string?)"/> built no prompt: the core block leaves less than the minimum room.</summary>
+    public const string TooLittleRoom = "too_little_room";
+
+    /// <summary>Why <see cref="TryPlan(TurnInput, out string?)"/> built no prompt: the newest rounds and the actions do not fit even at their floors.</summary>
+    public const string FloorsDoNotFit = "floors_do_not_fit";
 
     /// <summary>A past round as the prompt shows it: its user message and its DM turn (perhaps cut), and what both cost with their overhead.</summary>
     private sealed record Shown(PastRound Round, string Asked, string Narration)
@@ -643,19 +677,21 @@ public static class DmPrompts
     /// <paramref name="checks"/> and <paramref name="changes"/>: the round's check requests and cast changes, public once the round's turn starts.
     /// </summary>
     public static int ActionReadLimit(OpeningInput adventure, int round, IReadOnlyList<RevealedAction> actions, int contextSize, int maxTokens,
-        double? charsPerToken = null, IReadOnlyList<CheckOutcome>? checks = null, IReadOnlyList<CastChange>? changes = null) =>
-        PublicActionsRoom(adventure, round, checks ?? [], changes ?? [], charsPerToken ?? CharsPerToken(adventure.Language), contextSize, maxTokens)
+        double? charsPerToken = null, IReadOnlyList<CheckOutcome>? checks = null, IReadOnlyList<CastChange>? changes = null, bool synopsis = false) =>
+        PublicActionsRoom(adventure, round, checks ?? [], changes ?? [], charsPerToken ?? CharsPerToken(adventure.Language), contextSize, maxTokens,
+            synopsis)
         / Math.Max(1, actions.Count(a => !a.HoldingBack)) / 100 * 100;
 
     /// <summary>
     /// The room this round's actions always get together (ADR-0025): <see cref="PromptBudget.ActionsShare"/> of what the budget leaves after the
     /// fixed text at its longest (every character's action element or holding-back line, whichever is longer; each check at its longest result),
-    /// the sheets as their players wrote them (within their cap), the full caps of the bible, the synopsis, the threads and the scene, and the two
-    /// newest rounds at their floors. Public inputs only, so it says nothing about the bible or the memory, and the prompt always keeps it. 0 when
-    /// that is less than the minimum room of a usable prompt.
+    /// the sheets as their players wrote them (within their cap), the full caps of the bible, the threads and the scene (and of the synopsis when
+    /// the adventure has one: whether it has is no secret, and until #21 none has), and the two newest rounds at their floors. Public inputs only,
+    /// so it says nothing about the bible or the memory, and the prompt always keeps it. 0 when that is less than the minimum room of a usable
+    /// prompt.
     /// </summary>
     private static int PublicActionsRoom(OpeningInput adventure, int round, IReadOnlyList<CheckOutcome> checks, IReadOnlyList<CastChange> changes,
-        double perToken, int contextSize, int maxTokens)
+        double perToken, int contextSize, int maxTokens, bool synopsis)
     {
         var language = adventure.Language;
         var marker = PromptTemplates.Text(language, "cut-marker");
@@ -667,7 +703,7 @@ public static class DmPrompts
         var fixedLength = Length(TurnSystem(adventure, "", "", "", "", "", "")) + instruction + (2 * overhead);
         var sheets = SheetsWithin(adventure, Sheets(adventure, null), Share(budget, PromptBudget.SheetsShare), marker).Length;
         var room = budget - fixedLength - sheets
-            - Share(budget, PromptBudget.BibleShare) - Share(budget, PromptBudget.SynopsisShare) - Share(budget, PromptBudget.ThreadsShare)
+            - Share(budget, PromptBudget.BibleShare) - (synopsis ? Share(budget, PromptBudget.SynopsisShare) : 0) - Share(budget, PromptBudget.ThreadsShare)
             - Share(budget, PromptBudget.SceneShare);
         if (room < MinRoom(budget, names.Count))
         {

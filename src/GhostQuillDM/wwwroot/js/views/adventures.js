@@ -342,6 +342,8 @@ export function contextWarning(id) {
   api('GET', `/api/adventures/${id}/dm-context`).then((check) => {
     if (check.tooSmall) {
       host.replaceChildren(message('error', t('adventures.contextTooSmall', { size: formatNumber(check.contextSize), minimum: formatNumber(check.minimum) })));
+    } else if (check.cramped) {
+      host.replaceChildren(message('info', t('adventures.contextCramped', { size: formatNumber(check.contextSize), limit: formatNumber(check.readLimit) })));
     }
   }).catch(() => {});
   return host;

@@ -236,10 +236,14 @@ def reply_for(prompt):
     return "default"
 
 
+# Characters per token the fake's usage reports (#19 calibrates from it); FAKE_LLM_RATIO changes it, e.g. to try the calibration's bounds.
+RATIO = float(os.environ.get("FAKE_LLM_RATIO", "3.1"))
+
+
 def usage(messages, reply):
-    """Usage as a real server reports it (#19 calibrates from it): 3.1 characters per token plus 8 tokens per message."""
-    prompt = round(sum(len(m.get("content") or "") for m in messages) / 3.1) + 8 * len(messages)
-    completion = max(1, round(len(reply) / 3.1))
+    """Usage as a real server reports it: RATIO characters per token plus 8 tokens per message."""
+    prompt = round(sum(len(m.get("content") or "") for m in messages) / RATIO) + 8 * len(messages)
+    completion = max(1, round(len(reply) / RATIO))
     return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
 
 
