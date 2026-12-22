@@ -37,30 +37,19 @@ internal sealed class SecretContext
         _said = new(_actions.Select(a => a.Text).Concat(input.Earlier.Where(e => !e.Secret).Select(e => e.Text)).SelectMany(Words), StringComparer.OrdinalIgnoreCase);
         _names = Names(reply);
 
-        // A secret of an earlier round is out once a passage told it since; one the reply marks DM-only again is that secret, not a new one.
-        var stored = new Lazy<List<Secret>>(() => [.. Stored().Select(s => Weigh(s.Text, s.Round))]);
+        // A secret of an earlier round is out once a passage told it since; one marked DM-only again after it is that secret, not a new one.
+        List<(string Card, Secret Secret)> stored = [.. Stored().Select(s => (s.Card, Weigh(s.Text, s.Round)))];
+        List<Secret> known = [.. stored.Select(s => s.Secret).Where(Discovered)];
         foreach (var (card, text) in Fresh(reply).Where(f => !Withheld(f.Text)).Select(Named))
         {
             var secret = Weigh(text, input.Round);
-            if (!ToldBefore(secret, connected: false) && !stored.Value.Exists(e => secret.Repeats(e) && Discovered(e)))
+            if (!ToldBefore(secret, connected: false) && !known.Exists(secret.Repeats))
             {
                 _guarded.Add((card, secret));
             }
         }
-        // A text withheld for a secret is none itself, but where the prompt shows it, the model has read that secret.
-        var retold = Shown(withheld: true).Select(s => new Passage(Words(s.Text), SecretText.Content(s.Text, _language), [])).ToList();
-        if (retold.Count > 0)
-        {
-            _guarded.AddRange(stored.Value.Where(s => retold.Exists(s.HintedBy) && !Discovered(s)).Select(s => ("", s)));
-        }
-        foreach (var (card, text, round) in Shown(withheld: false))
-        {
-            var secret = Weigh(text, round);
-            if (!Discovered(secret))
-            {
-                _guarded.Add((card, secret));
-            }
-        }
+        // All that are not out, whether the prompt shows them or not (#74): a text is compared by the names and words of each, so it is held to those it is about.
+        _guarded.AddRange(stored.Where(s => !known.Contains(s.Secret) && !known.Exists(k => k.Round < s.Secret.Round && s.Secret.Repeats(k))));
     }
 
     public bool HasSecrets => _guarded.Count > 0;
@@ -203,28 +192,19 @@ internal sealed class SecretContext
                 .Select(u => (u.Card, u.Value)))
             .Concat(reply.CardNotes.Concat(reply.RetiredCards).Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (n.Card, n.Note)));
 
-    /// <summary>Every DM-only item of the earlier rounds.</summary>
-    private IEnumerable<(string Text, int Round)> Stored() =>
-        _input.Earlier.Where(m => m.Secret && !Withheld(m.Text)).Select(m => (m.Text, m.Round))
-            .Concat(_input.Cards.SelectMany(c => c.Visibility == ArchivistSchema.DmOnly ? [Described(c), .. Noted(c, c.Notes)] : Noted(c, c.Notes))
-                .Where(i => !Withheld(i.Text)).Select(i => (Named((i.Card, i.Text)).Text, i.Round)));
-
     /// <summary>
-    /// The DM-only items of earlier rounds the prompt shows, each with its card: DM-only cards, and the DM-only ones of the notes shown; and the DM-only
-    /// cards the reply makes public. Those the guard withheld, or the others.
+    /// Every DM-only item of the earlier rounds, each with its card, if any: the facts, the DM-only cards, and every DM-only note, however old. Not what the
+    /// guard withheld.
     /// </summary>
-    private IEnumerable<(string Card, string Text, int Round)> Shown(bool withheld)
-    {
-        var involved = ArchivistPrompts.InvolvedCards(_input);
-        return involved.Union(_published.SelectMany(CardsNamed)).Where(c => c.Visibility == ArchivistSchema.DmOnly).Select(Described)
-            .Concat(involved.SelectMany(c => Noted(c, c.Notes.TakeLast(ArchivistPrompts.NotesPerCard))))
-            .Where(i => Withheld(i.Text) == withheld).Select(i => (i.Card, Named((i.Card, i.Text)).Text, i.Round));
-    }
+    private IEnumerable<(string Card, string Text, int Round)> Stored() =>
+        _input.Earlier.Where(m => m.Secret).Select(m => (Card: "", m.Text, m.Round))
+            .Concat(_input.Cards.SelectMany(c => c.Visibility == ArchivistSchema.DmOnly ? [Described(c), .. Noted(c)] : Noted(c)))
+            .Where(i => !Withheld(i.Text)).Select(i => (i.Card, Named((i.Card, i.Text)).Text, i.Round));
 
     private static (string Card, string Text, int Round) Described(EntityCard card) => (card.Name, card.Description, card.Round);
 
-    private static IEnumerable<(string Card, string Text, int Round)> Noted(EntityCard card, IEnumerable<CardNote> notes) =>
-        notes.Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (card.Name, n.Text, n.Round));
+    private static IEnumerable<(string Card, string Text, int Round)> Noted(EntityCard card) =>
+        card.Notes.Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (card.Name, n.Text, n.Round));
 
     /// <summary>An item as a secret is read: with the name of its card, if it has one.</summary>
     private static (string Card, string Text) Named((string Card, string Text) item) => item.Card.Length == 0 ? item : (item.Card, $"{item.Card}: {item.Text}");

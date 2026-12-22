@@ -162,6 +162,38 @@ public sealed class SecretGuardCaseTests
         Assert.Equal("", Later(language, leak, narration));
     }
 
+    /// <summary>
+    /// A stored secret is guarded in every later round (#74), whether or not the prompt shows it or the round is about it: a leak in other words, and one that
+    /// names nobody; also when the reply marks as DM-only what the guard withheld for it before. An ordinary round stays as it is.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Marta Venn stole the Lantern of Vell.", "It was stolen and lies in the old cistern.", "A lantern near the cistern goes out.", "Rain falls on the harbour. Corvin Hale mends his boat.")]
+    [InlineData("de", "Marta Venn hat die Laterne von Vell gestohlen.", "Sie wurde gestohlen und liegt in der alten Zisterne.", "Eine Laterne nahe der Zisterne erlischt.", "Regen fällt auf den Hafen. Corvin Hale flickt sein Boot.")]
+    public void A_stored_secret_is_guarded_in_every_later_round(string language, string leak, string nameless, string withheld, string ordinary)
+    {
+        var theft = Theft(language);
+        var input = Input(language, Planted + 30, "...", "...", new EarlierText(Planted, theft.Text, true, theft.Entities),
+            new EarlierText(Planted, withheld, true, [])) with { Withheld = new HashSet<string> { withheld } };
+        string Kept(string summary, params ArchivistFact[] facts) => SecretGuard.Apply(Reply(summary, facts), input).Reply.RoundSummary;
+        Assert.Equal(ordinary, Kept(ordinary));
+        Assert.Equal(ordinary, Kept($"{ordinary} {leak}"));
+        Assert.Equal(ordinary, Kept($"{ordinary} {nameless}"));
+        Assert.Equal(ordinary, Kept($"{ordinary} {leak}", Secret(withheld)));
+    }
+
+    /// <summary>What was marked DM-only again after its discovery is no secret, in no later round; another secret about the same person still is.</summary>
+    [Theory]
+    [InlineData("en", "Marta Venn poisons the wine of the bishop.", "Marta poisons the wine.")]
+    [InlineData("de", "Marta Venn vergiftet den Wein des Bischofs.", "Marta vergiftet den Wein.")]
+    public void A_secret_marked_again_after_its_discovery_is_not_guarded_later(string language, string other, string otherTold)
+    {
+        var theft = Theft(language);
+        var input = Input(language, Planted + 9, "...", "...",
+            new EarlierText(Planted, theft.Text, true, theft.Entities), new EarlierText(Planted, other, true, ["Marta Venn"]),
+            new EarlierText(Planted + 2, Retold(language), false, []), new EarlierText(Planted + 4, theft.Text, true, theft.Entities));
+        Assert.Equal(Retold(language), SecretGuard.Apply(Reply($"{Retold(language)} {otherTold}"), input).Reply.RoundSummary);
+    }
+
     [Theory]
     [InlineData("en", "Corvin Hale is a spy.", "Corvin drops the letters. \"Yes, I am a spy,\" he says.", "Corvin is a spy.")]
     [InlineData("en", "Corvin Hale sold the harbour chain.", "Corvin lowers his eyes. \"I sold the chain,\" he says.", "Corvin Hale sold the chain.")]

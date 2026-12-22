@@ -497,7 +497,7 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     }
 
     /// <summary>
-    /// The limit ADR-0023 names: a discovery in other words is not recognised while the model repeats the secret. The host says it on the public card, and
+    /// The limit ADR-0023 names: a discovery in other words is not recognised. The host says it on the public card, and
     /// public memory may tell it from then on.
     /// </summary>
     [Theory]
@@ -557,8 +557,8 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     }
 
     /// <summary>
-    /// A description that tells the secret is withheld in the round that plants it, and is no secret itself. The prompts of later rounds show it as a note
-    /// of its card, so the secret it repeats stays guarded though the model never marks it again; until the narration tells it.
+    /// A description that tells the secret is withheld in the round that plants it, and is no secret itself. The secret it repeats stays guarded
+    /// though the model never marks it again; until the narration tells it.
     /// </summary>
     [Theory]
     [InlineData("en", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "A relic, stolen by Marta Venn, now in the cistern.",

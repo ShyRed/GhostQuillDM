@@ -26,7 +26,7 @@ public sealed record GuardedReply(ArchivistReply Reply, IReadOnlyList<string> Wi
 /// <summary>
 /// Keeps the Archivist's secrets out of public memory (#68, spec §6, ADR-0023). A small model marks a secret <c>dm_only</c> and tells it in the round
 /// summary, or in a public card's description, of the same reply; before the reply is validated, the server compares its public texts with its
-/// DM-only ones and those its prompt showed (<see cref="SecretContext"/>), and turns what repeats a secret into DM-only memory.
+/// DM-only ones and all those of earlier rounds (<see cref="SecretContext"/>), and turns what repeats a secret into DM-only memory.
 /// A secret stays protected until a passage really tells it (<see cref="Secret"/>): to name its people, to ask about it, or a chance word is not to tell.
 /// <list type="bullet">
 /// <item>A sentence that reports what a player's action says ("Mira asks Marta who stole the Lantern") is excused for that action's words.</item>
