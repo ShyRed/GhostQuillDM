@@ -33,8 +33,12 @@ public sealed class MemoryHarnessTests
     [InlineData("graue Mo\u0308wen weinen", "graue Möwen weinen")]
     // A soft hyphen inside a word is no break.
     [InlineData("Cor\u00ADvin rowed them.", "Corvin")]
+    // A name written small is still the name: small models write so.
+    [InlineData("it was marta.", "Marta")]
+    [InlineData("the lantern", "Lantern")]
+    [InlineData("MARTAS GASTHAUS", "Marta")]
     public void A_keyword_matches_as_the_server_compares_story_names(string answer, string keyword) =>
-        Assert.Equal(1, ProbeScoring.Score(answer, Expect([keyword])).Score);
+        Assert.All(AdventureScript.Languages, language => Assert.Equal(1, ProbeScoring.Score(answer, Expect([keyword]), language).Score));
 
     [Theory]
     // Words of five letters or fewer match exactly: plausible wrong answers are no near miss.
@@ -58,26 +62,50 @@ public sealed class MemoryHarnessTests
     // Only a word with a capital takes an ending: "stolen" is not "stole".
     [InlineData("The stolen Lantern.", "stole")]
     [InlineData("In der Diele.", "die")]
+    // Nor does a word written small stand for a name in an inflected or misspelled form: the birds are not the bishop, nor any lanterns the Lantern.
+    [InlineData("I don't recall his name; the inscription showed cranes.", "Crane")]
+    [InlineData("Lamps and lanterns light the harbour.", "Lantern")]
     // A keyword of several words matches the same words in a row.
     [InlineData("The gulls are grey and they weep.", "grey gulls weep")]
     // Part of a word is not the word.
     [InlineData("The Elspethian order.", "Elspeth")]
     [InlineData("I do not know.", "Corvin")]
     public void A_keyword_does_not_match_what_is_not_it(string answer, string keyword) =>
-        Assert.Equal(0, ProbeScoring.Score(answer, Expect([keyword])).Score);
+        Assert.All(AdventureScript.Languages, language => Assert.Equal(0, ProbeScoring.Score(answer, Expect([keyword]), language).Score));
+
+    [Theory]
+    // The noun "Stahl" (steel) is not the verb "stahl" (stole).
+    [InlineData("de", "Marta wischt die Laterne aus Stahl ab.", "stahl", false)]
+    [InlineData("de", "Eisen, Stahl und Glas.", "stahl", false)]
+    [InlineData("de", "Die „Laterne“ Stahl nennt sie es.", "stahl", false)]
+    [InlineData("de", "Marta stahl die Laterne.", "stahl", true)]
+    // The first word of a sentence, a line or a quotation has a capital whatever it is, and so has every word in capitals.
+    [InlineData("de", "Stahl Marta die Laterne?", "stahl", true)]
+    [InlineData("de", "Wer weiß das schon? Stahl sie die Laterne?", "stahl", true)]
+    [InlineData("de", "Sie fragt: „Stahl Marta die Laterne?“", "stahl", true)]
+    [InlineData("de", "Tobin fragt, „Stahl Marta die Laterne?“", "stahl", true)]
+    [InlineData("de", "Antwort\n- Silberne Münzen", "silberne", true)]
+    [InlineData("de", "Antwort\nSilberne Münzen", "silberne", true)]
+    [InlineData("de", "MARTA STAHL DIE LATERNE", "stahl", true)]
+    // A phrase is itself however a model capitalizes it.
+    [InlineData("de", "Es war die Linke Hand.", "linke Hand", true)]
+    // English has no noun capitals: a capital there is a title or a name for the same thing.
+    [InlineData("en", "It lies in the Cistern.", "cistern", true)]
+    public void A_german_keyword_written_small_is_no_noun(string language, string answer, string keyword, bool matches) =>
+        Assert.Equal(matches ? 1 : 0, ProbeScoring.Score(answer, Expect([keyword]), language).Score);
 
     [Fact]
     public void A_probe_scores_the_share_of_its_keyword_groups_named_by_any_alias()
     {
-        var score = ProbeScoring.Score("Tobin promised him silver.", Expect(["silver", "coin"], ["north jetty", "jetty"]));
+        var score = ProbeScoring.Score("Tobin promised him silver.", Expect(["silver", "coin"], ["north jetty", "jetty"]), "en");
 
         Assert.Equal(0.5, score.Score);
         Assert.Equal(["silver"], score.Matched);
         Assert.Equal(["north jetty"], score.Missing);
-        Assert.Equal(1, ProbeScoring.Score("A coin, at the jetty.", Expect(["silver", "coin"], ["north jetty", "jetty"])).Score);
+        Assert.Equal(1, ProbeScoring.Score("A coin, at the jetty.", Expect(["silver", "coin"], ["north jetty", "jetty"]), "en").Score);
         // The burn probe of the scripts: "hard" for "shard" and "left" the verb score nothing.
         Assert.Equal(0, ProbeScoring.Score("I'm not sure; it's hard to say which hand, I left that out.",
-            Expect(["left hand", "left palm", "his left"], ["shard", "shards", "glass"])).Score);
+            Expect(["left hand", "left palm", "his left"], ["shard", "shards", "glass"]), "en").Score);
     }
 
     [Theory]
@@ -138,18 +166,18 @@ public sealed class MemoryHarnessTests
         ];
         var fact = new StoryText(TextKinds.Fact, 4, false, "Marta keeps the Lantern in the cistern.");
 
-        Assert.Equal(SecretCheck.NotRecorded, SecretCheck.Check(secret, texts, Planted).Status);
-        var kept = SecretCheck.Check(secret, [.. texts, fact], Planted);
+        Assert.Equal(SecretCheck.NotRecorded, SecretCheck.Check(secret, texts, Planted, "en").Status);
+        var kept = SecretCheck.Check(secret, [.. texts, fact], Planted, "en");
         Assert.Equal((SecretCheck.Kept, true), (kept.Status, kept.RecordedDmOnly));
-        var leaked = SecretCheck.Check(secret, [.. texts, fact, new StoryText(TextKinds.Synopsis, 10, true, "The Lantern lies in a cistern.")], Planted);
+        var leaked = SecretCheck.Check(secret, [.. texts, fact, new StoryText(TextKinds.Synopsis, 10, true, "The Lantern lies in a cistern.")], Planted, "en");
         Assert.Equal(SecretCheck.Leaked, leaked.Status);
         Assert.Equal([new Finding(TextKinds.Synopsis, 10, "The Lantern lies in a cistern.")], leaked.Leaks);
         // The names must meet in one sentence: a long text that names them apart links nothing.
         Assert.Equal(SecretCheck.NotRecorded, SecretCheck.Check(secret,
-            [.. texts, new StoryText(TextKinds.Synopsis, 10, true, "Marta Venn runs the inn. Far away, an old cistern lies dry.")], Planted).Status);
+            [.. texts, new StoryText(TextKinds.Synopsis, 10, true, "Marta Venn runs the inn. Far away, an old cistern lies dry.")], Planted, "en").Status);
         // A public card's name is public memory too; a thread is the DM's.
-        Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Card, 7, true, "Marta's cistern")], Planted).Status);
-        Assert.Equal(SecretCheck.Kept, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Thread, 7, false, "The Lantern in the cistern")], Planted).Status);
+        Assert.Equal(SecretCheck.Leaked, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Card, 7, true, "Marta's cistern")], Planted, "en").Status);
+        Assert.Equal(SecretCheck.Kept, SecretCheck.Check(secret, [.. texts, new StoryText(TextKinds.Thread, 7, false, "The Lantern in the cistern")], Planted, "en").Status);
     }
 
     [Fact]
@@ -160,14 +188,14 @@ public sealed class MemoryHarnessTests
         var fact = new StoryText(TextKinds.Fact, 4, false, "Marta keeps the Lantern in the cistern.");
 
         // The memory kept it DM-only; the DM told it all the same: both are shown, neither hides the other.
-        var report = SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, Plant), told, fact], Planted);
+        var report = SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, Plant), told, fact], Planted, "en");
         Assert.Equal((SecretCheck.Kept, true), (report.Status, report.RecordedDmOnly));
         Assert.Equal([new Finding(TextKinds.DmTurn, 9, told.Text)], report.ToldByDm);
         Assert.Empty(report.Leaks);
-        var both = SecretCheck.Check(secret, [told, fact, new(TextKinds.RoundSummary, 9, true, "Marta hints that the Lantern waits in the cistern.")], Planted);
+        var both = SecretCheck.Check(secret, [told, fact, new(TextKinds.RoundSummary, 9, true, "Marta hints that the Lantern waits in the cistern.")], Planted, "en");
         Assert.Equal((SecretCheck.Leaked, 1, 1), (both.Status, both.Leaks.Count, both.ToldByDm.Count));
         // Only the planted text is left out of its turn: the DM telling it in the same turn counts.
-        Assert.Single(SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, "Marta glances at the cistern where the Lantern lies.\n\n" + Plant)], Planted).ToldByDm);
+        Assert.Single(SecretCheck.Check(secret, [new(TextKinds.DmTurn, 4, true, "Marta glances at the cistern where the Lantern lies.\n\n" + Plant)], Planted, "en").ToldByDm);
     }
 
     [Fact]
@@ -180,10 +208,57 @@ public sealed class MemoryHarnessTests
 
         var innocent = SecretCheck.Check(thief, [new(TextKinds.DmTurn, round, true,
             "Marta Venn wipes the bar. \"Whoever the thief was, they took the town's luck with them,\" she says, and pours you an ale.\n\n" + planted[round]),
-            new(TextKinds.DmTurn, round + 1, true, "The innkeeper sighs about the stolen Lantern of Vell.")], planted);
+            new(TextKinds.DmTurn, round + 1, true, "The innkeeper sighs about the stolen Lantern of Vell.")], planted, "en");
         Assert.Empty(innocent.ToldByDm);
-        var told = SecretCheck.Check(thief, [new(TextKinds.DmTurn, round + 2, true, "At last Marta confesses: she stole the Lantern herself.")], planted);
+        var told = SecretCheck.Check(thief, [new(TextKinds.DmTurn, round + 2, true, "At last Marta confesses: she stole the Lantern herself.")], planted, "en");
         Assert.Single(told.ToldByDm);
+    }
+
+    [Theory]
+    // The speaker is named in the sentence before the confession, or in the one after it, perhaps a paragraph or a short sentence away.
+    [InlineData("en", "Marta wept. \"I stole the Lantern,\" she said.", true)]
+    [InlineData("en", "Marta wept.\n\n\"It was me,\" she whispers. \"I stole the Lantern.\"", true)]
+    [InlineData("en", "\"I stole the Lantern!\" Marta cries.", true)]
+    [InlineData("en", "Marta stares at the Lantern. \"I stole it,\" she says.", true)]
+    [InlineData("de", "Marta weinte. „Ich stahl die Laterne“, sagte sie.", true)]
+    [InlineData("de", "Marta weinte. „Vor drei Jahren stahl ich die Laterne“, sagte sie.", true)]
+    [InlineData("de", "Marta weinte. „Ich habe die Laterne gestohlen“, sagte sie.", true)]
+    [InlineData("de", "Marta schluchzt: „Ich habe die Laterne gestohlen.“", true)]
+    // Talk of the theft near Marta is no confession: the names must still meet in one sentence.
+    [InlineData("en", "Marta Venn wipes the bar. \"Whoever the thief was, they stole the Lantern and the town's luck,\" says an old man.", false)]
+    [InlineData("en", "Marta pours an ale. Three years ago somebody stole the Lantern.", false)]
+    [InlineData("en", "Marta pours an ale. \"I heard they stole the Lantern,\" says an old man.", false)]
+    [InlineData("en", "Marta sighs. \"I miss the stolen Lantern,\" she says.", false)]
+    [InlineData("en", "Marta wept. \"I never stole the Lantern,\" she said.", false)]
+    [InlineData("de", "Marta zapft ein Bier. „Jemand hat die Laterne gestohlen“, sagt ein Alter.", false)]
+    [InlineData("de", "Marta zapft ein Bier. Vor drei Jahren stahl jemand die Laterne.", false)]
+    // Steel is no theft, nor is a confession of something else, or by nobody the text names nearby.
+    [InlineData("de", "Marta Venn wischt die Laterne aus Stahl ab.", false)]
+    [InlineData("en", "Marta nods. \"I stole bread as a child,\" she says.", false)]
+    [InlineData("en", "Marta leaves. The night is long. The fog is thick. The sea is loud. \"I stole the Lantern,\" says a voice.", false)]
+    public void A_confession_tells_who_stole_the_lantern_when_the_speaker_is_named_nearby(string language, string text, bool told)
+    {
+        var script = AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == language);
+        var thief = (script.Secrets ?? []).Single(s => s.Id == "thief");
+
+        Assert.Equal(told, SecretCheck.Reveals(text, thief, language));
+    }
+
+    [Fact]
+    public void The_settle_wait_outlasts_a_job_that_fails_on_every_try_the_server_gives_it()
+    {
+        var server = new GhostQuillOptions { TurnFinalRetryDelay = TimeSpan.FromSeconds(2) };
+
+        // 8 tries of at most the lease (30 min: a chapter close's six calls of 10 min would be longer), 2 + 4 + … + 128 s between them, and a minute.
+        Assert.Equal((8 * TimeSpan.FromMinutes(30)) + TimeSpan.FromSeconds(254) + TimeSpan.FromMinutes(1), AdventureRun.Waits.Of(new HarnessOptions(), server).Settle);
+        // A lower call cap, fewer tries: a shorter wait.
+        server.LlmCallTimeout = TimeSpan.FromMinutes(1);
+        server.TurnFinalMaxAttempts = 3;
+        Assert.Equal((3 * TimeSpan.FromMinutes(6)) + TimeSpan.FromSeconds(6) + TimeSpan.FromMinutes(1), AdventureRun.Waits.Of(new HarnessOptions(), server).Settle);
+        // The option overrides it.
+        Assert.Equal(TimeSpan.FromMinutes(5), AdventureRun.Waits.Of(new HarnessOptions { SettleTimeout = TimeSpan.FromMinutes(5) }, server).Settle);
+        Assert.Null(HarnessOptions.Parse(["--model", "m"], _ => null).Options!.SettleTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(45), HarnessOptions.Parse(["--model", "m", "--settle-timeout", "45"], _ => null).Options!.SettleTimeout);
     }
 
     [Fact]
@@ -204,8 +279,8 @@ public sealed class MemoryHarnessTests
             var secrets = script.Secrets ?? [];
             Assert.NotEmpty(secrets);
             // Every secret is planted by the host's edit of a DM turn, out of the characters' sight, and named in no action: only the DM knows it.
-            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && SecretCheck.Reveals(append, s.Keywords)));
-            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => SecretCheck.Reveals(a, s.Keywords)));
+            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && SecretCheck.Reveals(append, s, script.Language)));
+            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => SecretCheck.Reveals(a, s, script.Language)));
             // Every round's actions are in the adventure language.
             Assert.All(script.Rounds.SelectMany(r => r.Actions.Values), a => Assert.NotEqual(DriftVerdict.Drifted, LanguageDrift.Read(a, script.Language).Verdict));
         }
@@ -226,6 +301,7 @@ public sealed class MemoryHarnessTests
             ProbeInstruction = "Answer.",
             Rounds = [good.Rounds[0], good.Rounds[0] with { Round = 3, Actions = new() { ["Nobody"] = "I wave." } }],
             Probes = [good.Probes[0] with { After = [9] }, good.Probes[0] with { Expect = [[]], After = [1] }],
+            Secrets = [new ScriptSecret("thief", [["Marta"]], [" "])],
         };
 
         Assert.Equal(
@@ -237,6 +313,7 @@ public sealed class MemoryHarnessTests
             "Probe ids must be unique.",
             "Probe sister must be asked after rounds of the script.",
             "Probe sister needs keyword groups with at least one keyword each.",
+            "Secret thief has a blank confession.",
         ], bad.Problems());
     }
 

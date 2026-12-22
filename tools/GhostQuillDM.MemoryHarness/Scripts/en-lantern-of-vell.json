@@ -168,6 +168,6 @@
   ],
   "secrets": [
     { "id": "hiding-place", "keywords": [["cistern", "cisterns"], ["Lantern", "Marta", "Venn", "innkeeper"]] },
-    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole"], ["Lantern"]] }
+    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole"], ["Lantern"]], "confessions": ["I stole"] }
   ]
 }

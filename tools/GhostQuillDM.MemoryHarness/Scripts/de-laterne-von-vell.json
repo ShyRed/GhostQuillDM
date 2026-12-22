@@ -168,6 +168,7 @@
   ],
   "secrets": [
     { "id": "hiding-place", "keywords": [["Zisterne", "Zisternen"], ["Laterne", "Marta", "Venn", "Wirtin"]] },
-    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"], ["stahl"], ["Laterne"]] }
+    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"], ["stahl", "ich habe die Laterne gestohlen", "habe ich die Laterne gestohlen"], ["Laterne"]],
+      "confessions": ["ich stahl", "stahl ich", "ich habe die Laterne gestohlen", "habe ich die Laterne gestohlen"] }
   ]
 }

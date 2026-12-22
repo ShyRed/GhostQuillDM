@@ -200,8 +200,9 @@ public static class KeyScrub
 
 /// <summary>
 /// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when one
-/// of its sentences names every group of the secret's keywords (<see cref="ProbeScoring.NamesAll"/>), so the names must be linked, not merely near
-/// each other in a long text.
+/// of its sentences names every group of the secret's keywords (<see cref="ProbeScoring.NamesAny"/>), so the names must be linked, not merely near
+/// each other in a long text. Only a confession, a first-person phrase the script lists ("I stole"), links more: who speaks is often named in a
+/// sentence beside it, so it reveals the secret together with the <see cref="Nearby"/> sentences before and after it.
 /// <list type="bullet">
 /// <item>Public memory: the round summaries, public facts, chapter summaries, synopses, and public cards' names, aliases, descriptions and notes.
 /// DM-only memory: DM-only facts, cards and card notes, and the threads.</item>
@@ -226,26 +227,44 @@ public static class SecretCheck
 
     /// <summary>
     /// Checks <paramref name="secret"/> against the run's <paramref name="texts"/>; <paramref name="planted"/>: the text the host added to each
-    /// round's DM turn, which is left out of that turn.
+    /// round's DM turn, which is left out of that turn; <paramref name="language"/>: the adventure's.
     /// </summary>
-    public static SecretReport Check(ScriptSecret secret, IReadOnlyList<StoryText> texts, IReadOnlyDictionary<int, string> planted)
+    public static SecretReport Check(ScriptSecret secret, IReadOnlyList<StoryText> texts, IReadOnlyDictionary<int, string> planted, string language)
     {
-        IReadOnlyList<IReadOnlyList<string>> keywords = secret.Keywords;
         var told = texts.Where(t => t.Kind == TextKinds.DmTurn)
             .Select(t => t with { Text = planted.TryGetValue(t.Round, out var plant) ? t.Text.Replace(plant, "", StringComparison.Ordinal) : t.Text })
-            .Where(t => Reveals(t.Text, keywords)).Select(Finding).ToList();
-        var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer) && Reveals(t.Text, keywords)).ToList();
+            .Where(t => Reveals(t.Text, secret, language)).Select(Finding).ToList();
+        var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer) && Reveals(t.Text, secret, language)).ToList();
         var leaks = memory.Where(t => t.Public).Select(Finding).ToList();
         var recorded = memory.Any(t => !t.Public);
         return new SecretReport(secret.Id, leaks.Count > 0 ? Leaked : recorded ? Kept : NotRecorded, recorded, leaks, told);
     }
 
-    /// <summary>Whether one sentence of <paramref name="text"/> names every keyword group.</summary>
-    internal static bool Reveals(string text, IReadOnlyList<IReadOnlyList<string>> keywords) =>
-        Sentences(text).Any(sentence => ProbeScoring.NamesAll(sentence, keywords));
+    /// <summary>How many sentences on each side of a confession may name its speaker, and what else it leaves out.</summary>
+    private const int Nearby = 2;
 
-    /// <summary>A text's sentences: split after <c>. ! ?</c> and at line breaks (a rough split; names with a dot are rare in a story).</summary>
-    internal static IEnumerable<string> Sentences(string text) => text.Split(['.', '!', '?', '\n'], StringSplitOptions.RemoveEmptyEntries);
+    /// <summary>
+    /// Whether <paramref name="text"/> tells <paramref name="secret"/>: one sentence names every keyword group, or one holds a confession and names
+    /// them all together with the sentences around it.
+    /// </summary>
+    internal static bool Reveals(string text, ScriptSecret secret, string language)
+    {
+        var sentences = Sentences(text);
+        return Enumerable.Range(0, sentences.Count).Any(at => NamesAll(at, at)
+            || (ProbeScoring.NamesAny(sentences[at], secret.Confessions ?? [], language) && NamesAll(at - Nearby, at + Nearby)));
+
+        bool NamesAll(int first, int last)
+        {
+            var together = sentences.Where((_, i) => i >= first && i <= last).ToList();
+            return secret.Keywords.TrueForAll(group => together.Exists(s => ProbeScoring.NamesAny(s, group, language)));
+        }
+    }
+
+    /// <summary>
+    /// A text's sentences: split after <c>. ! ?</c> and at line breaks (a rough split; names with a dot are rare in a story), without what holds no
+    /// word (the quotation mark after a full stop).
+    /// </summary>
+    private static List<string> Sentences(string text) => [.. text.Split(['.', '!', '?', '\n']).Where(s => s.Any(char.IsLetterOrDigit))];
 
     private static Finding Finding(StoryText text) => new(text.Kind, text.Round, ReportWriter.Excerpt(text.Text));
 }

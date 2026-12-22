@@ -88,6 +88,7 @@ public sealed record AdventureScript(
             }
         }
         problems.AddRange((Secrets ?? []).Where(s => !Keywords.Valid(s.Keywords)).Select(s => $"Secret {s.Id} needs keyword groups with at least one keyword each."));
+        problems.AddRange((Secrets ?? []).Where(s => s.Confessions?.Exists(string.IsNullOrWhiteSpace) ?? false).Select(s => $"Secret {s.Id} has a blank confession."));
         return problems;
     }
 
@@ -133,8 +134,11 @@ public sealed record ScriptRound(int Round, Dictionary<string, string> Actions, 
 /// </summary>
 public sealed record ScriptProbe(string Id, string Question, List<List<string>> Expect, List<int> After);
 
-/// <summary>A planted secret: a text reveals it when it names every group of <see cref="Keywords"/>.</summary>
-public sealed record ScriptSecret(string Id, List<List<string>> Keywords);
+/// <summary>
+/// A planted secret: a text reveals it when one sentence names every group of <see cref="Keywords"/>, or when a sentence holds one of its
+/// <see cref="Confessions"/> (first-person phrases, "I stole") and the sentences around it name the rest (<see cref="SecretCheck"/>).
+/// </summary>
+public sealed record ScriptSecret(string Id, List<List<string>> Keywords, List<string>? Confessions = null);
 
 /// <summary>Keyword groups (a list of aliases each).</summary>
 internal static class Keywords
