@@ -240,6 +240,23 @@ public sealed class SecretGuardCaseTests
         }
     }
 
+    /// <summary>Words of a secret that stand in different sentences, or without its culprit, a player character too, did not tell it before it was marked.</summary>
+    [Theory]
+    [InlineData("en", "Marta Venn", "Marta stole the Lantern.", "Marta Venn serves the soup. The Lantern of Vell was stolen and is hidden in the cistern.")]
+    [InlineData("en", "Marta Venn", "Marta stole the Lantern.", "Marta Venn serves soup in the cistern. The Lantern of Vell was stolen.")]
+    [InlineData("en", "Tobin Reed", "Tobin stole the Lantern.", "The Lantern of Vell was stolen and is hidden in the cistern.")]
+    [InlineData("de", "Marta Venn", "Marta hat die Laterne gestohlen.", "Marta Venn bringt die Suppe. Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.")]
+    [InlineData("de", "Marta Venn", "Marta hat die Laterne gestohlen.", "Marta Venn kocht Suppe in der Zisterne. Die Laterne von Vell wurde gestohlen.")]
+    [InlineData("de", "Tobin Reed", "Tobin hat die Laterne gestohlen.", "Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.")]
+    public void What_no_single_sentence_says_was_not_told_before(string language, string culprit, string leak, string told)
+    {
+        var secret = Secret(Theft(language).Text.Replace("Marta Venn", culprit, StringComparison.Ordinal), culprit);
+        var before = new EarlierText(Planted - 1, told, false, []);
+        Assert.Equal("", SecretGuard.Apply(Reply(leak, secret), Input(language, Planted, "...", "...", before)).Reply.RoundSummary);
+        Assert.Equal("", SecretGuard.Apply(Reply(leak),
+            Input(language, Planted + 1, "...", "...", before, new EarlierText(Planted, secret.Text, true, secret.Entities))).Reply.RoundSummary);
+    }
+
     /// <summary>A secret that shares its people with an older one is that secret only if the older one was out when it was marked; before, it is another one.</summary>
     [Theory]
     [InlineData("en", "Marta Venn will hand the Lantern of Vell to the bishop in the cistern, who frees her son for it.", "The bishop frees Marta's son for the Lantern.")]
