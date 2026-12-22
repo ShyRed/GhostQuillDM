@@ -2,11 +2,15 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using GhostQuillDM.Llm;
 using GhostQuillDM.Memory;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Xunit.Abstractions;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 using static GhostQuillDM.Tests.Infrastructure.MemoryApi;
@@ -510,7 +514,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
             await WaitUntilAsync(() => Outcomes(table.Id, 3, "timeout") == 1, "the late query in the call log");
 
             // The retrieval waits for the query no more than the cap: not before it, and well before the fake's own 60 s hold (the bound allows a slow
-            // runner the quarter-second grace past the cap, the search, and a few seconds more).
+            // runner the search and a few seconds more).
             var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon."]);
             var watch = Stopwatch.StartNew();
             var late = await App.Services.GetRequiredService<IMemoryRetrieval>().RetrieveAsync(query);
@@ -524,6 +528,78 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         finally
         {
             heldBack.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// The cap runs on a clock the test moves, once the query waits in the full lane or the server has it, so neither case can turn into the other.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "QueueWait")]
+    [InlineData(false, "CallCap")]
+    public async Task A_query_past_its_cap_is_logged_once_with_what_it_waited_for_the_queue_or_the_answer(bool laneFull, string kind)
+    {
+        var table = await PlayingAsync(RoundZero(("MILL-FACT: the old mill burned down long ago.", 6)), "Gulls cry.");
+        await PlayRoundAsync(table, 1, "Mira walks along the shore.");
+        await Save(table, ProviderBody(table.Llm.BaseUrl, prefix: "nomic"));
+        await WaitForVectorsAsync(table.Id, "the vectors");
+        var release = new TaskCompletionSource();
+        var arrived = new TaskCompletionSource();
+        bool IsQuery(JsonElement body) => body.GetProperty("input")[0].GetString()!.StartsWith("search_query: ", StringComparison.Ordinal);
+        table.Llm.Embeddings = Route(IsQuery, context =>
+        {
+            arrived.TrySetResult();
+            return Embed(holdUntil: release.Task)(context);
+        }, Embed());
+
+        var services = App.Services;
+        var queue = services.GetRequiredService<LlmJobQueue>();
+        var options = services.GetRequiredService<IOptions<GhostQuillOptions>>();
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var logs = new CapturedLogs();
+        using var loggers = LoggerFactory.Create(b => b.AddProvider(logs));
+        var gateway = new LlmGateway(services.GetRequiredService<LlmClient>(), queue, services.GetRequiredService<CallLog>(), clock, options,
+            loggers.CreateLogger<LlmGateway>());
+        var relevance = new EmbeddingRelevance(services.GetRequiredService<MemoryVectorStore>(), services.GetRequiredService<ProviderStore>(),
+            services.GetRequiredService<TokenCalibrationStore>(), gateway, options, loggers.CreateLogger<EmbeddingRelevance>());
+        IMemoryRetrieval retrieval = new FtsMemoryRetrieval(new GhostQuillDM.Data.Db(App.DatabasePath), loggers.CreateLogger<FtsMemoryRetrieval>(), relevance);
+        var running = 0;
+        // Both of the lane's slots (maxParallel), held until the end of the test.
+        var blockers = Enumerable.Range(0, laneFull ? 2 : 0).Select(_ => queue.RunAsync(
+            new LlmJob(table.ProviderId, LlmJobPriority.Background, Embeddings: true), async _ =>
+            {
+                Interlocked.Increment(ref running);
+                await release.Task;
+                return true;
+            })).ToList();
+        try
+        {
+            await WaitUntilAsync(() => Volatile.Read(ref running) == blockers.Count, "the lane to fill");
+            var search = retrieval.RetrieveAsync(new MemoryQuery(table.Id, 2, "en", ["Mira looks for the mill."]));
+            if (laneFull)
+            {
+                await WaitUntilAsync(() => queue.QueuedCount(table.ProviderId, embeddings: true) == 1, "the query in the queue");
+            }
+            else
+            {
+                await arrived.Task.WaitAsync(Patience);
+            }
+            clock.Advance(options.Value.EmbeddingQueryTimeout);
+
+            // The turn goes on with the full-text search.
+            Assert.NotEmpty(await search.WaitAsync(Patience));
+            Assert.Equal(
+            [
+                $"The LLM call embedding failed: timeout ({kind}). Adventure {table.Id}, round 2, provider {table.ProviderId}.",
+                $"The query of round 2 of adventure {table.Id} could not be embedded (timeout); its retrieval goes on without embeddings.",
+            ], logs.Messages);
+            Assert.Equal(!laneFull, arrived.Task.IsCompleted);
+            await WaitUntilAsync(() => Outcomes(table.Id, 2, "timeout") == 1, "the query in the call log");
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Task.WhenAll(blockers);
         }
     }
 

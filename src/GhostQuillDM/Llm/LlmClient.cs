@@ -72,8 +72,11 @@ public static class LlmErrors
     public const string Timeout = "timeout";
 }
 
-/// <summary>Which wait a <c>timeout</c> ran out of, each with a clock of its own; the server log and the call log name it (#65).</summary>
-public enum LlmTimeoutKind
+/// <summary>
+/// Why a call failed where no exception of .NET's says it: which wait a <c>timeout</c> ran out of, each with a clock of its own, or a stream that
+/// ended early. The server log and the call log name it (#65, <see cref="LlmFailures.KindOf"/>).
+/// </summary>
+public enum LlmFailureKind
 {
     /// <summary>No connection to the provider within the client's connect timeout (TLS included).</summary>
     Connect,
@@ -89,6 +92,9 @@ public enum LlmTimeoutKind
 
     /// <summary>The wait in the provider's queue took the whole cap: the call was never made.</summary>
     QueueWait,
+
+    /// <summary>A <c>connection_lost</c> without an error: the provider closed the stream normally before the reply was complete.</summary>
+    EndedEarly,
 }
 
 /// <summary>
@@ -111,13 +117,13 @@ public sealed class LlmException(string code, string message, int? status = null
     /// <summary>The provider's own error code (or type) from an <c>http_error</c>'s body, e.g. <c>insufficient_quota</c>; never shown or logged.</summary>
     public string? ProviderCode { get; init; }
 
-    /// <summary>What a <c>timeout</c> waited for in vain; null for every other code.</summary>
-    public LlmTimeoutKind? TimeoutKind { get; private init; }
+    /// <summary>What a <c>timeout</c> waited for in vain, or that the stream ended early; null for every other failure.</summary>
+    public LlmFailureKind? Kind { get; init; }
 
     /// <summary>A <c>timeout</c> because the stream went silent for the idle timeout, rather than a call past its time cap.</summary>
-    public bool Stalled => TimeoutKind == LlmTimeoutKind.Idle;
+    public bool Stalled => Kind == LlmFailureKind.Idle;
 
-    public static LlmException TimedOut(LlmTimeoutKind kind, string message) => new(LlmErrors.Timeout, message) { TimeoutKind = kind };
+    public static LlmException TimedOut(LlmFailureKind kind, string message) => new(LlmErrors.Timeout, message) { Kind = kind };
 }
 
 /// <summary>
@@ -151,7 +157,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         ConnectCallback = LoopbackFirst.ConnectAsync,
     })
     {
-        // LlmClient times each wait itself.
+        // The connect timeout above is the handler's; LlmClient times the other waits (the headers, a silent reply) itself.
         Timeout = Timeout.InfiniteTimeSpan,
     };
 
@@ -233,7 +239,10 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         // The connection closed cleanly but neither [DONE] nor a finish reason arrived: the reply is cut off.
         if (!finished)
         {
-            throw new LlmException(LlmErrors.ConnectionLost, "The provider's stream ended before the reply was complete.");
+            throw new LlmException(LlmErrors.ConnectionLost, "The provider's stream ended before the reply was complete.")
+            {
+                Kind = LlmFailureKind.EndedEarly,
+            };
         }
     }
 
@@ -350,8 +359,8 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         {
             // Neither the caller nor the headers timeout: the only other clock is the handler's connect timeout.
             throw headers.IsCancellationRequested
-                ? LlmException.TimedOut(LlmTimeoutKind.Headers, "The provider did not start answering in time.")
-                : LlmException.TimedOut(LlmTimeoutKind.Connect, "The connection to the provider was not made in time.");
+                ? LlmException.TimedOut(LlmFailureKind.Headers, "The provider did not start answering in time.")
+                : LlmException.TimedOut(LlmFailureKind.Connect, "The connection to the provider was not made in time.");
         }
     }
 
@@ -363,7 +372,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
         catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw LlmException.TimedOut(LlmTimeoutKind.Idle, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
+            throw LlmException.TimedOut(LlmFailureKind.Idle, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
         }
         catch (IOException ex)
         {
@@ -408,7 +417,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
         catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw LlmException.TimedOut(LlmTimeoutKind.Idle, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
+            throw LlmException.TimedOut(LlmFailureKind.Idle, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
         }
         catch (IOException ex)
         {

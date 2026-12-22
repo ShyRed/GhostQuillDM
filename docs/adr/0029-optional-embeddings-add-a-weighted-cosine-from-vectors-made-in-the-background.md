@@ -59,7 +59,7 @@ Finished adventures keep their vectors (rows, not schema, unlike ADR-0028's tabl
 
 `EmbeddingRelevance` is always registered. It answers nothing, and makes no call, while the adventure's provider has no endpoint or none of the adventure's memories has a vector of the current key. Otherwise:
 1. It embeds the query (the turn's sources joined, with the query prefix) as an interactive job. The API key is decrypted only now, once there are vectors to compare.
-2. The call is capped at `GhostQuill:EmbeddingQueryTimeout` (one second) from the moment it is queued, so a late query is logged as `timeout`, also after a wait behind a batch. The whole wait is bounded a quarter-second later.
+2. The call is capped at `GhostQuill:EmbeddingQueryTimeout` (one second) from the moment it is queued, so a late query is logged as `timeout`, also after a wait behind a batch. `LlmGateway` keeps the cap in both places and logs which one ran out (#65): `QueueWait` for a query that never left the queue, `CallCap` for one the server had.
 3. It compares the query by brute force with the adventure's vectors of that key: one read of the BLOBs and a SIMD dot product, which is the cosine of normalised vectors.
 
 `FtsMemoryRetrieval` runs this on the thread pool while the full-text search runs, so its time hides behind the search's.

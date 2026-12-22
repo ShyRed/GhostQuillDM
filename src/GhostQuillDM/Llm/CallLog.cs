@@ -139,8 +139,8 @@ internal sealed class CallRecorder
         _error = error is { Length: > MaxErrorChars } ? error[..MaxErrorChars] : error;
     }
 
-    /// <summary>What <see cref="LlmFailures.KindOf"/> says of the failure the call ended with, if it says anything.</summary>
-    public string? FailureKind { get; private set; }
+    /// <summary>The failure the call ended with, if it did; null while it runs, when it worked and when it was cancelled.</summary>
+    public Exception? Failure { get; private set; }
 
     public void Fail(LlmException failure, string? outcome = null)
     {
@@ -154,8 +154,8 @@ internal sealed class CallRecorder
     /// <summary>The error's text starts with the failure's kind: an exception's own words often say no more than that the request failed.</summary>
     private void Fail(string outcome, Exception failure)
     {
-        FailureKind = LlmFailures.KindOf(failure);
-        End(outcome, FailureKind is { } kind ? $"{kind}: {failure.Message}" : failure.Message);
+        Failure = failure;
+        End(outcome, LlmFailures.KindOf(failure) is { } kind ? $"{kind}: {failure.Message}" : failure.Message);
     }
 
     private void FirstToken() => _firstToken ??= _clock.GetTimestamp();

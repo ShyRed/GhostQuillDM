@@ -311,8 +311,8 @@ public sealed class ActionCondenser(
         }
         catch (LlmException ex)
         {
-            // Only the code: the provider's message is remote text and stays out of the log. A failed connection or a timeout is logged by LlmGateway.
-            if (LlmFailures.KindOf(ex) is null)
+            // Only the code: the provider's message is remote text and stays out of the log.
+            if (!LlmFailures.LoggedByGateway(ex))
             {
                 logger.LogWarning("Condensing an action of adventure {Adventure} failed: {Code}", job.AdventureId, ex.Code);
             }
@@ -320,6 +320,7 @@ public sealed class ActionCondenser(
         }
         catch (HttpRequestException)
         {
+            // Always logged by the gateway (LlmFailures.LoggedByGateway).
             return (new Reply("", null, TurnErrors.ConnectionFailed), true, TimeSpan.Zero);
         }
         catch (CryptographicException)

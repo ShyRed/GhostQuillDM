@@ -372,8 +372,8 @@ public sealed class Archivist(
             }
             catch (LlmException ex)
             {
-                // Only the code: the provider's message is remote text and stays out of the log. A failed connection or a timeout is logged by LlmGateway.
-                if (LlmFailures.KindOf(ex) is null)
+                // Only the code: the provider's message is remote text and stays out of the log.
+                if (!LlmFailures.LoggedByGateway(ex))
                 {
                     logger.LogWarning("The {Pass} of round {Round} of adventure {Adventure} failed: {Code}", pass, turn.Round, turn.AdventureId, ex.Code);
                 }
@@ -381,6 +381,7 @@ public sealed class Archivist(
             }
             catch (HttpRequestException)
             {
+                // Always logged by the gateway (LlmFailures.LoggedByGateway).
                 error = TurnErrors.ConnectionFailed;
             }
             catch (CryptographicException)

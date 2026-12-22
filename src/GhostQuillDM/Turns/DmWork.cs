@@ -313,8 +313,8 @@ public sealed class DmWork(
         }
         catch (LlmException ex)
         {
-            // Only the code: the provider's message is remote text and stays out of the log. A failed connection or a timeout is logged by LlmGateway.
-            if (LlmFailures.KindOf(ex) is null)
+            // Only the code: the provider's message is remote text and stays out of the log.
+            if (!LlmFailures.LoggedByGateway(ex))
             {
                 logger.LogWarning("The DM's call for adventure {Adventure} failed: {Code}", adventureId, ex.Code);
             }
@@ -322,6 +322,7 @@ public sealed class DmWork(
         }
         catch (HttpRequestException)
         {
+            // Always logged by the gateway (LlmFailures.LoggedByGateway).
             return DmReply.Failed(TurnErrors.ConnectionFailed, transient: true);
         }
         catch (CryptographicException)

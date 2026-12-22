@@ -19,18 +19,28 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
     private static readonly ChatMessage[] Messages = [new("system", $"You are the DM. {StoryText}"), new("user", $"What happens? {StoryText}")];
 
     private readonly CapturedLogs _logs = new();
-    private readonly TestApp _app;
+    private TestApp? _started;
     private FakeLlmServer? _llm;
 
-    public ConnectionFailureLogTests() => _app = new TestApp(services: s => s.AddSingleton<ILoggerProvider>(_logs), settings: new Dictionary<string, string>
+    /// <summary>The app; no reply goes silent long enough to time out unless a test starts it with a shorter idle timeout (or a client of its own).</summary>
+    private TestApp App => _started ??= NewApp();
+
+    private TestApp NewApp(string idleTimeout = "00:01:00", LlmClient? client = null) => new(services: s =>
     {
-        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        s.AddSingleton<ILoggerProvider>(_logs);
+        if (client is not null)
+        {
+            s.AddSingleton(client);
+        }
+    }, settings: new Dictionary<string, string>
+    {
+        ["GhostQuill:LlmIdleTimeout"] = idleTimeout,
         ["GhostQuill:LlmRetryDelay"] = "00:00:00",
     });
 
     public async ValueTask DisposeAsync()
     {
-        _app.Dispose();
+        _started?.Dispose();
         _logs.Dispose();
         if (_llm is not null)
         {
@@ -38,7 +48,7 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
         }
     }
 
-    private LlmGateway Gateway => _app.Services.GetRequiredService<LlmGateway>();
+    private LlmGateway Gateway => App.Services.GetRequiredService<LlmGateway>();
 
     private async Task<LlmTarget> Server(Func<HttpContext, Task> script)
     {
@@ -57,16 +67,20 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
     }
 
     /// <summary>Makes the call the way the DM (<c>stream</c>), the Archivist (<c>json</c>) or the embedder (<c>embed</c>) does.</summary>
-    private async Task Call(string how, LlmTarget target, TimeSpan? cap = null, CancellationToken ct = default)
+    private async Task Call(string how, LlmTarget target, TimeSpan? cap = null, Action? onText = null, CancellationToken ct = default)
     {
         var limit = cap ?? TimeSpan.FromSeconds(30);
         switch (how)
         {
             case "stream":
-                await foreach (var _ in Gateway.StreamChatAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.DmTurn, 7, 3), Messages,
+                await foreach (var item in Gateway.StreamChatAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.DmTurn, 7, 3), Messages,
                     callTimeout: limit, ct: ct))
                 {
-                    // Read to the end: only how the call ends matters.
+                    // Read to the end: how the call ends is what matters.
+                    if (item is LlmTextDelta)
+                    {
+                        onText?.Invoke();
+                    }
                 }
                 break;
             case "json":
@@ -121,40 +135,58 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
             + @"Adventure 7, round 3, provider 1\.$", TheLine());
     }
 
-    [Fact]
-    public async Task A_dropped_dm_turn_leaves_one_line_and_its_kind_in_the_call_log_without_the_players_words()
+    [Theory]
+    [InlineData("refused", "connection_failed", "ResponseEnded|Unknown, Connection(Reset|Aborted)")]
+    [InlineData("cut_off", "connection_lost", "EndedEarly")]
+    public async Task A_dm_turn_whose_connection_fails_leaves_one_line_and_its_kind_in_the_call_log_without_the_players_words(string how, string code,
+        string kinds)
     {
-        await using var table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), Reply("The opening."), Refuse(), Reply("The tide answers.")));
+        await using var table = await Table.CreateAsync(App, Sequence(Reply("The bible."), Reply("The opening."), Failing(how), Reply("The tide answers.")));
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
         await table.ActOk(table.Bob, 1, $"Mira whispers {StoryText}.");
         await table.WaitForPhaseAsync(2, "players");
 
         // The DM's work logs that it tries again, not the same failure a second time.
-        string[] lines = [TheLine(), $"The DM's call for adventure {table.Id} is tried once more after connection_failed."];
-        Assert.Equal(lines, _logs.Messages.Where(m => m.Contains("connection_failed", StringComparison.Ordinal)));
+        string[] lines = [TheLine(), $"The DM's call for adventure {table.Id} is tried once more after {code}."];
+        Assert.Equal(lines, _logs.Messages.Where(m => m.Contains(code, StringComparison.Ordinal)));
         Assert.DoesNotContain(_logs.Messages, m => m.Contains(Table.Premise, StringComparison.Ordinal));
-        var failed = Assert.Single(await table.Admin.WaitForCallsAsync(table.Id, 4), c => c.Outcome == "connection_failed");
-        Assert.Matches("^(ResponseEnded|Unknown, Connection(Reset|Aborted)): .", (await table.Admin.CallOk(failed.Id)).Error);
+        var failed = Assert.Single(await table.Admin.WaitForCallsAsync(table.Id, 4), c => c.Outcome == code);
+        Assert.Matches($"^({kinds}): .", (await table.Admin.CallOk(failed.Id)).Error);
     }
 
-    [Theory]
-    [InlineData("stream")]
-    [InlineData("json")]
-    public async Task A_connection_dropped_in_the_middle_of_the_reply_is_logged_as_lost(string how)
+    [Fact]
+    public async Task A_stream_dropped_in_the_middle_of_the_reply_is_logged_as_lost()
     {
-        var target = await Server(async context =>
-        {
-            context.Response.ContentType = how == "stream" ? "text/event-stream" : "application/json";
-            await context.Response.WriteAsync(how == "stream" ? "data: {}\n\n" : "{\"choices\":");
-            await context.Response.Body.FlushAsync();
-            await Task.Delay(TimeSpan.FromMilliseconds(200));
-            context.Abort();
-        });
+        // The connection breaks once the reply's first words have arrived, not before.
+        var firstWords = new TaskCompletionSource();
+        var target = await Server(StreamThenDrop(firstWords.Task, Delta("Partial ")));
 
-        await Assert.ThrowsAsync<LlmException>(() => Call(how, target));
+        await Assert.ThrowsAsync<LlmException>(() => Call("stream", target, onText: () => firstWords.TrySetResult()));
 
-        Assert.Matches($@"^The LLM call {Purpose(how)} failed: connection_lost \((ResponseEnded|Connection(Reset|Aborted))\)\. ", TheLine());
+        Assert.Matches(@"^The LLM call dm_turn failed: connection_lost \((ResponseEnded|Connection(Reset|Aborted))\)\. ", TheLine());
+    }
+
+    [Fact]
+    public async Task A_json_reply_dropped_in_the_middle_is_logged_as_lost()
+    {
+        using var handler = new BreakingHandler();
+        using var http = new HttpClient(handler);
+        _started = NewApp(client: new LlmClient(http, TimeSpan.FromMinutes(1)));
+
+        await Assert.ThrowsAsync<LlmException>(() => Call("json", Target("http://127.0.0.1:1/v1")));
+
+        Assert.Equal("The LLM call archivist failed: connection_lost (ResponseEnded). Adventure 7, round 3, provider 1.", TheLine());
+    }
+
+    [Fact]
+    public async Task A_stream_that_ends_normally_but_early_is_logged_as_that()
+    {
+        var target = await Server(Stream(Delta("Partial ")));
+
+        await Assert.ThrowsAsync<LlmException>(() => Call("stream", target));
+
+        Assert.Equal("The LLM call dm_turn failed: connection_lost (EndedEarly). Adventure 7, round 3, provider 1.", TheLine());
     }
 
     [Theory]
@@ -168,6 +200,8 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
             await context.Response.Body.FlushAsync();
             await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
         });
+
+        _started = NewApp(idleTimeout: "00:00:01");
 
         await Assert.ThrowsAsync<LlmException>(() => Call(how, target));
 
@@ -260,4 +294,19 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
     /// <summary>Takes the request and never answers, until the client gives up.</summary>
     private static Task Silence(HttpContext context) =>
         Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
+
+    /// <summary>Answers with a reply whose body breaks off after its first bytes, as the socket handler reports a dropped connection.</summary>
+    private sealed class BreakingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BreakingStream()) });
+    }
+
+    private sealed class BreakingStream() : MemoryStream("{\"choices\":"u8.ToArray())
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            await base.ReadAsync(buffer, cancellationToken) is var read and > 0
+                ? read
+                : throw new HttpIOException(HttpRequestError.ResponseEnded, "SECRET-REMOTE");
+    }
 }
