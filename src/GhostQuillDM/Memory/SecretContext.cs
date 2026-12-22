@@ -236,8 +236,8 @@ internal sealed class SecretContext
     }
 
     /// <summary>
-    /// Whether public memory of the rounds before <paramref name="round"/> told all of a new secret. Most have a word no such text holds, which the index says
-    /// without reading one.
+    /// Whether public memory of the rounds before <paramref name="round"/> told all of a new secret, its people named. Most have a word no such text
+    /// holds, which the index says without reading one.
     /// </summary>
     private bool ToldBefore(Secret secret, int round) =>
         secret.Points.All(p => p.Words.Exists(w => Holding(w).Exists(at => _public.Value[at].Text.Round < round)))
