@@ -40,21 +40,32 @@ internal static partial class Confession
     /// <summary>How many sentences before a confession may name its speaker and what it is about.</summary>
     private const int Before = 4;
 
-    /// <summary>The words that make a sentence no confession, by language ("t": "didn't", "isn't").</summary>
+    /// <summary>
+    /// The words that make a sentence no confession, by language, matched exactly ("things" are not "thinks"). "t": "didn't", "isn't". "Says" and
+    /// "said" are missing, as they are in the tag of most confessions ("she said"); "meinen" alone is mostly "my" ("für meinen Bruder").
+    /// </summary>
     private static readonly Dictionary<string, IReadOnlyList<string>> Doubts = new(StringComparer.Ordinal)
     {
-        ["en"] = ["never", "not", "nothing", "t", "if", "whether", "think", "believe", "say", "claim"],
-        ["de"] = ["nie", "niemals", "nicht", "nichts", "kein", "keine", "wenn", "falls", "ob", "glaubst", "glaubt", "denkst", "denkt", "sagen", "behaupten", "behauptet"],
+        ["en"] = 
+        [
+            "never", "not", "nothing", "t", "if", "whether", "suppose", "maybe", "perhaps", "think", "thinks", "thought", "believe", "believes", "believed",
+            "say", "claim", "claims", "claimed",
+        ],
+        ["de"] = 
+        [
+            "nie", "niemals", "nicht", "nichts", "kein", "keine", "wenn", "falls", "ob", "vielleicht", "angeblich", "man", "glaubst", "glaubt", "glauben",
+            "denkst", "denkt", "denken", "sagen", "behaupten", "behauptet", "alle meinen", "viele meinen", "manche meinen", "leute meinen", "sie meinen",
+        ],
     };
 
     /// <summary>
-    /// The part of a text, from where the speaker is named to the end of the confession, if sentence <paramref name="at"/> of its
-    /// <paramref name="sentences"/> is one; null otherwise.
+    /// The sentence that names the speaker, if sentence <paramref name="at"/> of a text's <paramref name="sentences"/> is a confession; null
+    /// otherwise.
     /// </summary>
-    public static (int Start, int End)? Find(IReadOnlyList<Sentence> sentences, int at, ScriptConfession confession, string language)
+    public static Sentence? Find(IReadOnlyList<Sentence> sentences, int at, ScriptConfession confession, string language)
     {
         var said = sentences[at];
-        if (said.Question || Names(said, Doubts[language], language)
+        if (said.Question || ProbeScoring.NamesAny(said.Text, Doubts[language], language, exact: true)
             || !Clauses().Split(said.Text).Any(clause => confession.Says.TrueForAll(group => ProbeScoring.NamesAny(clause, group, language, exact: true))))
         {
             return null;
@@ -66,7 +77,7 @@ internal static partial class Confession
         {
             return null;
         }
-        return (Math.Min(said.Start, named[0].Start), Math.Max(said.End, named[0].End));
+        return named[0];
     }
 
     private static bool Names(Sentence sentence, IReadOnlyList<string> keywords, string language) => ProbeScoring.NamesAny(sentence.Text, keywords, language);

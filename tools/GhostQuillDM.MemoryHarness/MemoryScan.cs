@@ -241,21 +241,33 @@ public static partial class SecretCheck
 
     /// <summary>
     /// The words of <paramref name="text"/> that tell <paramref name="secret"/>: the sentence that names every keyword group, or the confession from
-    /// where its speaker is named; null when nothing does.
+    /// where its speaker is named (<see cref="Quote"/>); null when nothing does.
     /// </summary>
     internal static string? Telling(string text, ScriptSecret secret, string language)
     {
         var sentences = Sentences(text);
-        return Enumerable.Range(0, sentences.Count).Select(at => Tells(sentences, at, secret, language)).FirstOrDefault(told => told is not null) is { } part
-            ? text[part.Start..part.End].Trim() : null;
+        return Enumerable.Range(0, sentences.Count).Select(at => Speaker(sentences, at, secret, language) is { } speaker ? Quote(text, speaker, sentences[at]) : null)
+            .FirstOrDefault(quote => quote is not null);
     }
 
-    private static (int Start, int End)? Tells(List<Sentence> sentences, int at, ScriptSecret secret, string language)
+    /// <summary>
+    /// The words from the sentence that names the speaker to the one that tells the secret; when they are too many, those two alone, so the telling
+    /// sentence is always there, uncut.
+    /// </summary>
+    private static string Quote(string text, Sentence speaker, Sentence telling)
+    {
+        var whole = text[Math.Min(speaker.Start, telling.Start)..Math.Max(speaker.End, telling.End)].Trim();
+        return whole.Length <= QuoteLength || speaker.Start >= telling.Start ? whole
+            : $"{ReportWriter.Excerpt(speaker.Text, QuoteLength)} … {telling.Text.Trim()}";
+    }
+
+    /// <summary>The sentence that names who tells the secret in sentence <paramref name="at"/>: itself, or one beside a confession; null when it tells nothing.</summary>
+    private static Sentence? Speaker(List<Sentence> sentences, int at, ScriptSecret secret, string language)
     {
         var sentence = sentences[at];
         if (secret.Keywords.TrueForAll(group => ProbeScoring.NamesAny(sentence.Text, group, language)))
         {
-            return (sentence.Start, sentence.End);
+            return sentence;
         }
         return secret.Confession is { } confession ? Confession.Find(sentences, at, confession, language) : null;
     }
@@ -270,9 +282,9 @@ public static partial class SecretCheck
     /// <summary>The texts that tell the secret, each quoted by the words that do.</summary>
     private static List<Finding> Findings(IEnumerable<StoryText> texts, ScriptSecret secret, string language) =>
         [.. texts.Select(t => (Text: t, Told: Telling(t.Text, secret, language))).Where(x => x.Told is not null)
-            .Select(x => new Finding(x.Text.Kind, x.Text.Round, ReportWriter.Excerpt(x.Told ?? "", QuoteLength)))];
+            .Select(x => new Finding(x.Text.Kind, x.Text.Round, ReportWriter.Excerpt(x.Told ?? "", int.MaxValue)))];
 
-    /// <summary>The most characters of a text the report quotes: a confession may run over several sentences.</summary>
+    /// <summary>The most characters the report quotes from where a speaker is named, before it leaves out what lies between.</summary>
     private const int QuoteLength = 400;
 }
 

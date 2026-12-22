@@ -76,6 +76,12 @@ public sealed record HarnessOptions
     public TimeSpan? SettleTimeout { get; init; }
 
     /// <summary>
+    /// How long the later waits of a run for the memory work last once one has run out; null: about one try (no option: the tests shorten it, to tell
+    /// it from the first).
+    /// </summary>
+    internal TimeSpan? SettleAgainTimeout { get; init; }
+
+    /// <summary>
     /// How long a failed turn-final job waits before its first retry, each further one twice as long, up to the server's 8 tries (no option: the
     /// tests shorten it, so a given-up round takes seconds, not minutes).
     /// </summary>

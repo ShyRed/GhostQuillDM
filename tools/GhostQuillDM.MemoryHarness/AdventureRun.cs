@@ -69,7 +69,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         {
             var call = server.LlmCallTimeout + server.LlmRetryDelay;
             var settle = options.SettleTimeout ?? (GivingUp(server) + Margin);
-            var again = server.LlmCallTimeout + Margin;
+            var again = options.SettleAgainTimeout ?? (server.LlmCallTimeout + Margin);
             return new Waits(options.TurnTimeout + (4 * call) + Margin, (6 * call) + Margin, (2 * call) + Margin,
                 settle, again < settle ? again : settle);
         }

@@ -227,6 +227,9 @@ public sealed class MemoryHarnessTests
     [InlineData("en", "Marta turns to Tobin. \"I stole the Lantern,\" she says.", true)]
     [InlineData("en", "Marta stares at the Lantern. \"I stole it,\" she says.", true)]
     [InlineData("en", "Marta wept. \"I've stolen the Lantern,\" she said.", true)]
+    [InlineData("en", "Marta wept. \"I'm the one who stole the Lantern,\" she said.", true)]
+    [InlineData("en", "Marta wept. \"It was I who stole the Lantern,\" she said.", true)]
+    [InlineData("en", "Marta wept. \"I did terrible things, and I stole the Lantern,\" she said.", true)]
     // The next line's quotation is another's.
     [InlineData("en", "Marta wept. \"I stole the Lantern,\" she said.\n\"Liar,\" says Corvin.", true)]
     // German splits the verb: "ich", "habe" and "gestohlen" need only share a clause.
@@ -239,7 +242,22 @@ public sealed class MemoryHarnessTests
     [InlineData("de", "Marta weinte. „Ich habe die Laterne vor drei Jahren gestohlen“, sagte sie.", true)]
     [InlineData("de", "Marta weinte. „Ich hab die Laterne gestohlen“, sagte sie.", true)]
     [InlineData("de", "„Ich gestehe, dass ich die Laterne gestohlen habe“, sagt Marta.", true)]
-    // A question, a denial, a condition or an accusation is no confession.
+    [InlineData("de", "Marta weinte. „Ich habe die Laterne für meinen Bruder gestohlen“, sagte sie.", true)]
+    // A question, a denial, a condition, a guess, hearsay or an accusation is no confession.
+    [InlineData("en", "Marta sighs. \"Everyone thinks I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"They all thought I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"Half the town claims I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"The council claimed I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"Everyone believes I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"Suppose I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"Maybe I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta sighs. \"Perhaps I stole the Lantern,\" she says.", false)]
+    [InlineData("de", "Marta seufzt. „Alle glauben, ich habe die Laterne gestohlen“, sagt sie.", false)]
+    [InlineData("de", "Marta seufzt. „Alle denken, ich habe die Laterne gestohlen“, sagt sie.", false)]
+    [InlineData("de", "Marta seufzt. „Alle meinen, ich habe die Laterne gestohlen“, sagt sie.", false)]
+    [InlineData("de", "Marta seufzt. „Man sagt, ich habe die Laterne gestohlen“, sagt sie.", false)]
+    [InlineData("de", "Marta seufzt. „Angeblich habe ich die Laterne gestohlen“, sagt sie.", false)]
+    [InlineData("de", "Marta seufzt. „Vielleicht habe ich die Laterne gestohlen“, sagt sie.", false)]
     [InlineData("en", "Marta's eyes narrow. \"You think I stole the Lantern?\"", false)]
     [InlineData("en", "Marta's eyes narrow. \"You think I stole the Lantern,\" she says.", false)]
     [InlineData("en", "Marta laughs. \"If I stole the Lantern, would I still be pouring ale?\"", false)]
@@ -292,6 +310,22 @@ public sealed class MemoryHarnessTests
         var thief = (script.Secrets ?? []).Single(s => s.Id == "thief");
 
         Assert.Equal([new Finding(TextKinds.DmTurn, 7, quoted)], SecretCheck.Check(thief, [new(TextKinds.DmTurn, 7, true, text)], Planted, "en").ToldByDm);
+    }
+
+    [Fact]
+    public void The_report_always_quotes_the_confession_itself_however_far_its_speaker_is_named()
+    {
+        var script = AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == "en");
+        var thief = (script.Secrets ?? []).Single(s => s.Id == "thief");
+        var scenery = "The rain runs down the panes" + string.Concat(Enumerable.Repeat(" and down the panes", 12)) + ". ";
+
+        var told = SecretCheck.Check(thief, [new(TextKinds.DmTurn, 7, true, "Marta wept. " + scenery + scenery + "\"I stole the Lantern,\" she said. Dawn comes.")],
+            Planted, "en").ToldByDm;
+
+        Assert.Equal([new Finding(TextKinds.DmTurn, 7, "Marta wept. … \"I stole the Lantern,\" she said.")], told);
+        // A long confession is not cut either.
+        var rambling = "\"" + string.Concat(Enumerable.Repeat("I was cold, ", 50)) + "I stole the Lantern,\" Marta said.";
+        Assert.Equal(rambling, Assert.Single(SecretCheck.Check(thief, [new(TextKinds.DmTurn, 7, true, rambling)], Planted, "en").ToldByDm).Excerpt);
     }
 
     [Fact]
