@@ -311,13 +311,15 @@ public sealed class ActionCondenser(
         }
         catch (LlmException ex)
         {
-            // Only the code: the provider's message is remote text and stays out of the log.
-            logger.LogWarning("Condensing an action of adventure {Adventure} failed: {Code}", job.AdventureId, ex.Code);
+            // Only the code: the provider's message is remote text and stays out of the log. A failed connection or a timeout is logged by LlmGateway.
+            if (LlmFailures.KindOf(ex) is null)
+            {
+                logger.LogWarning("Condensing an action of adventure {Adventure} failed: {Code}", job.AdventureId, ex.Code);
+            }
             return (new Reply("", null, ex.Code), LlmFailures.IsTransient(ex), LlmFailures.RetryDelay(ex, options.Value.LlmRetryDelay));
         }
         catch (HttpRequestException)
         {
-            logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached.", job.AdventureId);
             return (new Reply("", null, TurnErrors.ConnectionFailed), true, TimeSpan.Zero);
         }
         catch (CryptographicException)

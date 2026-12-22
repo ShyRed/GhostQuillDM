@@ -1,3 +1,5 @@
+using System.Net.Sockets;
+
 namespace GhostQuillDM.Llm;
 
 /// <summary>
@@ -31,6 +33,33 @@ public static class LlmFailures
         },
         _ => false,
     };
+
+    /// <summary>
+    /// Why the connection of a failed call did not come about or did not last, or which wait ran out (#65): the <see cref="LlmTimeoutKind"/>
+    /// of a <c>timeout</c>; for <c>connection_failed</c> and <c>connection_lost</c> the <see cref="HttpRequestError"/> and the
+    /// <see cref="SocketError"/>, whichever there are. Null for every other failure (and for a stream that merely ended early). Names of
+    /// enums only, so it may go to the server log. <see cref="LlmGateway"/> logs every failure that has one; callers log only the others.
+    /// </summary>
+    public static string? KindOf(Exception failure) => failure switch
+    {
+        LlmException { TimeoutKind: { } wait } => wait.ToString(),
+        LlmException { InnerException: IOException broken } => Names((broken as HttpIOException)?.HttpRequestError, broken),
+        HttpRequestException failed => Names(failed.HttpRequestError, failed),
+        _ => null,
+    };
+
+    /// <summary>The error's name and that of the socket error under it, comma-separated; null when there is neither.</summary>
+    private static string? Names(HttpRequestError? error, Exception failure)
+    {
+        var inner = failure.InnerException;
+        while (inner is not (null or SocketException))
+        {
+            inner = inner.InnerException;
+        }
+        string?[] names = [error?.ToString(), (inner as SocketException)?.SocketErrorCode.ToString()];
+        var known = string.Join(", ", names.OfType<string>());
+        return known.Length > 0 ? known : null;
+    }
 
     /// <summary>
     /// How long to wait before retrying <paramref name="failure"/>: for HTTP 429 and 503 (a busy or loading provider) its

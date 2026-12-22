@@ -313,13 +313,15 @@ public sealed class DmWork(
         }
         catch (LlmException ex)
         {
-            // Only the code: the provider's message is remote text and stays out of the log.
-            logger.LogWarning("The DM's call for adventure {Adventure} failed: {Code}", adventureId, ex.Code);
+            // Only the code: the provider's message is remote text and stays out of the log. A failed connection or a timeout is logged by LlmGateway.
+            if (LlmFailures.KindOf(ex) is null)
+            {
+                logger.LogWarning("The DM's call for adventure {Adventure} failed: {Code}", adventureId, ex.Code);
+            }
             return DmReply.Failed(ex.Code, LlmFailures.IsTransient(ex), LlmFailures.RetryDelay(ex, options.Value.LlmRetryDelay));
         }
         catch (HttpRequestException)
         {
-            logger.LogWarning("The DM's provider for adventure {Adventure} cannot be reached.", adventureId);
             return DmReply.Failed(TurnErrors.ConnectionFailed, transient: true);
         }
         catch (CryptographicException)

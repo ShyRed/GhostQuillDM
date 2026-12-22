@@ -14,8 +14,8 @@
 # embedded in the background and a regenerated DM turn's retrieval lifted by the cosine (#24), the Codex read by a player without anything
 # DM-only and the host's pinned edit of a card that a later Archivist pass and the rebuild keep, and finishing closing the last chapter (#22),
 # the server settings and a
-# given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup) and Kestrel HTTPS from
-# configuration. Needs bash, curl, python, openssl and GNU coreutils' timeout. Usage: build/smoke-test.sh <path-to-binary>
+# given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup), why a call to an unreachable provider failed (#65) and
+# Kestrel HTTPS from configuration. Needs bash, curl, python, openssl and GNU coreutils' timeout. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # fail() writes to the script's own stderr, kept here: a timeout ending the test inside a command run with 2>/dev/null still says why.
 exec 3>&2
@@ -68,11 +68,38 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# On failure, the server's last log lines go along (the work folder is removed on exit), with the time, so a hang or a crash can be told apart.
+# The call log's failed calls (#65), oldest first, for fail(): when, purpose, adventure, round, outcome with its HTTP status, and why a connection
+# failed or a wait ran out. That kind is what LlmGateway puts before the first colon of such a call's error; the rest of the error, the prompt
+# and the reply are never printed. Read from the database file, so it works with the server hung or gone; bounded, and it fails silently but for a line.
+failed_calls() {
+  local db="$GhostQuill__DataDirectory/ghostquill.db"
+  # Before the fake LLM server starts there is neither a call nor $PYTHON.
+  if [[ -z "${PYTHON:-}" || ! -f "$db" ]]; then return 0; fi
+  echo "-- the call log's failed calls:" >&3
+  timeout -k 5 20 "$PYTHON" - "$db" >&3 2>/dev/null <<'PY' || echo "(the call log could not be read)" >&3
+import re, sqlite3, sys
+LIMIT = 40
+FAILED = "outcome NOT IN ('ok', 'cancelled', 'json_mode_unsupported')"
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
+(calls, failed) = db.execute(f"SELECT COUNT(*), COALESCE(SUM({FAILED}), 0) FROM call_log").fetchone()
+rows = db.execute(f"SELECT at, purpose, adventure_id, round, outcome, http_status, error FROM call_log WHERE {FAILED} ORDER BY id DESC LIMIT {LIMIT}").fetchall()
+for at, purpose, adventure, round_number, outcome, status, error in reversed(rows):
+    kind = None
+    if outcome in ("connection_failed", "connection_lost", "timeout"):
+        kind = re.match(r"([A-Za-z]+(?:, [A-Za-z]+)*): ", error or "")
+    why = kind[1] if kind else f"HTTP {status}" if status else None
+    print(f"{at} {purpose}, adventure {adventure or 'none'}, round {'none' if round_number is None else round_number}: {outcome}{f' ({why})' if why else ''}")
+print(f"({failed} of {calls} calls" + (f", the last {LIMIT} shown)" if failed > LIMIT else ")"))
+PY
+}
+
+# On failure, the server's last log lines and the failed LLM calls go along (the work folder is removed on exit), with the time, so a hang or a crash
+# can be told apart and a failed call explained.
 fail() {
   echo "SMOKE FAIL ($(date -u +%H:%M:%S)): $*" >&3
   if [[ -f "$WORK/server.log" ]]; then echo "-- last lines of the server log:" >&3; tail -n 60 "$WORK/server.log" >&3; fi
   if [[ -n "$PID" ]] && ! kill -0 "$PID" 2>/dev/null; then echo "-- the server process is gone" >&3; fi
+  failed_calls || true
   exit 1
 }
 
@@ -1016,6 +1043,23 @@ echo
 grep -q "\"name\":\"${BACKUP_NAME}\"" "$WORK/backups.json" || fail "backup not listed"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$PLAYER_JAR" -X POST "$URL/api/admin/backups")"
 [[ "$STATUS" == "403" ]] || fail "a player's backup request returned $STATUS instead of 403"
+
+echo "== a provider that cannot be reached: the server log and what fail() prints of the call log say why, in enum names (#65, under AOT)"
+curl -fsS -b "$JAR" "${JSON[@]}" -d '{"name":"nobody","baseUrl":"http://127.0.0.1:1/v1","narrationModel":"fake-7b"}' "$URL/api/admin/providers" >"$WORK/nobody.json"
+NOBODY_ID="$(sed -E 's/.*"id":([0-9]+).*/\1/' "$WORK/nobody.json")"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${NOBODY_ID}/test-stream?prompt=smoke-prompt" | grep_q '"error":"connection_failed"' \
+  || fail "a provider nobody runs did not end as connection_failed"
+wait_for grep -q "The LLM call provider_test failed: connection_failed (ConnectionError, ConnectionRefused). Adventure none, round none, provider ${NOBODY_ID}." "$WORK/server.log" \
+  || fail "the server log does not say why the connection failed"
+# The call log is written in the background.
+prints_failed_calls() {
+  failed_calls 3>"$WORK/failed-calls.txt"
+  grep -q ' provider_test, adventure none, round none: connection_failed (ConnectionError, ConnectionRefused)' "$WORK/failed-calls.txt"
+}
+wait_for prints_failed_calls || { cat "$WORK/failed-calls.txt" >&2; fail "the failed calls do not say why the connection failed"; }
+cat "$WORK/failed-calls.txt"
+grep -q ' dm_turn, adventure 1, round 6: provider_error' "$WORK/failed-calls.txt" || fail "round 6's failed DM turn is not among the failed calls"
+if grep -q 'smoke-\|127\.0\.0\.1' "$WORK/failed-calls.txt"; then fail "the failed calls show a prompt, a key or an address"; fi
 
 echo "== Kestrel HTTPS from configuration"
 stop

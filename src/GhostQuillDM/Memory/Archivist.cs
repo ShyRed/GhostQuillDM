@@ -372,13 +372,15 @@ public sealed class Archivist(
             }
             catch (LlmException ex)
             {
-                // Only the code: the provider's message is remote text and stays out of the log.
-                logger.LogWarning("The {Pass} of round {Round} of adventure {Adventure} failed: {Code}", pass, turn.Round, turn.AdventureId, ex.Code);
+                // Only the code: the provider's message is remote text and stays out of the log. A failed connection or a timeout is logged by LlmGateway.
+                if (LlmFailures.KindOf(ex) is null)
+                {
+                    logger.LogWarning("The {Pass} of round {Round} of adventure {Adventure} failed: {Code}", pass, turn.Round, turn.AdventureId, ex.Code);
+                }
                 error = ex.Code;
             }
             catch (HttpRequestException)
             {
-                logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached for the {Pass}.", turn.AdventureId, pass);
                 error = TurnErrors.ConnectionFailed;
             }
             catch (CryptographicException)
