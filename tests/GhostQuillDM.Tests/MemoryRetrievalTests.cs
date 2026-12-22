@@ -732,12 +732,12 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
     }
 
     /// <summary>
-    /// The absolute bound of the speed tests, in milliseconds: generous headroom over what a desktop measures (15–25 ms), because shared CI
+    /// The absolute bound of the speed tests, in milliseconds: generous headroom over what a desktop measures (20–40 ms), because shared CI
     /// runners are several times slower and noisy (one took 51 ms against an earlier bound of 40). It only catches an order-of-magnitude
     /// regression, such as SQLite running the search once per memory (13 s); the relative assertions next to it, which a slow runner slows on
     /// both sides alike, pin the scaling. They run everywhere, CI included.
     /// </summary>
-    private const double SlowRunnerBound = 150;
+    private const double SlowRunnerBound = 250;
 
     [Theory]
     [InlineData(false)]
@@ -752,7 +752,7 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         // Two actions and the newest DM turn: some 2,500 characters.
         IReadOnlyList<string> turn = [text(80) + " Name3 trifft Name7 und Alias12.", text(60), text(250)];
         var query = new MemoryQuery(adventure, 500, "de", turn, cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, ["Jörg"])))),
-            ["Jörg"]);
+            ["Jörg"], Actions: 2);
         var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
         Assert.Equal(FtsMemoryRetrieval.DefaultLimit, (await retrieval.RetrieveAsync(query)).Count);
         var (alone, aloneFastest) = await TimesAsync(retrieval, query);
@@ -768,7 +768,7 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, 500, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
         output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories, {terms.Count} terms matching {found.Candidates.Count(c => c.Words > 0)} "
             + $"by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {alone:F1} ms alone, {crowded:F1} ms among 50,000 memories.");
-        // ADR-0026 records some 15 ms on a desktop; the bound leaves room for a slow CI runner. Ten times the server's memories cost the
+        // ADR-0026 records some 35 ms on a desktop; the bound leaves room for a slow CI runner. Ten times the server's memories cost the
         // adventure no more than about the same.
         Assert.True(alone < SlowRunnerBound, $"The retrieval took {alone:F1} ms (median).");
         Assert.True(crowdedFastest < (2 * aloneFastest) + 5,
@@ -833,7 +833,7 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         Assert.All(similarities.Values.Take(50), c => Assert.InRange(c, -1.0001, 1.0001));
 
         // The whole retrieval with the cosine against without it: the cosine runs while the full-text search does.
-        var memoryQuery = new MemoryQuery(adventure, 500, "de", [text(80), text(60), text(250)]);
+        var memoryQuery = new MemoryQuery(adventure, 500, "de", [text(80), text(60), text(250)], Actions: 2);
         var (plain, plainFastest) = await TimesAsync(new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance), memoryQuery);
         var (withCosine, withCosineFastest) = await TimesAsync(new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance, new StoredVectors(store, key, query)),
             memoryQuery);

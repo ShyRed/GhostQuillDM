@@ -16,9 +16,12 @@ public sealed record RetrievedMemory(long Id, int Round, string Kind, string Tex
 /// and the player characters' names, which tell which entities the current scene has (<see cref="MemoryScoring.SharingEntity"/>).
 /// <see cref="ShownFrom"/>: the round from which on the prompt shows every round, compacted into its summary or verbatim, as the turns before
 /// left it: the summaries of those rounds are not offered (nor ranked against). <see cref="Limit"/>: the most memories to offer.
+/// <see cref="Actions"/>: how many of the sources, from the first, are this round's actions, whose close matches come before the score's order
+/// (#69, <see cref="MemoryScoring.CloseMatches"/>), and <see cref="Room"/>: the code points of the prompt's memories section, which bounds them.
 /// </summary>
 public sealed record MemoryQuery(long AdventureId, int Round, string Language, IReadOnlyList<string> Sources, IReadOnlyList<EntityCard>? Cards = null,
-    AliasMatcher? Matcher = null, IReadOnlyList<string>? Players = null, int? ShownFrom = null, int Limit = FtsMemoryRetrieval.DefaultLimit)
+    AliasMatcher? Matcher = null, IReadOnlyList<string>? Players = null, int? ShownFrom = null, int Limit = FtsMemoryRetrieval.DefaultLimit,
+    int Actions = 0, int Room = FtsMemoryRetrieval.DefaultLimit * FtsMemoryRetrieval.ShortestLine)
 {
     /// <summary>The sources as one text, for the alias trigger.</summary>
     public string Text => string.Join("\n", Sources);

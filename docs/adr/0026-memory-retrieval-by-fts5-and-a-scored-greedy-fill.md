@@ -62,6 +62,28 @@ How the weights trade off:
 
 The weights are named constants in `MemoryScoring`, and tests pin their effect. Ties go to the lower memory id.
 
+## Close matches of the actions come first, within a third of the section (#69)
+
+The score is a sum, and in a long adventure the sum loses what a player asks about. Measured on the first memory harness run against a real model (English, 40 rounds, 244 memories before round 41, 16k context, room for some 32 memories), asked "What is the smugglers' password?":
+
+| Memory | Rank | Score | Recency | Importance | Relevance | Shares |
+|---|---|---|---|---|---|---|
+| "The smugglers' password is …" (round 5) | 111 | 2.02 | 0.14 | 0.7 | 1.18 | 0 |
+| "The Lantern … pulses faintly, acknowledging the players' renewed determination." (round 31) | 1 | 3.75 | 0.35 | 0.9 | 1.50 | 1 |
+
+- **Sharing an entity stops telling memories apart.** A story of a few entities has nearly every one of them in the scene: 170 of the 244 memories got the 1.0. A fact about a player character, or about someone the turn does not name, gets none. This cost most: without it, the facts missed in that run and in its German twin would have ranked 2nd to 16th.
+- **The question's words are few among the turn's.** 14 of the 16 terms came from the narration and the scene, the longest first: "acknowledgment", "acknowledging", "acknowledged" and "acknowledge" took four of them. So the best match, which relevance is measured against, was the fact that repeats the narration.
+- Recency and importance added to the gap, but alone would not have hidden the facts.
+
+No fixed weights fix this for good: the crowd grows with the story, and what a memory gets for the scene says nothing about what the player asks. Matched against the question alone, however, each missed fact was the first or second match, whatever the adventure's length.
+
+So each of this round's actions is also searched for by itself, with up to 64 terms (`MaxActionTerms`; a long action keeps the few words that matter). A memory is a **close match** when its relevance to that action, computed as above but against that action's own best match, is at least 0.5 (`CloseMatch`). The close matches go ahead of the score's order: each action's best first, then each action's second, and so on, while their lines fit a third of the section (`CloseMatchShare`). The score's order follows, unchanged.
+
+- It holds for every turn, since it reads the actions. The harness's probe counts its question as an action.
+- At least two thirds of the section stay with the score. Over the 50 probes and 58 DM turns of the two harness runs, nothing from the upper half of the score's order left the prompt.
+- The two constants bound the exception; they are not tuned. With thresholds from 0.35 to 0.7 and shares from a quarter to a half, the same probes had their memory in the prompt.
+- It matches words. An action that asks in other words than the memory's ("who is the woman I look for?") finds nothing this way; the embeddings' similarity (ADR-0029) stays part of the score only. And a common word of an action ("wait") can bring in weak matches, at most the third.
+
 **The seam for #24.** `ISemanticRelevance` gives a memory's cosine similarity with the turn's text. This ADR planned to take the larger of it and the full-text relevance (research §3's `max(norm BM25, cosine)`). #24 instead adds it with a weight of its own, relative to the candidates' mean and best cosine, and only for memories with a vector: [ADR-0029](0029-optional-embeddings-add-a-weighted-cosine-from-vectors-made-in-the-background.md). Without vectors, nothing changes.
 
 ## Greedy fill without duplicates, and a system message that does not move with it
@@ -83,19 +105,22 @@ In the one turn whose compaction drops the oldest summaries, those are neither s
 The flow:
 1. The index is brought up to date (nothing to do on most turns).
 2. One read collects the candidates (id, round, kind, importance, visibility) and their entity names.
-3. The two searches run on connections of their own at the same time. Microsoft.Data.Sqlite's async calls run synchronously, so they go to the thread pool.
+3. The two searches, and two more for each action (#69), run on connections of their own at the same time. Microsoft.Data.Sqlite's async calls run synchronously, so they go to the thread pool.
 4. The texts of the best are read.
 
-The searches join `memories` by `CROSS JOIN`, so FTS5 stays the outer loop. SQLite otherwise reads the adventure's memories by their index and runs the search once per memory (measured: 13 s instead of 17 ms). `bm25()` costs most, so the terms are capped at 16 words and 8 substrings. At 32 and 32 it took 68 ms, and searching one after the other took 28 to 34 ms.
+The searches join `memories` by `CROSS JOIN`, so FTS5 stays the outer loop. SQLite otherwise reads the adventure's memories by their index and runs the search once per memory (measured: 13 s instead of 17 ms). `bm25()` costs most, so the turn's terms are capped at 16 words and 8 substrings. At 32 and 32 it took 68 ms, and searching one after the other took 28 to 34 ms.
 
 Measured by `MemoryRetrievalSpeedTests`, run alone after the parallel tests, on 5,000 memories of 12 to 40 words, with two actions and a DM turn of some 2,500 characters, debug build on a desktop:
-- Zipf-distributed vocabulary of 2,000 words: about 16–20 ms.
-- The worst case, a vocabulary of 50 story words so every memory matches nearly every term: about 19 ms.
-- Ten times the server's memories, nine more adventures as large: the same, 16–19 ms.
+- Zipf-distributed vocabulary of 2,000 words: about 35 ms (some 20 ms before the two actions were searched for by themselves, #69; most of the rest is their substring searches, and 64 terms cost hardly more than 16).
+- The worst case, a vocabulary of 50 story words so every memory matches nearly every term: about 36 ms.
+- Ten times the server's memories, nine more adventures as large: the same.
 
-The test fails above 150 ms, and when ten times the server's memories cost more than about twice as much. It runs everywhere, CI included. The absolute bound has generous headroom for slow shared runners (one took 51 ms against an earlier bound of 40 ms), so it only catches an order-of-magnitude regression. The relative bound pins the scaling. It compares the fastest of each side's 15 runs, which a runner busy with something else for a while rarely slows, where the median of one side alone could be.
+The test fails above 250 ms (150 before #69), and when ten times the server's memories cost more than about twice as much. It runs everywhere, CI included. The absolute bound has generous headroom for slow shared runners (one took 51 ms against an earlier bound of 40 ms), so it only catches an order-of-magnitude regression. The relative bound pins the scaling. It compares the fastest of each side's 15 runs, which a runner busy with something else for a while rarely slows, where the median of one side alone could be.
 
 ## Considered options
+
+- **Other weights instead of close matches (#69).** Weighing shares by how few memories share would have brought all the missed facts back in that run, but at ranks that grow with the adventure. A relevance weight above the sum of the others would let every memory with a word of an action outrank everything, without a bound.
+- **Only the actions' words in the query (#69).** Then the DM's turn and the scene find nothing, and the facts still lose the 1.0 for sharing.
 
 - **One shared index, or one with an adventure token in the query.** Rejected in [ADR-0028](0028-memory-index-tables-per-adventure-created-by-the-server.md).
 - **Normalizing the text into `memories` itself.** That would change what admins see and what the Archivist wrote (whitespace), for the index's sake.

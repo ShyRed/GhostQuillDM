@@ -80,10 +80,10 @@ If the call fails, times out, or fails a check, or the database fails, it answer
 
 Measured by `MemoryRetrievalSpeedTests` on a desktop (debug build; release in brackets):
 - 5,000 vectors of 768 dimensions: about 3.5 ms in memory (1 ms), and 18–20 ms read from the BLOBs (14.5 ms), median. SQLite's default page cache does not hold 15 MB, so the read costs the most. A larger page cache took it to 11 ms (debug) but grows each pooled connection; mmap did the same with its own risks. Neither is worth it at this scale (ADR-0011: revisit if measurements say so).
-- The whole retrieval: 13 ms without the cosine and 24–25 ms with it (11 and 16.5 ms), the cosine overlapping the search.
+- The whole retrieval: 13 ms without the cosine and 24–25 ms with it (11 and 16.5 ms), the cosine overlapping the search. Since #69 searches for each action by itself, about 30 and 37 ms (29 and 32 ms) with two actions.
 - The query's call: about 6 ms warm on LM Studio (research §3). A query past its timeout costs the turn the timeout: 1,011 ms measured at the default 1 s cap (315 ms at a 300 ms cap).
 
-Like ADR-0026's test, it runs everywhere, CI included. It fails when the cosine over the BLOBs takes over 150 ms (headroom for slow shared runners), or the retrieval with it takes more than three times as long as without it, plus 10 ms, comparing the fastest of each side's runs.
+Like ADR-0026's test, it runs everywhere, CI included. It fails when the cosine over the BLOBs takes over 250 ms (headroom for slow shared runners), or the retrieval with it takes more than three times as long as without it, plus 10 ms, comparing the fastest of each side's runs.
 
 ## Considered options
 

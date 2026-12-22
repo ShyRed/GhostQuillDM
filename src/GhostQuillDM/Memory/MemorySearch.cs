@@ -16,6 +16,8 @@ namespace GhostQuillDM.Memory;
 /// are ranked longest first (longer words are rarer and say more), then by where they appear; the query takes them round-robin, the first of
 /// each source, then the second of each, and so on, each term once ignoring case, at most <see cref="MaxTerms"/>: every player's action counts,
 /// and the DM turn and the scene too.</item>
+/// <item>Each action is also searched for by itself, with up to <see cref="MaxActionTerms"/> terms, for its close matches (#69,
+/// <see cref="MemoryScoring.CloseMatches"/>).</item>
 /// <item>A term is searched by its stem (<see cref="Stem"/>): the words table finds words that start with it (a prefix query), the trigram
 /// table texts that hold it anywhere (the first <see cref="MaxTrigramTerms"/> stems of <see cref="MinTrigramLength"/> code points or more), so
 /// inflected forms ("Drachen" for "Drache", "dragons" for "dragon") and the parts of German compounds ("Höhle" in "Drachenhöhle") are found.
@@ -34,6 +36,12 @@ public static class MemorySearch
 
     /// <summary>The most terms one query searches for.</summary>
     public const int MaxTerms = 16;
+
+    /// <summary>
+    /// The most terms the search of one action by itself looks for (#69): enough for every word of an action of a few paragraphs, so a long one does
+    /// not lose the few words that ask about something. The words search costs little more for them (ADR-0026).
+    /// </summary>
+    public const int MaxActionTerms = 64;
 
     /// <summary>The fewest code points of a term: shorter words are mostly function words, and trigrams need three.</summary>
     public const int MinTermLength = 3;
@@ -91,15 +99,16 @@ public static class MemorySearch
     /// <summary>Whether <paramref name="word"/> is a stop word of running text in the adventure language (English for any other language).</summary>
     public static bool StopWord(string word, string language) => (StopWords.GetValueOrDefault(language) ?? StopWords["en"]).Contains(word);
 
-    /// <summary>The search terms of one text (see <see cref="Terms(IReadOnlyList{string}, string, IReadOnlyList{string}?)"/>).</summary>
-    public static IReadOnlyList<string> Terms(string text, string language, IReadOnlyList<string>? players = null) => Terms([text], language, players);
+    /// <summary>The search terms of one text (see <see cref="Terms(IReadOnlyList{string}, string, IReadOnlyList{string}?, int)"/>).</summary>
+    public static IReadOnlyList<string> Terms(string text, string language, IReadOnlyList<string>? players = null, int most = MaxTerms) =>
+        Terms([text], language, players, most);
 
     /// <summary>
     /// The search terms of the turn's <paramref name="sources"/> in the adventure language <paramref name="language"/>, round-robin across the sources
     /// (see <see cref="MemorySearch"/>): their words, normalized, without stop words and the words of the <paramref name="players"/>' names, each
-    /// source's longest first, each term once (ignoring case), at most <see cref="MaxTerms"/>.
+    /// source's longest first, each term once (ignoring case), at most <paramref name="most"/>.
     /// </summary>
-    public static IReadOnlyList<string> Terms(IReadOnlyList<string> sources, string language, IReadOnlyList<string>? players = null)
+    public static IReadOnlyList<string> Terms(IReadOnlyList<string> sources, string language, IReadOnlyList<string>? players = null, int most = MaxTerms)
     {
         // The player characters' names' words count as seen already.
         var seen = new HashSet<string>(Words(StoryNames.Normalize(string.Join(" ", players ?? []))), StringComparer.OrdinalIgnoreCase);
@@ -112,12 +121,12 @@ public static class MemorySearch
                 .Select(w => w.Word).ToList())
             .ToList();
         var terms = new List<string>();
-        for (var rank = 0; terms.Count < MaxTerms && ranked.Exists(r => rank < r.Count); rank++)
+        for (var rank = 0; terms.Count < most && ranked.Exists(r => rank < r.Count); rank++)
         {
             // Lazily, so a word an earlier source gave in this round counts as seen.
             foreach (var word in ranked.Where(r => rank < r.Count).Select(r => r[rank]).Where(w => !seen.Contains(w)))
             {
-                if (terms.Count >= MaxTerms)
+                if (terms.Count >= most)
                 {
                     break;
                 }

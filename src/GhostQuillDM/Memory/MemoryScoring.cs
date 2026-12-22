@@ -15,6 +15,9 @@ public sealed record MemoryCandidate(long Id, int Round, string Kind, int Import
 /// </summary>
 public sealed record ScoredMemory(MemoryCandidate Memory, double Relevance, double Score, double Similarity = 0);
 
+/// <summary>What one text found by itself: the negated BM25 of the memories it matched, by id, in the words table and in the trigram table.</summary>
+public sealed record TextMatches(IReadOnlyDictionary<long, double> Words, IReadOnlyDictionary<long, double> Trigrams);
+
 /// <summary>
 /// How the retrieval ranks memories (#20, spec §6 Layers 4, ADR-0026), after Generative Agents' recency + importance + relevance (each in
 /// [0, 1]), with entity overlap added (docs/research/dm-memory.md §3). Pure: no database.
@@ -36,6 +39,9 @@ public sealed record ScoredMemory(MemoryCandidate Memory, double Relevance, doub
 /// <item>shares: 1 when the memory shares an entity with the current scene (<see cref="SharingEntity"/>), else 0.</item>
 /// </list>
 /// Ties go to the lower memory id (the older memory), so the order is the same for the same state.
+/// <para>The score is a sum, so a memory about exactly what a player asks can lose to a crowd that is newer, shares an entity and repeats the
+/// narration's words. The memories that closely match an action by itself therefore go ahead of that order, within a share of the section
+/// (<see cref="CloseMatches"/>, #69).</para>
 /// </summary>
 public static class MemoryScoring
 {
@@ -84,6 +90,18 @@ public static class MemoryScoring
     /// </summary>
     public const double RelevanceFloor = 1.0;
 
+    /// <summary>
+    /// How relevant to an action by itself a memory must be to closely match it (<see cref="CloseMatches"/>): half as good a match as the best there
+    /// is. A match in the trigram table only (<see cref="TrigramShare"/>) is one when it is the best of them.
+    /// </summary>
+    public const double CloseMatch = 0.5;
+
+    /// <summary>
+    /// The most of the memories section that the actions' close matches take ahead of the score's order: a third, so most of the section stays with
+    /// what is recent, important and in the scene, however much the actions match.
+    /// </summary>
+    public const double CloseMatchShare = 1.0 / 3;
+
     /// <summary>The recency of a memory <paramref name="age"/> rounds old: 1 for this round, halving every <see cref="RecencyHalfLife"/> rounds.</summary>
     public static double Recency(int age) => Math.Pow(0.5, Math.Max(0, age) / RecencyHalfLife);
 
@@ -107,8 +125,31 @@ public static class MemoryScoring
 
     /// <summary>A candidate's relevance in [0, 1] (see <see cref="MemoryScoring"/>), given the best match of each search.</summary>
     public static double Relevance(MemoryCandidate candidate, double bestWords, double bestTrigram) =>
-        Math.Max(Math.Max(0, candidate.Words) / Math.Max(bestWords, RelevanceFloor),
-            TrigramShare * Math.Max(0, candidate.Trigram) / Math.Max(bestTrigram, RelevanceFloor));
+        Relevance(candidate.Words, candidate.Trigram, bestWords, bestTrigram);
+
+    private static double Relevance(double words, double trigram, double bestWords, double bestTrigram) =>
+        Math.Max(Math.Max(0, words) / Math.Max(bestWords, RelevanceFloor), TrigramShare * Math.Max(0, trigram) / Math.Max(bestTrigram, RelevanceFloor));
+
+    /// <summary>
+    /// The memories that closely match one of this round's actions (#69), whatever they score: each action is matched by itself
+    /// (<paramref name="actions"/>), so neither the DM's narration nor another player's action drowns its few words, and its relevance
+    /// (<see cref="Relevance"/>) must be at least <see cref="CloseMatch"/>. The best match of each action first, then the second of each, and so on,
+    /// each memory once; equal matches as <paramref name="ranked"/>, the candidates by their score, has them.
+    /// </summary>
+    public static IReadOnlyList<long> CloseMatches(IReadOnlyList<ScoredMemory> ranked, IReadOnlyList<TextMatches> actions)
+    {
+        var perAction = actions.Select(action =>
+        {
+            var matches = ranked.Select(r => (r.Memory.Id, Words: action.Words.GetValueOrDefault(r.Memory.Id), Trigram: action.Trigrams.GetValueOrDefault(r.Memory.Id)))
+                .Where(m => m.Words > 0 || m.Trigram > 0).ToList();
+            var bestWords = matches.Select(m => m.Words).DefaultIfEmpty(0).Max();
+            var bestTrigram = matches.Select(m => m.Trigram).DefaultIfEmpty(0).Max();
+            return matches.Select(m => (m.Id, Relevance: Relevance(m.Words, m.Trigram, bestWords, bestTrigram))).Where(m => m.Relevance >= CloseMatch)
+                .OrderByDescending(m => m.Relevance).Select(m => m.Id).ToList();
+        }).ToList();
+        return [.. Enumerable.Range(0, perAction.Select(a => a.Count).DefaultIfEmpty(0).Max())
+            .SelectMany(place => perAction.Where(a => place < a.Count).Select(a => a[place])).Distinct()];
+    }
 
     /// <summary>
     /// A candidate's similarity by the embeddings in [0, 1] (see <see cref="MemoryScoring"/>), given the mean and the best cosine of the candidates that

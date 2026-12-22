@@ -31,7 +31,8 @@ public interface ISemanticRelevance
 /// The memory retrieval of the DM turn's prompt (#20, spec §6 Layers 4, ADR-0011, ADR-0026): the adventure's memories from rounds before the one
 /// being written, DM-only ones included (they are for the DM's prompt only; nothing here reaches players), scored by recency, importance, FTS5
 /// relevance and entity overlap (<see cref="MemoryScoring"/>), best first, at most <see cref="MemoryQuery.Limit"/>; the prompt fills its section
-/// from them.
+/// from them. Ahead of them go the memories that closely match one of this round's actions by itself (#69, <see cref="MemoryScoring.CloseMatches"/>),
+/// up to <see cref="MemoryScoring.CloseMatchShare"/> of the section.
 /// The store query (<see cref="SearchAsync"/>) reads the memories' rounds, importance and entity names while the two full-text searches
 /// (<see cref="MemorySearch"/>) run, and the optional semantic relevance (<see cref="ISemanticRelevance"/>, #24) embeds the query meanwhile; then
 /// the texts of the best are read. An FTS5 error never fails the turn: the search counts as having found nothing (its code is logged, never the
@@ -45,6 +46,9 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     /// <summary>The fewest code points a memory takes in the prompt: its line's frame and a short fact.</summary>
     public const int ShortestLine = 40;
 
+    /// <summary>What a memory's line takes in the prompt besides its text, at most: "- Round 123: ", " (secret)" and the line break.</summary>
+    private const int LineFrame = 24;
+
     /// <summary>
     /// How many memories a turn is offered for a memories section of <paramref name="room"/> code points: as many as it could hold if every one
     /// were a short line (<see cref="ShortestLine"/>), at least 50, at most 2,000.
@@ -54,6 +58,10 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     public async Task<IReadOnlyList<RetrievedMemory>> RetrieveAsync(MemoryQuery query, CancellationToken ct = default)
     {
         var terms = MemorySearch.Terms(query.Sources, query.Language, query.Players);
+        // Each action by itself too: what it asks about must not drown in the narration's words (#69).
+        var actions = query.Sources.Take(query.Actions)
+            .Select(action => MemorySearch.Terms(action, query.Language, query.Players, MemorySearch.MaxActionTerms))
+            .Where(words => words.Count > 0).Select(words => (MemorySearch.WordQuery(words), MemorySearch.TrigramQuery(words))).ToList();
         // The query is embedded and compared while the store is searched, so its time hides behind the search's: on the thread pool, as
         // Microsoft.Data.Sqlite's async calls run synchronously.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -61,7 +69,8 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         Found? found = null;
         try
         {
-            found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms), ct);
+            found = await SearchAsync(db, query.AdventureId, query.Round, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms),
+                actions, ct);
         }
         finally
         {
@@ -91,10 +100,29 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         {
             SharesEntity = sharing.Contains(c.Id),
             Cosine = cosines.TryGetValue(c.Id, out var cosine) ? cosine : null,
-        })], query.Round).Take(query.Limit).ToList();
-        var texts = await TextsAsync(db, ranked.Select(r => r.Memory.Id), ct);
-        return [.. ranked.Where(r => texts.ContainsKey(r.Memory.Id))
-            .Select(r => new RetrievedMemory(r.Memory.Id, r.Memory.Round, r.Memory.Kind, texts[r.Memory.Id], r.Memory.Importance, r.Memory.Visibility))];
+        })], query.Round);
+        var close = MemoryScoring.CloseMatches(ranked, found.Actions ?? []).Take(query.Limit).ToList();
+        var best = ranked.Take(query.Limit).Select(r => r.Memory.Id).ToList();
+        var texts = await TextsAsync(db, best.Union(close), ct);
+        var memories = ranked.Select(r => r.Memory).Where(m => texts.ContainsKey(m.Id)).ToDictionary(m => m.Id);
+        return [.. Fitting(close, texts, (int)(query.Room * MemoryScoring.CloseMatchShare)).Union(best).Where(texts.ContainsKey).Take(query.Limit)
+            .Select(id => memories[id]).Select(m => new RetrievedMemory(m.Id, m.Round, m.Kind, texts[m.Id], m.Importance, m.Visibility))];
+    }
+
+    /// <summary>The memories <paramref name="ids"/> whose lines fit <paramref name="room"/> code points, taken greedily in their order.</summary>
+    private static List<long> Fitting(IEnumerable<long> ids, Dictionary<long, string> texts, int room)
+    {
+        var fitting = new List<long>();
+        foreach (var id in ids.Where(texts.ContainsKey))
+        {
+            var length = texts[id].EnumerateRunes().Count() + LineFrame;
+            if (length <= room)
+            {
+                fitting.Add(id);
+                room -= length;
+            }
+        }
+        return fitting;
     }
 
     /// <summary>
@@ -124,18 +152,24 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
     }
 
 
-    /// <summary>What the store found: every candidate with its full-text scores, the memories' entity names, and the SQLite error code of a failed search.</summary>
-    public sealed record Found(IReadOnlyList<MemoryCandidate> Candidates, IReadOnlyList<(long MemoryId, string Name)> Entities, int? Failed = null);
+    /// <summary>
+    /// What the store found: every candidate with its full-text scores, the memories' entity names, the SQLite error code of a failed search, and what
+    /// each action found by itself.
+    /// </summary>
+    public sealed record Found(IReadOnlyList<MemoryCandidate> Candidates, IReadOnlyList<(long MemoryId, string Name)> Entities, int? Failed = null,
+        IReadOnlyList<TextMatches>? Actions = null);
 
     /// <summary>
     /// The store query: first the adventure's index is brought up to its memories (<see cref="MemoryIndex.SyncAsync(Db, long, CancellationToken)"/>);
     /// then the adventure's memories from rounds before <paramref name="round"/> as candidates (without their text), each with the
     /// negated BM25 of its match in the words table (<paramref name="words"/>) and in the trigram table (<paramref name="trigrams"/>), 0 where it
-    /// did not match or there is no query, and their entity names. Both queries are parameters, built by <see cref="MemorySearch"/>. The two
+    /// did not match or there is no query, and their entity names; and what each of <paramref name="actions"/> (its two queries) finds by itself.
+    /// The queries are parameters, built by <see cref="MemorySearch"/>. The
     /// searches, which cost the most, run at the same time as the rest, each on its own connection (ADR-0026): a memory a rebuild drops meanwhile
     /// is left out by its text (<see cref="TextsAsync"/>), one written meanwhile has no score here and is offered from the next turn on.
     /// </summary>
-    public static async Task<Found> SearchAsync(Db db, long adventureId, int round, string? words, string? trigrams, CancellationToken ct = default)
+    public static async Task<Found> SearchAsync(Db db, long adventureId, int round, string? words, string? trigrams,
+        IReadOnlyList<(string? Words, string? Trigrams)>? actions = null, CancellationToken ct = default)
     {
         // A catch-up that fails (the database busy past its timeout, a full disk) leaves the index as it stands: searched as it is, or, if it was
         // never made, not at all. It never fails the turn; its code is reported like a search's.
@@ -148,16 +182,23 @@ public sealed class FtsMemoryRetrieval(Db db, ILogger<FtsMemoryRetrieval> logger
         {
             syncFailed = ex.SqliteErrorCode;
         }
-        var wordSearch = Task.Run(() => MatchAsync(db, Matches(MemoryIndex.WordsTable(adventureId)), words, adventureId, round, ct), ct);
-        var trigramSearch = Task.Run(() => MatchAsync(db, Matches(MemoryIndex.TrigramsTable(adventureId)), trigrams, adventureId, round, ct), ct);
+        Task<(Dictionary<long, double> Scores, int? Failed)> Search(string table, string? match) =>
+            Task.Run(() => MatchAsync(db, Matches(table), match, adventureId, round, ct), ct);
+        // The turn's two searches first, then each action's two.
+        var searches = new[] { (Words: words, Trigrams: trigrams) }.Concat(actions ?? []).SelectMany(q => new[]
+        {
+            Search(MemoryIndex.WordsTable(adventureId), q.Words), Search(MemoryIndex.TrigramsTable(adventureId), q.Trigrams),
+        }).ToList();
         var read = ReadAsync(db, adventureId, round, ct);
-        await Task.WhenAll(wordSearch, trigramSearch, read);
-        var ((wordScores, wordFailed), (trigramScores, trigramFailed), (candidates, entities)) = (wordSearch.Result, trigramSearch.Result, read.Result);
+        await Task.WhenAll([.. searches, read]);
+        var results = searches.ConvertAll(s => s.Result);
+        var (wordScores, trigramScores, (candidates, entities)) = (results[0].Scores, results[1].Scores, read.Result);
         return new Found([.. candidates.Select(c => c with
         {
             Words = wordScores.GetValueOrDefault(c.Id),
             Trigram = trigramScores.GetValueOrDefault(c.Id),
-        })], candidates.Count == 0 ? [] : entities, syncFailed ?? wordFailed ?? trigramFailed);
+        })], candidates.Count == 0 ? [] : entities, syncFailed ?? results.Select(r => r.Failed).FirstOrDefault(f => f is not null),
+            [.. results.Skip(2).Chunk(2).Select(a => new TextMatches(a[0].Scores, a[1].Scores))]);
     }
 
     /// <summary>The adventure's memories before the round as candidates (no scores yet), and their entity names.</summary>

@@ -52,13 +52,19 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
 
     /// <summary>
     /// The turn with the memory its prompt reads (<see cref="DmMemoryReader"/>), retrieved for <paramref name="sources"/> (what the turn is about,
-    /// <see cref="Query"/>). Also the memory test harness's probes (#25), which add their question to the sources.
+    /// <see cref="Query"/>): the actions, then the newest DM turn, if there is one. Also the memory test harness's probes (#25), which add their
+    /// question to the sources: it is asked as an action asks.
     /// </summary>
-    internal async Task<TurnInput> WithMemoryAsync(long adventureId, TurnInput turn, IReadOnlyList<string> sources, CancellationToken cancel) =>
+    internal Task<TurnInput> WithMemoryAsync(long adventureId, TurnInput turn, IReadOnlyList<string> sources, CancellationToken cancel) =>
+        WithMemoryAsync(memory, adventureId, turn, sources, cancel);
+
+    /// <summary><see cref="WithMemoryAsync(long, TurnInput, IReadOnlyList{string}, CancellationToken)"/> with the reader given (tests).</summary>
+    internal static async Task<TurnInput> WithMemoryAsync(DmMemoryReader memory, long adventureId, TurnInput turn, IReadOnlyList<string> sources,
+        CancellationToken cancel) =>
         turn with
         {
             Memory = await memory.ReadAsync(adventureId, turn.Round, turn.Adventure.Language, [.. turn.Adventure.Characters.Select(c => c.Name)], sources,
-                FtsMemoryRetrieval.LimitFor(DmPrompts.MemoriesCap(turn)), cancel),
+                sources.Count - Math.Min(1, turn.History.Count), DmPrompts.MemoriesCap(turn), cancel),
         };
 
     /// <summary>
