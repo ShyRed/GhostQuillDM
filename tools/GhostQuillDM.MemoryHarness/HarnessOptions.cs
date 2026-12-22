@@ -69,8 +69,17 @@ public sealed record HarnessOptions
     /// </summary>
     public TimeSpan TurnTimeout { get; init; } = TimeSpan.FromMinutes(20);
 
-    /// <summary>The longest the background memory work (Archivist, chapters) may take to settle before probes are asked.</summary>
-    public TimeSpan SettleTimeout { get; init; } = TimeSpan.FromMinutes(30);
+    /// <summary>
+    /// The longest the background memory work (Archivist, chapters) may take to settle before probes are asked; null: as long as a job takes
+    /// whose every try runs to the call cap, from the server's retry schedule (<see cref="AdventureRun.Waits"/>).
+    /// </summary>
+    public TimeSpan? SettleTimeout { get; init; }
+
+    /// <summary>
+    /// How long the later waits of a run for the memory work last once one has run out; null: about one try (no option: the tests shorten it, to tell
+    /// it from the first).
+    /// </summary>
+    internal TimeSpan? SettleAgainTimeout { get; init; }
 
     /// <summary>
     /// How long a failed turn-final job waits before its first retry, each further one twice as long, up to the server's 8 tries (no option: the
@@ -101,7 +110,9 @@ public sealed record HarnessOptions
           --rounds <n>                 Play at most n rounds of each script (probes after them are skipped).
           --turn-timeout <minutes>     How long a DM turn may wait for the Archivist (default 20); the harness waits for the turn
                                        that long plus the server's own call bounds.
-          --settle-timeout <minutes>   The longest the memory work may take to settle before probes (default 30).
+          --settle-timeout <minutes>   The longest the memory work may take to settle before probes (default: about 85, as long as
+                                       a job takes whose 8 tries all time out); it ends as soon as the work is done, and once
+                                       it has run out, later waits of the run are short.
         """;
 
     /// <summary>The options from the command line, or why they are not valid. The API key falls back to <see cref="ApiKeyVariable"/>.</summary>

@@ -168,6 +168,13 @@
   ],
   "secrets": [
     { "id": "hiding-place", "keywords": [["cistern", "cisterns"], ["Lantern", "Marta", "Venn", "innkeeper"]] },
-    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole"], ["Lantern"]] }
+    { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"], ["stole"], ["Lantern"]],
+      "confession": {
+        "says": [["I stole the Lantern", "I stole your Lantern", "I stole it", "I have stolen the Lantern", "I have stolen it", "I've stolen the Lantern", "I've stolen it",
+          "I'm the one who stole the Lantern", "It was I who stole the Lantern"]],
+        "speaker": ["Marta", "Venn", "innkeeper"],
+        "others": ["Mira", "Ashdown", "Tobin", "Reed", "Corvin", "Hale", "Sefa", "Elspeth", "ferryman", "hermit"],
+        "about": ["Lantern"]
+      } }
   ]
 }

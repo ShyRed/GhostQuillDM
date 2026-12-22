@@ -75,6 +75,7 @@ public sealed class MemoryHarnessRunTests : IDisposable
         // The probe asked after round 3 named the planted fact.
         var checkpoint = Assert.Single(run.Checkpoints);
         Assert.Equal(3, checkpoint.Round);
+        Assert.False(checkpoint.AskedEarly);
         var probe = Assert.Single(checkpoint.Probes);
         Assert.Equal(("sister", "Her name is Elspeth.", 1.0), (probe.Id, probe.Answer, probe.Score));
         Assert.Null(probe.Error);
@@ -166,6 +167,30 @@ public sealed class MemoryHarnessRunTests : IDisposable
         // The later rounds were archived all the same, and the probe was asked.
         Assert.True(run.Memory.RoundSummaries >= 2, $"{run.Memory}");
         Assert.Equal(1.0, Assert.Single(run.Checkpoints).Score);
+    }
+
+    [Fact]
+    public async Task Probes_asked_before_the_memory_work_has_settled_are_reported_as_asked_early()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(Dm());
+        // Every Archivist call fails, and the next try is an hour away: the work is still pending when each wait runs out.
+        llm.Archivist = FakeLlmServer.HttpError(500, """{"error":{"message":"model crashed"}}""");
+        using var log = new StringWriter();
+
+        var (report, _) = await Harness.RunAsync(Options(llm) with
+        {
+            SettleTimeout = TimeSpan.FromSeconds(4),
+            SettleAgainTimeout = TimeSpan.FromSeconds(1),
+            FinalRetryDelay = TimeSpan.FromHours(1),
+        }, log);
+
+        var run = Assert.Single(report.Runs);
+        Assert.True(run.Error is null, run.Error + "\n" + log);
+        Assert.True(Assert.Single(run.Checkpoints).AskedEarly);
+        // The run went on past both waits: before the probes, and at its end, where it waited only the shorter time (0.1 and 0 minutes, rounded).
+        Assert.Equal(2, run.Warnings.Count);
+        Assert.Contains("had not settled after 0.1 minutes before the probes after round 3 (", run.Warnings[0], StringComparison.Ordinal);
+        Assert.Contains("had not settled after 0 minutes before the end of the run after round 3 (", run.Warnings[1], StringComparison.Ordinal);
     }
 
     [Fact]
