@@ -37,18 +37,23 @@ internal sealed class SecretContext
         _said = new(_actions.Select(a => a.Text).Concat(input.Earlier.Where(e => !e.Secret).Select(e => e.Text)).SelectMany(Words), StringComparer.OrdinalIgnoreCase);
         _names = Names(reply);
 
-        // A secret of an earlier round is out once a passage told it since; one the reply marks DM-only again is that secret of its round, not a new one.
+        // A secret of an earlier round is out once a passage told it since; one the reply marks DM-only again is that secret, not a new one.
         var stored = new Lazy<List<Secret>>(() => [.. Stored().Select(s => Weigh(s.Text, s.Round))]);
-        foreach (var (card, text) in Fresh(reply))
+        foreach (var (card, text) in Fresh(reply).Where(f => !Withheld(f.Text)).Select(Named))
         {
             var secret = Weigh(text, input.Round);
-            var repeated = ToldBefore(secret, connected: false) ? null : stored.Value.FindAll(secret.Repeats);
-            if (repeated is not null && !repeated.Exists(Discovered))
+            if (!ToldBefore(secret, connected: false) && !stored.Value.Exists(e => secret.Repeats(e) && Discovered(e)))
             {
-                _guarded.Add((card, repeated is [var first, ..] ? secret with { Round = first.Round } : secret));
+                _guarded.Add((card, secret));
             }
         }
-        foreach (var (card, text, round) in Shown())
+        // A text withheld for a secret is none itself, but where the prompt shows it, the model has read that secret.
+        var retold = Shown(withheld: true).Select(s => new Passage(Words(s.Text), SecretText.Content(s.Text, _language), [])).ToList();
+        if (retold.Count > 0)
+        {
+            _guarded.AddRange(stored.Value.Where(s => retold.Exists(s.HintedBy) && !Discovered(s)).Select(s => ("", s)));
+        }
+        foreach (var (card, text, round) in Shown(withheld: false))
         {
             var secret = Weigh(text, round);
             if (!Discovered(secret))
@@ -77,24 +82,7 @@ internal sealed class SecretContext
         }
         List<string> words = [.. Words(text), .. CardsNamed(card).SelectMany(c => c.Terms).Append(card).SelectMany(Words)];
         var passage = new Passage(words, content, Reported(text, _input.Round));
-        return _guarded.Exists(g => !(ofOthers && StoryNames.Same(g.Card, card)) && g.Secret.HintedBy(passage, Scene(g.Secret, text)));
-    }
-
-    /// <summary>
-    /// The words that tell nothing of a secret of an earlier round in <paramref name="text"/>, as the characters are there: those of the narration's
-    /// sentences that name a player character and none of the secret's names ("Mira and Tobin step into the cistern"). Only for a text about somebody
-    /// else, one that opens with a name the secret does not have: "Mira counts the crates in the cistern and looks for the Lantern", but not "The
-    /// Lantern lies in the cistern".
-    /// </summary>
-    private List<string> Scene(Secret secret, string text)
-    {
-        if (secret.Round >= _input.Round || SecretText.First(text, _language) is not { } first || !_names.Exists(n => n.Words.Exists(w => SecretText.SameWord(w, first)))
-            || secret.NamedIn(new Passage([first], [], [])))
-        {
-            return [];
-        }
-        return [.. _narration.Value.Where(s => _players.Exists(p => s.Words.Contains(p, StringComparer.OrdinalIgnoreCase)) && !SecretText.SaysUnnoticed(s.All) && !secret.NamedIn(s))
-            .SelectMany(s => s.Words)];
+        return _guarded.Exists(g => !(ofOthers && StoryNames.Same(g.Card, card)) && g.Secret.HintedBy(passage));
     }
 
     /// <summary>Whether a card is DM-only and stays so: what is written on it is no public text.</summary>
@@ -189,10 +177,7 @@ internal sealed class SecretContext
         }
         List<string> remembered = round < _input.Round ? [.. _input.Earlier.Where(e => !e.Secret && !e.Card && e.Round == round).SelectMany(e => Words(e.Text))] : [];
         return new Secret(round, items, [.. telling.Where(i => i.KnownOf.Count == 0 && !Known(i, remembered))],
-            SecretText.Content(text, _language))
-        {
-            SaidByPlayers = round < _input.Round ? [.. _actions.Where(a => a.Round == round).SelectMany(a => Words(a.Text))] : [],
-        };
+            SecretText.Content(text, _language));
     }
 
     private static IEnumerable<string> OnCard(EntityCard card) => [card.Description, .. card.Notes.Where(n => n.Visibility == ArchivistSchema.Public).Select(n => n.Text)];
@@ -211,37 +196,48 @@ internal sealed class SecretContext
     /// <summary>
     /// The reply's own DM-only items, each with its card: facts, notes, retirements, card changes, and the DM-only new cards.
     /// </summary>
-    private static IEnumerable<(string Card, string Text)> Fresh(ArchivistReply reply) =>
+    internal static IEnumerable<(string Card, string Text)> Fresh(ArchivistReply reply) =>
         reply.Facts.Where(f => f.Visibility == ArchivistSchema.DmOnly).Select(f => ("", f.Text))
-            .Concat(reply.NewCards.Where(c => c.Visibility == ArchivistSchema.DmOnly).Select(c => (c.Name, $"{c.Name}: {c.Description}")))
+            .Concat(reply.NewCards.Where(c => c.Visibility == ArchivistSchema.DmOnly).Select(c => (c.Name, c.Description)))
             .Concat(reply.CardUpdates.Where(u => u.Visibility == ArchivistSchema.DmOnly && u.Field is EntityCards.Name or EntityCards.Description or EntityCards.AddAlias)
-                .Select(u => (u.Card, $"{u.Card}: {u.Value}")))
-            .Concat(reply.CardNotes.Concat(reply.RetiredCards).Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (n.Card, $"{n.Card}: {n.Note}")));
+                .Select(u => (u.Card, u.Value)))
+            .Concat(reply.CardNotes.Concat(reply.RetiredCards).Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (n.Card, n.Note)));
 
-    /// <summary>
-    /// Every DM-only item of the earlier rounds. Not what the guard itself kept from a summary (<see cref="SecretGuard.KeptPrefix"/>): that is the summary's
-    /// text, not a secret, and says ordinary things too.
-    /// </summary>
+    /// <summary>Every DM-only item of the earlier rounds.</summary>
     private IEnumerable<(string Text, int Round)> Stored() =>
-        _input.Earlier.Where(m => m.Secret && !m.Text.StartsWith(SecretGuard.KeptPrefix(_language), StringComparison.Ordinal)).Select(m => (m.Text, m.Round))
-            .Concat(_input.Cards.SelectMany(c => c.Notes.Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => ($"{c.Name}: {n.Text}", n.Round))))
-            .Concat(_input.Cards.Where(c => c.Visibility == ArchivistSchema.DmOnly).Select(c => ($"{c.Name}: {c.Description}", c.Round)));
+        _input.Earlier.Where(m => m.Secret && !Withheld(m.Text)).Select(m => (m.Text, m.Round))
+            .Concat(_input.Cards.SelectMany(c => c.Visibility == ArchivistSchema.DmOnly ? [Described(c), .. Noted(c, c.Notes)] : Noted(c, c.Notes))
+                .Where(i => !Withheld(i.Text)).Select(i => (Named((i.Card, i.Text)).Text, i.Round)));
 
     /// <summary>
     /// The DM-only items of earlier rounds the prompt shows, each with its card: DM-only cards, and the DM-only ones of the notes shown; and the DM-only
-    /// cards the reply makes public.
+    /// cards the reply makes public. Those the guard withheld, or the others.
     /// </summary>
-    private IEnumerable<(string Card, string Text, int Round)> Shown()
+    private IEnumerable<(string Card, string Text, int Round)> Shown(bool withheld)
     {
         var involved = ArchivistPrompts.InvolvedCards(_input);
-        return involved.Union(_published.SelectMany(CardsNamed)).Where(c => c.Visibility == ArchivistSchema.DmOnly).Select(c => (c.Name, $"{c.Name}: {c.Description}", c.Round))
-            .Concat(involved.SelectMany(c => c.Notes.TakeLast(ArchivistPrompts.NotesPerCard).Where(n => n.Visibility == ArchivistSchema.DmOnly)
-                .Select(n => (c.Name, $"{c.Name}: {n.Text}", n.Round))));
+        return involved.Union(_published.SelectMany(CardsNamed)).Where(c => c.Visibility == ArchivistSchema.DmOnly).Select(Described)
+            .Concat(involved.SelectMany(c => Noted(c, c.Notes.TakeLast(ArchivistPrompts.NotesPerCard))))
+            .Where(i => Withheld(i.Text) == withheld).Select(i => (i.Card, Named((i.Card, i.Text)).Text, i.Round));
     }
 
-    /// <summary>The sentences of a text of round <paramref name="round"/> that may tell something: a question tells nothing.</summary>
+    private static (string Card, string Text, int Round) Described(EntityCard card) => (card.Name, card.Description, card.Round);
+
+    private static IEnumerable<(string Card, string Text, int Round)> Noted(EntityCard card, IEnumerable<CardNote> notes) =>
+        notes.Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (card.Name, n.Text, n.Round));
+
+    /// <summary>An item as a secret is read: with the name of its card, if it has one.</summary>
+    private static (string Card, string Text) Named((string Card, string Text) item) => item.Card.Length == 0 ? item : (item.Card, $"{item.Card}: {item.Text}");
+
+    /// <summary>Whether the guard took a text out of public memory in an earlier round: then it is no secret itself, but may say ordinary things beside one.</summary>
+    private bool Withheld(string text) => _input.Withheld.Contains(ArchivistRules.Clean(text, multiline: false));
+
+    /// <summary>The sentences of a text of round <paramref name="round"/>; those that deny, guess or ask name people, but tell nothing.</summary>
     private List<Passage> Told(string text, int round) =>
-        [.. SecretText.Sentences(text).Select(s => SecretText.IsQuestion(s) ? new Passage([], [], []) : new Passage(Words(s), SecretText.Content(s, _language), Reported(s, round)))];
+    [
+        .. SecretText.Statements(text, _language).Select(s => (Sentence: s, Words: Words(s), Tells: SecretText.Tells(s, _language)))
+            .Select(s => new Passage(s.Words, s.Tells ? SecretText.Content(s.Sentence, _language) : [], s.Tells ? Reported(s.Sentence, round) : s.Words)),
+    ];
 
     /// <summary>The words of the actions a sentence reports: of the player characters it names, when it opens with one, or of all when it opens with the party.</summary>
     private List<string> Reported(string sentence, int round)

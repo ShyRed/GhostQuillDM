@@ -15,9 +15,13 @@ public sealed record EarlierAction(int Round, string Character, string Text);
 /// <summary>
 /// A reply after the guard: the <see cref="Reply"/> to validate, a code per text withheld (<see cref="ArchivistDrops"/>), the DM-only fact that keeps the
 /// summary's withheld sentences, if they say more than the secrets do, and the card changes that keep withheld card texts
-/// (<see cref="CardRequest.Kept"/>). The last two come on top of the reply's own operations and their limits.
+/// (<see cref="CardRequest.Kept"/>). The last two come on top of the reply's own operations and their limits. <see cref="Texts"/>: every text it made
+/// DM-only, which is never guarded as a secret in a later round.
 /// </summary>
-public sealed record GuardedReply(ArchivistReply Reply, IReadOnlyList<string> Withheld, ValidFact? Kept, List<ArchivistCardUpdate> KeptOnCards);
+public sealed record GuardedReply(ArchivistReply Reply, IReadOnlyList<string> Withheld, ValidFact? Kept, List<ArchivistCardUpdate> KeptOnCards)
+{
+    public IReadOnlyList<string> Texts { get; init; } = [];
+}
 
 /// <summary>
 /// Keeps the Archivist's secrets out of public memory (#68, spec §6, ADR-0023). A small model marks a secret <c>dm_only</c> and tells it in the round
@@ -25,8 +29,7 @@ public sealed record GuardedReply(ArchivistReply Reply, IReadOnlyList<string> Wi
 /// DM-only ones and those its prompt showed (<see cref="SecretContext"/>), and turns what repeats a secret into DM-only memory.
 /// A secret stays protected until a passage really tells it (<see cref="Secret"/>): to name its people, to ask about it, or a chance word is not to tell.
 /// <list type="bullet">
-/// <item>A sentence that reports what a player's action says ("Mira asks Marta who stole the Lantern") is excused for that action's words, and one about
-/// somebody else, for an earlier secret, for where the narration has the characters.</item>
+/// <item>A sentence that reports what a player's action says ("Mira asks Marta who stole the Lantern") is excused for that action's words.</item>
 /// <item>A secret new in this round is guarded, also where the narration states it: an aside the characters do not witness reads the same.</item>
 /// <item>A secret of an earlier round is out once this round's narration, or public memory since, tells it, however often the Archivist marks it DM-only
 /// again. A later aside about it reads as its discovery.</item>
@@ -77,10 +80,21 @@ public static class SecretGuard
         List<ArchivistNewCard> cards = [.. reply.NewCards.Select(NewCard)];
         List<ArchivistCardUpdate> updates = [.. reply.CardUpdates.Select(Update).OfType<ArchivistCardUpdate>()];
         KeepDescriptions();
-        return new GuardedReply(reply with
+        var keptFact = Kept(dropped, reply, input);
+        var guarded = reply with
         {
             RoundSummary = summary, Facts = facts, NewCards = cards, CardUpdates = updates, CardNotes = Notes(reply.CardNotes), RetiredCards = Notes(reply.RetiredCards),
-        }, withheld, Kept(dropped, reply, input), kept);
+        };
+        // What is DM-only now and was not: a text the model marked DM-only elsewhere in the reply is its secret, wherever else it stands.
+        return new GuardedReply(guarded, withheld, keptFact, kept)
+        {
+            Texts = [.. DmOnly(guarded with { CardUpdates = [.. updates, .. kept] }).Append(keptFact?.Text ?? "").Except(DmOnly(reply)).Where(t => t.Length > 0)],
+        };
+
+        // As they are stored: an update is a note, of a name or alias in a phrase.
+        IEnumerable<string> DmOnly(ArchivistReply of) => SecretContext.Fresh(of with { CardUpdates = [] }).Select(f => f.Text)
+            .Concat(of.CardUpdates.Where(u => u.Visibility == ArchivistSchema.DmOnly).Select(u => CardRules.SecretNoteText(input.Language, u.Field, u.Value)))
+            .Select(t => ArchivistRules.Clean(t, multiline: false));
 
         ArchivistNewCard NewCard(ArchivistNewCard card)
         {
@@ -129,7 +143,7 @@ public static class SecretGuard
     }
 
     /// <summary>The words that open the fact a summary's withheld sentences are kept in.</summary>
-    internal static string KeptPrefix(string language) => PromptTemplates.Text(language, "summary-withheld");
+    private static string KeptPrefix(string language) => PromptTemplates.Text(language, "summary-withheld");
 
     /// <summary>The summary without the sentences that repeat a secret, or go on about one, and those sentences.</summary>
     private static (string Kept, string Withheld) Summary(string summary, SecretContext context)

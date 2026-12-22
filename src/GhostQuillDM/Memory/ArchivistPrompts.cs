@@ -26,6 +26,9 @@ public sealed record ArchivistInput(long AdventureId, int Round, string Language
 
     /// <summary>The players' actions of the earlier rounds, for the same.</summary>
     public IReadOnlyList<EarlierAction> EarlierActions { get; init; } = [];
+
+    /// <summary>The texts the secret guard withheld in earlier rounds: DM-only since, but no secrets themselves.</summary>
+    public IReadOnlySet<string> Withheld { get; init; } = new HashSet<string>();
 }
 
 /// <summary>

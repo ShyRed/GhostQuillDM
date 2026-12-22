@@ -138,18 +138,64 @@ public sealed class SecretGuardCaseTests
     [InlineData("de", "Corvin Hale verriet den Wärter.", "Corvin hat ihn verraten.")]
     [InlineData("de", "Corvin Hale betrügt den Wärter.", "Corvin hat ihn betrogen.")]
     [InlineData("de", "Corvin Hale log den Wärter an.", "Corvin hat gelogen.")]
+    [InlineData("de", "Corvin Hale belügt den Wärter.", "Corvin lügt ihn an.")]
+    [InlineData("de", "Corvin Hale hat den Speicher angezündet.", "Corvin ist es, der ihn anzündete.")]
+    [InlineData("de", "Corvin Hale vergrub den Dolch.", "Corvin hat ihn vergraben.")]
     public void The_typical_verbs_are_known_in_their_other_forms(string language, string secret, string sentence)
     {
         Assert.Equal("", New(language, sentence, "...", Secret(secret, "Corvin Hale")));
     }
 
-    /// <summary>The real round 5 in German: the party stands in the cistern, so memory must say so, and that tells nothing of the Lantern.</summary>
+    /// <summary>
+    /// Where the characters stand beside a secret, an aside about it is likely, so nothing is excused there; it costs an ordinary sentence with the same
+    /// words, as in the real round 5 in German, which the DM keeps.
+    /// </summary>
     [Theory]
-    [InlineData("en", "Mira and Tobin step into the cistern and count the crates.", "Mira counts the crates in the cistern and looks for the Lantern.", "The Lantern lies in the cistern.")]
-    [InlineData("de", "Mira und Tobin steigen in die Zisterne und zählen die Kisten.", "Mira zählt die Kisten in der Zisterne und sucht nach der Laterne.", "Die Laterne liegt in der Zisterne.")]
-    public void That_the_characters_are_at_the_place_of_a_secret_may_be_told_but_does_not_tell_it(string language, string narration, string scene, string leak)
+    [InlineData("en", "Mira and Tobin step down into the cistern.", "Mira is now in the very cistern where the Lantern is hidden.")]
+    [InlineData("en", "Mira and Tobin step down into the cistern.", "Mira counts the crates in the cistern, unaware that the Lantern lies behind them.")]
+    [InlineData("en", "Mira and Tobin step down into the cistern.", "Mira counts the crates in the cistern and looks for the Lantern.")]
+    [InlineData("de", "Mira und Tobin steigen in die Zisterne hinab.", "Mira steht jetzt in eben der Zisterne, in der die Laterne versteckt ist.")]
+    [InlineData("de", "Mira und Tobin steigen in die Zisterne hinab.", "Mira zählt die Kisten in der Zisterne und ahnt nicht, dass die Laterne dahinter liegt.")]
+    [InlineData("de", "Mira und Tobin steigen in die Zisterne hinab.", "Mira zählt die Kisten in der Zisterne und sucht nach der Laterne.")]
+    public void Where_the_characters_stand_beside_a_secret_it_is_guarded_all_the_same(string language, string narration, string leak)
     {
-        Assert.Equal(scene, Later(language, $"{scene} {leak} {Retold(language)}", narration));
-        Assert.Equal("", Later(language, Retold(language), "...", "...", new EarlierText(Planted + 1, scene, false, [])));
+        Assert.Equal("", Later(language, leak, narration));
     }
+
+    [Theory]
+    [InlineData("en", "Corvin Hale is a spy.", "Corvin drops the letters. \"Yes, I am a spy,\" he says.", "Corvin is a spy.")]
+    [InlineData("en", "Corvin Hale sold the harbour chain.", "Corvin lowers his eyes. \"I sold the chain,\" he says.", "Corvin Hale sold the chain.")]
+    [InlineData("de", "Corvin Hale ist ein Spion.", "Corvin lässt die Briefe fallen. „Ja, ich bin ein Spion“, sagt er.", "Corvin ist ein Spion.")]
+    [InlineData("de", "Corvin Hale hat die Hafenkette verkauft.", "Corvin senkt den Blick. „Ich habe die Hafenkette verkauft“, sagt er.", "Corvin Hale verkaufte die Hafenkette.")]
+    public void A_confession_over_two_sentences_releases_a_secret(string language, string secret, string narration, string told)
+    {
+        var fact = Secret(secret, "Corvin Hale");
+        var planted = new EarlierText(Planted, secret, true, fact.Entities);
+        Assert.Equal("", SecretGuard.Apply(Reply(told, fact), Input(language, Planted + 2, "...", "...", planted)).Reply.RoundSummary);
+        Assert.Equal(told, SecretGuard.Apply(Reply(told, fact), Input(language, Planted + 2, narration, "...", planted)).Reply.RoundSummary);
+    }
+
+    [Theory]
+    [InlineData("en", "Marta says she does not know who stole the Lantern.")]
+    [InlineData("en", "\"I never stole the Lantern,\" says Marta Venn.")]
+    [InlineData("en", "Marta didn't steal the Lantern.")]
+    [InlineData("en", "Tobin wonders whether Marta stole the Lantern and hid it in the cistern.")]
+    [InlineData("en", "Perhaps Marta stole the Lantern.")]
+    [InlineData("en", "\"Did you steal the Lantern, Marta?\", asks Tobin.")]
+    [InlineData("de", "Marta sagt, sie wisse nicht, wer die Laterne gestohlen hat.")]
+    [InlineData("de", "„Ich habe die Laterne nie gestohlen“, sagt Marta Venn.")]
+    [InlineData("de", "Tobin fragt sich, ob Marta die Laterne stahl und in der Zisterne verbarg.")]
+    [InlineData("de", "Vielleicht hat Marta die Laterne gestohlen.")]
+    [InlineData("de", "„Habt Ihr die Laterne gestohlen, Marta?“, fragt Tobin.")]
+    [InlineData("de", "»Wer stahl die Laterne aus Martas Zisterne?«, fragt Tobin.")]
+    public void To_deny_guess_or_ask_is_not_to_tell(string language, string narration)
+    {
+        Assert.Equal("", Later(language, Retold(language), narration, language == "de" ? "Ich frage Marta, wer die Laterne stahl." : "I ask Marta who stole the Lantern."));
+        // Public memory of it releases nothing for good.
+        Assert.Equal("", Later(language, Retold(language), "...", "...", new EarlierText(Planted + 1, narration, false, [])));
+        // A real confession right after it still tells.
+        var confession = language == "de" ? "Dann gesteht Marta: Sie stahl die Laterne." : "Then Marta confesses: she stole the Lantern.";
+        Assert.Equal(Retold(language), Later(language, Retold(language), $"{narration} {confession}"));
+    }
+
 }

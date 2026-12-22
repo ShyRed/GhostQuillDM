@@ -20,10 +20,13 @@ public sealed record ValidThreadChange(string Change, long? ThreadId, int? Opene
 /// What of an Archivist reply may be stored: the summary (null if it was invalid), the valid facts, thread changes and card operations, the
 /// scene flag, and the codes of the operations that were dropped (logged, never with their text). <see cref="CardRequest"/> keeps the card
 /// operations as the reply gave them: they are checked again against the cards when the result is stored (<see cref="MemoryStore.ApplyAsync"/>).
+/// <see cref="Withheld"/>: the texts the secret guard made DM-only (<see cref="GuardedReply.Texts"/>).
 /// </summary>
 public sealed record ArchivistResult(string? Summary, int SummaryImportance, IReadOnlyList<ValidFact> Facts, IReadOnlyList<ValidThreadChange> ThreadChanges,
     bool SceneEnded, IReadOnlyList<string> Dropped, CardChanges Cards, CardRequest CardRequest)
 {
+    public IReadOnlyList<string> Withheld { get; init; } = [];
+
     /// <summary>
     /// Nothing valid to store: the job fails and the outbox tries it again. A reply the secret guard withheld something from is not empty, but a round
     /// with nothing public to say.
@@ -138,7 +141,10 @@ public static class ArchivistRules
         var cardChanges = CardRules.Validate(request, cards);
         dropped.AddRange(cardChanges.Dropped);
         return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, [.. guarded.Withheld, .. dropped],
-            cardChanges, request);
+            cardChanges, request)
+        {
+            Withheld = guarded.Texts,
+        };
     }
 
     private static List<ValidFact> ValidateFacts(List<ArchivistFact> facts, List<string> dropped)

@@ -346,6 +346,14 @@ public static class CardRules
         return null;
     }
 
+    /// <summary>The text of the DM-only note that keeps a secret change: a description as it is, another field's value in a short phrase.</summary>
+    internal static string SecretNoteText(string language, string field, string value) => field == EntityCards.Description ? value : PromptTemplates.Render(language, field switch
+    {
+        EntityCards.Name => "card-secret-name",
+        EntityCards.Kind => "card-secret-kind",
+        _ => "card-secret-alias",
+    }, new Dictionary<string, string> { ["value"] = value });
+
     /// <summary>
     /// A secret change of a public card as the DM-only note that keeps it (#68): a description as it is (up to <see cref="DescriptionMax"/>), a name,
     /// kind or alias in a short phrase of the adventure language. Why it is refused, or null with the note, already on the working card.
@@ -369,12 +377,7 @@ public static class CardRules
         {
             return error;
         }
-        var text = description ? value : PromptTemplates.Render(language, update.Field switch
-        {
-            EntityCards.Name => "card-secret-name",
-            EntityCards.Kind => "card-secret-kind",
-            _ => "card-secret-alias",
-        }, new Dictionary<string, string> { ["value"] = value });
+        var text = SecretNoteText(language, update.Field, value);
         if (card.NotesThisRound.Exists(n => StoryNames.Same(n, text)))
         {
             return ArchivistDrops.CardUnchanged;

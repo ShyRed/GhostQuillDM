@@ -295,10 +295,10 @@ _Avoid_: Reindex, refresh
 Whether a memory, entity card, card note or a change to a card is **public** (players may see it) or **DM-only** (secret).
 
 **Secret guard**:
-The server's check that the Archivist's public text does not repeat what is DM-only: what does is taken out of the round summary or off the public card and kept as DM-only memory. A secret stays guarded until its discovery; naming its people, asking about it or a chance word does not end that. It is a rule over words and names, not a judgement of meaning.
+The server's check that the Archivist's public text does not repeat what is DM-only: what does is taken out of the round summary or off the public card and kept as DM-only memory. A secret stays guarded until its discovery; naming its people, asking about it, denying it or a chance word does not end that. What it took out is not a secret itself, but still points to the one it repeats. It is a rule over words and names, not a judgement of meaning.
 
 **Discovery**:
-A passage of a later round's narration that tells a secret recorded earlier, by its names and words. The secret guard then lets that round's public memory tell it, and later rounds' too once public memory has told it, or the host has on a public card. In the round a secret is first recorded it is always kept. One told in quite other words is not recognised, and the host releases it.
+A passage of a later round's narration that tells a secret recorded earlier, by its names and words. The secret guard then lets that round's public memory tell it, and later rounds' too once public memory has told it, or the host has in the description or a public note of a public card. In the round a secret is first recorded it is always kept. One told in quite other words is not recognised, and the host releases it that way, or by making a DM-only card public.
 
 **Codex**:
 The player-facing record of an adventure's public memory: the characters, the public entity cards (people, places, items, factions, quests) with their public notes, the chapter summaries and the synopsis. Players never see anything DM-only in it. The host may also show the DM-only entries (cards, notes, threads, facts), or stay surprised, and edits any entry; every edit is pinned.

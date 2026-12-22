@@ -40,8 +40,11 @@ internal static class SecretText
     /// <summary>The forms of the verbs secrets are told with that share no beginning, by their base form.</summary>
     private static readonly Dictionary<string, string> Irregular = Forms(
         "steal steals stole stolen stealing stehlen stiehlt stahl stahlen gestohlen gestohlene gestohlenen", "slay slays slew slain", "sell sells sold selling",
-        "lying lied", "lügen lügt log logen gelogen", "verraten verrät verriet verrieten", "betrügen betrügt betrog betrogen",
+        "lying lied", "lügen lügt log logen gelogen belügen belügt belog belogen", "vergraben vergräbt vergrub vergruben", "verraten verrät verriet verrieten", "betrügen betrügt betrog betrogen",
         "töten tötet tötete töteten getötet getötete");
+
+    /// <summary>The beginnings of a German participle with "ge-", also after a separable prefix ("angezündet").</summary>
+    private static readonly string[] Participle = ["ge", "ange", "aufge", "ausge", "einge", "abge", "zuge", "mitge", "vorge", "nachge", "wegge", "umge"];
 
     private static readonly HashSet<string> Party = new(StringComparer.OrdinalIgnoreCase) { "party", "group", "adventurers", "gruppe", "abenteurer" };
 
@@ -53,6 +56,27 @@ internal static class SecretText
 
     /// <summary>More such words, too common to mark a secret, but not in a sentence that reports what the party did.</summary>
     private static readonly HashSet<string> Without = new(StringComparer.OrdinalIgnoreCase) { "without", "unknown", "ohne", "ahnen", "ahnt", "ahnte", "ahnten" };
+
+    /// <summary>
+    /// Words by which a sentence denies, guesses or asks, per adventure language: it tells nothing then (<see cref="Tells"/>). An English "who" is not
+    /// among them, as it also tells ("it was Marta who stole it").
+    /// </summary>
+    private static readonly Dictionary<string, HashSet<string>> Untold = new(StringComparer.Ordinal)
+    {
+        ["en"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "not", "never", "no", "nobody", "none", "nothing", "neither", "nor", "cannot",
+            "whether", "if", "wonder", "wonders", "ask", "asks", "asked",
+            "perhaps", "maybe", "might", "could", "would", "unlikely", "suspect", "suspects", "believe", "believes", "doubt", "doubts", "deny", "denies", "denied", "rumour", "rumor",
+        },
+        ["de"] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "nicht", "nie", "niemals", "kein", "keine", "keinen", "keiner", "keinem", "keines", "niemand", "niemandem", "niemanden", "nichts", "weder",
+            "ob", "wer", "frage", "fragt", "fragte", "fragen",
+            "vielleicht", "möglicherweise", "vermutlich", "angeblich", "könnte", "könnten", "würde", "würden", "hätte", "hätten", "unwahrscheinlich",
+            "vermutet", "glaubt", "glauben", "bezweifelt", "bestreitet", "leugnet", "gerücht", "gerüchte", "gerüchten",
+        },
+    };
 
     private static readonly HashSet<string> Pronouns = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -79,7 +103,7 @@ internal static class SecretText
     public static bool OpensWithParty(string sentence, string language, IReadOnlyCollection<string> players, out bool party)
     {
         var words = MemorySearch.Words(StoryNames.Normalize(sentence)).ToList();
-        var first = First(sentence, language);
+        var first = words.Find(w => !MemorySearch.StopWord(w, language));
         party = first is not null && Party.Contains(first);
         return first is not null && (party || players.Any(p => SameWord(p, first))) && !words.Exists(w => Unnoticed.Contains(w) || Without.Contains(w));
     }
@@ -107,18 +131,25 @@ internal static class SecretText
         }
     }
 
-    /// <summary>The word a sentence opens with, function words aside.</summary>
-    public static string? First(string sentence, string language) =>
-        MemorySearch.Words(StoryNames.Normalize(sentence)).FirstOrDefault(w => !MemorySearch.StopWord(w, language));
-
     /// <summary>Whether a text says itself that it tells what the characters do not know (its words but function words: <see cref="Content"/>).</summary>
     public static bool SaysUnnoticed(IEnumerable<string> content) => content.Any(Unnoticed.Contains);
 
     /// <summary>Whether a sentence goes on about the one before: it opens with a pronoun.</summary>
     public static bool OpensWithPronoun(string sentence) => MemorySearch.Words(StoryNames.Normalize(sentence)).FirstOrDefault() is { } first && Pronouns.Contains(first);
 
-    /// <summary>Whether a sentence ends in a question mark, closing quotes aside.</summary>
-    public static bool IsQuestion(string sentence) => sentence.TrimEnd().TrimEnd('"', '\'', ')', ']', '”', '“', '’', '‘', '»', '«', '*').EndsWith('?');
+    /// <summary>
+    /// Whether a sentence tells anything at all: not if it asks, also within quotes ("„Hast du sie gestohlen?“, fragt Mira"), denies or guesses.
+    /// </summary>
+    public static bool Tells(string sentence, string language) =>
+        !sentence.Contains('?') && !sentence.Contains("n't", StringComparison.OrdinalIgnoreCase) && !sentence.Contains("n’t", StringComparison.OrdinalIgnoreCase)
+        && !MemorySearch.Words(StoryNames.Normalize(sentence)).Any((Untold.GetValueOrDefault(language) ?? Untold["en"]).Contains);
+
+    /// <summary>
+    /// The sentences of a text, one that denies, guesses or asks also parted at a colon or semicolon: "the Lantern was never lost: she stole it" denies one
+    /// thing and tells another.
+    /// </summary>
+    public static IEnumerable<string> Statements(string text, string language) =>
+        Sentences(text).SelectMany(s => Tells(s, language) ? [s] : s.Split([": ", "; "], StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>
     /// The sentences of a text, each with the space after it: they end at a line break, or at <c>. ! ? …</c> (and closing quotes or brackets) before
@@ -173,7 +204,7 @@ internal static class SecretText
 
     /// <summary>
     /// Whether two words are one in another form: the shorter begins the longer with at most three letters more ("steal", "stealing"; a word of three
-    /// letters with one, "tot", "tote"), both share a long beginning ("vergiften", "vergiftet"), either after a German "ge-" ("getötet", "tötete"), or they are
+    /// letters with one, "tot", "tote"), both share a long beginning ("vergiften", "vergiftet"), either after a German "ge-" ("getötet", "tötete"; "angezündet", "anzündete"), or they are
     /// forms of one of a few verbs ("stahl", "gestohlen").
     /// </summary>
     public static bool SameWord(string a, string b) =>
@@ -181,8 +212,14 @@ internal static class SecretText
             ? baseOfA == baseOfB
             : SameForm(a, b) || SameForm(WithoutGe(a), WithoutGe(b));
 
-    private static ReadOnlySpan<char> WithoutGe(string word) =>
-        word.Length >= 6 && word.StartsWith("ge", StringComparison.OrdinalIgnoreCase) ? word.AsSpan(2) : word;
+    private static string WithoutGe(string word)
+    {
+        if (word.Length < 6 || !word.Contains("ge", StringComparison.OrdinalIgnoreCase))
+        {
+            return word;
+        }
+        return Array.Find(Participle, p => word.StartsWith(p, StringComparison.OrdinalIgnoreCase)) is { } begin ? word.Remove(begin.Length - 2, 2) : word;
+    }
 
     private static bool SameForm(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
     {

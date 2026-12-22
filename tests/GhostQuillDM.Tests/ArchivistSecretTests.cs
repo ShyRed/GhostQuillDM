@@ -501,11 +501,15 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     /// public memory may tell it from then on.
     /// </summary>
     [Theory]
-    [InlineData("en", "\"It was me,\" says Marta, and lifts the relic out of the old water basin.", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta stole the Lantern.",
+    [InlineData(false, "en", "\"It was me,\" says Marta, and lifts the relic out of the old water basin.", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta stole the Lantern.",
         "Lantern of Vell", "Marta Venn stole it and hid it in the cistern.")]
-    [InlineData("de", "„Ich war es“, sagt Marta und hebt das Relikt aus dem alten Wasserbecken.", "Marta Venn stahl die Laterne von Vell und hält sie in der Zisterne.", "Marta hat die Laterne gestohlen.",
+    [InlineData(false, "de", "„Ich war es“, sagt Marta und hebt das Relikt aus dem alten Wasserbecken.", "Marta Venn stahl die Laterne von Vell und hält sie in der Zisterne.", "Marta hat die Laterne gestohlen.",
         "Laterne von Vell", "Marta Venn stahl sie und versteckte sie in der Zisterne.")]
-    public async Task The_host_can_release_a_secret_found_out_in_other_words_in_the_codex(string language, string found, string secret, string told, string lantern, string description)
+    [InlineData(true, "en", "\"It was me,\" says Marta, and lifts the relic out of the old water basin.", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta stole the Lantern.",
+        "Lantern of Vell", "Marta Venn stole it and hid it in the cistern.")]
+    [InlineData(true, "de", "„Ich war es“, sagt Marta und hebt das Relikt aus dem alten Wasserbecken.", "Marta Venn stahl die Laterne von Vell und hält sie in der Zisterne.", "Marta hat die Laterne gestohlen.",
+        "Laterne von Vell", "Marta Venn stahl sie und versteckte sie in der Zisterne.")]
+    public async Task The_host_can_release_a_secret_found_out_in_other_words_in_the_codex(bool asNote, string language, string found, string secret, string told, string lantern, string text)
     {
         var fact = Fact(secret, "dm_only", "Marta Venn", lantern);
         var table = await Playing(language, ["...", "...", found, "...", "..."], n => n == 0
@@ -518,11 +522,109 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         Assert.DoesNotContain((await SettledAsync(table, 2)).Memories, m => m.Round == 2 && m.Kind == "round_summary");
 
         var card = CardOf(await table.Alice.CodexOk(table.Id), lantern);
-        await table.Alice.UpdateCardOk(table.Id, card.Id ?? 0, Card(lantern, "item", description: description));
+        if (asNote)
+        {
+            Assert.True((await table.Alice.AddNote(table.Id, card.Id ?? 0, text)).IsSuccessStatusCode);
+        }
+        else
+        {
+            await table.Alice.UpdateCardOk(table.Id, card.Id ?? 0, Card(lantern, "item", description: text));
+        }
         await ActAsync(table, 4, "...");
         await ActAsync(table, 5, "...");
         Assert.Equal(told, SummaryOf(await SettledAsync(table, 4), 4));
-        Assert.Contains(description, await (await table.Bob.Codex(table.Id)).Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Contains(text, await (await table.Bob.Codex(table.Id)).Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The way out that asks for no wording: the host makes the DM-only card public, and what it says is no secret from then on.</summary>
+    [Theory]
+    [InlineData("en", "Marta Venn is seen in the Hidden Cellar.", "Here she keeps the stolen Lantern under a tarpaulin.", "Under the tarpaulin in the Hidden Cellar lies the Lantern.")]
+    [InlineData("de", "Marta Venn wird im Alten Keller gesehen.", "Hier verwahrt sie die gestohlene Laterne unter einer Plane.", "Unter der Plane im Alten Keller liegt die Laterne.")]
+    public async Task A_dm_only_card_the_host_makes_public_is_no_secret_any_more(string language, string seen, string description, string told)
+    {
+        var name = language == "de" ? "Alter Keller" : "Hidden Cellar";
+        var table = await Playing(language, ["...", seen, "...", "..."], n => n == 0
+            ? Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard(name, "place", description, "dm_only", language == "de" ? "Alten Keller" : "the cellar")])
+            : Result(told), fallback: 10);
+        await ActAsync(table, 1, seen);
+        await ActAsync(table, 2, seen);
+        Assert.DoesNotContain((await SettledAsync(table, 1)).Memories, m => m.Round == 1 && m.Kind == "round_summary");
+        var card = CardOf(await table.Alice.CodexOk(table.Id, secrets: true), name);
+        Assert.True((await table.Alice.UpdateCard(table.Id, card.Id ?? 0, Card(name, "place", [.. card.Aliases], description))).IsSuccessStatusCode);
+        await ActAsync(table, 3, seen);
+        await ActAsync(table, 4, seen);
+        Assert.Equal(told, SummaryOf(await SettledAsync(table, 3), 3));
+    }
+
+    /// <summary>
+    /// A description that tells the secret is withheld in the round that plants it, and is no secret itself. The prompts of later rounds show it as a note
+    /// of its card, so the secret it repeats stays guarded though the model never marks it again; until the narration tells it.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "A relic, stolen by Marta Venn, now in the cistern.",
+        "Marta stole the Lantern.", "Marta polishes the counter.", "Marta confesses that she stole the Lantern of Vell and hid it in the cistern.")]
+    [InlineData("de", "Laterne von Vell", "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne.", "Ein Relikt, gestohlen von Marta Venn, jetzt in der Zisterne.",
+        "Marta hat die Laterne gestohlen.", "Marta poliert den Tresen.", "Marta gesteht, dass sie die Laterne von Vell stahl und in der Zisterne versteckte.")]
+    public async Task A_description_withheld_when_the_secret_is_planted_keeps_guarding_it_when_the_model_does_not_mark_it_again(string language, string lantern,
+        string secret, string description, string leak, string ordinary, string confession)
+    {
+        var table = await Playing(language, ["...", "...", lantern, lantern, confession, lantern], n => n switch
+        {
+            0 => Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result("...", [Fact(secret, "dm_only", "Marta Venn", lantern)], updates: [Update(lantern, "description", description, "public")]),
+            _ => Result($"{ordinary} {leak}", [Fact(leak, "public", lantern)]),
+        }, fallback: 10);
+        for (var round = 1; round <= 6; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        Check(await SettledAsync(table, 5));
+        Assert.Equal(description, _app.Text("SELECT withheld FROM round_archives WHERE round = 1"));
+
+        // A rebuild from the round after decides the same with what is stored, and so does one of everything.
+        foreach (var from in (int[])[2, 0])
+        {
+            Assert.True((await table.Admin.Rebuild(table.Id, from)).IsSuccessStatusCode);
+            Check(await SettledAsync(table, 5));
+        }
+        Assert.Equal(description, _app.Text("SELECT withheld FROM round_archives WHERE round = 1"));
+
+        Assert.True((await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).IsSuccessStatusCode);
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM round_archives"));
+
+        void Check(MemoryViewRow memory)
+        {
+            Assert.Equal((ordinary, ordinary), (SummaryOf(memory, 2), SummaryOf(memory, 3)));
+            Assert.All(memory.Memories.Where(m => m.Text == leak && m.Round < 4), m => Assert.Equal("dm_only", m.Visibility));
+            Assert.Equal($"{ordinary} {leak}", SummaryOf(memory, 4));
+            Assert.Equal($"{ordinary} {leak}", SummaryOf(memory, 5));
+        }
+    }
+
+    /// <summary>A public text withheld for a few words of a secret says ordinary things too: none of them is guarded after that, wherever the guard put it.</summary>
+    [Theory]
+    [InlineData("en", "The Lantern was seen near a cistern by the old ferryman of Saltmere.", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.",
+        "The ferryman mends the Lantern of a boat.")]
+    [InlineData("de", "Die Laterne wurde nahe einer Zisterne vom alten Fährmann in Salzmoor gesehen.", "Laterne von Vell", "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne.",
+        "Der Fährmann flickt die Laterne eines Boots.")]
+    public async Task What_the_guard_withheld_is_no_secret_itself(string language, string withheld, string lantern, string secret, string ordinary)
+    {
+        var fact = Fact(secret, "dm_only", "Marta Venn", lantern);
+        var table = await Playing(language, ["...", lantern, lantern], n => n switch
+        {
+            0 => Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result("...", [fact, Fact(withheld, "public", lantern)], notes: [Note(lantern, withheld, "public")]),
+            _ => Result(ordinary, [fact, Fact(withheld, "dm_only", lantern)]),
+        }, fallback: 10);
+        for (var round = 1; round <= 3; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        var memory = await SettledAsync(table, 2);
+        Assert.Contains(memory.Memories, m => m is { Round: 1, Visibility: "dm_only" } && m.Text == withheld);
+        Assert.Equal(ordinary, SummaryOf(memory, 2));
+        Assert.True((await table.Admin.Rebuild(table.Id, 0)).IsSuccessStatusCode);
+        Assert.Equal(ordinary, SummaryOf(await SettledAsync(table, 2), 2));
     }
 
     [Theory]

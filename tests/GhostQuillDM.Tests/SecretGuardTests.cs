@@ -68,20 +68,20 @@ public sealed class SecretGuardTests
     [Theory]
     [InlineData("en", "Marta Venn stole the Lantern of Vell.")]
     [InlineData("de", "Marta Venn stahl die Laterne von Vell.")]
-    public void A_secret_of_an_earlier_round_is_out_once_the_record_touches_on_it_or_public_memory_told_it(string language, string sentence)
+    public void A_secret_of_an_earlier_round_is_out_once_the_narration_or_public_memory_tells_it(string language, string sentence)
     {
         var secret = language == "de" ? German : English;
         var planted = new EarlierText(2, secret.Text, true, secret.Entities);
         var found = language == "de" ? "In der Zisterne steht Marta mit der Laterne." : "In the cistern stands Marta with the Lantern.";
 
-        // Nothing of it in the round's record: the Archivist tells it from memory.
+        // Nothing of it in the narration: the Archivist tells it from memory.
         Assert.Equal("", SummaryOf(language, sentence, earlier: planted));
-        // The record touches on it (also in an aside the characters do not see: the rule cannot tell the two apart).
+        // A sentence of the narration tells it (also in an aside the characters do not see: the rule cannot tell the two apart).
         Assert.Equal(sentence, SummaryOf(language, sentence, narration: found, earlier: planted));
         Assert.Equal(sentence, SummaryOf(language, sentence, narration: $"({found})", earlier: planted));
         // Public memory of a round after it told it.
         Assert.Equal(sentence, SummaryOf(language, sentence, earlier: [planted, new EarlierText(3, sentence, false, [])]));
-        // The same record in the round that plants the secret: guarded.
+        // The same narration in the round that plants the secret: guarded.
         Assert.Equal("", SummaryOf(language, sentence, narration: found));
     }
 
@@ -136,6 +136,9 @@ public sealed class SecretGuardTests
     [InlineData("stole", "gestohlen", true)]
     [InlineData("getötet", "tötete", true)]
     [InlineData("verriet", "verrät", true)]
+    [InlineData("angezündet", "anzündete", true)]
+    [InlineData("vergrub", "vergraben", true)]
+    [InlineData("belügt", "gelogen", true)]
     [InlineData("tot", "tote", true)]
     [InlineData("tot", "total", false)]
     [InlineData("son", "song", false)]
