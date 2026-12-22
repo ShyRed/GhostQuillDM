@@ -22,7 +22,8 @@ internal sealed class SecretContext
     private readonly List<ArchivistNewCard> _newCards;
     private readonly Lazy<List<Passage>> _narration;
     private readonly Lazy<List<PublicText>> _public;
-    private readonly List<(string Card, Secret Secret)> _guarded = [];
+    private readonly List<(string Card, Secret Secret)> _guarded;
+    private readonly HashSet<string> _stored;
 
     public SecretContext(ArchivistReply reply, ArchivistInput input)
     {
@@ -37,22 +38,24 @@ internal sealed class SecretContext
         _said = new(_actions.Select(a => a.Text).Concat(input.Earlier.Where(e => !e.Secret).Select(e => e.Text)).SelectMany(Words), StringComparer.OrdinalIgnoreCase);
         _names = Names(reply);
 
-        // A secret of an earlier round is out once a passage told it since; one marked DM-only again after it is that secret, not a new one.
-        List<(string Card, Secret Secret)> stored = [.. Stored().Select(s => (s.Card, Weigh(s.Text, s.Round)))];
-        List<Secret> known = [.. stored.Select(s => s.Secret).Where(Discovered)];
-        foreach (var (card, text) in Fresh(reply).Where(f => !Withheld(f.Text)).Select(Named))
-        {
-            var secret = Weigh(text, input.Round);
-            if (!ToldBefore(secret, connected: false) && !known.Exists(secret.Repeats))
-            {
-                _guarded.Add((card, secret));
-            }
-        }
-        // All that are not out, whether the prompt shows them or not (#74): a text is compared by the names and words of each, so it is held to those it is about.
-        _guarded.AddRange(stored.Where(s => !known.Contains(s.Secret) && !known.Exists(k => k.Round < s.Secret.Round && s.Secret.Repeats(k))));
+        // One marked DM-only again once the older one was out is that secret, not a new one; marked before, it is judged by itself.
+        var earlier = Stored().ToList();
+        _stored = [.. earlier.Select(i => i.Text)];
+        List<(string Card, Secret Secret, int? Out)> stored = [.. earlier.Select(i => (i.Card, Text: Named((i.Card, i.Text)).Text, i.Round))
+            .Select(i => (i.Card, Secret: Weigh(i.Text, i.Round), i.Text)).Select(i => (i.Card, i.Secret, OutSince(i.Text, i.Secret)))];
+        var known = stored.FindAll(s => s.Out is not null);
+        bool Known(Secret secret) => known.Exists(k => k.Out <= secret.Round && secret.Repeats(k.Secret));
+
+        var fresh = Fresh(reply).Where(f => !Withheld(f.Text)).Select(Named).Select(f => (f.Card, Secret: Weigh(f.Text, input.Round)))
+            .Where(f => !ToldBefore(f.Secret, input.Round + 1));
+        // The stored ones whether the prompt shows them or not (#74): a text is compared by the names and words of each, so it is held to those it is about.
+        _guarded = [.. fresh.Concat(stored.Where(s => s.Out is null).Select(s => (s.Card, s.Secret))).Where(s => !Known(s.Secret))];
     }
 
     public bool HasSecrets => _guarded.Count > 0;
+
+    /// <summary>Whether a text is a secret of an earlier round, word for word.</summary>
+    public bool Stores(string text) => _stored.Contains(text);
 
     /// <summary>Whether an update makes a card public.</summary>
     public static bool MakesPublic(ArchivistCardUpdate update) =>
@@ -171,16 +174,24 @@ internal sealed class SecretContext
 
     private static IEnumerable<string> OnCard(EntityCard card) => [card.Description, .. card.Notes.Where(n => n.Visibility == ArchivistSchema.Public).Select(n => n.Text)];
 
-    /// <summary>Whether a secret of an earlier round is out: this round's narration tells it, or public memory of a round since.</summary>
-    private bool Discovered(Secret secret) => secret.ToldBy(_narration.Value) || ToldBefore(secret, connected: true);
-
     /// <summary>
-    /// Whether public memory tells a secret: of a round after its own, or for a new one of any round before, and then not by a mere connection, which two
-    /// names meeting by chance make. The host's word on a card counts in the secret's own round too: it is dated with the newest final round.
+    /// The round from which a stored secret is out, null while it is none: the first since its own whose public memory tells it, or this one if its narration
+    /// does. Its own, if public memory had told it before, by the check it had then as a new one. The host's word on a card counts in the secret's own round
+    /// too: it is dated with the newest final round.
     /// </summary>
-    private bool ToldBefore(Secret secret, bool connected) =>
-        _public.Value.Exists(t => (secret.Round == _input.Round || t.Text.Round > secret.Round || (t.Text.Host && t.Text.Round == secret.Round))
-            && secret.ToldBy(t.Sentences, connected));
+    private int? OutSince(string text, Secret secret)
+    {
+        if (ToldBefore(Weigh(text, _input.Round), secret.Round))
+        {
+            return secret.Round;
+        }
+        var told = _public.Value.Where(t => (t.Text.Round > secret.Round || (t.Text.Host && t.Text.Round == secret.Round)) && secret.ToldBy(t.Sentences))
+            .Min(t => (int?)t.Text.Round);
+        return told ?? (secret.ToldBy(_narration.Value) ? _input.Round : null);
+    }
+
+    /// <summary>Whether public memory of the rounds before <paramref name="round"/> tells a new secret; not by a mere connection, which two names meeting by chance make.</summary>
+    private bool ToldBefore(Secret secret, int round) => _public.Value.Exists(t => t.Text.Round < round && secret.ToldBy(t.Sentences, connected: false));
 
     /// <summary>
     /// The reply's own DM-only items, each with its card: facts, notes, retirements, card changes, and the DM-only new cards.
@@ -199,7 +210,7 @@ internal sealed class SecretContext
     private IEnumerable<(string Card, string Text, int Round)> Stored() =>
         _input.Earlier.Where(m => m.Secret).Select(m => (Card: "", m.Text, m.Round))
             .Concat(_input.Cards.SelectMany(c => c.Visibility == ArchivistSchema.DmOnly ? [Described(c), .. Noted(c)] : Noted(c)))
-            .Where(i => !Withheld(i.Text)).Select(i => (i.Card, Named((i.Card, i.Text)).Text, i.Round));
+            .Where(i => !Withheld(i.Text));
 
     private static (string Card, string Text, int Round) Described(EntityCard card) => (card.Name, card.Description, card.Round);
 

@@ -201,7 +201,7 @@ public sealed class SecretGuardCaseTests
     public void What_was_public_before_it_was_marked_dm_only_is_not_guarded_later(string language)
     {
         var theft = Theft(language);
-        var told = new EarlierText(Planted - 1, Retold(language), false, []);
+        var told = new EarlierText(Planted - 1, theft.Text, false, []);
         Assert.Equal(Retold(language), SecretGuard.Apply(Reply(Retold(language), theft), Input(language, Planted, "...", "...", told)).Reply.RoundSummary);
         Assert.Equal(Retold(language), SecretGuard.Apply(Reply(Retold(language)),
             Input(language, Planted + 1, "...", "...", told, new EarlierText(Planted, theft.Text, true, theft.Entities))).Reply.RoundSummary);
