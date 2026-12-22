@@ -139,10 +139,23 @@ internal sealed class CallRecorder
         _error = error is { Length: > MaxErrorChars } ? error[..MaxErrorChars] : error;
     }
 
+    /// <summary>The failure the call ended with, if it did; null while it runs, when it worked and when it was cancelled.</summary>
+    public Exception? Failure { get; private set; }
+
     public void Fail(LlmException failure, string? outcome = null)
     {
         _status = failure.Status;
-        End(outcome ?? failure.Code, failure.Message);
+        Fail(outcome ?? failure.Code, failure);
+    }
+
+    /// <summary>The provider could not be reached, or dropped the connection before it answered.</summary>
+    public void Fail(HttpRequestException failure) => Fail(LlmErrors.ConnectionFailed, failure);
+
+    /// <summary>The error's text starts with the failure's kind: an exception's own words often say no more than that the request failed.</summary>
+    private void Fail(string outcome, Exception failure)
+    {
+        Failure = failure;
+        End(outcome, LlmFailures.KindOf(failure) is { } kind ? $"{kind}: {failure.Message}" : failure.Message);
     }
 
     private void FirstToken() => _firstToken ??= _clock.GetTimestamp();

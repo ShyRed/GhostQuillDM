@@ -70,12 +70,15 @@ public sealed class TagExtractor(ProviderStore providers, TokenCalibrationStore 
         catch (LlmException ex)
         {
             // Only the code: the provider's message is remote text and stays out of the log.
-            logger.LogWarning("Extracting the mechanical tags of a DM turn of adventure {Adventure} failed: {Code}", adventureId, ex.Code);
+            if (!LlmFailures.LoggedByGateway(ex))
+            {
+                logger.LogWarning("Extracting the mechanical tags of a DM turn of adventure {Adventure} failed: {Code}", adventureId, ex.Code);
+            }
             return ExtractedTags.Unreadable;
         }
         catch (HttpRequestException)
         {
-            logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached to extract mechanical tags.", adventureId);
+            // Always logged by the gateway (LlmFailures.LoggedByGateway).
             return ExtractedTags.Unreadable;
         }
         catch (CryptographicException)

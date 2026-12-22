@@ -72,8 +72,36 @@ public static class LlmErrors
     public const string Timeout = "timeout";
 }
 
-/// <summary>The provider failed: bad HTTP status, an error inside the stream, or unreadable data.</summary>
-public sealed class LlmException(string code, string message, int? status = null) : Exception(message)
+/// <summary>
+/// Why a call failed where no exception of .NET's says it: which wait a <c>timeout</c> ran out of, each with a clock of its own, or a stream that
+/// ended early. The server log and the call log name it (#65, <see cref="LlmFailures.KindOf"/>).
+/// </summary>
+public enum LlmFailureKind
+{
+    /// <summary>No connection to the provider within the client's connect timeout (TLS included).</summary>
+    Connect,
+
+    /// <summary>The request was sent, or was still being sent, but no response headers came within the client's headers timeout.</summary>
+    Headers,
+
+    /// <summary>A reply under way went silent for the idle timeout.</summary>
+    Idle,
+
+    /// <summary>The whole call ran past its caller's cap, whatever it was doing then.</summary>
+    CallCap,
+
+    /// <summary>The wait in the provider's queue took the whole cap: the call was never made.</summary>
+    QueueWait,
+
+    /// <summary>A <c>connection_lost</c> without an error: the provider closed the stream normally before the reply was complete.</summary>
+    EndedEarly,
+}
+
+/// <summary>
+/// The provider failed: bad HTTP status, an error inside the stream, unreadable data, a connection that broke mid-reply (then
+/// <paramref name="inner"/> is what broke it), or a timeout.
+/// </summary>
+public sealed class LlmException(string code, string message, int? status = null, Exception? inner = null) : Exception(message, inner)
 {
     public string Code { get; } = code;
 
@@ -89,17 +117,32 @@ public sealed class LlmException(string code, string message, int? status = null
     /// <summary>The provider's own error code (or type) from an <c>http_error</c>'s body, e.g. <c>insufficient_quota</c>; never shown or logged.</summary>
     public string? ProviderCode { get; init; }
 
+    /// <summary>What a <c>timeout</c> waited for in vain, or that the stream ended early; null for every other failure.</summary>
+    public LlmFailureKind? Kind { get; init; }
+
     /// <summary>A <c>timeout</c> because the stream went silent for the idle timeout, rather than a call past its time cap.</summary>
-    public bool Stalled { get; init; }
+    public bool Stalled => Kind == LlmFailureKind.Idle;
+
+    public static LlmException TimedOut(LlmFailureKind kind, string message) => new(LlmErrors.Timeout, message) { Kind = kind };
 }
 
 /// <summary>
 /// Thin client for OpenAI-compatible servers (ADR-0007). Handles the quirks of local servers:
 /// errors inside an HTTP 200 event stream (llama.cpp) or in an HTTP 200 JSON body (LM Studio), errors sent as a bare string,
 /// replies that are not streams at all, connections that break mid-reply, and replies that stall.
+/// <para>
+/// <paramref name="http"/> has no timeout of its own (<see cref="CreateHttpClient"/>): the client times the wait for the response headers itself
+/// (<paramref name="headersTimeout"/>, default <see cref="DefaultHeadersTimeout"/>), so a timeout the handler reports is its connect timeout.
+/// </para>
 /// </summary>
-public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvider? clock = null)
+public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvider? clock = null, TimeSpan? headersTimeout = null)
 {
+    /// <summary>
+    /// Covers the wait for the response headers only, connecting included; slow local models may process a long prompt first. Silence after the
+    /// headers is caught by the idle timeout.
+    /// </summary>
+    internal static readonly TimeSpan DefaultHeadersTimeout = TimeSpan.FromMinutes(10);
+
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
     private const int MaxErrorBodyChars = 500;
@@ -114,9 +157,8 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         ConnectCallback = LoopbackFirst.ConnectAsync,
     })
     {
-        // Covers the wait for response headers only; slow local models may process a long prompt first.
-        // Silence after the headers is caught by the idle timeout.
-        Timeout = TimeSpan.FromMinutes(10),
+        // The connect timeout above is the handler's; LlmClient times the other waits (the headers, a silent reply) itself.
+        Timeout = Timeout.InfiniteTimeSpan,
     };
 
     public async IAsyncEnumerable<LlmStreamEvent> StreamChatAsync(
@@ -197,7 +239,10 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         // The connection closed cleanly but neither [DONE] nor a finish reason arrived: the reply is cut off.
         if (!finished)
         {
-            throw new LlmException(LlmErrors.ConnectionLost, "The provider's stream ended before the reply was complete.");
+            throw new LlmException(LlmErrors.ConnectionLost, "The provider's stream ended before the reply was complete.")
+            {
+                Kind = LlmFailureKind.EndedEarly,
+            };
         }
     }
 
@@ -304,13 +349,18 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
 
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        using var headers = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        headers.CancelAfter(headersTimeout ?? DefaultHeadersTimeout);
         try
         {
-            return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headers.Token);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new LlmException(LlmErrors.Timeout, "The provider did not start answering in time.");
+            // Neither the caller nor the headers timeout: the only other clock is the handler's connect timeout.
+            throw headers.IsCancellationRequested
+                ? LlmException.TimedOut(LlmFailureKind.Headers, "The provider did not start answering in time.")
+                : LlmException.TimedOut(LlmFailureKind.Connect, "The connection to the provider was not made in time.");
         }
     }
 
@@ -322,12 +372,12 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
         catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw new LlmException(LlmErrors.Timeout, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.") { Stalled = true };
+            throw LlmException.TimedOut(LlmFailureKind.Idle, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
         }
         catch (IOException ex)
         {
             // HttpIOException and socket errors: the provider crashed or the connection broke mid-reply.
-            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}");
+            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}", inner: ex);
         }
     }
 
@@ -367,11 +417,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
         catch (OperationCanceledException) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw new LlmException(LlmErrors.Timeout, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.") { Stalled = true };
+            throw LlmException.TimedOut(LlmFailureKind.Idle, $"The provider sent nothing for {idleTimeout.TotalSeconds:0} seconds.");
         }
         catch (IOException ex)
         {
-            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}");
+            throw new LlmException(LlmErrors.ConnectionLost, $"The connection to the provider broke: {ex.Message}", inner: ex);
         }
     }
 

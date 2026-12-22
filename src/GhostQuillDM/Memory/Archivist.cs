@@ -373,12 +373,15 @@ public sealed class Archivist(
             catch (LlmException ex)
             {
                 // Only the code: the provider's message is remote text and stays out of the log.
-                logger.LogWarning("The {Pass} of round {Round} of adventure {Adventure} failed: {Code}", pass, turn.Round, turn.AdventureId, ex.Code);
+                if (!LlmFailures.LoggedByGateway(ex))
+                {
+                    logger.LogWarning("The {Pass} of round {Round} of adventure {Adventure} failed: {Code}", pass, turn.Round, turn.AdventureId, ex.Code);
+                }
                 error = ex.Code;
             }
             catch (HttpRequestException)
             {
-                logger.LogWarning("The utility model's provider for adventure {Adventure} cannot be reached for the {Pass}.", turn.AdventureId, pass);
+                // Always logged by the gateway (LlmFailures.LoggedByGateway).
                 error = TurnErrors.ConnectionFailed;
             }
             catch (CryptographicException)

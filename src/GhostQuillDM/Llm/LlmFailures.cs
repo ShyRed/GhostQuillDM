@@ -1,8 +1,12 @@
+using System.Net.Sockets;
+
 namespace GhostQuillDM.Llm;
 
 /// <summary>
-/// Which failed LLM calls are worth one more try, and how long to wait first (ADR-0018). Shared by the DM's calls and condensing, so
-/// the two never disagree about what a passing fault is.
+/// What a failed LLM call means to the code around it. Which failures are worth one more try, and how long to wait first (ADR-0018), shared by the
+/// DM's calls and condensing, so the two never disagree about what a passing fault is. And why a connection failed or a wait ran out
+/// (<see cref="KindOf"/>, #65), for the gateway's log line and the call log, and whether the gateway has logged it (<see cref="LoggedByGateway"/>), for
+/// every caller that logs its failed calls.
 /// </summary>
 public static class LlmFailures
 {
@@ -31,6 +35,40 @@ public static class LlmFailures
         },
         _ => false,
     };
+
+    /// <summary>
+    /// Why the connection of a failed call did not come about or did not last, or which wait ran out (#65): the <see cref="LlmFailureKind"/>
+    /// of a <c>timeout</c> or of a stream that ended early; for <c>connection_failed</c> and every other <c>connection_lost</c> the
+    /// <see cref="HttpRequestError"/> and the <see cref="SocketError"/>, whichever there are (<c>Unknown</c> when .NET says neither). Null for every
+    /// other failure. Names of enums only, so it may go to the server log.
+    /// </summary>
+    public static string? KindOf(Exception failure) => failure switch
+    {
+        LlmException { Kind: { } kind } => kind.ToString(),
+        LlmException { InnerException: IOException broken } => Names((broken as HttpIOException)?.HttpRequestError, broken),
+        HttpRequestException failed => Names(failed.HttpRequestError, failed),
+        _ => null,
+    };
+
+    /// <summary>
+    /// Whether <see cref="LlmGateway"/> has logged this failure of a call, with its kind: a failed or lost connection, or a timeout. The gateway and
+    /// the callers both ask here, so each failure is logged by exactly one of them. A caller may still log what follows from it (a retry, a
+    /// back-off, a retrieval without embeddings).
+    /// </summary>
+    public static bool LoggedByGateway(Exception failure) => KindOf(failure) is not null;
+
+    /// <summary>The error's name and that of the socket error under it, comma-separated.</summary>
+    private static string Names(HttpRequestError? error, Exception failure)
+    {
+        var inner = failure.InnerException;
+        while (inner is not (null or SocketException))
+        {
+            inner = inner.InnerException;
+        }
+        string?[] names = [error?.ToString(), (inner as SocketException)?.SocketErrorCode.ToString()];
+        var known = string.Join(", ", names.OfType<string>());
+        return known.Length > 0 ? known : nameof(HttpRequestError.Unknown);
+    }
 
     /// <summary>
     /// How long to wait before retrying <paramref name="failure"/>: for HTTP 429 and 503 (a busy or loading provider) its

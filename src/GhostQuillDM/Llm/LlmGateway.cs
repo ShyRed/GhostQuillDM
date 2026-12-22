@@ -29,9 +29,12 @@ public static class JsonModes
 
 /// <summary>
 /// How the rest of the app calls a model: every call waits its turn in the provider's job queue, runs through the client, and leaves an
-/// entry in the call log (<see cref="CallLog"/>, written in the background).
+/// entry in the call log (<see cref="CallLog"/>, written in the background). Why a call could not connect, lost its connection or timed out goes
+/// to the server log here too (<see cref="Record"/>), once for every path; callers log the other failures, and what follows from any of them
+/// (<see cref="LlmFailures.LoggedByGateway"/>).
 /// </summary>
-public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log, TimeProvider clock, IOptions<GhostQuillOptions> options)
+public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, CallLog log, TimeProvider clock, IOptions<GhostQuillOptions> options,
+    ILogger<LlmGateway> logger)
 {
     /// <summary>
     /// The JSON mode that works per provider, base URL and model, once a server rejected a stronger one; kept in memory only, so after a
@@ -90,7 +93,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
                 }
                 catch (HttpRequestException ex)
                 {
-                    record.End(LlmErrors.ConnectionFailed, ex.Message);
+                    record.Fail(ex);
                     throw;
                 }
                 record.Observe(events.Current);
@@ -101,7 +104,23 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         finally
         {
             // A caller that stopped listening, or a cancellation, leaves the outcome "cancelled".
-            log.Add(record.Finish());
+            Record(record, call, target.ProviderId);
+        }
+    }
+
+    /// <summary>
+    /// Adds the ended call to the call log and, if its connection failed or a wait ran out, says why in the server log: names of enums only, as the
+    /// exception's message and the provider's text may hold remote or story text (#65). A call the app gave up ends as a cancellation, never as a
+    /// failure, so it is not logged.
+    /// </summary>
+    private void Record(CallRecorder record, LlmCallInfo call, long providerId)
+    {
+        var entry = record.Finish();
+        log.Add(entry);
+        if (record.Failure is { } failure && LlmFailures.LoggedByGateway(failure))
+        {
+            logger.LogWarning("The LLM call {Purpose} failed: {Code} ({Kind}). Adventure {Adventure}, round {Round}, provider {Provider}.",
+                call.Purpose, entry.Outcome, LlmFailures.KindOf(failure), (object?)call.AdventureId ?? "none", (object?)call.Round ?? "none", providerId);
         }
     }
 
@@ -175,16 +194,31 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// and the caller must not use the vectors. A vector that cannot be normalised (not finite, all zeros) fails as <c>malformed_stream</c>.
     /// Failures are <see cref="LlmException"/>s, or <see cref="HttpRequestException"/> for a server that cannot be reached.
     /// </summary>
-    /// <remarks><paramref name="capIncludesQueue"/>: the cap counts from the enqueue instead, the wait in the queue included (a DM turn's query).</remarks>
+    /// <remarks>
+    /// <paramref name="capIncludesQueue"/>: the cap counts from the enqueue instead, the wait in the queue included (a DM turn's query). A call still
+    /// queued at the cap leaves the queue and is recorded as a <c>timeout</c> that was never made (<see cref="LlmFailureKind.QueueWait"/>).
+    /// </remarks>
     public async Task<EmbeddingResult> EmbedAsync(EmbeddingTarget target, LlmJobPriority priority, LlmCallInfo call, IReadOnlyList<string> inputs,
         TimeSpan callTimeout, CancellationToken ct = default, bool capIncludesQueue = false)
     {
         var enqueued = clock.GetTimestamp();
-        return await queue.RunAsync(new LlmJob(target.ProviderId, priority, AdventureId: null, Embeddings: true), token =>
+        var started = false;
+        using var queueCap = new CancellationTokenSource(capIncludesQueue ? callTimeout : Timeout.InfiniteTimeSpan, clock);
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(ct, queueCap.Token);
+        try
         {
-            var queued = clock.GetElapsedTime(enqueued);
-            return RecordedEmbedAsync(target, call, inputs, capIncludesQueue ? callTimeout - queued : callTimeout, callTimeout, queued, token);
-        }, ct);
+            return await queue.RunAsync(new LlmJob(target.ProviderId, priority, AdventureId: null, Embeddings: true), _ =>
+            {
+                // From here on the call's own timer ends it, not the queue's.
+                started = true;
+                var queued = clock.GetElapsedTime(enqueued);
+                return RecordedEmbedAsync(target, call, inputs, capIncludesQueue ? callTimeout - queued : callTimeout, callTimeout, queued, ct);
+            }, waiting.Token);
+        }
+        catch (OperationCanceledException) when (!started && queueCap.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return await RecordedEmbedAsync(target, call, inputs, TimeSpan.Zero, callTimeout, clock.GetElapsedTime(enqueued), ct);
+        }
     }
 
     /// <summary>
@@ -234,7 +268,8 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             if (left <= TimeSpan.Zero)
             {
                 // The wait in the queue took the whole cap: the call is not made.
-                var late = TimedOut(cap);
+                var late = LlmException.TimedOut(LlmFailureKind.QueueWait,
+                    $"The call waited in the queue for longer than its cap of {cap.TotalSeconds:0.#} seconds.");
                 record.Fail(late);
                 throw late;
             }
@@ -259,7 +294,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
                 }
                 catch (HttpRequestException ex)
                 {
-                    record.End(LlmErrors.ConnectionFailed, ex.Message);
+                    record.Fail(ex);
                     throw;
                 }
             }
@@ -278,7 +313,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
         finally
         {
-            log.Add(record.Finish());
+            Record(record, call, target.ProviderId);
         }
     }
 
@@ -357,7 +392,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             }
             catch (HttpRequestException ex)
             {
-                record.End(LlmErrors.ConnectionFailed, ex.Message);
+                record.Fail(ex);
                 throw;
             }
             record.Complete(completion);
@@ -368,7 +403,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
         finally
         {
-            log.Add(record.Finish());
+            Record(record, call, target.ProviderId);
         }
     }
 
@@ -406,7 +441,8 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
     }
 
-    private static LlmException TimedOut(TimeSpan limit) => new(LlmErrors.Timeout, $"The call took longer than {limit.TotalMinutes:0.#} minutes.");
+    private static LlmException TimedOut(TimeSpan limit) =>
+        LlmException.TimedOut(LlmFailureKind.CallCap, $"The call took longer than {limit.TotalMinutes:0.#} minutes.");
 
     private static ResponseFormat? FormatFor(string mode, JsonSchema schema) => mode switch
     {

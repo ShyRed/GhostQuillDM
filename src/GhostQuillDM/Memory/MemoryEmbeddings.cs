@@ -529,11 +529,8 @@ public sealed class MemoryEmbedder(MemoryVectorStore vectors, ProviderStore prov
 /// is the full-text one; a failure is logged by its code. The API key is decrypted only once there are vectors to compare.
 /// </summary>
 public sealed class EmbeddingRelevance(MemoryVectorStore vectors, ProviderStore providers, TokenCalibrationStore calibration, LlmGateway llm,
-    TimeProvider clock, IOptions<GhostQuillOptions> options, ILogger<EmbeddingRelevance> logger) : ISemanticRelevance
+    IOptions<GhostQuillOptions> options, ILogger<EmbeddingRelevance> logger) : ISemanticRelevance
 {
-    /// <summary>What the bound of the whole wait gives the call beyond its own cap: the call's own timeout is what the call log records.</summary>
-    private static readonly TimeSpan Grace = TimeSpan.FromMilliseconds(250);
-
     public async Task<IReadOnlyDictionary<long, double>> RelevanceAsync(MemoryQuery query, CancellationToken ct = default)
     {
         try
@@ -567,19 +564,9 @@ public sealed class EmbeddingRelevance(MemoryVectorStore vectors, ProviderStore 
             return SemanticRelevance.None;
         }
         var charsPerToken = await calibration.CharsPerTokenAsync(provider.Id, provider.UtilityModelOrNarration, query.Language, ct);
-        var timeout = options.Value.EmbeddingQueryTimeout;
-        using var bound = new CancellationTokenSource(timeout + Grace, clock);
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, bound.Token);
-        EmbeddingOutcome outcome;
-        try
-        {
-            outcome = await llm.TryEmbedAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.Embedding, query.AdventureId, query.Round),
-                [EmbeddingTexts.Query(target.Prefix, query.Text, charsPerToken)], timeout, wait.Token, capIncludesQueue: true);
-        }
-        catch (OperationCanceledException) when (bound.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            return Failed(query, LlmErrors.Timeout);
-        }
+        // The gateway bounds the whole wait, in the queue and for the answer, and says which of the two ran out.
+        var outcome = await llm.TryEmbedAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.Embedding, query.AdventureId, query.Round),
+            [EmbeddingTexts.Query(target.Prefix, query.Text, charsPerToken)], options.Value.EmbeddingQueryTimeout, ct, capIncludesQueue: true);
         return outcome.Vectors is { } made
             ? await vectors.SimilaritiesAsync(query.AdventureId, key, made[0], ct)
             : Failed(query, outcome.Code!);
