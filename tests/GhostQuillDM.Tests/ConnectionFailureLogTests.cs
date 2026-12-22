@@ -295,11 +295,21 @@ public sealed class ConnectionFailureLogTests : IAsyncDisposable
     private static Task Silence(HttpContext context) =>
         Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted).ContinueWith(_ => { });
 
-    /// <summary>Answers with a reply whose body breaks off after its first bytes, as the socket handler reports a dropped connection.</summary>
+    /// <summary>Answers its one request with a reply whose body breaks off after its first bytes, as the socket handler reports a dropped connection.</summary>
     private sealed class BreakingHandler : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BreakingStream()) });
+        private readonly HttpResponseMessage _response = new(HttpStatusCode.OK) { Content = new StreamContent(new BreakingStream()) };
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(_response);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _response.Dispose();
+            }
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class BreakingStream() : MemoryStream("{\"choices\":"u8.ToArray())
