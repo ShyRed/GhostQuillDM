@@ -494,6 +494,8 @@ public sealed class MigrationTests : IDisposable
         Assert.Equal(Migrator.Scripts().Max(s => s.Number), app.Scalar("PRAGMA user_version"));
         // The memory is kept as it was; the rounds played before get no chapter and no chapters job (a rebuild closes their chapters).
         Assert.Equal(3, app.Scalar("SELECT COUNT(*) FROM round_archives"));
+        // No secret guard had read them (migration 0022).
+        Assert.Equal(3, app.Scalar("SELECT COUNT(*) FROM round_archives WHERE withheld = ''"));
         Assert.Equal(2, app.Scalar("SELECT COUNT(*) FROM memories"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM chapters") + app.Scalar("SELECT COUNT(*) FROM synopses") + app.Scalar("SELECT COUNT(*) FROM chapter_ends"));
         Assert.Equal(0, app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE hook = 'chapters'"));

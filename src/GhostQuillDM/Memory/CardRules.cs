@@ -21,11 +21,16 @@ public sealed record CardChanges(IReadOnlyList<ValidCardChange> Valid, IReadOnly
     public static readonly CardChanges None = new([], []);
 }
 
-/// <summary>The card operations of an Archivist reply as it gave them, kept so they can be checked again against the cards when stored.</summary>
+/// <summary>
+/// The card operations of an Archivist reply as it gave them, kept so they can be checked again against the cards when stored; <see cref="Kept"/> are
+/// the updates the secret guard adds for card texts it withheld (<see cref="SecretGuard"/>), applied after the reply's own and beside their limit.
+/// </summary>
 public sealed record CardRequest(List<ArchivistNewCard> NewCards, List<ArchivistCardUpdate> Updates, List<ArchivistCardNote> Notes,
     List<ArchivistCardNote> Retired)
 {
     public static readonly CardRequest None = new([], [], [], []);
+
+    public List<ArchivistCardUpdate> Kept { get; init; } = [];
 }
 
 /// <summary>A name or alias the host gave a card (#22): it is taken for the Archivist in every round, also in one older than the edit.</summary>
@@ -61,6 +66,9 @@ public sealed record HostCardInput(string Name, string Kind, IReadOnlyList<strin
 /// <item>a field whose newest value is pinned (the host's, #22) is never changed: only notes may be added to it. Retiring needs the status
 /// unpinned;</item>
 /// <item>a retired card is frozen: it takes notes, nothing else (<c>card_retired</c>); its name and aliases stay taken.</item>
+/// <item>an update marked <c>dm_only</c> never changes a card that is public once the reply is applied (#68): the new description, name, kind or
+/// alias becomes a DM-only note instead (so also on a pinned or retired card), and a secret <c>remove_alias</c>, or one that would make a card public,
+/// is refused (<c>card_visibility</c>). On a DM-only card it is an ordinary update, as it is where the update makes the card DM-only.</item>
 /// </list>
 /// An update that would change nothing, or a note the card already has from the same round, is dropped as <c>card_unchanged</c>, so a
 /// card's history holds only changes and a rebuild does not repeat a kept card's notes; it is logged but not counted as invalid.
@@ -166,17 +174,32 @@ public static class CardRules
                 new(EntityCards.Description, description), new(EntityCards.Visibility, card.Visibility), new(EntityCards.Status, EntityCards.Active),
             ]));
         }
-        foreach (var (update, index) in request.Updates.Select((u, i) => (u, i)))
+        dropped.AddRange(Enumerable.Repeat(ArchivistDrops.TooMany, Math.Max(0, request.Updates.Count - ArchivistSchema.MaxCardUpdates)));
+        var updates = request.Updates.Take(ArchivistSchema.MaxCardUpdates).ToList();
+        // Visibility first: what a DM-only change becomes depends on whether its card is public in the end, and an update that is refused decides nothing.
+        // One that names its card by a name given in the same reply finds it in its own place, and may then only hide it.
+        var early = new HashSet<ArchivistCardUpdate>(ReferenceEqualityComparer.Instance);
+        foreach (var update in updates.Where(u => u.Field == EntityCards.Visibility && Find(state, u.Card) is not null))
         {
-            if (index >= ArchivistSchema.MaxCardUpdates)
+            early.Add(update);
+            Apply(update);
+        }
+        foreach (var update in updates.Where(u => !early.Contains(u)))
+        {
+            if (update.Field == EntityCards.Visibility && update.Value == ArchivistSchema.Public && Find(state, update.Card) is not null)
             {
-                dropped.Add(ArchivistDrops.TooMany);
+                dropped.Add(ArchivistDrops.CardVisibility);
                 continue;
             }
+            Apply(update);
+        }
+        request.Kept.ForEach(Apply);
+        void Apply(ArchivistCardUpdate update)
+        {
             if (Updated(update, state, context, out var change) is { } error)
             {
                 dropped.Add(error);
-                continue;
+                return;
             }
             valid.Add(change!);
         }
@@ -290,6 +313,18 @@ public static class CardRules
         {
             return ArchivistDrops.CardField;
         }
+        if (update.Visibility is { } given && !ValidVisibility(given))
+        {
+            return ArchivistDrops.CardVisibility;
+        }
+        if (update.Visibility == ArchivistSchema.DmOnly && update.Field == EntityCards.Visibility && update.Value == ArchivistSchema.Public)
+        {
+            return ArchivistDrops.CardVisibility;
+        }
+        if (update.Visibility == ArchivistSchema.DmOnly && update.Field != EntityCards.Visibility && card.Visibility == ArchivistSchema.Public)
+        {
+            return SecretNote(update, card, context.Language, out change);
+        }
         if (card.Retired)
         {
             return ArchivistDrops.CardRetired;
@@ -308,6 +343,47 @@ public static class CardRules
             return error;
         }
         change = new ValidCardChange(Update, card.Target, Apply(update.Field, value, card));
+        return null;
+    }
+
+    /// <summary>The text of the DM-only note that keeps a secret change: a description as it is, another field's value in a short phrase.</summary>
+    internal static string SecretNoteText(string language, string field, string value) => field == EntityCards.Description ? value : PromptTemplates.Render(language, field switch
+    {
+        EntityCards.Name => "card-secret-name",
+        EntityCards.Kind => "card-secret-kind",
+        _ => "card-secret-alias",
+    }, new Dictionary<string, string> { ["value"] = value });
+
+    /// <summary>
+    /// A secret change of a public card as the DM-only note that keeps it (#68): a description as it is (up to <see cref="DescriptionMax"/>), a name,
+    /// kind or alias in a short phrase of the adventure language. Why it is refused, or null with the note, already on the working card.
+    /// </summary>
+    private static string? SecretNote(ArchivistCardUpdate update, Working card, string language, out ValidCardChange? change)
+    {
+        change = null;
+        var description = update.Field == EntityCards.Description;
+        var value = description || update.Field == EntityCards.Kind ? ArchivistRules.Clean(update.Value, multiline: false) : Name(update.Value);
+        var error = update.Field switch
+        {
+            EntityCards.Description => DmPrompts.Length(value) > DescriptionMax ? ArchivistDrops.CardDescription
+                : value.Length == 0 || value == card.Description ? ArchivistDrops.CardUnchanged : null,
+            EntityCards.Kind => !EntityCards.Kinds.Contains(value) ? ArchivistDrops.CardKind : value == card.Kind ? ArchivistDrops.CardUnchanged : null,
+            EntityCards.Name => !ValidName(value) ? ArchivistDrops.CardName : card.Answers(value) ? ArchivistDrops.CardUnchanged : null,
+            EntityCards.AddAlias => !ValidName(value) ? ArchivistDrops.CardAlias : card.Answers(value) ? ArchivistDrops.CardUnchanged : null,
+            // Nothing to keep: the alias stays.
+            _ => ArchivistDrops.CardVisibility,
+        };
+        if (error is not null)
+        {
+            return error;
+        }
+        var text = SecretNoteText(language, update.Field, value);
+        if (card.NotesThisRound.Exists(n => StoryNames.Same(n, text)))
+        {
+            return ArchivistDrops.CardUnchanged;
+        }
+        card.NotesThisRound.Add(text);
+        change = new ValidCardChange(Note, card.Target, [], text, ArchivistSchema.DmOnly);
         return null;
     }
 

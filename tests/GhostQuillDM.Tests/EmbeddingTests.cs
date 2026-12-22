@@ -31,8 +31,11 @@ public sealed record EmbeddingTestRow(string? RequestedModel, int? ConfiguredDim
 /// </summary>
 public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 {
+    /// <summary>Takes back what migration 0022 (what the secret guard withheld, #68) added.</summary>
+    private const string UndoMigration0022 = "ALTER TABLE round_archives DROP COLUMN withheld;";
+
     /// <summary>What takes a database back from migration 0021, for tests that migrate an older one again.</summary>
-    public const string UndoMigration0021 = "DROP TABLE memory_vector_failures; DROP TABLE memory_vectors; "
+    public const string UndoMigration0021 = UndoMigration0022 + " DROP TABLE memory_vector_failures; DROP TABLE memory_vectors; "
         + "ALTER TABLE providers DROP COLUMN embedding_version; ALTER TABLE providers DROP COLUMN embedding_base_url; "
         + "ALTER TABLE providers DROP COLUMN embedding_api_key_protected; ALTER TABLE providers DROP COLUMN embedding_model; "
         + "ALTER TABLE providers DROP COLUMN embedding_dimension; ALTER TABLE providers DROP COLUMN embedding_prefix;";
@@ -660,7 +663,6 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         baseUrl = llm.BaseUrl;
         (await App.Browser().GetAsync("/health")).EnsureSuccessStatusCode();
         Assert.Equal(GhostQuillDM.Data.Migrator.Scripts().Max(s => s.Number), App.Scalar("PRAGMA user_version"));
-        Assert.Equal(21, App.Scalar("PRAGMA user_version"));
         Assert.Equal(memories, MemoryCount(id));
         Assert.Equal("none|", App.Text("SELECT embedding_prefix || '|' || COALESCE(embedding_model, '') FROM providers WHERE id = $id", providerId));
         Assert.Equal(0, App.Count("memory_vectors"));

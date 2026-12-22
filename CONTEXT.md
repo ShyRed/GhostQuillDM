@@ -250,7 +250,7 @@ A card's name or alias appearing in a text as a whole word, ignoring case (umlau
 _Avoid_: Keyword, lore key
 
 **Card note**:
-A remark appended to an entity card from one round, with its own visibility; notes are only ever added.
+A remark appended to an entity card from one round, with its own visibility; notes are only ever added. A secret change of a public card is kept as a DM-only note.
 
 **Memory**:
 A small piece of remembered story: either a round summary or a fact, with an importance score (1–10), a visibility and the entities it concerns, tied to the round it came from. Memory is derived from the event log and can be rebuilt from it.
@@ -263,7 +263,7 @@ _Avoid_: Lookup, RAG, memory search (for the whole of it)
 A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed"). The entities it concerns are names; a name links to the entity card it is the name or alias of, also a card made later, and stays a name when no card has it.
 
 **Round summary**:
-A few sentences recording what happened in one round.
+A few sentences recording what happened in one round. It is public, so it holds only what the characters could know: a sentence that tells a secret is taken out and kept DM-only, and a round with nothing left has no summary.
 
 **Chapter**:
 A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene (once the chapter has three rounds), when the chapter reached the server's chapter fallback (the opening counts for chapter 1), or when the host **ended the chapter** with it; finishing the adventure ends it with its last final round. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window), and only once the open chapter has a final round. Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
@@ -292,7 +292,13 @@ An admin dropping what the Archivist derived from a round and every later round,
 _Avoid_: Reindex, refresh
 
 **Visibility**:
-Whether a memory, entity card or card note is **public** (players may see it) or **DM-only** (secret).
+Whether a memory, entity card, card note or a change to a card is **public** (players may see it) or **DM-only** (secret).
+
+**Secret guard**:
+The server's check that the Archivist's public text does not repeat what is DM-only: what does is taken out of the round summary or off the public card and kept as DM-only memory. A secret stays guarded until its discovery; naming its people, asking about it, denying it or a chance word does not end that. What it took out is not a secret itself, but still points to the one it repeats. It is a rule over words and names, not a judgement of meaning.
+
+**Discovery**:
+A passage of a later round's narration that tells a secret recorded earlier, by its names and words. The secret guard then lets that round's public memory tell it, and later rounds' too once public memory has told it, or the host has in the description or a public note of a public card. In the round a secret is first recorded it is always kept. One told in quite other words is not recognised, and the host releases it that way, or by making a DM-only card public.
 
 **Codex**:
 The player-facing record of an adventure's public memory: the characters, the public entity cards (people, places, items, factions, quests) with their public notes, the chapter summaries and the synopsis. Players never see anything DM-only in it. The host may also show the DM-only entries (cards, notes, threads, facts), or stay surprised, and edits any entry; every edit is pinned.

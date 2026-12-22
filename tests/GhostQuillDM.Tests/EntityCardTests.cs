@@ -144,7 +144,7 @@ public sealed class EntityCardTests : IAsyncDisposable
             ]),
             [1] = Result("Jörg pours wine.",
                 updates: [Update("the innkeeper", "description", "The innkeeper, who poisons his guests."), Update("jörg", "add_alias", "Jörgs")],
-                notes: [Note("JÖRG", "He poisoned the wine.", "dm_only")]),
+                notes: [Note("JÖRG", "He owes the smugglers money.", "dm_only")]),
             [2] = Result("Jörg falls.", retired: [Note("Jörgs", "He drowned in the harbour.")]),
         });
         await ArchiveRoundBeforeAsync(table, 1);
@@ -174,7 +174,7 @@ public sealed class EntityCardTests : IAsyncDisposable
             ],
             joerg.History.Select(h => (h.Round, h.Field, h.Value)));
         Assert.All(joerg.History, h => Assert.Equal(("archivist", false), (h.Source, h.Pinned)));
-        Assert.Equal([new CardNoteRow(1, "He poisoned the wine.", "dm_only", "archivist"), new CardNoteRow(2, "He drowned in the harbour.", "public", "archivist")],
+        Assert.Equal([new CardNoteRow(1, "He owes the smugglers money.", "dm_only", "archivist"), new CardNoteRow(2, "He drowned in the harbour.", "public", "archivist")],
             joerg.Notes);
         var eldmoor = CardNamed(memory, "Eldmoor");
         Assert.Equal(("place", "dm_only", "active"), (eldmoor.Kind, eldmoor.Visibility, eldmoor.Status));
@@ -185,7 +185,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         Assert.Contains("- Jörg (npc, active, public)\n  aliases: the innkeeper\n  description: The innkeeper of the Drowned Bell.", user);
         Assert.DoesNotContain("Eldmoor", user);
         // Round 2's record shows the newest notes and the retired card stays known to it.
-        Assert.Contains("newest notes: (round 1, dm_only) He poisoned the wine.", UserOf(Assert.Single(RequestsFor(table, 2))));
+        Assert.Contains("newest notes: (round 1, dm_only) He owes the smugglers money.", UserOf(Assert.Single(RequestsFor(table, 2))));
         var system = MessagesOf(RequestsFor(table, 1)[0])[0].Content;
         Assert.Contains("new_cards", system);
         Assert.Contains("\"retired_cards\"", system);
@@ -206,7 +206,7 @@ public sealed class EntityCardTests : IAsyncDisposable
         Assert.Equal(["the innkeeper"], atStart.Aliases);
         Assert.Equal(("The innkeeper, who poisons his guests.", "active"), (afterOne.Description, afterOne.Status));
         Assert.Equal(["the innkeeper", "Jörgs"], afterOne.Aliases);
-        Assert.Equal("He poisoned the wine.", Assert.Single(afterOne.Notes).Text);
+        Assert.Equal("He owes the smugglers money.", Assert.Single(afterOne.Notes).Text);
         Assert.Equal(("retired", 2), (now.Status, now.Notes.Count));
         Assert.Null(await store.CardAsOfAsync(table.Id + 100, id, 2));
         Assert.Null(await store.CardAsOfAsync(table.Id, id + 100, 2));

@@ -20,12 +20,19 @@ public sealed record ValidThreadChange(string Change, long? ThreadId, int? Opene
 /// What of an Archivist reply may be stored: the summary (null if it was invalid), the valid facts, thread changes and card operations, the
 /// scene flag, and the codes of the operations that were dropped (logged, never with their text). <see cref="CardRequest"/> keeps the card
 /// operations as the reply gave them: they are checked again against the cards when the result is stored (<see cref="MemoryStore.ApplyAsync"/>).
+/// <see cref="Withheld"/>: the texts the secret guard made DM-only (<see cref="GuardedReply.Texts"/>).
 /// </summary>
 public sealed record ArchivistResult(string? Summary, int SummaryImportance, IReadOnlyList<ValidFact> Facts, IReadOnlyList<ValidThreadChange> ThreadChanges,
     bool SceneEnded, IReadOnlyList<string> Dropped, CardChanges Cards, CardRequest CardRequest)
 {
-    /// <summary>Nothing valid to store: the job fails and the outbox tries it again.</summary>
-    public bool IsEmpty => Summary is null && Facts.Count == 0 && ThreadChanges.Count == 0 && Cards.Valid.Count == 0;
+    public IReadOnlyList<string> Withheld { get; init; } = [];
+
+    /// <summary>
+    /// Nothing valid to store: the job fails and the outbox tries it again. A reply the secret guard withheld something from is not empty, but a round
+    /// with nothing public to say.
+    /// </summary>
+    public bool IsEmpty => Summary is null && Facts.Count == 0 && ThreadChanges.Count == 0 && Cards.Valid.Count == 0
+        && !Dropped.Any(d => d is ArchivistDrops.SummarySecret or ArchivistDrops.FactSecret or ArchivistDrops.CardSecret);
 }
 
 /// <summary>The codes of operations the server refuses in an Archivist reply (logged, and counted with the round).</summary>
@@ -59,6 +66,11 @@ public static class ArchivistDrops
     public const string CardNote = "card_note";
     public const string CardRetired = "card_retired";
     public const string CardUnchanged = "card_unchanged";
+
+    /// <summary>Public text that repeated a secret (<see cref="SecretGuard"/>): sentences left out of the round summary, facts and card texts, kept as DM-only memory.</summary>
+    public const string SummarySecret = "summary_secret";
+    public const string FactSecret = "fact_secret";
+    public const string CardSecret = "card_secret";
 
     /// <summary>
     /// Whether a dropped operation counts as invalid with its round: all do but <see cref="CardUnchanged"/>, an update that would change nothing
@@ -96,8 +108,13 @@ public static class ArchivistRules
     /// Validates <paramref name="reply"/> against the open threads and, for its card operations (<see cref="CardRules"/>), the cards and player
     /// characters of its round (<paramref name="cards"/>).
     /// </summary>
-    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open, CardContext cards)
+    public static ArchivistResult Validate(ArchivistReply reply, IReadOnlyList<OpenThread> open, CardContext cards) =>
+        Validate(new GuardedReply(reply, [], null, []), open, cards);
+
+    /// <summary>Validates a guarded reply (<see cref="SecretGuard"/>): what the guard kept comes on top of the reply's own operations.</summary>
+    public static ArchivistResult Validate(GuardedReply guarded, IReadOnlyList<OpenThread> open, CardContext cards)
     {
+        var reply = guarded.Reply;
         var dropped = new List<string>();
         var summary = Clean(reply.RoundSummary, multiline: true);
         var summaryImportance = (int)Math.Clamp(reply.SummaryImportance, 0, 11);
@@ -115,11 +132,19 @@ public static class ArchivistRules
         }
         var keepSummary = dropped.Count == 0;
         var facts = ValidateFacts(reply.Facts, dropped);
+        if (guarded.Kept is { } kept)
+        {
+            facts.Add(kept);
+        }
         var changes = ValidateThreads(reply.ThreadChanges, open, dropped);
-        var request = new CardRequest(reply.NewCards, reply.CardUpdates, reply.CardNotes, reply.RetiredCards);
+        var request = new CardRequest(reply.NewCards, reply.CardUpdates, reply.CardNotes, reply.RetiredCards) { Kept = guarded.KeptOnCards };
         var cardChanges = CardRules.Validate(request, cards);
         dropped.AddRange(cardChanges.Dropped);
-        return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, dropped, cardChanges, request);
+        return new ArchivistResult(keepSummary ? summary : null, summaryImportance, facts, changes, reply.SceneEnded, [.. guarded.Withheld, .. dropped],
+            cardChanges, request)
+        {
+            Withheld = guarded.Texts,
+        };
     }
 
     private static List<ValidFact> ValidateFacts(List<ArchivistFact> facts, List<string> dropped)

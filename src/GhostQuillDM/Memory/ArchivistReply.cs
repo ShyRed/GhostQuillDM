@@ -21,8 +21,10 @@ public sealed record ArchivistNewCard(string Name, string Kind, List<string> Ali
 /// <summary>
 /// A change to one field of a card (#18): <see cref="Card"/> names the card (its name or an alias), <see cref="Field"/> is <c>name</c>,
 /// <c>kind</c>, <c>description</c>, <c>visibility</c>, <c>add_alias</c> or <c>remove_alias</c>, and <see cref="Value"/> its new value.
+/// <see cref="Visibility"/> says whether the change itself is public or <c>dm_only</c> (#68): a DM-only change never reaches a public card's fields,
+/// it is kept as a DM-only note (<see cref="CardRules"/>). A reply that leaves it out (null) is read as public, and guarded like any public text.
 /// </summary>
-public sealed record ArchivistCardUpdate(string Card, string Field, string Value);
+public sealed record ArchivistCardUpdate(string Card, string Field, string Value, string? Visibility = null);
 
 /// <summary>A note appended to a card, or the reason a card is retired (#18): the card (its name or an alias), the note and its visibility.</summary>
 public sealed record ArchivistCardNote(string Card, string Note, string Visibility);
@@ -100,7 +102,9 @@ public static class ArchivistSchema
         ("card_updates", JsonSchema.Array(JsonSchema.Object(
             ("card", JsonSchema.String("The card's name or one of its aliases.")),
             ("field", JsonSchema.Enum("What to change.", [.. EntityCards.UpdateFields])),
-            ("value", JsonSchema.String("The new value; for add_alias and remove_alias the alias."))),
+            ("value", JsonSchema.String("The new value; for add_alias and remove_alias the alias.")),
+            ("visibility", JsonSchema.Enum("public: the players' characters know the new value; dm_only: a secret only the DM knows.", Public, DmOnly)
+                .MayBeMissing())),
             MaxCardUpdates)),
         ("card_notes", JsonSchema.Array(JsonSchema.Object(
             ("card", JsonSchema.String("The card's name or one of its aliases.")),

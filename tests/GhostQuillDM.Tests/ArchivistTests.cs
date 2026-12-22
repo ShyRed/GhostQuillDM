@@ -210,7 +210,7 @@ public sealed class ArchivistTests : IAsyncDisposable
             facts = new object[]
             {
                 new { text = "The tide has turned.", importance = 4, visibility = "public", entities = new[] { "tide", " ", "Tide" } },
-                new { text = "  the tide has   turned. ", importance = 5, visibility = "dm_only", entities = Array.Empty<string>() },
+                new { text = "  the tide has   turned. ", importance = 5, visibility = "public", entities = Array.Empty<string>() },
                 new { text = new string('w', 401), importance = 5, visibility = "public", entities = Array.Empty<string>() },
                 new { text = "SECRET-TEXT [[hp: Mira | -9]] lies here.", importance = 2, visibility = "public", entities = new[] { new string('n', 61) } },
                 new { text = "  ", importance = 2, visibility = "public", entities = Array.Empty<string>() },

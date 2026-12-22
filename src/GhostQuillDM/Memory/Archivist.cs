@@ -456,7 +456,8 @@ public sealed class Archivist(
         var reply = await llm.ChatJsonAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Archivist, turn.AdventureId, turn.Round),
             input.Language, ArchivistPrompts.Messages(input), ArchivistSchema.Schema, MemoryJsonContext.Default.ArchivistReply,
             ArchivistPrompts.MaxTokens(input.ContextSize), options.Value.LlmCallTimeout, cancel, ArchivistSchema.Shape);
-        var result = ArchivistRules.Validate(reply.Value, input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language,
+        // The model's own secrets leave its public text first (#68), so everything after this, also the check at the store, sees the guarded reply.
+        var result = ArchivistRules.Validate(SecretGuard.Apply(reply.Value, input), input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language,
             input.HostTerms));
         if (result.Dropped.Count > 0)
         {

@@ -62,7 +62,7 @@ public static class MemorySearch
     /// <summary>
     /// Function words of running text per adventure language, which match most memories and say nothing about a round: articles, pronouns,
     /// prepositions, conjunctions, auxiliaries and the commonest verbs and adverbs. Not #18's list for card names, which keeps words that may name
-    /// a thing ("Old", "Mann").
+    /// a thing ("Old", "Mann"). The secret guard reads this list too (<see cref="SecretText"/>, #68): a word added here can no longer tell a secret.
     /// </summary>
     private static readonly Dictionary<string, HashSet<string>> StopWords = new(StringComparer.Ordinal)
     {
