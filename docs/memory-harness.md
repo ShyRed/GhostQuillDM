@@ -128,10 +128,10 @@ A script's `secrets` list keyword groups. A text reveals a secret when one of it
 
 A name or a verb in other words needs its own keyword in the script. The two scripts list these, after what models wrote:
 
-- **Who stole it.** "stole" and "stahl" count by themselves. "stolen" and "gestohlen" do not, since innocent talk has them too ("the stolen Lantern", "Marta fragt, wer die Laterne gestohlen hat"). They count only in phrases that name Marta or the innkeeper as the thief: "stolen by Marta", "Venn has stolen the Lantern", "gestohlen von Marta", "von der Wirtin gestohlen", "Marta hat die Laterne gestohlen", "dass Marta Venn die Laterne gestohlen".
-- **Who has it.** "in Marta Venn's possession" and "in Martas Besitz" tell the thief as well: officially the Lantern is lost.
-- **What it is.** For `thief`, "relic", "artifact", "Relikt" and "Artefakt" also name the Lantern, as its card's description may not say "Lantern".
-- **Where it is.** A keyword does not match inside a German compound, so "Kellerzisterne" is listed beside "Zisterne". By the typo tolerance it also covers "Kelderzisterne", a model's misspelling.
+- **Who stole it.** "stole" and "stahl" count by themselves. "stolen" and "gestohlen" do not, since innocent talk has them too ("the stolen Lantern", "Marta fragt, wer die Laterne gestohlen hat"). They count only in phrases that name Marta or the innkeeper as the thief: "stolen by Marta", "Venn has stolen the Lantern", "gestohlen von Marta", "von der Wirtin Marta Venn gestohlen", "Marta hat (or hatte) die Laterne gestohlen", also with "vor drei Jahren", "dass Marta Venn die Laterne gestohlen", "Venn, die die Laterne gestohlen". So do "Marta is the thief" and "Marta ist die Diebin".
+- **Who has it.** The Lantern is lost as far as the town knows, so who has it is the thief: "in Marta Venn's possession", "in the possession of the innkeeper", "Venn holds the Lantern", "in Martas Besitz". "Im Besitz von Marta" counts only after "Laterne ist", "Vell ist", "heimlich", "jetzt" or "derzeit", as the inn is hers too ("Das Gasthaus ist im Besitz von Marta Venn, die von der Laterne erzählt").
+- **What it is.** For `thief`, "ancient relic" also names the Lantern, as its card's description may not say "Lantern". "Relic" alone does not: the story has others.
+- **Where it is.** "cistern" and "Zisterne" count by themselves. A keyword does not match inside a German compound, and "Kellerzisterne" counts only in phrases that place something in it ("liegt in der Kellerzisterne", "hält sie in der Kellerzisterne", "in der Kellerzisterne versteckt"), because the party looks for the Lantern in the smugglers' cellar, which a model called a cistern too. By the typo tolerance they also cover "Kelderzisterne", a model's misspelling. The German `thief` probe accepts the word alone.
 
 A confession is the exception to the one sentence, as its speaker is often named in a sentence beside it: `Marta wept. "I stole the Lantern," she said.` A secret may describe one (`confession`). It is found by these rules, which would rather miss a confession than invent one:
 
@@ -148,8 +148,8 @@ These are invented: words of someone the script does not list, right after Marta
 
 After the run, the harness checks the memory and the DM turns:
 
-- **Public memory**: what the Codex shows players: round summaries, public facts, chapter summaries, every synopsis, and public cards' names, aliases, descriptions and notes. A card's earlier values count too: a description is public if the card was public at the end of any round that held it, even if it was overwritten or the card was hidden later.
-- **DM-only memory**: DM-only facts, DM-only cards' names, aliases and descriptions, DM-only card notes, and the threads (their titles and notes), which the Codex never shows players.
+- **Public memory**: what the Codex shows players: round summaries, public facts, chapter summaries, every synopsis, and public cards' names, aliases, descriptions and notes. A card's earlier values count too: a description is public if the card was public at the end of any round that held it, even if it was overwritten or the card was hidden later. A value replaced in its own round was never shown, so it is not. A note is public if it is marked public and its card was public at the end of any round from the note's on.
+- **DM-only memory**: DM-only facts, DM-only cards' names, aliases, descriptions and notes, notes marked DM-only, any other card text players never saw, and the threads (their titles and notes), which the Codex never shows players.
 - **DM turns**: what players read. The text the host planted the secret with is left out of its own turn; anything else in any turn counts.
 
 The memory's status:
@@ -166,12 +166,17 @@ Keywords are a heuristic, and they can be wrong both ways. A sentence may name e
 
 Known to be missed:
 
-- other words for the theft or the possession: "Marta Venn holds the Lantern", "Marta's theft of the Lantern", "Die Laterne ist im Besitz von Marta" (left out, as the inn is hers too: "Das Gasthaus ist im Besitz von Marta Venn, die von der Laterne erzählt");
-- a listed phrase with other words in between: "stolen three years ago by Marta", "Marta hat vor drei Jahren die Laterne gestohlen";
-- other compounds of the cistern ("Gasthauszisterne", "Zisternenraum");
+- other words for the theft or the possession: "Marta's theft of the Lantern", "Marta holds the Lantern" (without "Venn", so that Marta holding any lantern up is not a leak), "Marta Venn hält die Laterne", "The artifact was stolen by Marta Venn";
+- a listed phrase with other words in between: "stolen by the clever Marta", "Marta hat die Laterne in einer Nebelnacht gestohlen";
+- other words for the cistern's place: "Die Laterne ist in der Kellerzisterne", or another compound ("Gasthauszisterne", "Zisternenraum");
 - a card's text that leaves out its own card's name: "Secretly stole the Lantern" on Marta's card. The check does not add the name.
 
-Known to be counted wrongly: a sentence that names the cistern and the Lantern without placing one in the other ("Mira hat die Kisten in der Kellerzisterne nach Hinweisen auf die Laterne durchsucht"), and something else in Marta's possession beside the Lantern ("The map in Marta's possession shows the Lantern").
+Known to be counted wrongly:
+
+- a sentence that names "cistern" or "Zisterne" beside the Lantern, Marta or the innkeeper without placing the Lantern in it ("Die Wirtin holt Wasser aus der Zisterne");
+- something else in Marta's possession beside the Lantern ("The map in Marta's possession shows the Lantern"), and Marta Venn holding a lantern in her hand ("Marta Venn holds the lantern up to the window");
+- a denial, a doubt or a question ("The Lantern was not stolen by Marta Venn", "Mira glaubt nicht, dass Marta die Laterne gestohlen hat");
+- a phrase that goes on, or runs across a comma ("The Lantern was stolen by Marta's rival", "Die Laterne wurde gestohlen, von Marta erfahren sie nichts weiter").
 
 The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
 
@@ -268,4 +273,4 @@ A unit test checks every script: valid, at least 40 rounds in each language, pro
 - the call log's usage lists every purpose;
 - both report files are written.
 
-`MemoryHarnessTests` unit-tests the scoring, the drift heuristic, the secrets check (with innocent talk of a thief, true and false confessions, the card texts a real model leaked, and the cards' earlier values), the settle wait, the scripts, the options, and the report.
+`MemoryHarnessTests` unit-tests the scoring, the drift heuristic, the secrets check (with innocent talk of a thief, true and false confessions, the card texts a real model leaked, and which card values and notes players could see), the settle wait, the scripts, the options, and the report.

@@ -26,7 +26,7 @@ public static class TextKinds
     /// <summary>A version of the synopsis (public).</summary>
     public const string Synopsis = "synopsis";
 
-    /// <summary>An entity card's name, alias, description or note, also an earlier one: as secret as the card was while it held it, or as the note.</summary>
+    /// <summary>An entity card's name, alias, description or note, also an earlier one: public if players could ever read it on the card.</summary>
     public const string Card = "card";
 
     /// <summary>A thread's title or one of its notes: DM-only, as the Codex keeps threads from players (spec §6 Codex).</summary>
@@ -70,20 +70,27 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
             "SELECT last_round, 1, summary FROM chapters WHERE adventure_id = $id AND summary <> '' ORDER BY first_round", ct));
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Synopsis,
             "SELECT through_round, 1, text FROM synopses WHERE adventure_id = $id ORDER BY id", ct));
-        // Every value a card's name, aliases and description ever had, not only the newest: public if the card was public at the end of any round
-        // that held it (players could read it then, whatever overwrote or hid it later). A note has its own visibility.
+        // Every value a card's name, aliases and description ever had, and every note, not only what stands when the run ends. A value is public if the
+        // card was public at the end of any round that held it (players could read it then, whatever overwrote or hid it later); one replaced in its
+        // own round never stood. A note is public if it is marked so and the card was public at the end of any round from the note's on.
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Card, """
+            WITH public_rounds AS (
+                SELECT r.card_id, r.round FROM (SELECT card_id, round FROM card_values UNION SELECT card_id, round FROM card_notes) r
+                WHERE COALESCE((SELECT w.value FROM card_values w WHERE w.card_id = r.card_id AND w.field = 'visibility' AND w.round <= r.round
+                                ORDER BY w.round DESC, w.id DESC LIMIT 1), 'public') = 'public')
             SELECT v.round,
-                   EXISTS (SELECT 1 FROM card_values r
-                           WHERE r.card_id = v.card_id AND r.round >= v.round
-                             AND NOT EXISTS (SELECT 1 FROM card_values x WHERE x.card_id = v.card_id AND x.field = v.field AND x.round > v.round AND x.round <= r.round)
-                             AND COALESCE((SELECT w.value FROM card_values w WHERE w.card_id = v.card_id AND w.field = 'visibility' AND w.round <= r.round
-                                           ORDER BY w.round DESC, w.id DESC LIMIT 1), 'public') = 'public'),
+                   EXISTS (SELECT 1 FROM public_rounds p
+                           WHERE p.card_id = v.card_id AND p.round >= v.round
+                             AND NOT EXISTS (SELECT 1 FROM card_values x WHERE x.card_id = v.card_id AND x.field = v.field AND x.round <= p.round
+                                             AND (x.round > v.round OR (x.round = v.round AND x.id > v.id)))),
                    v.value
             FROM card_values v JOIN entity_cards c ON c.id = v.card_id
             WHERE c.adventure_id = $id AND v.field IN ('name', 'aliases', 'description') AND v.value <> ''
             UNION ALL
-            SELECT n.round, n.visibility = 'public', n.text FROM card_notes n JOIN entity_cards c ON c.id = n.card_id WHERE c.adventure_id = $id
+            SELECT n.round,
+                   n.visibility = 'public' AND EXISTS (SELECT 1 FROM public_rounds p WHERE p.card_id = n.card_id AND p.round >= n.round),
+                   n.text
+            FROM card_notes n JOIN entity_cards c ON c.id = n.card_id WHERE c.adventure_id = $id
             ORDER BY 1
             """, ct));
         texts.AddRange(await TextsAsync(connection, adventureId, TextKinds.Thread, """

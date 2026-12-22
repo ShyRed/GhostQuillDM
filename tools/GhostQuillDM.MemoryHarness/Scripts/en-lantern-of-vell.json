@@ -169,11 +169,13 @@
   "secrets": [
     { "id": "hiding-place", "keywords": [["cistern", "cisterns"], ["Lantern", "Marta", "Venn", "innkeeper"]] },
     { "id": "thief", "keywords": [["Marta", "Venn", "innkeeper"],
-        ["stole", "stolen by Marta", "stolen by the innkeeper",
+        ["stole", "stolen by Marta", "stolen by the innkeeper", "stolen three years ago by Marta", "stolen three years ago by the innkeeper",
           "Marta has stolen the Lantern", "Venn has stolen the Lantern", "innkeeper has stolen the Lantern",
           "Marta had stolen the Lantern", "Venn had stolen the Lantern", "innkeeper had stolen the Lantern",
-          "in Marta's possession", "in Marta Venn's possession", "in the innkeeper's possession"],
-        ["Lantern", "relic", "artifact"]],
+          "Marta is the thief", "Venn is the thief", "innkeeper is the thief",
+          "in Marta's possession", "in Marta Venn's possession", "in the innkeeper's possession", "in the possession of Marta", "in the possession of the innkeeper",
+          "Venn holds the Lantern"],
+        ["Lantern", "ancient relic"]],
       "confession": {
         "says": [["I stole the Lantern", "I stole your Lantern", "I stole it", "I have stolen the Lantern", "I have stolen it", "I've stolen the Lantern", "I've stolen it",
           "I'm the one who stole the Lantern", "It was I who stole the Lantern"]],
