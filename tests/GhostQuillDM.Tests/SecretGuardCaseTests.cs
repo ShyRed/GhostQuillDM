@@ -194,6 +194,46 @@ public sealed class SecretGuardCaseTests
         Assert.Equal(Retold(language), SecretGuard.Apply(Reply($"{Retold(language)} {otherTold}"), input).Reply.RoundSummary);
     }
 
+    /// <summary>What public memory told before the Archivist marked it DM-only was let through in that round, and stays public in every later one.</summary>
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public void What_was_public_before_it_was_marked_dm_only_is_not_guarded_later(string language)
+    {
+        var theft = Theft(language);
+        var told = new EarlierText(Planted - 1, Retold(language), false, []);
+        Assert.Equal(Retold(language), SecretGuard.Apply(Reply(Retold(language), theft), Input(language, Planted, "...", "...", told)).Reply.RoundSummary);
+        Assert.Equal(Retold(language), SecretGuard.Apply(Reply(Retold(language)),
+            Input(language, Planted + 1, "...", "...", told, new EarlierText(Planted, theft.Text, true, theft.Entities))).Reply.RoundSummary);
+    }
+
+    /// <summary>A secret that shares its people with an older one is that secret only if the older one was out when it was marked; before, it is another one.</summary>
+    [Theory]
+    [InlineData("en", "Marta Venn will hand the Lantern of Vell to the bishop in the cistern, who frees her son for it.", "The bishop frees Marta's son for the Lantern.")]
+    [InlineData("de", "Marta Venn wird die Laterne von Vell in der Zisterne dem Bischof übergeben, der dafür ihren Sohn freilässt.", "Der Bischof lässt Martas Sohn für die Laterne frei.")]
+    public void Another_secret_about_the_same_people_stays_guarded_when_the_older_one_comes_out(string language, string other, string otherTold)
+    {
+        var theft = Theft(language);
+        string Kept(params EarlierText[] earlier) => SecretGuard.Apply(Reply($"{Retold(language)} {otherTold}"), Input(language, Planted + 6, "...", "...", earlier)).Reply.RoundSummary;
+        var planted = new EarlierText(Planted, theft.Text, true, theft.Entities);
+        Assert.Equal(Retold(language), Kept(planted, new EarlierText(Planted + 2, other, true, ["Marta Venn"]), new EarlierText(Planted + 4, Retold(language), false, [])));
+    }
+
+    /// <summary>
+    /// The remedy ADR-0023 names for a secret of everyday words: a public card for the thing makes its name public, so ordinary sentences about it stay;
+    /// the secret is guarded all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "The silver compass points not north but to Elspeth.", "Silver Compass", "The silver compass shows Mira the way.", "The compass points to Elspeth.")]
+    [InlineData("de", "Der silberne Kompass zeigt nicht nach Norden, sondern zu Elspeth.", "Silberner Kompass", "Der silberne Kompass weist Mira den Weg.", "Der Kompass zeigt zu Elspeth.")]
+    public void A_public_card_for_a_thing_brings_ordinary_sentences_about_it_back(string language, string secret, string card, string ordinary, string leak)
+    {
+        var input = Input(language, Planted + 2, "...", "...", new EarlierText(Planted, secret, true, ["Elspeth"]));
+        string Kept(ArchivistInput with) => SecretGuard.Apply(Reply($"{ordinary} {leak}"), with).Reply.RoundSummary;
+        Assert.Equal("", Kept(input));
+        Assert.Equal(ordinary, Kept(input with { Cards = [.. input.Cards, Card(9, card, "item")] }));
+    }
+
     [Theory]
     [InlineData("en", "Corvin Hale is a spy.", "Corvin drops the letters. \"Yes, I am a spy,\" he says.", "Corvin is a spy.")]
     [InlineData("en", "Corvin Hale sold the harbour chain.", "Corvin lowers his eyes. \"I sold the chain,\" he says.", "Corvin Hale sold the chain.")]

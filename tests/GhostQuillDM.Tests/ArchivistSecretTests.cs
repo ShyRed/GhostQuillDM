@@ -659,6 +659,39 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The model repeats a stored secret word for word in public (#74): that text is withheld, but it is the secret itself, not merely one withheld for it. The
+    /// secret stays guarded after that, also when it is marked DM-only again.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.")]
+    [InlineData("de", "Laterne von Vell", "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.")]
+    public async Task A_secret_repeated_word_for_word_in_public_stays_guarded(string language, string lantern, string secret, string ordinary, string leak)
+    {
+        var table = await Playing(language, [.. Enumerable.Repeat(ordinary, 6)], n => n switch
+        {
+            0 => Result(ordinary, newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result(ordinary, [Fact(secret, "dm_only", "Marta Venn", lantern)]),
+            2 => Result(ordinary, [Fact(secret, "public", lantern)]),
+            3 => Result(ordinary, updates: [Update(lantern, "description", secret, "public")]),
+            4 => Result($"{ordinary} {leak}"),
+            _ => Result($"{ordinary} {leak}", [Fact(secret, "dm_only", "Marta Venn", lantern)]),
+        }, fallback: 20);
+        for (var round = 1; round <= 6; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        Check(await SettledAsync(table, 5));
+        Assert.True((await table.Admin.Rebuild(table.Id, 0)).IsSuccessStatusCode);
+        Check(await SettledAsync(table, 5));
+
+        void Check(MemoryViewRow memory)
+        {
+            Assert.DoesNotContain(memory.Memories, m => m.Text == secret && m.Visibility == "public");
+            Assert.Equal((ordinary, ordinary), (SummaryOf(memory, 4), SummaryOf(memory, 5)));
+        }
+    }
+
     /// <summary>A public text withheld for a few words of a secret says ordinary things too: none of them is guarded after that, wherever the guard put it.</summary>
     [Theory]
     [InlineData("en", "The Lantern was seen near a cistern by the old ferryman of Saltmere.", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.",
