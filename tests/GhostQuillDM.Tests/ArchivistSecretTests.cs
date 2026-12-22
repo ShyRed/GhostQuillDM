@@ -727,9 +727,11 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         }, fallback: 20);
         for (var round = 1; round <= 6; round++)
         {
-            await ActAsync(table, round, "...");
+            // To name the person brings the card into the prompt, with its note.
+            await ActAsync(table, round, asNote ? $"{person}?" : "...");
         }
         Check(await SettledAsync(table, 5));
+        Assert.All(table.Llm.ArchivistRequests.Select(r => MessagesOf(r)[1].Content).Skip(4), prompt => Assert.Equal(asNote, prompt.Contains(secret, StringComparison.Ordinal)));
         Assert.True((await table.Admin.Rebuild(table.Id, 0)).IsSuccessStatusCode);
         Check(await SettledAsync(table, 5));
 
