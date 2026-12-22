@@ -208,32 +208,33 @@ public sealed class SecretGuardCaseTests
     }
 
     /// <summary>
-    /// Told before it was marked is only a secret that one public sentence says in full, with its people: not one told over two texts, nor one asked about. What
-    /// is told of its setting, or of a deed without who did it, frees nothing.
+    /// Told before it was marked is only a secret that public memory says word for word, as a text or a sentence of its own. Nothing else frees it: not its setting,
+    /// not all of it in other words, not a question, and not a longer sentence around it, which may deny it or only report who says so.
     /// </summary>
     [Theory]
     [InlineData("en", "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "Corvin will betray Mira to the robbers.",
-        "Corvin Hale waits at the north jetty for Mira.", "Corvin Hale betrays a friend to the robbers.", "Does Corvin Hale betray Mira to the robbers?",
-        "At the north jetty Corvin Hale waits, and there he will betray Mira to the robbers.", false)]
+        "Corvin Hale waits at the north jetty for Mira.", "At the north jetty Corvin Hale waits, and there he will betray Mira to the robbers.",
+        "Nobody believes that ", "Tobin Reed says that ")]
     [InlineData("de", "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Corvin will Mira an die Räuber verraten.",
-        "Corvin Hale wartet am Nordsteg auf Mira.", "Corvin Hale verrät einen Freund an die Räuber.", "Verrät Corvin Hale Mira an die Räuber?",
-        "Am Nordsteg wartet Corvin Hale, und dort will er Mira an die Räuber verraten.", false)]
+        "Corvin Hale wartet am Nordsteg auf Mira.", "Am Nordsteg wartet Corvin Hale, und dort will er Mira an die Räuber verraten.",
+        "Niemand glaubt den Satz: ", "Tobin Reed sagt: ")]
     [InlineData("en", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta stole the Lantern.",
-        "The Lantern of Vell was stolen and is hidden in the cistern.", "Marta Venn stole the Lantern of Vell from the cistern.", "Did Marta Venn steal the Lantern?",
-        "In the cistern lies the Lantern of Vell, which Marta Venn stole.", true)]
+        "The Lantern of Vell was stolen and is hidden in the cistern.", "In the cistern lies the Lantern of Vell, which Marta Venn stole.",
+        "Nobody believes that ", "Tobin Reed says that ")]
     [InlineData("de", "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Marta hat die Laterne gestohlen.",
-        "Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.", "Marta Venn stahl die Laterne von Vell aus der Zisterne.", "Stahl Marta Venn die Laterne?",
-        "In der Zisterne liegt die Laterne von Vell, die Marta Venn stahl.", true)]
-    public void A_secret_was_told_before_only_if_all_of_it_was(string language, string secret, string leak, string setting, string rest, string asked,
-        string whole, bool restIsWhole)
+        "Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.", "In der Zisterne liegt die Laterne von Vell, die Marta Venn stahl.",
+        "Niemand glaubt den Satz: ", "Tobin Reed sagt: ")]
+    public void A_secret_was_told_before_only_if_it_was_word_for_word(string language, string secret, string leak, string setting, string reworded, string denied, string reported)
     {
         var fact = Secret(secret, secret.StartsWith("Marta", StringComparison.Ordinal) ? "Marta Venn" : "Corvin Hale");
         Assert.All(new[] { true, false }, marked =>
         {
-            Assert.Equal("", Kept(marked, setting));
-            Assert.Equal("", Kept(marked, $"{setting} {asked}"));
-            Assert.Equal(restIsWhole ? leak : "", Kept(marked, setting, rest));
-            Assert.Equal(leak, Kept(marked, setting, whole));
+            Assert.All([setting, reworded, $"{setting} {reworded}", denied + secret, reported + secret, $"{setting} {reported}{secret}", secret.Replace('.', '?')],
+                told => Assert.Equal("", Kept(marked, told)));
+            Assert.Equal("", Kept(marked, setting, reworded));
+            // Case, spacing and the end mark are no difference.
+            Assert.All([secret, $"{setting} {secret} {setting}", $" {secret.ToUpperInvariant().Replace(" ", "  ", StringComparison.Ordinal).Replace('.', '!')}\n{setting}", secret.TrimEnd('.')],
+                told => Assert.Equal(leak, Kept(marked, told)));
         });
 
         // In the round that marks it, or in the next one.
@@ -244,6 +245,41 @@ public sealed class SecretGuardCaseTests
                 ? SecretGuard.Apply(Reply(leak, fact), Input(language, Planted, "...", "...", [.. earlier])).Reply.RoundSummary
                 : SecretGuard.Apply(Reply(leak), Input(language, Planted + 1, "...", "...", [.. earlier, new EarlierText(Planted, secret, true, fact.Entities)])).Reply.RoundSummary;
         }
+    }
+
+    /// <summary>A note that does not name its card says nothing of whom it is about: the same words on another card tell nothing of this one.</summary>
+    [Theory]
+    [InlineData("en", "Sells stolen relics to the pirates.", "Marta sells stolen relics to the pirates.")]
+    [InlineData("de", "Verkauft gestohlene Relikte an die Piraten.", "Marta verkauft gestohlene Relikte an die Piraten.")]
+    public void The_same_words_on_another_card_do_not_tell_a_secret_note(string language, string note, string leak)
+    {
+        var ofCorvin = new EarlierText(Planted - 1, note, false, [], Card: true);
+        var marking = Reply(leak) with { CardNotes = [new ArchivistCardNote("Marta Venn", note, "dm_only")] };
+        Assert.Equal("", SecretGuard.Apply(marking, Input(language, Planted, "...", "...", ofCorvin)).Reply.RoundSummary);
+        var later = Input(language, Planted + 1, "...", "...", ofCorvin);
+        var marta = Card(1, "Marta Venn") with { Notes = [new CardNote(Planted, note, "dm_only", "archivist")] };
+        Assert.Equal("", SecretGuard.Apply(Reply(leak), later with { Cards = [marta, .. later.Cards.Skip(1)] }).Reply.RoundSummary);
+    }
+
+    /// <summary>
+    /// A stored secret is an older one marked again only if it reads the same. In other words it may be the next secret about the same people, as here, so it is
+    /// guarded until a later passage tells it.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Marta Venn will sell the stolen Lantern of Vell to the pirates.", "Marta will sell the Lantern to the pirates.")]
+    [InlineData("de", "Marta Venn will die gestohlene Laterne von Vell an die Piraten verkaufen.", "Marta will die Laterne an die Piraten verkaufen.")]
+    public void The_next_secret_about_the_same_people_is_guarded_though_the_older_one_is_out(string language, string next, string nextTold)
+    {
+        var theft = Theft(language);
+        EarlierText[] earlier =
+        [
+            new(Planted, theft.Text, true, theft.Entities), new(Planted + 1, Retold(language), false, []), new(Planted + 2, theft.Text.ToUpperInvariant().TrimEnd('.'), true, theft.Entities),
+            new(Planted + 2, next, true, theft.Entities),
+        ];
+        string Kept(params EarlierText[] told) =>
+            SecretGuard.Apply(Reply($"{Retold(language)} {nextTold}"), Input(language, Planted + 6, "...", "...", [.. earlier, .. told])).Reply.RoundSummary;
+        Assert.Equal(Retold(language), Kept());
+        Assert.Equal($"{Retold(language)} {nextTold}", Kept(new EarlierText(Planted + 4, nextTold, false, [])));
     }
 
     /// <summary>Words of a secret that stand in different sentences, or without its culprit, a player character too, did not tell it before it was marked.</summary>

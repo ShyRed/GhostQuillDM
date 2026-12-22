@@ -695,7 +695,7 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     /// <summary>
     /// Public memory tells the setting of a secret before the Archivist marks its point DM-only (#74): that Corvin waits at the jetty is known, that he waits
     /// there to betray Mira is not; that the Lantern was stolen is known, that Marta did it is not,
-    /// also where another sentence names her. The secret is guarded, in the round that marks it and later, whether the prompt still shows it (a note) or not (a fact).
+    /// also where another sentence names her, or the same one as the witness. The secret is guarded, in the round that marks it and later, whether the prompt still shows it (a note) or not (a fact).
     /// </summary>
     [Theory]
     [InlineData(false, "en", "Corvin Hale", "Corvin Hale", "Corvin Hale waits at the north jetty for Mira.",
@@ -721,6 +721,14 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     [InlineData(true, "en", "Marta Venn", "Lantern of Vell", "Marta Venn serves the soup. The Lantern of Vell was stolen and is hidden in the cistern.",
         "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.")]
     [InlineData(true, "de", "Marta Venn", "Laterne von Vell", "Marta Venn bringt die Suppe. Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.",
+        "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.")]
+    [InlineData(false, "en", "Marta Venn", "Lantern of Vell", "Marta Venn says that the Lantern of Vell was stolen and is hidden in the cistern.",
+        "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.")]
+    [InlineData(false, "de", "Marta Venn", "Laterne von Vell", "Marta Venn erzählt, dass die Laterne von Vell gestohlen und in der Zisterne versteckt wurde.",
+        "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.")]
+    [InlineData(true, "en", "Marta Venn", "Lantern of Vell", "Marta Venn says that the Lantern of Vell was stolen and is hidden in the cistern.",
+        "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.")]
+    [InlineData(true, "de", "Marta Venn", "Laterne von Vell", "Marta Venn erzählt, dass die Laterne von Vell gestohlen und in der Zisterne versteckt wurde.",
         "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.")]
     public async Task A_secret_of_which_public_memory_told_only_the_setting_stays_guarded(bool asNote, string language, string person, string about, string setting, string secret,
         string ordinary, string leak)
@@ -750,6 +758,44 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
             Assert.Equal(ordinary, SummaryOf(memory, 2));
             Assert.Equal("public", Assert.Single(memory.Memories, m => m.Text == setting).Visibility);
         }
+    }
+
+    /// <summary>
+    /// After the theft has come out, the next secret about the same people is no repetition of it (#74): that Marta will sell the stolen Lantern is guarded, whether
+    /// the prompt still shows it (a note) or not (a fact), and also in a rebuild.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "en")]
+    [InlineData(false, "de")]
+    [InlineData(true, "en")]
+    [InlineData(true, "de")]
+    public async Task The_next_secret_about_the_same_people_stays_guarded_after_the_older_one_came_out(bool asNote, string language)
+    {
+        var (lantern, theft, confession, next, leak, ordinary) = language == "de"
+            ? ("Laterne von Vell", "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Marta Venn hat die Laterne von Vell gestohlen.",
+                "Marta Venn will die gestohlene Laterne von Vell an die Piraten verkaufen.", "Marta will die Laterne an die Piraten verkaufen.", "Der Regen fällt auf die Dächer.")
+            : ("Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta Venn stole the Lantern of Vell.",
+                "Marta Venn will sell the stolen Lantern of Vell to the pirates.", "Marta will sell the Lantern to the pirates.", "The rain falls on the roofs.");
+        var table = await Playing(language, [ordinary, ordinary, confession, ordinary, ordinary, ordinary], n => n switch
+        {
+            0 => Result(ordinary, newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result(ordinary, [Fact(theft, "dm_only", "Marta Venn", lantern)]),
+            2 => Result(confession),
+            3 when asNote => Result(ordinary, notes: [Note("Marta Venn", next, "dm_only")]),
+            3 => Result(ordinary, [Fact(next, "dm_only", "Marta Venn", lantern)]),
+            _ => Result($"{ordinary} {leak}"),
+        }, fallback: 20);
+        for (var round = 1; round <= 6; round++)
+        {
+            await ActAsync(table, round, asNote ? "Marta Venn?" : "...");
+        }
+        Check(await SettledAsync(table, 5));
+        Assert.Equal(asNote, MessagesOf(table.Llm.ArchivistRequests[5])[1].Content.Contains(next, StringComparison.Ordinal));
+        Assert.True((await table.Admin.Rebuild(table.Id, 0)).IsSuccessStatusCode);
+        Check(await SettledAsync(table, 5));
+
+        void Check(MemoryViewRow memory) =>
+            Assert.Equal((confession, ordinary, ordinary), (SummaryOf(memory, 2), SummaryOf(memory, 4), SummaryOf(memory, 5)));
     }
 
     /// <summary>A public text withheld for a few words of a secret says ordinary things too: none of them is guarded after that, wherever the guard put it.</summary>
