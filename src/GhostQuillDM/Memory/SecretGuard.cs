@@ -88,9 +88,14 @@ public static class SecretGuard
         public bool ToldBy(IReadOnlyCollection<string> words)
         {
             var (distinctive, names) = Shared(words);
+            if (distinctive.Count == 0)
+            {
+                return false;
+            }
             // A name nothing public holds is distinctive itself; it does not count as the name beside it too.
-            return distinctive.Count > 0
-                && (names.Exists(n => distinctive.Count > 1 || !distinctive.Contains(n)) || (distinctive.Count > 1 && distinctive.Count * 2 >= Distinctive.Count));
+            var besideAName = names.Exists(n => distinctive.Count > 1 || !distinctive.Contains(n));
+            var mostOfIt = distinctive.Count > 1 && distinctive.Count * 2 >= Distinctive.Count;
+            return besideAName || mostOfIt;
         }
 
         /// <summary>
@@ -101,8 +106,13 @@ public static class SecretGuard
         {
             List<string> words = [.. Items.SelectMany(i => i.Words)];
             var (distinctive, names) = earlier.Shared(words);
-            return earlier.Connects(words) || (distinctive.Count > 0 && (names.Count > 1
-                || (distinctive.Count * 2 > Math.Min(Distinctive.Count, earlier.Distinctive.Count) && (names.Count > 0 || earlier.Names.Count == 0))));
+            if (distinctive.Count == 0)
+            {
+                return earlier.Connects(words);
+            }
+            var mostOfTheShorter = distinctive.Count * 2 > Math.Min(Distinctive.Count, earlier.Distinctive.Count);
+            var aNameIfAny = names.Count > 0 || earlier.Names.Count == 0;
+            return names.Count > 1 || (mostOfTheShorter && aNameIfAny) || earlier.Connects(words);
         }
 
         private static bool Holds(IReadOnlyCollection<string> words, Item item) => item.Words.Exists(w => words.Any(o => SameWord(o, w) || Compound(o, w)));
