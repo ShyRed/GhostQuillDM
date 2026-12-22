@@ -36,6 +36,7 @@ public sealed class SecretGuardTests
     [InlineData("en", "Marta Venn says that the Lantern of Vell is held by the Fog Cult, and that Captain Raven vanished three years ago.")]
     [InlineData("en", "Mira hides a brass key under the third step.")]
     [InlineData("en", "Mira asks Marta Venn where the Lantern of Vell is hidden.")]
+    [InlineData("en", "Marta, the innkeeper, says the party will find the Lantern at the inn.")]
     [InlineData("de", "Marta schenkt das Bier aus.")]
     [InlineData("de", "Die Laterne bleibt verschwunden.")]
     [InlineData("de", "Marta Venn sagt, dass die Laterne von Vell seit drei Jahren in den Händen der Gilde ist.")]
@@ -88,9 +89,9 @@ public sealed class SecretGuardTests
     public void A_new_secret_about_the_same_person_is_guarded_though_an_older_one_is_out()
     {
         var input = Input(5, "en", "(Unseen, Marta Venn poisons the wine in the cistern.)", Cards("en"), new EarlierText(2, English.Text, true, English.Entities));
-        var (reply, withheld) = SecretGuard.Apply(Reply("Marta Venn poisons the wine.", Secret("Marta Venn poisons the wine in the cistern.", "Marta Venn")), input);
-        Assert.Equal("", reply.RoundSummary);
-        Assert.Equal(["summary_secret"], withheld);
+        var guarded = SecretGuard.Apply(Reply("Marta Venn poisons the wine.", Secret("Marta Venn poisons the wine in the cistern.", "Marta Venn")), input);
+        Assert.Equal("", guarded.Reply.RoundSummary);
+        Assert.Equal(["summary_secret"], guarded.Withheld);
     }
 
     [Fact]
@@ -108,9 +109,9 @@ public sealed class SecretGuardTests
     public void A_reply_without_secrets_is_left_as_it_is()
     {
         var reply = Reply("Marta stole the Lantern.");
-        var (guarded, withheld) = SecretGuard.Apply(reply, Input(4, "en", "Marta stole the Lantern.", Cards("en")));
-        Assert.Same(reply, guarded);
-        Assert.Empty(withheld);
+        var guarded = SecretGuard.Apply(reply, Input(4, "en", "Marta stole the Lantern.", Cards("en")));
+        Assert.Same(reply, guarded.Reply);
+        Assert.Empty(guarded.Withheld);
     }
 
     [Theory]
@@ -121,8 +122,8 @@ public sealed class SecretGuardTests
     [InlineData("", new string[0])]
     public void A_text_is_split_into_sentences_that_join_to_it_again(string text, string[] sentences)
     {
-        Assert.Equal(sentences, SecretGuard.Sentences(text));
-        Assert.Equal(text, string.Concat(SecretGuard.Sentences(text)));
+        Assert.Equal(sentences, SecretText.Sentences(text));
+        Assert.Equal(text, string.Concat(SecretText.Sentences(text)));
     }
 
     [Theory]
@@ -131,11 +132,17 @@ public sealed class SecretGuardTests
     [InlineData("vergiftet", "vergiftete", true)]
     [InlineData("secretly", "secretive", false)]
     [InlineData("Marta", "Martin", false)]
-    [InlineData("stahl", "gestohlen", false)]
+    [InlineData("stahl", "gestohlen", true)]
+    [InlineData("stole", "gestohlen", true)]
+    [InlineData("getötet", "tötete", true)]
+    [InlineData("verriet", "verrät", true)]
+    [InlineData("tot", "tote", true)]
+    [InlineData("tot", "total", false)]
+    [InlineData("son", "song", false)]
     public void Words_are_the_same_in_inflected_forms_and_compounds_only(string a, string b, bool same)
     {
-        Assert.Equal(same, SecretGuard.SameWord(a, b));
-        Assert.Equal(same, SecretGuard.SameWord(b, a));
+        Assert.Equal(same, SecretText.SameWord(a, b));
+        Assert.Equal(same, SecretText.SameWord(b, a));
     }
 
     [Theory]
@@ -144,8 +151,8 @@ public sealed class SecretGuardTests
     [InlineData("Laterne", "Zisterne", false)]
     public void A_longer_word_is_found_in_a_compound(string a, string b, bool found)
     {
-        Assert.Equal(found, SecretGuard.Compound(a, b));
-        Assert.Equal(found, SecretGuard.Compound(b, a));
+        Assert.Equal(found, SecretText.Compound(a, b));
+        Assert.Equal(found, SecretText.Compound(b, a));
     }
 
     /// <summary>The players know that the Lantern was stolen; who stole it is the secret, though each of its words is public.</summary>
@@ -164,8 +171,8 @@ public sealed class SecretGuardTests
                 [new EarlierText(0, description, false, [], Card: true), .. earlier])).Reply.RoundSummary;
 
         Assert.Equal(ordinary, Kept(4, lantern));
-        // A public sentence that connected them before: nothing left to keep.
-        Assert.Equal($"{ordinary} {told}", Kept(4, lantern, new EarlierText(2, connected, false, [])));
+        // A public sentence that connected them before by chance told nothing.
+        Assert.Equal(ordinary, Kept(4, lantern, new EarlierText(2, connected, false, [])));
         // Kept in a later round whose record names both and the theft apart, and out once a sentence of it says so.
         var planted = new EarlierText(4, secret, true, fact.Entities);
         Assert.Equal(ordinary, Kept(5, ordinary, planted));

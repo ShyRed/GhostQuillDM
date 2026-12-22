@@ -23,6 +23,9 @@ public sealed record ArchivistInput(long AdventureId, int Round, string Language
 {
     /// <summary>The memories of earlier rounds and the public cards' descriptions with their rounds, which the secret guard compares the reply with (#68).</summary>
     public IReadOnlyList<EarlierText> Earlier { get; init; } = [];
+
+    /// <summary>The players' actions of the earlier rounds, for the same.</summary>
+    public IReadOnlyList<EarlierAction> EarlierActions { get; init; } = [];
 }
 
 /// <summary>

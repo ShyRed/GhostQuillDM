@@ -293,7 +293,7 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     [InlineData("de", "Geheimer Name: Prince Aldric", "Insgeheim auch bekannt als: The Grey Heir", "Insgeheim von anderer Art: faction")]
     public async Task A_secret_change_of_a_public_card_is_kept_as_a_dm_only_note(string language, string name, string alias, string kind)
     {
-        var (table, memory) = await RoundOneAsync("Tom begs.", Result("Tom begs by the gate.", updates:
+        var (table, memory) = await RoundOneAsync("Tom begs.", Result(language == "de" ? "Tom bettelt am Tor." : "Tom begs by the gate.", updates:
         [
             Update("Old Tom", "description", "He counts the guards for the enemy.", "dm_only"),
             Update("Old Tom", "name", "Prince Aldric", "dm_only"),
@@ -321,7 +321,7 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     [Fact]
     public async Task A_secret_change_follows_the_visibility_the_card_ends_with()
     {
-        var (table, _) = await RoundOneAsync("The vault opens.", Result("The vault opens.", updates:
+        var (table, _) = await RoundOneAsync("Behind the old altar the Hidden Vault opens, and Mira looks in.", Result("A vault opens.", updates:
         [
             Update("Hidden Vault", "description", "Its floor is a trap.", "dm_only"),
             Update("Hidden Vault", "visibility", "public", "public"),

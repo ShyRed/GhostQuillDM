@@ -457,10 +457,8 @@ public sealed class Archivist(
             input.Language, ArchivistPrompts.Messages(input), ArchivistSchema.Schema, MemoryJsonContext.Default.ArchivistReply,
             ArchivistPrompts.MaxTokens(input.ContextSize), options.Value.LlmCallTimeout, cancel, ArchivistSchema.Shape);
         // The model's own secrets leave its public text first (#68), so everything after this, also the check at the store, sees the guarded reply.
-        var (guarded, withheld) = SecretGuard.Apply(reply.Value, input);
-        var result = ArchivistRules.Validate(guarded, input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language,
+        var result = ArchivistRules.Validate(SecretGuard.Apply(reply.Value, input), input.OpenThreads, new CardContext(input.Cards, input.NameHolders, input.Round, input.Language,
             input.HostTerms));
-        result = result with { Dropped = [.. withheld, .. result.Dropped] };
         if (result.Dropped.Count > 0)
         {
             // Codes only: the operations are model text.

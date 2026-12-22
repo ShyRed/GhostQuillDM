@@ -75,17 +75,18 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names,
             players, perToken, hostTerms)
         {
-            Earlier = await EarlierAsync(connection, transaction, turn.AdventureId, turn.Round, cards, ct),
+            Earlier = await EarlierAsync(connection, transaction, turn.AdventureId, turn.Round, ct),
+            EarlierActions = await EarlierActionsAsync(connection, transaction, turn.AdventureId, turn.Round, ct),
         };
     }
 
     /// <summary>
-    /// What the secret guard compares a reply about round <paramref name="round"/> with (#68): the memories of the rounds before it, and every
-    /// description the public cards among <paramref name="cards"/> were given by then, each with its round. The same in a rebuild, which drops the
-    /// memories of the later rounds first.
+    /// What the secret guard compares a reply about round <paramref name="round"/> with (#68): the memories of the rounds before it, and the
+    /// descriptions the cards had while they were public (<see cref="PublicDescriptionsAsync"/>). The same in a rebuild, which drops the memories of the
+    /// later rounds first.
     /// </summary>
     private static async Task<List<EarlierText>> EarlierAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
-        List<EntityCard> cards, CancellationToken ct)
+        CancellationToken ct)
     {
         var earlier = new List<EarlierText>();
         await using (var find = connection.Command(
@@ -101,23 +102,68 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
                 earlier.Add(new EarlierText(reader.GetInt32(0), reader.GetString(1), reader.GetBoolean(2), reader.IsDBNull(3) ? [] : reader.GetString(3).Split('\n')));
             }
         }
-        var visible = cards.Where(c => c.Visibility == ArchivistSchema.Public).Select(c => c.Id).ToHashSet();
+        earlier.AddRange(await PublicDescriptionsAsync(connection, transaction, adventureId, round, ct));
+        return earlier;
+    }
+
+    /// <summary>
+    /// Every description a card had at the end of a round before <paramref name="round"/> in which it was public, with the first such round: one written
+    /// while the card was DM-only told the players nothing. The host's values of this round count too: they are dated with the newest final round.
+    /// </summary>
+    private static async Task<List<EarlierText>> PublicDescriptionsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+        CancellationToken ct)
+    {
+        var values = new List<(long Card, int Round, string Field, string Value, bool Host)>();
         await using (var find = connection.Command(
             """
-            SELECT v.card_id, v.round, v.value FROM card_values v JOIN entity_cards c ON c.id = v.card_id
-            WHERE c.adventure_id = $id AND v.field = 'description' AND v.round <= $round ORDER BY v.round, v.id
+            SELECT v.card_id, v.round, v.field, v.value, v.source = 'host' FROM card_values v JOIN entity_cards c ON c.id = v.card_id
+            WHERE c.adventure_id = $id AND v.field IN ('description', 'visibility') AND (v.round < $round OR (v.round = $round AND v.source = 'host'))
+            ORDER BY v.card_id, v.round, v.id
             """, transaction).With("$id", adventureId).With("$round", round))
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
             {
-                if (visible.Contains(reader.GetInt64(0)))
+                values.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetBoolean(4)));
+            }
+        }
+        var shown = new List<EarlierText>();
+        foreach (var card in values.GroupBy(v => v.Card))
+        {
+            var (description, visibility, host, last) = ("", "", false, "");
+            foreach (var written in card.GroupBy(v => v.Round))
+            {
+                foreach (var value in written)
                 {
-                    earlier.Add(new EarlierText(reader.GetInt32(1), reader.GetString(2), false, [], Card: true));
+                    (description, visibility) = value.Field == EntityCards.Description ? (value.Value, visibility) : (description, value.Value);
+                    host = value.Host;
+                }
+                if (visibility == ArchivistSchema.Public && description.Length > 0 && description != last)
+                {
+                    shown.Add(new EarlierText(written.Key, description, false, [], Card: true, Host: host));
+                    last = description;
                 }
             }
         }
-        return earlier;
+        return shown;
+    }
+
+    /// <summary>The actions the players took in the rounds before <paramref name="round"/>, holding back aside.</summary>
+    private static async Task<List<EarlierAction>> EarlierActionsAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+        CancellationToken ct)
+    {
+        var actions = new List<EarlierAction>();
+        await using var find = connection.Command(
+            """
+            SELECT r.number, a.character_name, a.text FROM actions a JOIN rounds r ON r.id = a.round_id
+            WHERE r.adventure_id = $id AND r.number < $round AND a.kind <> 'holding_back' ORDER BY r.number, a.id
+            """, transaction).With("$id", adventureId).With("$round", round);
+        await using var reader = await find.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            actions.Add(new EarlierAction(reader.GetInt32(0), reader.GetString(1), reader.GetString(2)));
+        }
+        return actions;
     }
 
     /// <summary>

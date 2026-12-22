@@ -21,11 +21,16 @@ public sealed record CardChanges(IReadOnlyList<ValidCardChange> Valid, IReadOnly
     public static readonly CardChanges None = new([], []);
 }
 
-/// <summary>The card operations of an Archivist reply as it gave them, kept so they can be checked again against the cards when stored.</summary>
+/// <summary>
+/// The card operations of an Archivist reply as it gave them, kept so they can be checked again against the cards when stored; <see cref="Kept"/> are
+/// the updates the secret guard adds for card texts it withheld (<see cref="SecretGuard"/>), applied after the reply's own and beside their limit.
+/// </summary>
 public sealed record CardRequest(List<ArchivistNewCard> NewCards, List<ArchivistCardUpdate> Updates, List<ArchivistCardNote> Notes,
     List<ArchivistCardNote> Retired)
 {
     public static readonly CardRequest None = new([], [], [], []);
+
+    public List<ArchivistCardUpdate> Kept { get; init; } = [];
 }
 
 /// <summary>A name or alias the host gave a card (#22): it is taken for the Archivist in every round, also in one older than the edit.</summary>
@@ -169,17 +174,32 @@ public static class CardRules
                 new(EntityCards.Description, description), new(EntityCards.Visibility, card.Visibility), new(EntityCards.Status, EntityCards.Active),
             ]));
         }
-        foreach (var (update, index) in request.Updates.Select((u, i) => (u, i)))
+        dropped.AddRange(Enumerable.Repeat(ArchivistDrops.TooMany, Math.Max(0, request.Updates.Count - ArchivistSchema.MaxCardUpdates)));
+        var updates = request.Updates.Take(ArchivistSchema.MaxCardUpdates).ToList();
+        // Visibility first: what a DM-only change becomes depends on whether its card is public in the end, and an update that is refused decides nothing.
+        // One that names its card by a name given in the same reply finds it in its own place, and may then only hide it.
+        var early = new HashSet<ArchivistCardUpdate>(ReferenceEqualityComparer.Instance);
+        foreach (var update in updates.Where(u => u.Field == EntityCards.Visibility && Find(state, u.Card) is not null))
         {
-            if (index >= ArchivistSchema.MaxCardUpdates)
+            early.Add(update);
+            Apply(update);
+        }
+        foreach (var update in updates.Where(u => !early.Contains(u)))
+        {
+            if (update.Field == EntityCards.Visibility && update.Value == ArchivistSchema.Public && Find(state, update.Card) is not null)
             {
-                dropped.Add(ArchivistDrops.TooMany);
+                dropped.Add(ArchivistDrops.CardVisibility);
                 continue;
             }
-            if (Updated(update, request.Updates, state, context, out var change) is { } error)
+            Apply(update);
+        }
+        request.Kept.ForEach(Apply);
+        void Apply(ArchivistCardUpdate update)
+        {
+            if (Updated(update, state, context, out var change) is { } error)
             {
                 dropped.Add(error);
-                continue;
+                return;
             }
             valid.Add(change!);
         }
@@ -281,8 +301,7 @@ public static class CardRules
     /// Why an update is refused (then <paramref name="change"/> is null), or null with the change it makes, already applied to the working
     /// state.
     /// </summary>
-    private static string? Updated(ArchivistCardUpdate update, List<ArchivistCardUpdate> all, List<Working> state, CardContext context,
-        out ValidCardChange? change)
+    private static string? Updated(ArchivistCardUpdate update, List<Working> state, CardContext context, out ValidCardChange? change)
     {
         change = null;
         var card = Find(state, update.Card);
@@ -302,7 +321,7 @@ public static class CardRules
         {
             return ArchivistDrops.CardVisibility;
         }
-        if (update.Visibility == ArchivistSchema.DmOnly && update.Field != EntityCards.Visibility && EndsPublic(card, all))
+        if (update.Visibility == ArchivistSchema.DmOnly && update.Field != EntityCards.Visibility && card.Visibility == ArchivistSchema.Public)
         {
             return SecretNote(update, card, context.Language, out change);
         }
@@ -325,16 +344,6 @@ public static class CardRules
         }
         change = new ValidCardChange(Update, card.Target, Apply(update.Field, value, card));
         return null;
-    }
-
-    /// <summary>Whether a card is public once the reply's updates apply: its visibility now, or the one an update of the reply gives it.</summary>
-    private static bool EndsPublic(Working card, List<ArchivistCardUpdate> all)
-    {
-        var given = card.Pinned.Contains(EntityCards.Visibility) || card.Retired
-            ? null
-            : all.Take(ArchivistSchema.MaxCardUpdates).LastOrDefault(u => u.Field == EntityCards.Visibility && card.Answers(Name(u.Card)) && ValidVisibility(u.Value)
-                && !(u.Value == ArchivistSchema.Public && u.Visibility == ArchivistSchema.DmOnly))?.Value;
-        return (given ?? card.Visibility) == ArchivistSchema.Public;
     }
 
     /// <summary>
