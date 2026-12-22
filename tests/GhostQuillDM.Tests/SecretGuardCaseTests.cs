@@ -209,16 +209,20 @@ public sealed class SecretGuardCaseTests
 
     /// <summary>
     /// Told before it was marked is only a secret whose every word that tells something public memory had: in one text or over several, but not in one that
-    /// asks. What is told of its setting frees nothing.
+    /// asks. One of the texts must name its people too: what is told of its setting, or of a deed without who did it, frees nothing.
     /// </summary>
     [Theory]
     [InlineData("en", "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "Corvin will betray Mira to the robbers.",
         "Corvin Hale waits at the north jetty for Mira.", "Corvin Hale betrays a friend to the robbers.", "Does Corvin Hale betray Mira to the robbers?")]
     [InlineData("de", "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Corvin will Mira an die Räuber verraten.",
         "Corvin Hale wartet am Nordsteg auf Mira.", "Corvin Hale verrät einen Freund an die Räuber.", "Verrät Corvin Hale Mira an die Räuber?")]
+    [InlineData("en", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta stole the Lantern.",
+        "The Lantern of Vell was stolen and is hidden in the cistern.", "Marta Venn stole the Lantern of Vell from the cistern.", "Did Marta Venn steal the Lantern?")]
+    [InlineData("de", "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Marta hat die Laterne gestohlen.",
+        "Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.", "Marta Venn stahl die Laterne von Vell aus der Zisterne.", "Stahl Marta Venn die Laterne?")]
     public void A_secret_was_told_before_only_if_all_of_it_was(string language, string secret, string leak, string setting, string rest, string asked)
     {
-        var fact = Secret(secret, "Corvin Hale");
+        var fact = Secret(secret, secret.StartsWith("Marta", StringComparison.Ordinal) ? "Marta Venn" : "Corvin Hale");
         Assert.All(new[] { true, false }, marked =>
         {
             Assert.Equal("", Kept(marked, setting));

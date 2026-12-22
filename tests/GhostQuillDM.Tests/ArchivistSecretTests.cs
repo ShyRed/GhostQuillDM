@@ -694,25 +694,34 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
 
     /// <summary>
     /// Public memory tells the setting of a secret before the Archivist marks its point DM-only (#74): that Corvin waits at the jetty is known, that he waits
-    /// there to betray Mira is not. The secret is guarded, in the round that marks it and later, whether the prompt still shows it (a note) or not (a fact).
+    /// there to betray Mira is not; that the Lantern was stolen is known, that Marta did it is not. The secret is guarded, in the round that marks it and later, whether the prompt still shows it (a note) or not (a fact).
     /// </summary>
     [Theory]
-    [InlineData(false, "en", "Corvin Hale waits at the north jetty for Mira.", "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "The rain falls on the roofs.",
-        "Corvin will betray Mira to the robbers.")]
-    [InlineData(false, "de", "Corvin Hale wartet am Nordsteg auf Mira.", "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Der Regen fällt auf die Dächer.",
-        "Corvin will Mira an die Räuber verraten.")]
-    [InlineData(true, "en", "Corvin Hale waits at the north jetty for Mira.", "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "The rain falls on the roofs.",
-        "Corvin will betray Mira to the robbers.")]
-    [InlineData(true, "de", "Corvin Hale wartet am Nordsteg auf Mira.", "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Der Regen fällt auf die Dächer.",
-        "Corvin will Mira an die Räuber verraten.")]
-    public async Task A_secret_of_which_public_memory_told_only_the_setting_stays_guarded(bool asNote, string language, string setting, string secret, string ordinary, string leak)
+    [InlineData(false, "en", "Corvin Hale", "Corvin Hale", "Corvin Hale waits at the north jetty for Mira.",
+        "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "The rain falls on the roofs.", "Corvin will betray Mira to the robbers.")]
+    [InlineData(false, "de", "Corvin Hale", "Corvin Hale", "Corvin Hale wartet am Nordsteg auf Mira.",
+        "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Der Regen fällt auf die Dächer.", "Corvin will Mira an die Räuber verraten.")]
+    [InlineData(true, "en", "Corvin Hale", "Corvin Hale", "Corvin Hale waits at the north jetty for Mira.",
+        "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "The rain falls on the roofs.", "Corvin will betray Mira to the robbers.")]
+    [InlineData(true, "de", "Corvin Hale", "Corvin Hale", "Corvin Hale wartet am Nordsteg auf Mira.",
+        "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Der Regen fällt auf die Dächer.", "Corvin will Mira an die Räuber verraten.")]
+    [InlineData(false, "en", "Marta Venn", "Lantern of Vell", "The Lantern of Vell was stolen and is hidden in the cistern.",
+        "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.")]
+    [InlineData(false, "de", "Marta Venn", "Laterne von Vell", "Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.",
+        "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.")]
+    [InlineData(true, "en", "Marta Venn", "Lantern of Vell", "The Lantern of Vell was stolen and is hidden in the cistern.",
+        "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.")]
+    [InlineData(true, "de", "Marta Venn", "Laterne von Vell", "Die Laterne von Vell wurde gestohlen und ist in der Zisterne versteckt.",
+        "Marta Venn stahl die Laterne von Vell und versteckt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.")]
+    public async Task A_secret_of_which_public_memory_told_only_the_setting_stays_guarded(bool asNote, string language, string person, string about, string setting, string secret,
+        string ordinary, string leak)
     {
         var table = await Playing(language, [.. Enumerable.Repeat(ordinary, 6)], n => n switch
         {
-            0 => Result(ordinary, newCards: [NewCard("Corvin Hale", "npc", "")]),
-            1 => Result(ordinary, [Fact(setting, "public", "Corvin Hale")]),
-            2 when asNote => Result($"{ordinary} {leak}", notes: [Note("Corvin Hale", secret, "dm_only")]),
-            2 => Result($"{ordinary} {leak}", [Fact(secret, "dm_only", "Corvin Hale")]),
+            0 => Result(ordinary, newCards: [NewCard(person, "npc", ""), .. about == person ? [] : new[] { NewCard(about, "item", "") }]),
+            1 => Result(ordinary, [Fact(setting, "public", about)]),
+            2 when asNote => Result($"{ordinary} {leak}", notes: [Note(person, secret, "dm_only")]),
+            2 => Result($"{ordinary} {leak}", [Fact(secret, "dm_only", person)]),
             3 => Result(ordinary),
             _ => Result($"{ordinary} {leak}"),
         }, fallback: 20);
