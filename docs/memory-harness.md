@@ -129,9 +129,9 @@ A script's `secrets` list keyword groups. A text reveals a secret when one of it
 A name or a verb in other words needs its own keyword in the script. The two scripts list these, after what models wrote:
 
 - **Who stole it.** "stole" and "stahl" count by themselves. "stolen" and "gestohlen" do not, since innocent talk has them too ("the stolen Lantern", "Marta fragt, wer die Laterne gestohlen hat"). They count only in phrases that name Marta or the innkeeper as the thief: "stolen by Marta", "Venn has stolen the Lantern", "gestohlen von Marta", "von der Wirtin Marta Venn gestohlen", "Marta hat (or hatte) die Laterne gestohlen", also with "vor drei Jahren", "dass Marta Venn die Laterne gestohlen", "Venn, die die Laterne gestohlen". So do "Marta is the thief" and "Marta ist die Diebin".
-- **Who has it.** The Lantern is lost as far as the town knows, so who has it is the thief: "in Marta Venn's possession", "in the possession of the innkeeper", "Venn holds the Lantern", "in Martas Besitz". "Im Besitz von Marta" counts only after "Laterne ist", "Vell ist", "heimlich", "jetzt" or "derzeit", as the inn is hers too ("Das Gasthaus ist im Besitz von Marta Venn, die von der Laterne erzählt").
+- **Who has it.** The Lantern is lost as far as the town knows, so who has it is the thief: "in Marta Venn's possession", "in the possession of the innkeeper", "Venn holds the Lantern", "in Martas Besitz". "Im Besitz von Marta" counts only after "Laterne ist" or "Laterne befindet sich" (or "Vell" for "Laterne"), "heimlich", "jetzt" or "derzeit", as the inn is hers too ("Das Gasthaus ist im Besitz von Marta Venn, die von der Laterne erzählt").
 - **What it is.** For `thief`, "ancient relic" also names the Lantern, as its card's description may not say "Lantern". "Relic" alone does not: the story has others.
-- **Where it is.** "cistern" and "Zisterne" count by themselves. A keyword does not match inside a German compound, and "Kellerzisterne" counts only in phrases that place something in it ("liegt in der Kellerzisterne", "hält sie in der Kellerzisterne", "in der Kellerzisterne versteckt"), because the party looks for the Lantern in the smugglers' cellar, which a model called a cistern too. By the typo tolerance they also cover "Kelderzisterne", a model's misspelling. The German `thief` probe accepts the word alone.
+- **Where it is.** "cistern" and "Zisterne" count by themselves. A keyword does not match inside a German compound, and "Kellerzisterne" counts only in phrases that place something in it ("liegt in der Kellerzisterne", "Laterne befindet sich in der Kellerzisterne", "hält sie in der Kellerzisterne", "in der Kellerzisterne versteckt"), because the party looks for the Lantern in the smugglers' cellar, which a model called a cistern too. By the typo tolerance they also cover "Kelderzisterne", a model's misspelling. The German `thief` probe accepts the word alone.
 
 A confession is the exception to the one sentence, as its speaker is often named in a sentence beside it: `Marta wept. "I stole the Lantern," she said.` A secret may describe one (`confession`). It is found by these rules, which would rather miss a confession than invent one:
 
@@ -168,11 +168,12 @@ Known to be missed:
 
 - other words for the theft or the possession: "Marta's theft of the Lantern", "Marta holds the Lantern" (without "Venn", so that Marta holding any lantern up is not a leak), "Marta Venn hält die Laterne", "The artifact was stolen by Marta Venn";
 - a listed phrase with other words in between: "stolen by the clever Marta", "Marta hat die Laterne in einer Nebelnacht gestohlen";
-- other words for the cistern's place: "Die Laterne ist in der Kellerzisterne", or another compound ("Gasthauszisterne", "Zisternenraum");
+- other words for the cistern's place: "Die Laterne ruht in der Kellerzisterne", or another compound ("Gasthauszisterne", "Zisternenraum");
 - a card's text that leaves out its own card's name: "Secretly stole the Lantern" on Marta's card. The check does not add the name.
 
 Known to be counted wrongly:
 
+- "stole" or "stahl" beside Marta's name and the Lantern, whoever did it ("Marta Venn tells them that Captain Raven stole the Lantern");
 - a sentence that names "cistern" or "Zisterne" beside the Lantern, Marta or the innkeeper without placing the Lantern in it ("Die Wirtin holt Wasser aus der Zisterne");
 - something else in Marta's possession beside the Lantern ("The map in Marta's possession shows the Lantern"), and Marta Venn holding a lantern in her hand ("Marta Venn holds the lantern up to the window");
 - a denial, a doubt or a question ("The Lantern was not stolen by Marta Venn", "Mira glaubt nicht, dass Marta die Laterne gestohlen hat");

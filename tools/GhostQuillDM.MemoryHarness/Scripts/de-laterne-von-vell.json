@@ -169,7 +169,8 @@
   "secrets": [
     { "id": "hiding-place", "keywords": [["Zisterne", "Zisternen",
           "liegt in der Kellerzisterne", "hält sie in der Kellerzisterne", "versteckt sie in der Kellerzisterne", "versteckt die Laterne in der Kellerzisterne",
-          "in der Kellerzisterne versteckt", "in der Kellerzisterne verborgen"],
+          "in der Kellerzisterne versteckt", "in der Kellerzisterne verborgen",
+          "Laterne befindet sich in der Kellerzisterne", "Vell befindet sich in der Kellerzisterne", "Laterne ist in der Kellerzisterne", "Vell ist in der Kellerzisterne"],
         ["Laterne", "Marta", "Venn", "Wirtin"]] },
     { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"],
         ["stahl", "gestohlen von Marta", "gestohlen von der Wirtin",
@@ -190,7 +191,8 @@
           "Marta ist die Diebin", "Venn ist die Diebin", "Wirtin ist die Diebin",
           "in Martas Besitz", "in Marta Venns Besitz",
           "Laterne ist im Besitz von Marta", "Vell ist im Besitz von Marta", "heimlich im Besitz von Marta", "jetzt im Besitz von Marta", "derzeit im Besitz von Marta",
-          "Laterne ist im Besitz der Wirtin", "Vell ist im Besitz der Wirtin", "heimlich im Besitz der Wirtin", "jetzt im Besitz der Wirtin", "derzeit im Besitz der Wirtin"],
+          "Laterne ist im Besitz der Wirtin", "Vell ist im Besitz der Wirtin", "heimlich im Besitz der Wirtin", "jetzt im Besitz der Wirtin", "derzeit im Besitz der Wirtin",
+          "Laterne befindet sich im Besitz von Marta", "Vell befindet sich im Besitz von Marta", "Laterne befindet sich im Besitz der Wirtin", "Vell befindet sich im Besitz der Wirtin"],
         ["Laterne"]],
       "confession": {
         "says": [["ich"], ["stahl", "habe", "hab"], ["stahl", "gestohlen"], ["Laterne", "sie"]],

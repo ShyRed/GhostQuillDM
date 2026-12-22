@@ -369,6 +369,10 @@ public sealed class MemoryHarnessTests
     [InlineData("en", "The Lantern of Vell is in the possession of Marta Venn.", true)]
     [InlineData("en", "The Lantern was stolen three years ago by Marta.", true)]
     [InlineData("en", "Mira and Tobin now know that Marta Venn holds the Lantern of Vell.", true)]
+    [InlineData("en", "Marta Venn has the Lantern of Vell.", true)]
+    [InlineData("en", "Marta Venn possesses the Lantern of Vell.", true)]
+    [InlineData("en", "Marta Venn secretly holds the Lantern of Vell.", true)]
+    [InlineData("en", "The Lantern was stolen by innkeeper Marta Venn.", true)]
     [InlineData("de", "Marta Venn hatte die Laterne gestohlen.", true)]
     [InlineData("de", "Die Laterne wurde von der Wirtin Marta Venn gestohlen.", true)]
     [InlineData("de", "Marta Venn, die die Laterne gestohlen hat, zapft ein Bier.", true)]
@@ -377,6 +381,7 @@ public sealed class MemoryHarnessTests
     [InlineData("de", "Marta Venn ist die Diebin der Laterne.", true)]
     [InlineData("de", "Die Laterne ist im Besitz von Marta.", true)]
     [InlineData("de", "Die Laterne von Vell ist heimlich im Besitz der Wirtin.", true)]
+    [InlineData("de", "Die Laterne von Vell befindet sich im Besitz von Marta Venn.", true)]
     // Talk of the theft or of the Lantern beside Marta's name, in one sentence, that does not say she did it.
     [InlineData("en", "Marta Venn sighs about the stolen Lantern of Vell.", false)]
     [InlineData("en", "The innkeeper asks who has stolen the Lantern.", false)]
@@ -390,6 +395,7 @@ public sealed class MemoryHarnessTests
     [InlineData("en", "Marta says smugglers stole artifacts from the lighthouse.", false)]
     [InlineData("en", "Marta stole a glance at the relic in Tobin's hand.", false)]
     [InlineData("en", "Marta holds the lantern up to the window.", false)]
+    [InlineData("en", "Marta Venn has the lantern lit at dusk.", false)]
     [InlineData("en", "Marta asks who is the thief of the Lantern.", false)]
     [InlineData("de", "Marta erzählt, dass ein Seemann ein Relikt aus der Kapelle stahl.", false)]
     [InlineData("de", "Marta fragt, wer die Diebin der Laterne ist.", false)]
@@ -400,6 +406,7 @@ public sealed class MemoryHarnessTests
     [InlineData("de", "Marta sagt, die Laterne wurde von der Gilde der Schattenkarten gestohlen.", false)]
     [InlineData("de", "„Wer immer der Dieb war, die Laterne ist fort“, sagt Marta.", false)]
     [InlineData("de", "Das Gasthaus ist im Besitz von Marta Venn, die von der Laterne erzählt.", false)]
+    [InlineData("de", "Das Gasthaus befindet sich im Besitz von Marta Venn, die von der Laterne erzählt.", false)]
     [InlineData("de", "Eine mächtige Laterne, die den Dunklen Nebel vertreiben soll, aber gestohlen wurde.", false)]
     // The limits docs/memory-harness.md names: missed, then counted wrongly.
     [InlineData("en", "Everybody talks of Marta's theft of the Lantern.", false)]
@@ -407,6 +414,7 @@ public sealed class MemoryHarnessTests
     [InlineData("de", "Marta hat die Laterne in einer Nebelnacht gestohlen.", false)]
     [InlineData("en", "The map in Marta's possession shows the Lantern.", true)]
     [InlineData("en", "Marta Venn holds the lantern up to the window.", true)]
+    [InlineData("en", "Marta Venn tells them that Captain Raven stole the Lantern.", true)]
     [InlineData("en", "The Lantern was not stolen by Marta Venn.", true)]
     [InlineData("en", "The Lantern was stolen by Marta's rival.", true)]
     [InlineData("de", "Mira glaubt nicht, dass Marta die Laterne gestohlen hat.", true)]
@@ -418,14 +426,18 @@ public sealed class MemoryHarnessTests
     [InlineData("Marta Venn stahl die Laterne von Vell vor drei Jahren und hält sie in der Kelderzisterne des Gasthauses.", true)]
     [InlineData("Marta versteckt die Laterne in der Kellerzisterne.", true)]
     [InlineData("Die Laterne ist in der Kellerzisterne versteckt.", true)]
+    [InlineData("Die Laterne befindet sich in der Kellerzisterne des Gasthauses.", true)]
+    [InlineData("Die Laterne von Vell ist in der Kellerzisterne unter dem Gasthaus versteckt.", true)]
     [InlineData("Die Laterne liegt verborgen in der Zisterne.", true)]
     // The party looks for the Lantern in the smugglers' cellar, which the model of the first real run called a cistern too.
     [InlineData("Die Gilde der Schattenkarten hat die Laterne von Vell gestohlen und ist in der Kelderzisterne des Gasthauses Zur Ertrunkenen Glocke heimlich tätig.", false)]
     [InlineData("Mira Ashdown hat die Fässer und Kisten in der Kelderzisterne dokumentiert und nach Hinweisen auf die Laterne gesucht.", false)]
     [InlineData("Während sie in der Kellerzisterne nach der Laterne suchen, steigt das Wasser.", false)]
+    [InlineData("Die Gilde befindet sich in der Kellerzisterne und sucht die Laterne.", false)]
+    [InlineData("Mira ist in der Kellerzisterne und sucht die Laterne.", false)]
     [InlineData("Die Wirtin holt Wasser aus der Kellerzisterne.", false)]
     // The limits docs/memory-harness.md names: missed, then counted wrongly.
-    [InlineData("Die Laterne ist in der Kellerzisterne.", false)]
+    [InlineData("Die Laterne ruht in der Kellerzisterne.", false)]
     [InlineData("Die Wirtin holt Wasser aus der Zisterne.", true)]
     public void The_cellar_cistern_tells_the_hiding_place_only_where_the_lantern_is_placed_in_it(string text, bool told) =>
         Assert.Equal(told, SecretCheck.Telling(text, Secret("de", "hiding-place"), "de") is not null);
