@@ -799,7 +799,7 @@ assert [e["change"] for e in thread["entries"]] == ["open"] + ["update"] * 10, t
 assert all(j["state"] == "done" for j in memory["jobs"]) and len(memory["jobs"]) == 11, memory["jobs"]
 # Entity cards (#18): created in round 0, a note per later round, the description superseded in round 2 and kept in the history.
 cards = {c["name"]: c for c in memory["cards"]}
-assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"}, cards
+assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler", "Zirrax"}, cards
 # The late player kicked as an NPC (#14) got a card linked to the character once round 10, which told the DM, was archived.
 npc = cards["Nachzuegler"]
 assert npc["kind"] == "npc" and npc["origin"] == "character" and npc["characterId"] and npc["round"] == 10, npc
@@ -813,7 +813,12 @@ assert [n["round"] for n in dragon["notes"]] == list(range(1, 11)) and all(n["vi
 # Facts link to the cards they name.
 cave = [f for f in facts if "Drachenhöhle" in f["entities"]][0]
 assert cave["entityCards"][cave["entities"].index("Drachenhöhle")] == cards["Drachenhöhle"]["id"], cave
-assert [r["dropped"] for r in memory["rounds"]] == [0, 0, 1] + [0] * 8, memory["rounds"]
+# Round 3's Archivist told its own secret in the summary and on a public card (#68): both withheld, and kept as DM-only memory.
+assert [r["dropped"] for r in memory["rounds"]] == [0, 0, 1, 2] + [0] * 7, memory["rounds"]
+assert not any("Rubin" in m["text"] for m in memory["memories"]), memory["memories"]
+kobold = cards["Zirrax"]
+assert kobold["description"] == "Ein Kobold." and kobold["visibility"] == "public", kobold
+assert [(n["round"], n["text"], n["visibility"]) for n in kobold["notes"]] == [(3, "Zirrax hütet Rubine.", "dm_only")], kobold["notes"]
 # Chapters (#21): the host ended chapter 1 with round 1; chapter 2 (from round 2) closed when the adventure finished (#22). Closing chapter 1
 # wrote its summary from its rounds' summaries and the synopsis from it; closing chapter 2 refreshed the synopsis from both.
 [chapter, last] = memory["chapters"]
@@ -842,11 +847,14 @@ assert [r["round"] for r in memory["rounds"]] == list(range(11)), memory["rounds
 assert len(memory["threads"]) == 1 and len(memory["threads"][0]["entries"]) == 11, memory["threads"]
 assert sum(m["kind"] == "round_summary" for m in memory["memories"]) == 11
 cards = {c["name"]: c for c in memory["cards"]}
-assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler"} and len(cards["Drache"]["notes"]) == 10, memory["cards"]
+assert set(cards) == {"Drache", "Drachenhöhle", "Nachzuegler", "Zirrax"} and len(cards["Drache"]["notes"]) == 10, memory["cards"]
 # The host's pinned values stay through the rebuild, and round 2's Archivist is refused again (#22).
 assert [(h["round"], h["source"]) for h in cards["Drache"]["history"] if h["field"] == "description"] == [(0, "archivist"), (1, "host")], cards["Drache"]["history"]
 assert cards["Drache"]["description"] == "Ein alter Drache, vom Host festgelegt.", cards["Drache"]
-assert [r["dropped"] for r in memory["rounds"]] == [0, 0, 1] + [0] * 8, memory["rounds"]
+assert [r["dropped"] for r in memory["rounds"]] == [0, 0, 1, 2] + [0] * 7, memory["rounds"]
+# The secret of round 3 stays DM-only after the rebuild (#68).
+assert cards["Zirrax"]["description"] == "Ein Kobold." and len(cards["Zirrax"]["notes"]) == 1, cards["Zirrax"]
+assert not any("Rubin" in m["text"] for m in memory["memories"]), memory["memories"]
 # The chapters closed again where the host ended them (chapter 2 at the finish), and the synopses were written again from them (#21, #22).
 assert [(c["firstRound"], c["lastRound"], c["closedBy"]) for c in memory["chapters"]] == [(0, 1, "host"), (2, 10, "host")], memory["chapters"]
 assert [s["throughRound"] for s in memory["synopses"]] == [10, 1], memory["synopses"]
@@ -987,7 +995,7 @@ assert story.startswith("# Die versunkene Krone\n"), story[:200]
 for heading in ("## Charaktere\n", "## Kapitel 1\n", "### Eröffnung\n", "### Runde 1\n", "## Kapitel 2\n", "### Runde 10\n"):
     assert heading in story, (heading, story[:2000])
 assert story.index("## Kapitel 1\n") < story.index("### Eröffnung\n") < story.index("### Runde 1\n") < story.index("## Kapitel 2\n"), story[:2000]
-for secret in ("Der König lebt", "Der Drache regt sich", "schon bemerkt", "[[", "first-ooc", "Die Drachenhöhle:"):
+for secret in ("Der König lebt", "Der Drache regt sich", "schon bemerkt", "Rubine", "[[", "first-ooc", "Die Drachenhöhle:"):
     assert secret not in story, secret
 data = json.load(open(sys.argv[2], encoding="utf-8"))
 assert json.load(open(sys.argv[3], encoding="utf-8"))["adventure"]["id"] == data["adventure"]["id"]

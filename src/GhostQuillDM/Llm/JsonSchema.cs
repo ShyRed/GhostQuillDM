@@ -29,11 +29,13 @@ public sealed class JsonSchema
     private readonly long? _maximum;
     private readonly JsonSchema? _items;
     private readonly int? _maxItems;
+    private readonly bool _mayBeMissing;
 
     private JsonSchema(Kind kind, string? description, IReadOnlyList<(string, JsonSchema)>? properties = null, IReadOnlyList<string>? values = null,
-        long? minimum = null, long? maximum = null, JsonSchema? items = null, int? maxItems = null)
+        long? minimum = null, long? maximum = null, JsonSchema? items = null, int? maxItems = null, bool mayBeMissing = false)
     {
         _kind = kind;
+        _mayBeMissing = mayBeMissing;
         Description = description;
         _properties = properties ?? [];
         _enum = values;
@@ -74,12 +76,18 @@ public sealed class JsonSchema
         new(Kind.Array, description, items: items, maxItems: maxItems);
 
     /// <summary>
+    /// The same schema for a property the caller can read a reply without: the document still requires it, so a server's grammar makes the model
+    /// write it, but a reply that leaves it out (possible without a grammar) is not refused for it.
+    /// </summary>
+    public JsonSchema MayBeMissing() => new(_kind, Description, _properties, _enum, _minimum, _maximum, _items, _maxItems, mayBeMissing: true);
+
+    /// <summary>
     /// The same shape (types, properties, required, no extra properties) without its value bounds: no integer minimum or maximum, no enum, no
     /// <c>maxItems</c>. For checking a reply whose out-of-bounds values the caller drops one by one, while the server's grammar still gets the
     /// strict schema (<see cref="LlmGateway.ChatJsonAsync"/>).
     /// </summary>
     public JsonSchema WithoutBounds() => new(_kind, Description, [.. _properties.Select(p => (p.Name, p.Schema.WithoutBounds()))],
-        items: _items?.WithoutBounds());
+        items: _items?.WithoutBounds(), mayBeMissing: _mayBeMissing);
 
     /// <summary>The schema document, compact.</summary>
     public string ToJson()
@@ -195,6 +203,10 @@ public sealed class JsonSchema
         {
             if (!value.TryGetProperty(name, out var child))
             {
+                if (schema._mayBeMissing)
+                {
+                    continue;
+                }
                 return $"{path}: missing property \"{name}\".";
             }
             if (schema.Validate(child, $"{path}.{name}") is { } error)

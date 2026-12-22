@@ -73,7 +73,51 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
         // The names the host gave cards are taken in every round, also in this one if it is older than the edit (#22, ADR-0030).
         var hostTerms = await EntityCardStore.HostTermsAsync(connection, transaction, turn.AdventureId, ct);
         return new ArchivistInput(turn.AdventureId, turn.Round, language, providerId, contextSize, characters, actions, rolls, turn.Text, open, cards, names,
-            players, perToken, hostTerms);
+            players, perToken, hostTerms)
+        {
+            Earlier = await EarlierAsync(connection, transaction, turn.AdventureId, turn.Round, cards, ct),
+        };
+    }
+
+    /// <summary>
+    /// What the secret guard compares a reply about round <paramref name="round"/> with (#68): the memories of the rounds before it, and every
+    /// description the public cards among <paramref name="cards"/> were given by then, each with its round. The same in a rebuild, which drops the
+    /// memories of the later rounds first.
+    /// </summary>
+    private static async Task<List<EarlierText>> EarlierAsync(SqliteConnection connection, SqliteTransaction transaction, long adventureId, int round,
+        List<EntityCard> cards, CancellationToken ct)
+    {
+        var earlier = new List<EarlierText>();
+        await using (var find = connection.Command(
+            """
+            SELECT m.round, m.text, m.visibility = 'dm_only',
+                   (SELECT group_concat(e.name, char(10)) FROM memory_entities e WHERE e.memory_id = m.id)
+            FROM memories m WHERE m.adventure_id = $id AND m.round < $round ORDER BY m.round, m.id
+            """, transaction).With("$id", adventureId).With("$round", round))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                earlier.Add(new EarlierText(reader.GetInt32(0), reader.GetString(1), reader.GetBoolean(2), reader.IsDBNull(3) ? [] : reader.GetString(3).Split('\n')));
+            }
+        }
+        var visible = cards.Where(c => c.Visibility == ArchivistSchema.Public).Select(c => c.Id).ToHashSet();
+        await using (var find = connection.Command(
+            """
+            SELECT v.card_id, v.round, v.value FROM card_values v JOIN entity_cards c ON c.id = v.card_id
+            WHERE c.adventure_id = $id AND v.field = 'description' AND v.round <= $round ORDER BY v.round, v.id
+            """, transaction).With("$id", adventureId).With("$round", round))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                if (visible.Contains(reader.GetInt64(0)))
+                {
+                    earlier.Add(new EarlierText(reader.GetInt32(1), reader.GetString(2), false, [], Card: true));
+                }
+            }
+        }
+        return earlier;
     }
 
     /// <summary>

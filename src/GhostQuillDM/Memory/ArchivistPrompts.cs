@@ -19,7 +19,11 @@ public sealed record ArchivedRoll(string CharacterName, string Attribute, int Di
 public sealed record ArchivistInput(long AdventureId, int Round, string Language, long? ProviderId, int ContextSize, IReadOnlyList<string> Characters,
     IReadOnlyList<RevealedAction> Actions, IReadOnlyList<ArchivedRoll> Rolls, string Narration, IReadOnlyList<OpenThread> OpenThreads,
     IReadOnlyList<EntityCard> Cards, IReadOnlyList<string> NameHolders, IReadOnlyList<string> Players, double? CharsPerToken,
-    IReadOnlyList<HostTerm> HostTerms);
+    IReadOnlyList<HostTerm> HostTerms)
+{
+    /// <summary>The memories of earlier rounds and the public cards' descriptions with their rounds, which the secret guard compares the reply with (#68).</summary>
+    public IReadOnlyList<EarlierText> Earlier { get; init; } = [];
+}
 
 /// <summary>
 /// Builds the Archivist's prompt from the templates of the adventure language (<c>archivist-system</c>, <c>archivist-user</c>,

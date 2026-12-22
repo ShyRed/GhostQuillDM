@@ -28,9 +28,11 @@ The Archivist's JSON chat (#17), recognised by "round_summary" in its schema, ge
 round and its characters, a public fact and a dm_only fact about the first character, and a thread change (it opens "The dragon's cave" /
 "Die Drachenhöhle" while no thread is open, and updates the first open thread after that). It keeps entity cards (#18): round 0 creates
 the dragon ("Drache", an npc with the aliases "der Drache" and "Drachen" / "dragon", alias "the dragon") and its cave (a place, "Drachenhöhle"
-/ "dragon's cave"); every later round appends a note to the dragon's card, and round 2 also updates its description. A round whose record
-holds "scene-end" ends the scene; one holding "archivist-fail" gets HTTP 500 (the outbox retries it). Set FAKE_LLM_ARCHIVIST_DELAY (seconds) to make it slow,
-for trying a DM turn that waits for it.
+/ "dragon's cave"); every later round appends a note to the dragon's card, and round 2 also updates its description. Round 3 creates
+the kobold Zirrax and leaks a secret as small models do (#68): its dm_only update of his card is told in the summary's last sentence and in a
+public update too. A round whose record
+holds "scene-end" ends the scene; one holding "archivist-fail" gets HTTP 500 (the outbox retries it). Set FAKE_LLM_ARCHIVIST_DELAY (seconds)
+to make it slow, for trying a DM turn that waits for it.
 Closing a chapter (#21): the chapter summary's JSON chat, recognised by "chapter_summary" in its schema, gets a summary in the adventure
 language that says "fake-chapter-summary" and names the chapter's number and rounds; the synopsis's, recognised by "story_synopsis", gets
 one that says "fake-synopsis" and how many chapters it read. A chapter whose record holds "chapter-fail" gets HTTP 500 (the outbox retries it).
@@ -224,7 +226,15 @@ def archivist_reply(messages):
                   "visibility": "dm_only"}]
     if round_number == "2":
         updates = [{"card": dragon, "field": "description",
-                    "value": "Ein alter Drache, der erwacht ist." if german else "An old dragon, now awake."}]
+                    "value": "Ein alter Drache, der erwacht ist." if german else "An old dragon, now awake.", "visibility": "public"}]
+    if round_number == "3":
+        # A card of its own, which no later round names: the later prompts, whose size the smoke test counts on, stay as they are.
+        new_cards = [{"name": "Zirrax", "kind": "npc", "aliases": [], "description": "Ein Kobold." if german else "A kobold.", "visibility": "public"}]
+        secret = "Zirrax hütet Rubine." if german else "Zirrax guards rubies."
+        summary += " " + secret
+        # The second without a visibility, as a model without a grammar may leave it out: read as public, and guarded.
+        updates = [{"card": "Zirrax", "field": "description", "value": secret, "visibility": "dm_only"},
+                   {"card": "Zirrax", "field": "description", "value": secret}]
     return {"round_summary": summary, "summary_importance": 5, "facts": facts, "thread_changes": [change], "new_cards": new_cards,
             "card_updates": updates, "card_notes": notes, "retired_cards": [], "scene_ended": "scene-end" in record}
 

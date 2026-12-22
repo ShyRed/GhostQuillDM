@@ -60,6 +60,11 @@ public static class ArchivistDrops
     public const string CardRetired = "card_retired";
     public const string CardUnchanged = "card_unchanged";
 
+    /// <summary>Public text that repeated a secret (<see cref="SecretGuard"/>): sentences left out of the round summary, or kept as DM-only memory.</summary>
+    public const string SummarySecret = "summary_secret";
+    public const string FactSecret = "fact_secret";
+    public const string CardSecret = "card_secret";
+
     /// <summary>
     /// Whether a dropped operation counts as invalid with its round: all do but <see cref="CardUnchanged"/>, an update that would change nothing
     /// (models often restate a value), which is only logged.
