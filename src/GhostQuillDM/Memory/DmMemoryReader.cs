@@ -12,12 +12,12 @@ public sealed class DmMemoryReader(Db db, CardIndex cards, IMemoryRetrieval retr
 {
     /// <summary>
     /// The memory for the DM turn of round <paramref name="round"/>. <paramref name="players"/>: today's player characters, whose names trigger no
-    /// card; <paramref name="sources"/>: what the turn is about (each of this round's actions as the DM reads them, and the newest DM turn), which
-    /// the retrieval reads with the current scene's summaries after them (<see cref="SceneText"/>); <paramref name="limit"/>: the most memories it
-    /// offers (<see cref="FtsMemoryRetrieval.LimitFor"/>).
+    /// card; <paramref name="actions"/>: each of this round's actions as the DM reads them; <paramref name="newest"/>: the newest DM turn, null without
+    /// one. The retrieval reads them with the current scene's summaries (<see cref="SceneText"/>). <paramref name="room"/>: the cap of the prompt's
+    /// memories section in code points, which decides how many memories the retrieval offers (<see cref="FtsMemoryRetrieval.LimitFor"/>).
     /// </summary>
-    public async Task<DmMemory> ReadAsync(long adventureId, int round, string language, IReadOnlyList<string> players, IReadOnlyList<string> sources,
-        int limit = FtsMemoryRetrieval.DefaultLimit, CancellationToken ct = default)
+    public async Task<DmMemory> ReadAsync(long adventureId, int round, string language, IReadOnlyList<string> players, IReadOnlyList<string> actions,
+        string? newest, int room, CancellationToken ct = default)
     {
         List<OpenThread> threads;
         var summaries = new List<RoundSummary>();
@@ -59,8 +59,9 @@ public sealed class DmMemoryReader(Db db, CardIndex cards, IMemoryRetrieval retr
         // One summary per round (the newest, should a round ever have two).
         var perRound = summaries.GroupBy(s => s.Round).Select(g => g.Last()).ToList();
         // Every round from where the turns before left the compaction is shown, compacted or verbatim: their summaries are not retrieved.
-        var memories = await retrieval.RetrieveAsync(new MemoryQuery(adventureId, round, language, [.. sources, SceneText(perRound, chapters, round)], all,
-            matcher, players, Math.Min(from, summariesFrom), limit), ct);
+        var memories = await retrieval.RetrieveAsync(new MemoryQuery(adventureId, round, language, actions,
+            [.. newest is null ? [] : new[] { newest }, SceneText(perRound, chapters, round)], all, matcher, players, Math.Min(from, summariesFrom),
+            FtsMemoryRetrieval.LimitFor(room), room), ct);
         return new DmMemory(synopsis, threads, perRound, chapters, all, matcher, memories, from, summariesFrom);
     }
 

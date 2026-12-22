@@ -462,7 +462,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         // for another adventure, and those of the old scheme were deleted).
         Assert.Equal(block.Split('\n').Order(StringComparer.Ordinal), semantic.Split('\n').Order(StringComparer.Ordinal));
         var retrieval = App.Services.GetRequiredService<IMemoryRetrieval>();
-        var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon."]);
+        var query = new MemoryQuery(table.Id, 3, "en", [], ["Mira looks for the dragon."]);
         var watch = Stopwatch.StartNew();
         var timed = await retrieval.RetrieveAsync(query);
         var semanticMs = watch.Elapsed.TotalMilliseconds;
@@ -515,7 +515,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 
             // The retrieval waits for the query no more than the cap: not before it, and well before the fake's own 60 s hold (the bound allows a slow
             // runner the search and a few seconds more).
-            var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon."]);
+            var query = new MemoryQuery(table.Id, 3, "en", [], ["Mira looks for the dragon."]);
             var watch = Stopwatch.StartNew();
             var late = await App.Services.GetRequiredService<IMemoryRetrieval>().RetrieveAsync(query);
             var lateMs = watch.Elapsed.TotalMilliseconds;
@@ -575,7 +575,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         try
         {
             await WaitUntilAsync(() => Volatile.Read(ref running) == blockers.Count, "the lane to fill");
-            var search = retrieval.RetrieveAsync(new MemoryQuery(table.Id, 2, "en", ["Mira looks for the mill."]));
+            var search = retrieval.RetrieveAsync(new MemoryQuery(table.Id, 2, "en", [], ["Mira looks for the mill."]));
             if (laneFull)
             {
                 await WaitUntilAsync(() => queue.QueuedCount(table.ProviderId, embeddings: true) == 1, "the query in the queue");
@@ -616,7 +616,7 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
             SELECT id, adventure_id, $id, 'old-model', 2, 'none', X'0000803F00000000' FROM memories RETURNING 0
             """, table.ProviderId);
 
-        var query = new MemoryQuery(table.Id, 3, "en", ["Mira looks for the dragon.", "Rain falls."]);
+        var query = new MemoryQuery(table.Id, 3, "en", [], ["Mira looks for the dragon.", "Rain falls."]);
         var registered = await App.Services.GetRequiredService<IMemoryRetrieval>().RetrieveAsync(query);
         var plain = await new FtsMemoryRetrieval(new GhostQuillDM.Data.Db(App.DatabasePath),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<FtsMemoryRetrieval>.Instance).RetrieveAsync(query);

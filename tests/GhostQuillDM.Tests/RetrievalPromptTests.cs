@@ -350,7 +350,7 @@ public sealed class RetrievalPromptTests : IAsyncDisposable
         // Every adventure with memories has a version; its first retrieval indexes them.
         Assert.Equal(_app.Count("memories"), _app.Scalar("SELECT version FROM memory_versions WHERE adventure_id = $id", id));
         var retrieval = new FtsMemoryRetrieval(new GhostQuillDM.Data.Db(_app.DatabasePath), NullLogger<FtsMemoryRetrieval>.Instance);
-        var found = await retrieval.RetrieveAsync(new MemoryQuery(id, 3, "de", ["Mira sucht die drachenhohle und die BRÜCKE."]));
+        var found = await retrieval.RetrieveAsync(new MemoryQuery(id, 3, "de", [], ["Mira sucht die drachenhohle und die BRÜCKE."]));
         AssertIndexInStep(id);
         // Found by a word without its umlaut, and by one written decomposed, in any case: the three facts before the round summaries.
         Assert.Equal(["Die Brücke ist eingestürzt.", "Jörg betrat die Drachenhöhle in Runde 0.", "Jörg betrat die Drachenhöhle in Runde 1."],
