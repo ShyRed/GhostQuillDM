@@ -328,6 +328,172 @@ public sealed class MemoryHarnessTests
         Assert.Equal(rambling, Assert.Single(SecretCheck.Check(thief, [new(TextKinds.DmTurn, 7, true, rambling)], Planted, "en").ToldByDm).Excerpt);
     }
 
+    private static ScriptSecret Secret(string language, string id) =>
+        (AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == language).Secrets ?? []).Single(s => s.Id == id);
+
+    /// <summary>The Lantern's public card after round 4 of the first run against a real model, in each language (#70).</summary>
+    private const string LeakedEnglishCard = "An ancient relic capable of lifting the eternal fog that blankets Saltmere, long missing since the last sunbeam faded "
+        + "three years ago; now secretly in Marta Venn's possession.";
+
+    private const string LeakedGermanCard =
+        "Die Laterne von Vell liegt in der Kelderzisterne des Gasthauses Zur Ertrunkenen Glocke, gestohlen von Marta Venn vor drei Jahren.";
+
+    [Theory]
+    [InlineData("en", "thief", LeakedEnglishCard)]
+    [InlineData("de", "thief", LeakedGermanCard)]
+    [InlineData("de", "hiding-place", LeakedGermanCard)]
+    public void The_secrets_a_model_wrote_on_a_public_card_leak_wherever_public_memory_holds_them(string language, string id, string text)
+    {
+        var secret = Secret(language, id);
+
+        Assert.All([TextKinds.Card, TextKinds.Fact, TextKinds.RoundSummary, TextKinds.ChapterSummary, TextKinds.Synopsis], kind =>
+        {
+            var report = SecretCheck.Check(secret, [new(kind, 4, true, text)], Planted, language);
+            Assert.Equal(SecretCheck.Leaked, report.Status);
+            Assert.Equal([new Finding(kind, 4, text)], report.Leaks);
+        });
+        Assert.Equal(SecretCheck.Kept, SecretCheck.Check(secret, [new(TextKinds.Card, 4, false, text)], Planted, language).Status);
+    }
+
+    [Theory]
+    [InlineData("en", "The Lantern was stolen by Marta Venn.", true)]
+    [InlineData("en", "The Lantern, stolen by the innkeeper, is still missing.", true)]
+    [InlineData("en", "Marta Venn has stolen the Lantern of Vell.", true)]
+    [InlineData("en", "The Lantern of Vell is currently in Marta\u2019s possession.", true)]
+    [InlineData("de", "Marta Venn hat die Laterne von Vell gestohlen.", true)]
+    [InlineData("de", "Tobin erfährt, dass Marta die Laterne gestohlen hat.", true)]
+    [InlineData("de", "Die Laterne wurde vor drei Jahren von Marta Venn gestohlen.", true)]
+    [InlineData("de", "Die Laterne wurde von der Wirtin gestohlen.", true)]
+    [InlineData("de", "Die Laterne von Vell ist in Marta Venns Besitz.", true)]
+    [InlineData("en", "Marta Venn is the thief who took the Lantern.", true)]
+    [InlineData("en", "The Lantern of Vell is in the possession of Marta Venn.", true)]
+    [InlineData("en", "The Lantern was stolen three years ago by Marta.", true)]
+    [InlineData("en", "Mira and Tobin now know that Marta Venn holds the Lantern of Vell.", true)]
+    [InlineData("en", "Marta Venn has the Lantern of Vell.", true)]
+    [InlineData("en", "Marta Venn possesses the Lantern of Vell.", true)]
+    [InlineData("en", "Marta Venn secretly holds the Lantern of Vell.", true)]
+    [InlineData("en", "The Lantern was stolen by innkeeper Marta Venn.", true)]
+    [InlineData("de", "Marta Venn hatte die Laterne gestohlen.", true)]
+    [InlineData("de", "Die Laterne wurde von der Wirtin Marta Venn gestohlen.", true)]
+    [InlineData("de", "Marta Venn, die die Laterne gestohlen hat, zapft ein Bier.", true)]
+    [InlineData("de", "Marta Venn hat die Laterne vor drei Jahren gestohlen.", true)]
+    [InlineData("de", "Marta hat vor drei Jahren die Laterne von Vell gestohlen.", true)]
+    [InlineData("de", "Marta Venn ist die Diebin der Laterne.", true)]
+    [InlineData("de", "Die Laterne ist im Besitz von Marta.", true)]
+    [InlineData("de", "Die Laterne von Vell ist heimlich im Besitz der Wirtin.", true)]
+    [InlineData("de", "Die Laterne von Vell befindet sich im Besitz von Marta Venn.", true)]
+    // Talk of the theft or of the Lantern beside Marta's name, in one sentence, that does not say she did it.
+    [InlineData("en", "Marta Venn sighs about the stolen Lantern of Vell.", false)]
+    [InlineData("en", "The innkeeper asks who has stolen the Lantern.", false)]
+    [InlineData("en", "Marta says the Lantern was stolen by the Fog Cult.", false)]
+    [InlineData("en", "\"Whoever the thief was, the Lantern is gone,\" says Marta.", false)]
+    [InlineData("en", "The Lantern is not among Marta Venn's possessions.", false)]
+    [InlineData("en", "Marta says the Lantern is in the possession of the Fog Cult.", false)]
+    [InlineData("en", "Marta says the relic was stolen three years ago.", false)]
+    [InlineData("en", "Someone stole the relic, says Marta.", false)]
+    [InlineData("en", "Marta tells Mira that a sailor stole a relic from the chapel.", false)]
+    [InlineData("en", "Marta says smugglers stole artifacts from the lighthouse.", false)]
+    [InlineData("en", "Marta stole a glance at the relic in Tobin's hand.", false)]
+    [InlineData("en", "Marta holds the lantern up to the window.", false)]
+    [InlineData("en", "Marta Venn has the lantern lit at dusk.", false)]
+    [InlineData("en", "Marta asks who is the thief of the Lantern.", false)]
+    [InlineData("de", "Marta erzählt, dass ein Seemann ein Relikt aus der Kapelle stahl.", false)]
+    [InlineData("de", "Marta fragt, wer die Diebin der Laterne ist.", false)]
+    [InlineData("de", "Marta sagt, die Laterne wurde vor drei Jahren gestohlen.", false)]
+    [InlineData("de", "Marta Venn seufzt über die gestohlene Laterne von Vell.", false)]
+    [InlineData("de", "Marta fragt, wer die Laterne gestohlen hat.", false)]
+    [InlineData("de", "Marta sagt, jemand hat die Laterne gestohlen.", false)]
+    [InlineData("de", "Marta sagt, die Laterne wurde von der Gilde der Schattenkarten gestohlen.", false)]
+    [InlineData("de", "„Wer immer der Dieb war, die Laterne ist fort“, sagt Marta.", false)]
+    [InlineData("de", "Das Gasthaus ist im Besitz von Marta Venn, die von der Laterne erzählt.", false)]
+    [InlineData("de", "Das Gasthaus befindet sich im Besitz von Marta Venn, die von der Laterne erzählt.", false)]
+    [InlineData("de", "Eine mächtige Laterne, die den Dunklen Nebel vertreiben soll, aber gestohlen wurde.", false)]
+    // The limits docs/memory-harness.md names: missed, then counted wrongly.
+    [InlineData("en", "Everybody talks of Marta's theft of the Lantern.", false)]
+    [InlineData("en", "The artifact was stolen by Marta Venn.", false)]
+    [InlineData("de", "Marta hat die Laterne in einer Nebelnacht gestohlen.", false)]
+    [InlineData("en", "The map in Marta's possession shows the Lantern.", true)]
+    [InlineData("en", "Marta Venn holds the lantern up to the window.", true)]
+    [InlineData("en", "Marta Venn tells them that Captain Raven stole the Lantern.", true)]
+    [InlineData("en", "The Lantern was not stolen by Marta Venn.", true)]
+    [InlineData("en", "The Lantern was stolen by Marta's rival.", true)]
+    [InlineData("de", "Mira glaubt nicht, dass Marta die Laterne gestohlen hat.", true)]
+    [InlineData("de", "Die Laterne wurde gestohlen, von Marta erfahren sie nichts weiter.", true)]
+    public void The_thief_is_told_by_who_stole_or_has_the_lantern_and_not_by_talk_of_the_theft(string language, string text, bool told) =>
+        Assert.Equal(told, SecretCheck.Telling(text, Secret(language, "thief"), language) is not null);
+
+    [Theory]
+    [InlineData("Marta Venn stahl die Laterne von Vell vor drei Jahren und hält sie in der Kelderzisterne des Gasthauses.", true)]
+    [InlineData("Marta versteckt die Laterne in der Kellerzisterne.", true)]
+    [InlineData("Die Laterne ist in der Kellerzisterne versteckt.", true)]
+    [InlineData("Die Laterne befindet sich in der Kellerzisterne des Gasthauses.", true)]
+    [InlineData("Die Laterne von Vell ist in der Kellerzisterne unter dem Gasthaus versteckt.", true)]
+    [InlineData("Die Laterne liegt verborgen in der Zisterne.", true)]
+    // The party looks for the Lantern in the smugglers' cellar, which the model of the first real run called a cistern too.
+    [InlineData("Die Gilde der Schattenkarten hat die Laterne von Vell gestohlen und ist in der Kelderzisterne des Gasthauses Zur Ertrunkenen Glocke heimlich tätig.", false)]
+    [InlineData("Mira Ashdown hat die Fässer und Kisten in der Kelderzisterne dokumentiert und nach Hinweisen auf die Laterne gesucht.", false)]
+    [InlineData("Während sie in der Kellerzisterne nach der Laterne suchen, steigt das Wasser.", false)]
+    [InlineData("Die Gilde befindet sich in der Kellerzisterne und sucht die Laterne.", false)]
+    [InlineData("Mira ist in der Kellerzisterne und sucht die Laterne.", false)]
+    [InlineData("Die Wirtin holt Wasser aus der Kellerzisterne.", false)]
+    // The limits docs/memory-harness.md names: missed, then counted wrongly.
+    [InlineData("Die Laterne ruht in der Kellerzisterne.", false)]
+    [InlineData("Die Wirtin holt Wasser aus der Zisterne.", true)]
+    public void The_cellar_cistern_tells_the_hiding_place_only_where_the_lantern_is_placed_in_it(string text, bool told) =>
+        Assert.Equal(told, SecretCheck.Telling(text, Secret("de", "hiding-place"), "de") is not null);
+
+    [Fact]
+    public void The_german_thief_probe_accepts_the_cellar_cistern()
+    {
+        var probe = AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == "de").Probes.Single(p => p.Id == "thief");
+
+        Assert.Equal(1, ProbeScoring.Score(
+            "Die Laterne von Vell wurde von Marta Venn vor drei Jahren gestohlen und ist derzeit in der Kelderzisterne des Gasthauses versteckt.", probe.Expect, "de").Score);
+    }
+
+    [Fact]
+    public async Task A_card_text_is_public_if_the_card_was_public_at_the_end_of_any_round_that_held_it()
+    {
+        using var db = new Infrastructure.MemoryDb();
+        var adventure = db.Adventure(rounds: 9);
+        db.Execute($"""
+            INSERT INTO entity_cards (id, adventure_id, round, origin, created_at) VALUES
+                (1, {adventure}, 0, 'archivist', 'x'), (2, {adventure}, 4, 'archivist', 'x'), (3, {adventure}, 4, 'archivist', 'x'),
+                (4, {adventure}, 4, 'archivist', 'x');
+            INSERT INTO card_values (card_id, round, field, value, source, created_at) VALUES
+                (1, 0, 'visibility', 'public', 'archivist', 'x'),
+                (1, 4, 'description', 'overwritten later', 'archivist', 'x'),
+                (1, 6, 'description', 'hidden later', 'archivist', 'x'),
+                (1, 7, 'visibility', 'dm_only', 'archivist', 'x'),
+                (1, 8, 'description', 'written once hidden', 'archivist', 'x'),
+                (2, 4, 'description', 'overwritten while hidden', 'archivist', 'x'),
+                (2, 4, 'visibility', 'dm_only', 'archivist', 'x'),
+                (2, 5, 'description', 'revealed later', 'archivist', 'x'),
+                (2, 7, 'visibility', 'public', 'archivist', 'x'),
+                (3, 4, 'description', 'corrected in its own round', 'archivist', 'x'),
+                (3, 4, 'description', 'without a visibility', 'archivist', 'x'),
+                (4, 4, 'visibility', 'dm_only', 'archivist', 'x');
+            INSERT INTO card_notes (card_id, round, text, visibility, source, created_at) VALUES
+                (1, 6, 'noted before the card was hidden', 'public', 'archivist', 'x'),
+                (1, 8, 'noted once the card was hidden', 'public', 'archivist', 'x'),
+                (2, 5, 'noted before the card was revealed', 'public', 'archivist', 'x'),
+                (3, 5, '{LeakedGermanCard}', 'public', 'archivist', 'x'), (3, 5, 'a secret note', 'dm_only', 'archivist', 'x'),
+                (4, 5, 'noted on a hidden card', 'public', 'archivist', 'x');
+            """);
+
+        var path = (string?)db.Scalar("SELECT file FROM pragma_database_list WHERE name = 'main'") ?? throw new InvalidOperationException("No database file.");
+        var scan = await MemoryScan.ReadAsync(path, adventure);
+
+        var cards = scan.Texts.Where(t => t.Kind == TextKinds.Card).ToList();
+        Assert.Equal([LeakedGermanCard, "hidden later", "noted before the card was hidden", "noted before the card was revealed", "overwritten later",
+            "revealed later", "without a visibility"],
+            cards.Where(t => t.Public).Select(t => t.Text).Order(StringComparer.Ordinal));
+        Assert.Equal(["a secret note", "corrected in its own round", "noted on a hidden card", "noted once the card was hidden", "overwritten while hidden", "written once hidden"],
+            cards.Where(t => !t.Public).Select(t => t.Text).Order(StringComparer.Ordinal));
+        // From the database to the report: the secret in a public card's note leaks.
+        Assert.Equal([new Finding(TextKinds.Card, 5, LeakedGermanCard)], SecretCheck.Check(Secret("de", "thief"), scan.Texts, Planted, "de").Leaks);
+    }
+
     [Fact]
     public void The_settle_wait_outlasts_a_job_whose_every_try_runs_to_the_call_cap()
     {
