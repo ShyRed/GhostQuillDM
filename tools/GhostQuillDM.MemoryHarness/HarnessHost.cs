@@ -17,7 +17,7 @@ namespace GhostQuillDM.MemoryHarness;
 /// <item>A DM turn waits for the Archivist as long as <see cref="HarnessOptions.TurnTimeout"/>, not one minute, so every turn reads the memory of
 /// the rounds before it, however slow the model: the run measures memory, not a race.</item>
 /// <item>A failed turn-final job is tried as often as in production (8 times), but <see cref="HarnessOptions.FinalRetryDelay"/> apart at first
-/// (2 s, doubling: about 4 minutes in all, not about an hour), so the harness gives up only what production would, within minutes, and the run goes
+/// (2 s, doubling: about 4 minutes in all, not about an hour), so the harness gives up only what production would, and sooner, and the run goes
 /// on (<see cref="AdventureRun"/> skips it).</item>
 /// <item>The embedder sweeps for memories without a vector every <see cref="EmbeddingSweep"/>, not every minute: a round archived while a batch
 /// was out is embedded seconds later, so probes do not wait a minute for it.</item>

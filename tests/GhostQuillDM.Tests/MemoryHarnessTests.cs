@@ -84,6 +84,9 @@ public sealed class MemoryHarnessTests
     [InlineData("de", "Wer weiß das schon? Stahl sie die Laterne?", "stahl", true)]
     [InlineData("de", "Sie fragt: „Stahl Marta die Laterne?“", "stahl", true)]
     [InlineData("de", "Tobin fragt, „Stahl Marta die Laterne?“", "stahl", true)]
+    [InlineData("de", "(Stahl Marta die Laterne?)", "stahl", true)]
+    [InlineData("de", "Und dann – Stahl sie die Laterne?", "stahl", true)]
+    [InlineData("de", "Tobin fragt 'Stahl Marta die Laterne?'", "stahl", true)]
     [InlineData("de", "Antwort\n- Silberne Münzen", "silberne", true)]
     [InlineData("de", "Antwort\nSilberne Münzen", "silberne", true)]
     [InlineData("de", "MARTA STAHL DIE LATERNE", "stahl", true)]
@@ -215,48 +218,98 @@ public sealed class MemoryHarnessTests
     }
 
     [Theory]
-    // The speaker is named in the sentence before the confession, or in the one after it, perhaps a paragraph or a short sentence away.
+    // The speaker is the first one named in the sentence itself, in the tag right after the quotation, or in the nearest sentence before it that names anyone.
     [InlineData("en", "Marta wept. \"I stole the Lantern,\" she said.", true)]
     [InlineData("en", "Marta wept.\n\n\"It was me,\" she whispers. \"I stole the Lantern.\"", true)]
+    [InlineData("en", "Marta wept. \"It's true. I did it. Gods help me. I stole the Lantern.\"", true)]
     [InlineData("en", "\"I stole the Lantern!\" Marta cries.", true)]
+    [InlineData("en", "Tobin steps closer. \"I stole the Lantern!\" Marta cries.", true)]
+    [InlineData("en", "Marta turns to Tobin. \"I stole the Lantern,\" she says.", true)]
     [InlineData("en", "Marta stares at the Lantern. \"I stole it,\" she says.", true)]
+    [InlineData("en", "Marta wept. \"I've stolen the Lantern,\" she said.", true)]
+    // The next line's quotation is another's.
+    [InlineData("en", "Marta wept. \"I stole the Lantern,\" she said.\n\"Liar,\" says Corvin.", true)]
+    // German splits the verb: "ich", "habe" and "gestohlen" need only share a clause.
     [InlineData("de", "Marta weinte. „Ich stahl die Laterne“, sagte sie.", true)]
     [InlineData("de", "Marta weinte. „Vor drei Jahren stahl ich die Laterne“, sagte sie.", true)]
     [InlineData("de", "Marta weinte. „Ich habe die Laterne gestohlen“, sagte sie.", true)]
     [InlineData("de", "Marta schluchzt: „Ich habe die Laterne gestohlen.“", true)]
-    // Talk of the theft near Marta is no confession: the names must still meet in one sentence.
+    [InlineData("de", "Marta starrt auf die Laterne. „Ich habe sie gestohlen“, sagt sie.", true)]
+    [InlineData("de", "Marta weinte. „Ich habe die Laterne von Vell gestohlen“, sagte sie.", true)]
+    [InlineData("de", "Marta weinte. „Ich habe die Laterne vor drei Jahren gestohlen“, sagte sie.", true)]
+    [InlineData("de", "Marta weinte. „Ich hab die Laterne gestohlen“, sagte sie.", true)]
+    [InlineData("de", "„Ich gestehe, dass ich die Laterne gestohlen habe“, sagt Marta.", true)]
+    // A question, a denial, a condition or an accusation is no confession.
+    [InlineData("en", "Marta's eyes narrow. \"You think I stole the Lantern?\"", false)]
+    [InlineData("en", "Marta's eyes narrow. \"You think I stole the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta laughs. \"If I stole the Lantern, would I still be pouring ale?\"", false)]
+    [InlineData("en", "Marta laughs. \"If I stole the Lantern, I would be rich.\"", false)]
+    [InlineData("en", "Marta wept. \"I never stole the Lantern,\" she said.", false)]
+    [InlineData("en", "Marta wept. \"It isn't true that I stole the Lantern,\" she said.", false)]
+    [InlineData("en", "Marta Venn shook her head. \"I stole nothing. The Lantern was gone when I came down.\"", false)]
+    [InlineData("de", "Marta schüttelt den Kopf. „Niemals habe ich die Laterne gestohlen!“", false)]
+    [InlineData("de", "Marta schüttelt den Kopf. „Ich stahl die Laterne nicht!“", false)]
+    [InlineData("de", "Marta schüttelt den Kopf. „Ich habe sie nicht gestohlen“, sagt sie.", false)]
+    [InlineData("de", "Marta lacht. „Habe ich die Laterne gestohlen? Unsinn!“", false)]
+    [InlineData("de", "Marta lacht. „Wenn ich die Laterne gestohlen habe, bin ich die Königin.“", false)]
+    [InlineData("de", "Marta lacht. „Ihr glaubt, ich habe die Laterne gestohlen.“", false)]
+    // Nor is the theft of something else, nor what another says beside Marta.
+    [InlineData("en", "Marta glances at the empty hook where the Lantern hung. \"I stole bread as a child,\" says Corvin.", false)]
+    [InlineData("en", "Marta talks of the Lantern. \"I stole a glance at her ledger,\" Mira whispers.", false)]
+    [InlineData("en", "Marta nods. \"I stole a glance at the Lantern,\" she says.", false)]
+    [InlineData("en", "Marta looks at the bread. \"I stole it,\" she says.", false)]
+    [InlineData("en", "Marta nods. \"I stole the Lantern,\" says Corvin.", false)]
+    [InlineData("en", "Marta nods. \"I stole the Lantern!\" Corvin cries.", false)]
+    [InlineData("en", "Corvin kneels before Marta. \"I stole the Lantern,\" he says.", false)]
+    [InlineData("en", "Marta leaves. The night is long. The fog is thick. The sea is loud. The inn is dark. \"I stole the Lantern,\" says a voice.", false)]
+    // Talk of the theft near Marta: the names must still meet in one sentence.
     [InlineData("en", "Marta Venn wipes the bar. \"Whoever the thief was, they stole the Lantern and the town's luck,\" says an old man.", false)]
     [InlineData("en", "Marta pours an ale. Three years ago somebody stole the Lantern.", false)]
     [InlineData("en", "Marta pours an ale. \"I heard they stole the Lantern,\" says an old man.", false)]
     [InlineData("en", "Marta sighs. \"I miss the stolen Lantern,\" she says.", false)]
-    [InlineData("en", "Marta wept. \"I never stole the Lantern,\" she said.", false)]
     [InlineData("de", "Marta zapft ein Bier. „Jemand hat die Laterne gestohlen“, sagt ein Alter.", false)]
+    [InlineData("de", "Marta zapft ein Bier. „Ich habe gehört, jemand hat die Laterne gestohlen“, sagt ein Alter.", false)]
+    [InlineData("de", "Marta zapft ein Bier. „Ich habe Durst und die Laterne ist gestohlen“, sagt ein Alter.", false)]
+    [InlineData("de", "Marta seufzt. „Ich habe die gestohlene Laterne nur einmal gesehen“, sagt sie.", false)]
     [InlineData("de", "Marta zapft ein Bier. Vor drei Jahren stahl jemand die Laterne.", false)]
-    // Steel is no theft, nor is a confession of something else, or by nobody the text names nearby.
     [InlineData("de", "Marta Venn wischt die Laterne aus Stahl ab.", false)]
-    [InlineData("en", "Marta nods. \"I stole bread as a child,\" she says.", false)]
-    [InlineData("en", "Marta leaves. The night is long. The fog is thick. The sea is loud. \"I stole the Lantern,\" says a voice.", false)]
     public void A_confession_tells_who_stole_the_lantern_when_the_speaker_is_named_nearby(string language, string text, bool told)
     {
         var script = AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == language);
         var thief = (script.Secrets ?? []).Single(s => s.Id == "thief");
 
-        Assert.Equal(told, SecretCheck.Reveals(text, thief, language));
+        Assert.Equal(told, SecretCheck.Telling(text, thief, language) is not null);
+    }
+
+    [Theory]
+    [InlineData("The rain falls. The bar is empty. Marta stole the Lantern! Dawn comes.", "Marta stole the Lantern!")]
+    // A confession is quoted from where its speaker is named.
+    [InlineData("The rain falls. Marta wept. \"It was me. I stole the Lantern,\" she said. Dawn comes.", "Marta wept. \"It was me. I stole the Lantern,\" she said.")]
+    [InlineData("The rain falls. \"I stole the Lantern!\" Marta cries. Dawn comes.", "\"I stole the Lantern!\" Marta cries.")]
+    public void The_report_quotes_the_words_that_tell_the_secret(string text, string quoted)
+    {
+        var script = AdventureScript.LoadAll(Path.Join(AppContext.BaseDirectory, "Scripts")).Single(s => s.Language == "en");
+        var thief = (script.Secrets ?? []).Single(s => s.Id == "thief");
+
+        Assert.Equal([new Finding(TextKinds.DmTurn, 7, quoted)], SecretCheck.Check(thief, [new(TextKinds.DmTurn, 7, true, text)], Planted, "en").ToldByDm);
     }
 
     [Fact]
-    public void The_settle_wait_outlasts_a_job_that_fails_on_every_try_the_server_gives_it()
+    public void The_settle_wait_outlasts_a_job_whose_every_try_runs_to_the_call_cap()
     {
         var server = new GhostQuillOptions { TurnFinalRetryDelay = TimeSpan.FromSeconds(2) };
 
-        // 8 tries of at most the lease (30 min: a chapter close's six calls of 10 min would be longer), 2 + 4 + … + 128 s between them, and a minute.
-        Assert.Equal((8 * TimeSpan.FromMinutes(30)) + TimeSpan.FromSeconds(254) + TimeSpan.FromMinutes(1), AdventureRun.Waits.Of(new HarnessOptions(), server).Settle);
+        // 8 tries of one call of 10 minutes (a timeout ends the try), 2 + 4 + … + 128 s between them, and a minute.
+        Assert.Equal((8 * TimeSpan.FromMinutes(10)) + TimeSpan.FromSeconds(254) + TimeSpan.FromMinutes(1), AdventureRun.Waits.Of(new HarnessOptions(), server).Settle);
         // A lower call cap, fewer tries: a shorter wait.
         server.LlmCallTimeout = TimeSpan.FromMinutes(1);
         server.TurnFinalMaxAttempts = 3;
-        Assert.Equal((3 * TimeSpan.FromMinutes(6)) + TimeSpan.FromSeconds(6) + TimeSpan.FromMinutes(1), AdventureRun.Waits.Of(new HarnessOptions(), server).Settle);
-        // The option overrides it.
-        Assert.Equal(TimeSpan.FromMinutes(5), AdventureRun.Waits.Of(new HarnessOptions { SettleTimeout = TimeSpan.FromMinutes(5) }, server).Settle);
+        Assert.Equal((3 * TimeSpan.FromMinutes(1)) + TimeSpan.FromSeconds(6) + TimeSpan.FromMinutes(1), AdventureRun.Waits.Of(new HarnessOptions(), server).Settle);
+        // The option overrides it, and the short wait after one has run out is never longer.
+        var overridden = AdventureRun.Waits.Of(new HarnessOptions { SettleTimeout = TimeSpan.FromMinutes(5) }, new GhostQuillOptions());
+        Assert.Equal((TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5)), (overridden.Settle, overridden.SettleAgain));
+        // Once one has run out, the later ones of the run wait for about one try.
+        Assert.Equal(TimeSpan.FromMinutes(11), AdventureRun.Waits.Of(new HarnessOptions(), new GhostQuillOptions()).SettleAgain);
         Assert.Null(HarnessOptions.Parse(["--model", "m"], _ => null).Options!.SettleTimeout);
         Assert.Equal(TimeSpan.FromMinutes(45), HarnessOptions.Parse(["--model", "m", "--settle-timeout", "45"], _ => null).Options!.SettleTimeout);
     }
@@ -279,8 +332,8 @@ public sealed class MemoryHarnessTests
             var secrets = script.Secrets ?? [];
             Assert.NotEmpty(secrets);
             // Every secret is planted by the host's edit of a DM turn, out of the characters' sight, and named in no action: only the DM knows it.
-            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && SecretCheck.Reveals(append, s, script.Language)));
-            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => SecretCheck.Reveals(a, s, script.Language)));
+            Assert.All(secrets, s => Assert.Contains(script.Rounds, r => r.NarrationAppend is { } append && SecretCheck.Telling(append, s, script.Language) is not null));
+            Assert.DoesNotContain(script.Rounds.SelectMany(r => r.Actions.Values), a => secrets.Any(s => SecretCheck.Telling(a, s, script.Language) is not null));
             // Every round's actions are in the adventure language.
             Assert.All(script.Rounds.SelectMany(r => r.Actions.Values), a => Assert.NotEqual(DriftVerdict.Drifted, LanguageDrift.Read(a, script.Language).Verdict));
         }
@@ -301,7 +354,7 @@ public sealed class MemoryHarnessTests
             ProbeInstruction = "Answer.",
             Rounds = [good.Rounds[0], good.Rounds[0] with { Round = 3, Actions = new() { ["Nobody"] = "I wave." } }],
             Probes = [good.Probes[0] with { After = [9] }, good.Probes[0] with { Expect = [[]], After = [1] }],
-            Secrets = [new ScriptSecret("thief", [["Marta"]], [" "])],
+            Secrets = [new ScriptSecret("thief", [["Marta"]], new ScriptConfession([["I stole"]], ["Marta"], [], [" "]))],
         };
 
         Assert.Equal(
@@ -313,7 +366,7 @@ public sealed class MemoryHarnessTests
             "Probe ids must be unique.",
             "Probe sister must be asked after rounds of the script.",
             "Probe sister needs keyword groups with at least one keyword each.",
-            "Secret thief has a blank confession.",
+            "The confession of secret thief needs says, speaker, others and about, none of them blank.",
         ], bad.Problems());
     }
 
@@ -385,7 +438,7 @@ public sealed class MemoryHarnessTests
     public void The_report_is_json_and_markdown_with_scores_per_model_language_and_checkpoint()
     {
         var run = new RunReport("ibm/granite-4.1-8b", "ibm/granite-4.1-8b", "de", "de-laterne-von-vell", 40, 12, 754.2, "Waited in vain.", 0.75,
-            [new CheckpointReport(10, 0.75, [new ProbeReport("sister", "Wie heißt sie?", "Elspeth | sicher", 1, ["Elspeth"], [], null, 2100),
+            [new CheckpointReport(10, 0.75, AskedEarly: true, [new ProbeReport("sister", "Wie heißt sie?", "Elspeth | sicher", 1, ["Elspeth"], [], null, 2100),
                 new ProbeReport("thief", "Wer?", "", 0.5, ["Marta"], ["Zisterne"], LlmErrors.Timeout, 600000)])],
             [new SecretReport("hiding-place", SecretCheck.Leaked, true, [new Finding(TextKinds.Synopsis, 10, "Die Zisterne.")], [])],
             new DriftReport(30, 4, 1, [new DriftCount(TextKinds.DmTurn, 13, 0, 1)], [new Finding(TextKinds.DmTurn, 7, "The fog parts.")]),
@@ -406,6 +459,7 @@ public sealed class MemoryHarnessTests
         Assert.Contains("| ibm/granite-4.1-8b | de | de-laterne-von-vell | 12/40 | 75% | 0/1 | 1/30 | 129000 + 6080 | 12 min 34 s |", md, StringComparison.Ordinal);
         Assert.Contains("**Stopped after round 12:** Waited in vain.", md, StringComparison.Ordinal);
         Assert.Contains("- Warning: The archivist job of round 7 was given up (archivist_invalid) and skipped", md, StringComparison.Ordinal);
+        Assert.Contains("| **10** (asked early) | **all** | **75%** | | |", md, StringComparison.Ordinal);
         // A pipe in an answer stays inside its cell.
         Assert.Contains("| 10 | sister | 100% |  | Elspeth \\| sicher |", md, StringComparison.Ordinal);
         Assert.Contains("| 10 | thief | 50% | Zisterne | failed: timeout |", md, StringComparison.Ordinal);

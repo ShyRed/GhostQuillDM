@@ -32,11 +32,11 @@ public static class ProbeScoring
     /// <summary>The endings of German and English inflection a keyword's word may take: genitive and plural.</summary>
     public static readonly IReadOnlyList<string> Endings = ["s", "es", "n", "en"];
 
-    /// <summary>What ends a sentence or announces one, so the next word has a capital whatever it is.</summary>
-    private static readonly SearchValues<char> SentenceEnds = SearchValues.Create(".!?…:");
+    /// <summary>What ends a sentence or may announce one, so the next word has a capital whatever it is.</summary>
+    private static readonly SearchValues<char> SentenceStarts = SearchValues.Create(".!?…:([–—");
 
     /// <summary>Quotation marks; one right before a word opens a quotation.</summary>
-    private static readonly SearchValues<char> Quotes = SearchValues.Create("\"„“”»«‚‘›‹");
+    private static readonly SearchValues<char> Quotes = SearchValues.Create("\"'„“”»«‚‘›‹");
 
     /// <summary>A word of a text; <paramref name="Noun"/>: written with a capital that its place does not explain, as German writes nouns.</summary>
     private readonly record struct Word(string Text, bool Noun);
@@ -54,24 +54,33 @@ public static class ProbeScoring
         return new ProbeScore(expect.Count == 0 ? 0 : (double)matched.Count / expect.Count, matched, missing);
     }
 
-    /// <summary>Whether <paramref name="text"/>, written in <paramref name="language"/>, names any of <paramref name="keywords"/>.</summary>
-    public static bool NamesAny(string text, IReadOnlyList<string> keywords, string language)
+    /// <summary>Whether <paramref name="text"/>, written in <paramref name="language"/>, names any of <paramref name="keywords"/>; <paramref name="exact"/>: without endings or typos.</summary>
+    public static bool NamesAny(string text, IReadOnlyList<string> keywords, string language, bool exact = false) =>
+        FirstNamed(text, keywords, language, exact) is not null;
+
+    /// <summary>Which word of <paramref name="text"/> (from 0) is the first that names any of <paramref name="keywords"/>; null when none does.</summary>
+    internal static int? FirstNamed(string text, IReadOnlyList<string> keywords, string language, bool exact = false)
     {
         var words = Read(text, language);
-        return keywords.Any(k => Mentions(words, k));
+        return keywords.Select(k => FirstAt(words, k, exact)).Min();
     }
 
-    private static bool Mentions(IReadOnlyList<Word> words, string keyword)
+    private static bool Mentions(IReadOnlyList<Word> words, string keyword) => FirstAt(words, keyword, exact: false) is not null;
+
+    private static int? FirstAt(IReadOnlyList<Word> words, string keyword, bool exact)
     {
         var wanted = Words(keyword);
-        return wanted.Count > 0 && Enumerable.Range(0, Math.Max(0, words.Count - wanted.Count + 1)).Any(start => MatchesAt(words, wanted, start));
+        return wanted.Count == 0 ? null
+            : Enumerable.Range(0, Math.Max(0, words.Count - wanted.Count + 1)).Where(start => MatchesAt(words, wanted, start, exact))
+                .Select(start => (int?)start).FirstOrDefault();
     }
 
-    private static bool MatchesAt(IReadOnlyList<Word> words, IReadOnlyList<string> wanted, int start)
+    private static bool MatchesAt(IReadOnlyList<Word> words, IReadOnlyList<string> wanted, int start, bool exact)
     {
         // A phrase is itself however a model capitalizes it ("die Linke Hand"); a single word in lower case is no noun.
         var otherWord = wanted.Count == 1 && words[start].Noun && char.IsLower(wanted[0][0]);
-        return !otherWord && wanted.Select((w, i) => (Wanted: w, At: start + i)).All(x => Close(words[x.At].Text, x.Wanted));
+        return !otherWord && wanted.Select((w, i) => (Wanted: w, At: start + i)).All(x => exact
+            ? string.Equals(words[x.At].Text, x.Wanted, StringComparison.OrdinalIgnoreCase) : Close(words[x.At].Text, x.Wanted));
     }
 
     /// <summary>Whether <paramref name="word"/> is <paramref name="wanted"/>, ignoring case, or within the tolerance (see <see cref="ProbeScoring"/>).</summary>
@@ -102,7 +111,7 @@ public static class ProbeScoring
 
     /// <summary>
     /// The words of a text in <paramref name="language"/>, each with whether it is written as a German noun: with a capital (not all in capitals)
-    /// that its place does not explain. The first word of a line, a sentence (also after a colon) or a quotation has a capital whatever it is. In
+    /// that its place does not explain. The first word of a line, a sentence (also after a colon, a dash or an opening bracket) or a quotation has a capital whatever it is. In
     /// other languages no word is: a capital there is a title or a name.
     /// </summary>
     private static List<Word> Read(string text, string language)
@@ -115,7 +124,7 @@ public static class ProbeScoring
             {
                 var start = line.IndexOf(word, end, StringComparison.Ordinal);
                 var gap = line.AsSpan(end, start - end);
-                var opens = end == 0 || gap.ContainsAny(SentenceEnds) || Quotes.Contains(gap[^1]);
+                var opens = end == 0 || gap.ContainsAny(SentenceStarts) || Quotes.Contains(gap[^1]);
                 read.Add(new Word(word, language == "de" && !opens && char.IsUpper(word[0]) && word.Any(char.IsLower)));
                 end = start + word.Length;
             }

@@ -70,8 +70,8 @@ public sealed record HarnessOptions
     public TimeSpan TurnTimeout { get; init; } = TimeSpan.FromMinutes(20);
 
     /// <summary>
-    /// The longest the background memory work (Archivist, chapters) may take to settle before probes are asked; null: as long as the server may try
-    /// one failing job, from its retry schedule and call cap (<see cref="AdventureRun.Waits"/>).
+    /// The longest the background memory work (Archivist, chapters) may take to settle before probes are asked; null: as long as a job takes
+    /// whose every try runs to the call cap, from the server's retry schedule (<see cref="AdventureRun.Waits"/>).
     /// </summary>
     public TimeSpan? SettleTimeout { get; init; }
 
@@ -104,8 +104,9 @@ public sealed record HarnessOptions
           --rounds <n>                 Play at most n rounds of each script (probes after them are skipped).
           --turn-timeout <minutes>     How long a DM turn may wait for the Archivist (default 20); the harness waits for the turn
                                        that long plus the server's own call bounds.
-          --settle-timeout <minutes>   The longest the memory work may take to settle before probes (default: as long as the server
-                                       may take to give up a failing job, about 4 hours; it ends as soon as the work is done).
+          --settle-timeout <minutes>   The longest the memory work may take to settle before probes (default: about 85, as long as
+                                       a job takes whose 8 tries all time out); it ends as soon as the work is done, and once
+                                       it has run out, later waits of the run are short.
         """;
 
     /// <summary>The options from the command line, or why they are not valid. The API key falls back to <see cref="ApiKeyVariable"/>.</summary>

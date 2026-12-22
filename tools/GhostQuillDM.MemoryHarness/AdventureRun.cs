@@ -43,16 +43,13 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
 
     private readonly List<string> _warnings = [];
 
+    /// <summary>Whether a wait for the memory work has run out in this run.</summary>
+    private bool _settleRanOut;
+
     /// <summary>Whether the embeddings endpoint was reported failing (warned once).</summary>
     private bool _embeddingsFailed;
 
     private string UtilityModel => options.UtilityModel ?? model;
-
-    /// <summary>
-    /// The most LLM calls one try of a turn-final job makes: a chapter close's summary, synopsis and shorter synopsis, each with the retry of a
-    /// reply that is not valid JSON. (An Archivist pass makes two.)
-    /// </summary>
-    private const int PassCalls = 6;
 
     /// <summary>The run's users (the host, and each character's player by the character's name) and its adventure and provider.</summary>
     private sealed record RunUsers(ServerApi Host, Dictionary<string, ServerApi> Players, long AdventureId, long ProviderId);
@@ -62,28 +59,29 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
     /// Archivist (<see cref="HarnessOptions.TurnTimeout"/>), then make its call and one automatic retry and, for a broken tag line, the tag extraction,
     /// each up to the call cap after the retry delay, and may first queue behind a background call of the provider (one call at a time); the start
     /// makes two such turns' calls (the bible and the opening); a probe makes one call, perhaps after a queued one. The memory work may take as long
-    /// to settle as the server may take to give up one job (<see cref="GivingUp"/>), unless <see cref="HarnessOptions.SettleTimeout"/> says otherwise.
+    /// to settle as a job whose every try runs to the call cap (<see cref="GivingUp"/>), unless <see cref="HarnessOptions.SettleTimeout"/> says otherwise;
+    /// once that has run out, the later waits of the run are for about one try (<see cref="SettleAgain"/>), so a hanging model costs hours, not a day.
     /// </summary>
-    internal sealed record Waits(TimeSpan Turn, TimeSpan Opening, TimeSpan Probe, TimeSpan Settle)
+    internal sealed record Waits(TimeSpan Turn, TimeSpan Opening, TimeSpan Probe, TimeSpan Settle, TimeSpan SettleAgain)
     {
         /// <summary>The waits for the harness's options and the server's own bounds.</summary>
         public static Waits Of(HarnessOptions options, GhostQuillOptions server)
         {
             var call = server.LlmCallTimeout + server.LlmRetryDelay;
+            var settle = options.SettleTimeout ?? (GivingUp(server) + Margin);
+            var again = server.LlmCallTimeout + Margin;
             return new Waits(options.TurnTimeout + (4 * call) + Margin, (6 * call) + Margin, (2 * call) + Margin,
-                options.SettleTimeout ?? (GivingUp(server) + Margin));
+                settle, again < settle ? again : settle);
         }
 
         /// <summary>
-        /// The longest a turn-final job may take until the server gives it up: each of its tries, and the retry delay between two, doubling. A try
-        /// makes at most <see cref="PassCalls"/> calls, each up to the call cap, and loses its job when its lease runs out.
+        /// How long a turn-final job takes until the server gives it up when every try runs to the call cap: a timeout ends the try, so each is one
+        /// call, with the retry delay between two, doubling.
         /// </summary>
         private static TimeSpan GivingUp(GhostQuillOptions server)
         {
-            var calls = PassCalls * server.LlmCallTimeout;
-            var pass = calls < server.TurnFinalLeaseTimeout ? calls : server.TurnFinalLeaseTimeout;
             var tries = Math.Max(1, server.TurnFinalMaxAttempts);
-            return (tries * pass) + (server.TurnFinalRetryDelay * (Math.Pow(2, tries - 1) - 1));
+            return (tries * server.LlmCallTimeout) + (server.TurnFinalRetryDelay * (Math.Pow(2, tries - 1) - 1));
         }
     }
 
@@ -331,13 +329,13 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
     private async Task<CheckpointReport> CheckpointAsync(HarnessHost host, RunUsers users, int round, IReadOnlyList<ScriptProbe> probes, Waits waits,
         CancellationToken ct)
     {
-        await SettleAsync(host, users, Invariant($"the probes after round {round}"), waits, ct);
+        var settled = await SettleAsync(host, users, Invariant($"the probes after round {round}"), waits, ct);
         var reports = new List<ProbeReport>();
         foreach (var probe in probes)
         {
             reports.Add(await ProbeAsync(host, users, round, probe, waits, ct));
         }
-        var checkpoint = new CheckpointReport(round, reports.Average(r => r.Score), reports);
+        var checkpoint = new CheckpointReport(round, reports.Average(r => r.Score), AskedEarly: !settled, reports);
         log.WriteLine(Invariant($"  {model} {script.Language}: probes after round {round}: {checkpoint.Score * 100:0}%."));
         return checkpoint;
     }
@@ -395,14 +393,16 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
     /// embeddings endpoint every memory has its vector or a recorded failure, unless the endpoint itself fails (the provider reports its newest
     /// failure): then the memories it cannot embed are not waited for, and the report warns once. A job the server gave up (its hook failed on every try: an Archivist reply
     /// that never validates) is skipped by the host's admin, as an admin would, so the later rounds go ahead; that round's work never happens, which
-    /// the report's warnings say. Work that has not settled within <see cref="Waits.Settle"/> is a warning too, and the run goes on.
+    /// the report's warnings say. Work that has not settled within <see cref="Waits.Settle"/> is a warning too, and the run goes on:
+    /// its later waits are short (<see cref="Waits.SettleAgain"/>), but the work goes on meanwhile. Returns whether it has settled.
     /// </summary>
-    private async Task SettleAsync(HarnessHost host, RunUsers users, string what, Waits waits, CancellationToken ct)
+    private async Task<bool> SettleAsync(HarnessHost host, RunUsers users, string what, Waits waits, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         var skipped = new HashSet<long>();
         var unsettled = (Jobs: 0L, Vectors: 0L);
-        while (clock.Elapsed < waits.Settle)
+        var wait = _settleRanOut ? waits.SettleAgain : waits.Settle;
+        while (clock.Elapsed < wait)
         {
             var jobs = await users.Host.GetAsync("/api/admin/turn-final-jobs", ct);
             foreach (var job in (jobs as JsonArray ?? []).OfType<JsonObject>().Where(j => j["adventureId"]?.GetValue<long>() == users.AdventureId))
@@ -417,7 +417,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
             unsettled = await UnsettledAsync(host, users.AdventureId, await EmbeddingsWorkAsync(users, ct), ct);
             if (unsettled is (0, 0))
             {
-                return;
+                return true;
             }
             if (unsettled.Vectors > 0)
             {
@@ -426,7 +426,9 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
             }
             await Task.Delay(PollInterval, ct);
         }
-        Warn(Invariant($"The memory work had not settled after {waits.Settle.TotalMinutes:0.#} minutes before {what} ({unsettled.Jobs} turn-final jobs pending or running, {unsettled.Vectors} memories without a vector); the run went on."));
+        _settleRanOut = true;
+        Warn(Invariant($"The memory work had not settled after {wait.TotalMinutes:0.#} minutes before {what} ({unsettled.Jobs} turn-final jobs pending or running, {unsettled.Vectors} memories without a vector); the run went on."));
+        return false;
     }
 
     /// <summary>

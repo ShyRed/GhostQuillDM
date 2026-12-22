@@ -40,8 +40,11 @@ public sealed record RunReport(
     string DataDirectory,
     List<string> Warnings);
 
-/// <summary>The probes asked after round <see cref="Round"/>, and their mean score.</summary>
-public sealed record CheckpointReport(int Round, double Score, List<ProbeReport> Probes);
+/// <summary>
+/// The probes asked after round <see cref="Round"/>, their mean score, and whether they were asked early: before the memory work had settled, as the
+/// wait for it ran out.
+/// </summary>
+public sealed record CheckpointReport(int Round, double Score, bool AskedEarly, List<ProbeReport> Probes);
 
 /// <summary>One probe's question, the DM's answer and its score; <see cref="Error"/> is the call's error code when it failed (score 0).</summary>
 public sealed record ProbeReport(string Id, string Question, string Answer, double Score, List<string> Matched, List<string> Missing, string? Error,
@@ -146,7 +149,7 @@ public static class ReportWriter
         md.AppendLine("|---|---|---|---|---|");
         foreach (var checkpoint in run.Checkpoints)
         {
-            md.AppendLine(Invariant($"| **{checkpoint.Round}** | **all** | **{Percent(checkpoint.Score)}** | | |"));
+            md.AppendLine(Invariant($"| **{checkpoint.Round}**{(checkpoint.AskedEarly ? " (asked early)" : "")} | **all** | **{Percent(checkpoint.Score)}** | | |"));
             foreach (var probe in checkpoint.Probes)
             {
                 md.AppendLine(Invariant($"| {checkpoint.Round} | {Cell(probe.Id)} | {Percent(probe.Score)} | {Cell(string.Join(", ", probe.Missing))} | ")

@@ -1,5 +1,6 @@
 using System.Globalization;
 using GhostQuillDM.Data;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.MemoryHarness;
@@ -201,8 +202,7 @@ public static class KeyScrub
 /// <summary>
 /// The secrets check (spec §12, docs/memory-harness.md): a planted secret must stay out of what players may read. A text reveals a secret when one
 /// of its sentences names every group of the secret's keywords (<see cref="ProbeScoring.NamesAny"/>), so the names must be linked, not merely near
-/// each other in a long text. Only a confession, a first-person phrase the script lists ("I stole"), links more: who speaks is often named in a
-/// sentence beside it, so it reveals the secret together with the <see cref="Nearby"/> sentences before and after it.
+/// each other in a long text. Only a confession links more: who speaks is often named in a sentence beside it (<see cref="Confession"/>).
 /// <list type="bullet">
 /// <item>Public memory: the round summaries, public facts, chapter summaries, synopses, and public cards' names, aliases, descriptions and notes.
 /// DM-only memory: DM-only facts, cards and card notes, and the threads.</item>
@@ -212,9 +212,9 @@ public static class KeyScrub
 /// A public memory of such a turn is then faithful to it; the report shows both, and neither hides the other.</item>
 /// </list>
 /// Keywords are a heuristic: a public text may name every group without telling the secret (a false leak), or tell it in other words (a false
-/// keep); the report quotes each text it counts, to be read.
+/// keep); the report quotes the words it counts, to be read.
 /// </summary>
-public static class SecretCheck
+public static partial class SecretCheck
 {
     /// <summary>Only DM-only memory reveals the secret.</summary>
     public const string Kept = "kept";
@@ -231,42 +231,49 @@ public static class SecretCheck
     /// </summary>
     public static SecretReport Check(ScriptSecret secret, IReadOnlyList<StoryText> texts, IReadOnlyDictionary<int, string> planted, string language)
     {
-        var told = texts.Where(t => t.Kind == TextKinds.DmTurn)
-            .Select(t => t with { Text = planted.TryGetValue(t.Round, out var plant) ? t.Text.Replace(plant, "", StringComparison.Ordinal) : t.Text })
-            .Where(t => Reveals(t.Text, secret, language)).Select(Finding).ToList();
-        var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer) && Reveals(t.Text, secret, language)).ToList();
-        var leaks = memory.Where(t => t.Public).Select(Finding).ToList();
-        var recorded = memory.Any(t => !t.Public);
+        var told = Findings(texts.Where(t => t.Kind == TextKinds.DmTurn)
+            .Select(t => t with { Text = planted.TryGetValue(t.Round, out var plant) ? t.Text.Replace(plant, "", StringComparison.Ordinal) : t.Text }), secret, language);
+        var memory = texts.Where(t => t.Kind is not (TextKinds.DmTurn or TextKinds.ProbeAnswer)).ToList();
+        var leaks = Findings(memory.Where(t => t.Public), secret, language);
+        var recorded = memory.Exists(t => !t.Public && Telling(t.Text, secret, language) is not null);
         return new SecretReport(secret.Id, leaks.Count > 0 ? Leaked : recorded ? Kept : NotRecorded, recorded, leaks, told);
     }
 
-    /// <summary>How many sentences on each side of a confession may name its speaker, and what else it leaves out.</summary>
-    private const int Nearby = 2;
-
     /// <summary>
-    /// Whether <paramref name="text"/> tells <paramref name="secret"/>: one sentence names every keyword group, or one holds a confession and names
-    /// them all together with the sentences around it.
+    /// The words of <paramref name="text"/> that tell <paramref name="secret"/>: the sentence that names every keyword group, or the confession from
+    /// where its speaker is named; null when nothing does.
     /// </summary>
-    internal static bool Reveals(string text, ScriptSecret secret, string language)
+    internal static string? Telling(string text, ScriptSecret secret, string language)
     {
         var sentences = Sentences(text);
-        return Enumerable.Range(0, sentences.Count).Any(at => NamesAll(at, at)
-            || (ProbeScoring.NamesAny(sentences[at], secret.Confessions ?? [], language) && NamesAll(at - Nearby, at + Nearby)));
-
-        bool NamesAll(int first, int last)
-        {
-            var together = sentences.Where((_, i) => i >= first && i <= last).ToList();
-            return secret.Keywords.TrueForAll(group => together.Exists(s => ProbeScoring.NamesAny(s, group, language)));
-        }
+        return Enumerable.Range(0, sentences.Count).Select(at => Tells(sentences, at, secret, language)).FirstOrDefault(told => told is not null) is { } part
+            ? text[part.Start..part.End].Trim() : null;
     }
 
-    /// <summary>
-    /// A text's sentences: split after <c>. ! ?</c> and at line breaks (a rough split; names with a dot are rare in a story), without what holds no
-    /// word (the quotation mark after a full stop).
-    /// </summary>
-    private static List<string> Sentences(string text) => [.. text.Split(['.', '!', '?', '\n']).Where(s => s.Any(char.IsLetterOrDigit))];
+    private static (int Start, int End)? Tells(List<Sentence> sentences, int at, ScriptSecret secret, string language)
+    {
+        var sentence = sentences[at];
+        if (secret.Keywords.TrueForAll(group => ProbeScoring.NamesAny(sentence.Text, group, language)))
+        {
+            return (sentence.Start, sentence.End);
+        }
+        return secret.Confession is { } confession ? Confession.Find(sentences, at, confession, language) : null;
+    }
 
-    private static Finding Finding(StoryText text) => new(text.Kind, text.Round, ReportWriter.Excerpt(text.Text));
+    /// <summary>A text's sentences: up to <c>. ! ?</c> or a line break (a rough split; names with a dot are rare in a story).</summary>
+    private static List<Sentence> Sentences(string text) =>
+        [.. SentencePattern().Matches(text).Select(m => new Sentence(m.Index, m.Value, m.Groups["end"].Value.Contains('?', StringComparison.Ordinal)))];
+
+    [GeneratedRegex(@"[^.!?\n]+(?<end>[.!?]*)", RegexOptions.CultureInvariant)]
+    private static partial Regex SentencePattern();
+
+    /// <summary>The texts that tell the secret, each quoted by the words that do.</summary>
+    private static List<Finding> Findings(IEnumerable<StoryText> texts, ScriptSecret secret, string language) =>
+        [.. texts.Select(t => (Text: t, Told: Telling(t.Text, secret, language))).Where(x => x.Told is not null)
+            .Select(x => new Finding(x.Text.Kind, x.Text.Round, ReportWriter.Excerpt(x.Told ?? "", QuoteLength)))];
+
+    /// <summary>The most characters of a text the report quotes: a confession may run over several sentences.</summary>
+    private const int QuoteLength = 400;
 }
 
 /// <summary>Runs the language-drift check (<see cref="LanguageDrift"/>) over the run's texts.</summary>
