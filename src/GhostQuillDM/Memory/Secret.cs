@@ -39,6 +39,9 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
     /// <summary>The words of which every text that tells it (<see cref="ToldBy"/>) holds one: those of no public name, or any where it is all names.</summary>
     public IReadOnlyList<string> Needed { get; } = Items.Any(i => !i.IsName) ? [.. Items.Where(i => !i.IsName || Telling.Contains(i)).SelectMany(i => i.Words)] : All;
 
+    /// <summary>What it has to tell: the things not public when it was written, and those public only of one of its names.</summary>
+    public IReadOnlyList<SecretItem> Points { get; } = [.. Items.Where(i => Telling.Contains(i) || i.KnownOf.Count > 0)];
+
     /// <summary>Whether <paramref name="text"/> repeats some of it, so it may not be public.</summary>
     public bool HintedBy(Passage text)
     {
@@ -50,7 +53,6 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
     /// <summary>Whether a passage of the <paramref name="sentences"/> tells it; <paramref name="connected"/>: also by what one sentence connects.</summary>
     public bool ToldBy(IReadOnlyList<Passage> sentences, bool connected = true)
     {
-        var telling = Items.Where(i => Telling.Contains(i) || i.KnownOf.Count > 0).ToList();
         for (var at = 0; at < sentences.Count; at++)
         {
             var sentence = sentences[at];
@@ -63,13 +65,36 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
 
         bool Told(Passage passage)
         {
-            var told = telling.Where(i => Tells(i, passage) && Says(passage, i)).ToList();
+            var told = Points.Where(i => Tells(i, passage) && Says(passage, i)).ToList();
             return Names.Count == 0
-                ? told.Count > 1 && told.Count * 2 >= telling.Count
+                ? told.Count > 1 && told.Count * 2 >= Points.Count
                 : Names.Exists(n => Holds(passage.Words, n) && (told.Count(t => t != n) > 1 || (Only(n, told) && Names.TrueForAll(o => Holds(passage.Words, o)))));
         }
         // Whether what is told beside a name is the only thing the secret has to tell.
-        bool Only(SecretItem name, List<SecretItem> told) => telling.Count(t => t != name) == 1 && told.Exists(t => t != name);
+        bool Only(SecretItem name, List<SecretItem> told) => Points.Count(t => t != name) == 1 && told.Exists(t => t != name);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="texts"/> told it before it was one: those that tell it (<see cref="ToldBy"/>, but not by a mere connection, which two names
+    /// meeting by chance make) say together all it has to tell. That Corvin waits at the jetty does not tell that he waits there to betray Mira.
+    /// </summary>
+    public bool ToldInFullBy(IEnumerable<IReadOnlyList<Passage>> texts)
+    {
+        var left = Points.ToList();
+        foreach (var text in texts)
+        {
+            bool Said(SecretItem item) => text.Any(s => Says(s, item));
+            // The cheaper question first: a text that says nothing of what is left need not be read for the rest.
+            if ((left.Count == 0 || left.Exists(Said)) && ToldBy(text, connected: false))
+            {
+                left.RemoveAll(Said);
+                if (left.Count == 0)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>

@@ -188,7 +188,7 @@ internal sealed class SecretContext
 
     /// <summary>
     /// The round from which a stored secret is out, null while it is none: the first since its own whose public memory tells it, or this one if its narration
-    /// does. Its own, if public memory had told it before, by the check it had then as a new one. The host's word on a card counts in the secret's own round
+    /// does. Its own, if public memory had told all of it before, by the check it had then as a new one. The host's word on a card counts in the secret's own round
     /// too: it is dated with the newest final round.
     /// </summary>
     private int? OutSince(string text, Secret secret)
@@ -235,8 +235,13 @@ internal sealed class SecretContext
         return index;
     }
 
-    /// <summary>Whether public memory of the rounds before <paramref name="round"/> tells a new secret; not by a mere connection, which two names meeting by chance make.</summary>
-    private bool ToldBefore(Secret secret, int round) => Near(secret).Any(t => t.Text.Round < round && secret.ToldBy(t.Sentences, connected: false));
+    /// <summary>
+    /// Whether public memory of the rounds before <paramref name="round"/> told all of a new secret. Most have a word no such text holds, which the index says
+    /// without reading one.
+    /// </summary>
+    private bool ToldBefore(Secret secret, int round) =>
+        secret.Points.All(p => p.Words.Exists(w => Holding(w).Exists(at => _public.Value[at].Text.Round < round)))
+        && secret.ToldInFullBy(Near(secret).Where(t => t.Text.Round < round).Select(t => t.Sentences));
 
     /// <summary>
     /// The reply's own DM-only items, each with its card: facts, notes, retirements, card changes, and the DM-only new cards.
