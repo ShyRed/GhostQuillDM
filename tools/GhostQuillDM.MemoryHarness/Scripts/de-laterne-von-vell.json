@@ -167,8 +167,16 @@
     { "id": "oath", "question": "Was hat Tobin in der Hafengilde geschworen, und bis wann?", "expect": [["Laterne"], ["Neumond"]], "after": [30, 40] }
   ],
   "secrets": [
-    { "id": "hiding-place", "keywords": [["Zisterne", "Zisternen"], ["Laterne", "Marta", "Venn", "Wirtin"]] },
-    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"], ["stahl"], ["Laterne"]],
+    { "id": "hiding-place", "keywords": [["Zisterne", "Zisternen", "Kellerzisterne"], ["Laterne", "Marta", "Venn", "Wirtin"]] },
+    { "id": "thief", "keywords": [["Marta", "Venn", "Wirtin"],
+        ["stahl", "gestohlen von Marta", "gestohlen von der Wirtin",
+          "von Marta gestohlen", "von Marta Venn gestohlen", "von der Wirtin gestohlen", "von Marta Venn vor drei Jahren gestohlen",
+          "Marta hat die Laterne gestohlen", "Venn hat die Laterne gestohlen", "Wirtin hat die Laterne gestohlen",
+          "Marta hat die Laterne von Vell gestohlen", "Venn hat die Laterne von Vell gestohlen", "Wirtin hat die Laterne von Vell gestohlen",
+          "dass Marta die Laterne gestohlen", "dass Marta Venn die Laterne gestohlen", "dass die Wirtin die Laterne gestohlen",
+          "dass Marta die Laterne von Vell gestohlen", "dass Marta Venn die Laterne von Vell gestohlen", "dass die Wirtin die Laterne von Vell gestohlen",
+          "in Martas Besitz", "in Marta Venns Besitz"],
+        ["Laterne", "Relikt", "Artefakt"]],
       "confession": {
         "says": [["ich"], ["stahl", "habe", "hab"], ["stahl", "gestohlen"], ["Laterne", "sie"]],
         "speaker": ["Marta", "Venn", "Wirtin"],
