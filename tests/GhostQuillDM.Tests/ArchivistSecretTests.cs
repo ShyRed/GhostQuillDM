@@ -601,6 +601,64 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// A secret the Archivist's prompt has not shown for rounds (#74): no prompt shows an older fact, nor a card note behind two newer ones. The model then
+    /// tells it without a DM-only mark, in a round whose actions and narration name none of its people. It is withheld all the same, until the narration
+    /// tells it; from then on it stays public, also after the Archivist has marked it DM-only once more.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "en", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.",
+        "Marta confesses that she stole the Lantern of Vell and hid it in the cistern.")]
+    [InlineData(false, "de", "Laterne von Vell", "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.",
+        "Marta gesteht, dass sie die Laterne von Vell stahl und in der Zisterne versteckte.")]
+    [InlineData(true, "en", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "The rain falls on the roofs.", "Marta stole the Lantern.",
+        "Marta confesses that she stole the Lantern of Vell and hid it in the cistern.")]
+    [InlineData(true, "de", "Laterne von Vell", "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne.", "Der Regen fällt auf die Dächer.", "Marta hat die Laterne gestohlen.",
+        "Marta gesteht, dass sie die Laterne von Vell stahl und in der Zisterne versteckte.")]
+    public async Task A_secret_the_prompt_no_longer_shows_stays_guarded_until_it_is_found_out(bool asNote, string language, string lantern, string secret, string ordinary,
+        string leak, string confession)
+    {
+        const int leaked = 7;
+        const int found = 8;
+        string Planting() => asNote ? Result(ordinary, notes: [Note(lantern, secret, "dm_only")]) : Result(ordinary, [Fact(secret, "dm_only", "Marta Venn", lantern)]);
+        var table = await Playing(language, [.. Enumerable.Range(0, 11).Select(n => n == found ? confession : ordinary)], n => n switch
+        {
+            0 => Result(ordinary, newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")]),
+            1 or found + 1 => Planting(),
+            2 or 3 => Result(ordinary, notes: [Note(lantern, $"{ordinary} ({n})", "public")]),
+            leaked => Result($"{ordinary} {leak}", [Fact(leak, "public", lantern)], updates: [Update(lantern, "description", leak, "public")]),
+            > leaked => Result($"{ordinary} {leak}", [Fact(leak, "public", lantern)]),
+            _ => Result(ordinary),
+        }, fallback: 20);
+        for (var round = 1; round <= 11; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        Check(await SettledAsync(table, 10));
+        // The prompt is what it was: it never shows the secret again, neither when it leaks nor before.
+        var prompts = table.Llm.ArchivistRequests.Select(r => MessagesOf(r)[1].Content).ToList();
+        Assert.All(prompts.Take(found).Skip(asNote ? 4 : 0), prompt => Assert.DoesNotContain(secret, prompt, StringComparison.Ordinal));
+
+        foreach (var from in new[] { leaked, 0 })
+        {
+            Assert.True((await table.Admin.Rebuild(table.Id, from)).IsSuccessStatusCode);
+            Check(await SettledAsync(table, 10));
+        }
+        Assert.DoesNotContain(leak, CardOf(await table.Bob.CodexOk(table.Id), lantern).Description, StringComparison.Ordinal);
+
+        void Check(MemoryViewRow memory)
+        {
+            Assert.Equal(ordinary, SummaryOf(memory, leaked));
+            Assert.Equal("dm_only", Assert.Single(memory.Memories, m => m.Round == leaked && m.Text == leak).Visibility);
+            // Round 9 marks the secret DM-only again; that makes it no secret for round 10.
+            Assert.All(new[] { found, found + 2 }, round =>
+            {
+                Assert.Equal($"{ordinary} {leak}", SummaryOf(memory, round));
+                Assert.Equal("public", Assert.Single(memory.Memories, m => m.Round == round && m.Text == leak).Visibility);
+            });
+        }
+    }
+
     /// <summary>A public text withheld for a few words of a secret says ordinary things too: none of them is guarded after that, wherever the guard put it.</summary>
     [Theory]
     [InlineData("en", "The Lantern was seen near a cistern by the old ferryman of Saltmere.", "Lantern of Vell", "Marta Venn stole the Lantern of Vell and hides it in the cistern.",
