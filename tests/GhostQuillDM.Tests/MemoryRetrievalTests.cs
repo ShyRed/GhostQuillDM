@@ -30,8 +30,20 @@ public sealed class MemoryRetrievalTests : IDisposable
     {
         cards ??= [];
         players ??= [];
-        return new MemoryQuery(adventureId, round, language, [text], cards,
+        return new MemoryQuery(adventureId, round, language, [], [text], cards,
             new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, players)))), players, shownFrom);
+    }
+
+    /// <summary>A retrieval that finds nothing and keeps what it was asked.</summary>
+    private sealed class AskedRetrieval : IMemoryRetrieval
+    {
+        public MemoryQuery? Query { get; private set; }
+
+        public Task<IReadOnlyList<RetrievedMemory>> RetrieveAsync(MemoryQuery query, CancellationToken ct = default)
+        {
+            Query = query;
+            return Task.FromResult<IReadOnlyList<RetrievedMemory>>([]);
+        }
     }
 
     /// <summary>The ids of the memories the full-text search finds for <paramref name="text"/> (with any relevance).</summary>
@@ -191,7 +203,7 @@ public sealed class MemoryRetrievalTests : IDisposable
     }
 
     [Fact]
-    public void The_query_reads_the_actions_as_the_dm_reads_them_the_newest_dm_turn_and_then_the_current_scene()
+    public async Task The_query_reads_the_actions_as_the_dm_reads_them_the_newest_dm_turn_and_then_the_current_scene()
     {
         var turn = new Turns.TurnInput(new Turns.OpeningInput("en", "T", "", "", "", "", "", Adventures.DeathMode.Heroic, []), "", 5,
             [new Turns.PastRound(3, [], "OLDER-TURN"), new Turns.PastRound(4, [], "NEWEST-TURN")],
@@ -201,7 +213,14 @@ public sealed class MemoryRetrievalTests : IDisposable
                 new Turns.RevealedAction(3, "Vin", true, "HOLDING-BACK"),
             ], 8192, 2048);
 
-        Assert.Equal(["CONDENSED-TEXT", "KAEL-TEXT", "NEWEST-TURN"], Turns.TurnRunner.Query(turn));
+        var adventure = _db.Adventure("en", rounds: 5);
+        _db.Memory(adventure, new Row(4, "SCENE-TEXT", "round_summary"));
+        var asked = new AskedRetrieval();
+        await Turns.TurnRunner.WithMemoryAsync(new DmMemoryReader(_db.Db, new CardIndex(_db.Db), asked), adventure, turn, Turns.TurnRunner.Actions(turn), default);
+        var query = asked.Query ?? throw new InvalidOperationException("Nothing was retrieved.");
+        Assert.Equal(["CONDENSED-TEXT", "KAEL-TEXT"], query.Actions);
+        Assert.Equal(["NEWEST-TURN", "SCENE-TEXT"], query.Background);
+        Assert.Equal(["CONDENSED-TEXT", "KAEL-TEXT", "NEWEST-TURN", "SCENE-TEXT"], query.Sources);
         // The current scene: the open chapter's summaries (#21: the rounds after the newest closed chapter), before the round being written.
         RoundSummary[] summaries = [new(1, "S1"), new(2, "S2"), new(3, "S3"), new(4, "S4"), new(5, "S5")];
         Assert.Equal("S3\nS4", DmMemoryReader.SceneText(summaries, [new ChapterText(1, 0, 0, ""), new ChapterText(2, 1, 2, "C2")], 5));
@@ -732,12 +751,12 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
     }
 
     /// <summary>
-    /// The absolute bound of the speed tests, in milliseconds: generous headroom over what a desktop measures (20–40 ms), because shared CI
+    /// The absolute bound of the speed tests, in milliseconds: generous headroom over what a desktop measures (15–35 ms), because shared CI
     /// runners are several times slower and noisy (one took 51 ms against an earlier bound of 40). It only catches an order-of-magnitude
     /// regression, such as SQLite running the search once per memory (13 s); the relative assertions next to it, which a slow runner slows on
     /// both sides alike, pin the scaling. They run everywhere, CI included.
     /// </summary>
-    private const double SlowRunnerBound = 250;
+    private const double SlowRunnerBound = 150;
 
     [Theory]
     [InlineData(false)]
@@ -751,11 +770,13 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         EntityCard[] cards = [.. Enumerable.Range(0, 80).Select(n => Card(n + 1, names[n], $"Alias{n}"))];
         // Two actions and the newest DM turn: some 2,500 characters.
         IReadOnlyList<string> turn = [text(80) + " Name3 trifft Name7 und Alias12.", text(60), text(250)];
-        var query = new MemoryQuery(adventure, 500, "de", turn, cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, ["Jörg"])))),
-            ["Jörg"], Actions: 2);
+        var query = new MemoryQuery(adventure, 500, "de", [.. turn.Take(2)], [turn[2]], cards, new AliasMatcher(cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, ["Jörg"])))),
+            ["Jörg"]);
         var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
         Assert.Equal(FtsMemoryRetrieval.DefaultLimit, (await retrieval.RetrieveAsync(query)).Count);
         var (alone, aloneFastest) = await TimesAsync(retrieval, query);
+        // The same words with no action searched for by itself (#69).
+        var (unasked, unaskedFastest) = await TimesAsync(retrieval, query with { Actions = [], Background = query.Sources });
 
         // Nine more adventures as large, indexed: ten times the server's memories.
         for (var i = 0; i < 9; i++)
@@ -767,10 +788,13 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         var terms = MemorySearch.Terms(turn, "de", ["Jörg"]);
         var found = await FtsMemoryRetrieval.SearchAsync(_db.Db, adventure, 500, MemorySearch.WordQuery(terms), MemorySearch.TrigramQuery(terms));
         output.WriteLine($"{(worstCase ? "Worst case" : "Zipf vocabulary")}: 5,000 memories, {terms.Count} terms matching {found.Candidates.Count(c => c.Words > 0)} "
-            + $"by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {alone:F1} ms alone, {crowded:F1} ms among 50,000 memories.");
-        // ADR-0026 records some 35 ms on a desktop; the bound leaves room for a slow CI runner. Ten times the server's memories cost the
-        // adventure no more than about the same.
+            + $"by word and {found.Candidates.Count(c => c.Trigram > 0)} by trigram: median {alone:F1} ms alone, {crowded:F1} ms among 50,000 memories; "
+            + $"{unasked:F1} ms without the actions' own searches (fastest {aloneFastest:F1}, {crowdedFastest:F1} and {unaskedFastest:F1}).");
+        // ADR-0026 records some 30 ms on a desktop; the bound leaves room for a slow CI runner. The two actions' own searches cost about half as much
+        // again (they run beside the turn's), and ten times the server's memories cost the adventure no more than about the same.
         Assert.True(alone < SlowRunnerBound, $"The retrieval took {alone:F1} ms (median).");
+        Assert.True(aloneFastest < (3 * unaskedFastest) + 10,
+            $"The retrieval took {unaskedFastest:F1} ms, {aloneFastest:F1} ms with two actions searched for by themselves (fastest; medians {unasked:F1} and {alone:F1} ms).");
         Assert.True(crowdedFastest < (2 * aloneFastest) + 5,
             $"The retrieval took {aloneFastest:F1} ms alone, {crowdedFastest:F1} ms among ten adventures (fastest; medians {alone:F1} and {crowded:F1} ms).");
     }
@@ -833,7 +857,7 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
         Assert.All(similarities.Values.Take(50), c => Assert.InRange(c, -1.0001, 1.0001));
 
         // The whole retrieval with the cosine against without it: the cosine runs while the full-text search does.
-        var memoryQuery = new MemoryQuery(adventure, 500, "de", [text(80), text(60), text(250)], Actions: 2);
+        var memoryQuery = new MemoryQuery(adventure, 500, "de", [text(80), text(60)], [text(250)]);
         var (plain, plainFastest) = await TimesAsync(new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance), memoryQuery);
         var (withCosine, withCosineFastest) = await TimesAsync(new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance, new StoredVectors(store, key, query)),
             memoryQuery);

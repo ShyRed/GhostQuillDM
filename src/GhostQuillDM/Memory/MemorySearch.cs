@@ -17,7 +17,8 @@ namespace GhostQuillDM.Memory;
 /// each source, then the second of each, and so on, each term once ignoring case, at most <see cref="MaxTerms"/>: every player's action counts,
 /// and the DM turn and the scene too.</item>
 /// <item>Each action is also searched for by itself, with up to <see cref="MaxActionTerms"/> terms, for its close matches (#69,
-/// <see cref="MemoryScoring.CloseMatches"/>).</item>
+/// <see cref="MemoryScoring.CloseMatches"/>): in the words table, and only when no memory has any of its words, in the trigram table, there with
+/// all its stems.</item>
 /// <item>A term is searched by its stem (<see cref="Stem"/>): the words table finds words that start with it (a prefix query), the trigram
 /// table texts that hold it anywhere (the first <see cref="MaxTrigramTerms"/> stems of <see cref="MinTrigramLength"/> code points or more), so
 /// inflected forms ("Drachen" for "Drache", "dragons" for "dragon") and the parts of German compounds ("Höhle" in "Drachenhöhle") are found.
@@ -38,8 +39,9 @@ public static class MemorySearch
     public const int MaxTerms = 16;
 
     /// <summary>
-    /// The most terms the search of one action by itself looks for (#69): enough for every word of an action of a few paragraphs, so a long one does
-    /// not lose the few words that ask about something. The words search costs little more for them (ADR-0026).
+    /// The most terms the search of one action by itself looks for (#69), in either table: enough for every word of an action of a few paragraphs, so a
+    /// long one does not lose the few words that ask about something. The words search costs little more for them, and the substring search runs
+    /// only when no memory has any of the words (ADR-0026).
     /// </summary>
     public const int MaxActionTerms = 64;
 
@@ -52,7 +54,9 @@ public static class MemorySearch
     /// <summary>The fewest code points of a stem searched anywhere in a text: three letters are inside too many words ("alt" in "halten").</summary>
     public const int MinTrigramLength = 4;
 
-    /// <summary>The most stems searched anywhere in a text: the first ones of the round-robin. A substring search costs most (ADR-0026).</summary>
+    /// <summary>
+    /// The most stems of the turn searched anywhere in a text: the first ones of the round-robin. A substring search costs most (ADR-0026).
+    /// </summary>
     public const int MaxTrigramTerms = 8;
 
     /// <summary>
@@ -165,10 +169,10 @@ public static class MemorySearch
 
     /// <summary>
     /// The query of the trigram table (<c>memories_trigram</c>): any term's stem of <see cref="MinTrigramLength"/> code points or more anywhere in a
-    /// text; null without such.
+    /// text, the first <paramref name="most"/> of them; null without such.
     /// </summary>
-    public static string? TrigramQuery(IReadOnlyList<string> terms) =>
-        Stems(terms).Where(s => s.EnumerateRunes().Count() >= MinTrigramLength).Take(MaxTrigramTerms).Select(Quoted).ToList() is { Count: > 0 } stems
+    public static string? TrigramQuery(IReadOnlyList<string> terms, int most = MaxTrigramTerms) =>
+        Stems(terms).Where(s => s.EnumerateRunes().Count() >= MinTrigramLength).Take(most).Select(Quoted).ToList() is { Count: > 0 } stems
             ? string.Join(" OR ", stems)
             : null;
 

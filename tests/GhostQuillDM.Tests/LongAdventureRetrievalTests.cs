@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using GhostQuillDM.Memory;
 using GhostQuillDM.Tests.Infrastructure;
 using GhostQuillDM.Turns;
@@ -95,14 +97,18 @@ public sealed class LongAdventureRetrievalTests : IDisposable
     }
 
     /// <summary>The memories section of the DM turn's prompt for the next round with these actions, read and filled as the server does.</summary>
-    private async Task<string> RememberedAsync(Story story, long adventure, int contextSize, params string[] actions)
+    private Task<string> RememberedAsync(Story story, long adventure, int contextSize, params string[] actions) =>
+        RememberedAsync(story, adventure, contextSize, actions, older: ".");
+
+    /// <summary>The same with the narration of the round before the newest (<paramref name="older"/>), which the prompt keeps verbatim.</summary>
+    private async Task<string> RememberedAsync(Story story, long adventure, int contextSize, string[] actions, string older)
     {
         var characters = story.Players.Select((p, i) => new PromptCharacter(p, "", "", "", [], 10, 10, [], [], Id: i + 1)).ToList();
         var turn = new TurnInput(new OpeningInput(story.Language, "T", "P", "", "", "", "", Adventures.DeathMode.Heroic, characters), "", Rounds,
-            [new PastRound(Rounds - 2, [], "."), new PastRound(Rounds - 1, [], story.Narration)],
+            [new PastRound(Rounds - 2, [], older), new PastRound(Rounds - 1, [], story.Narration)],
             [.. actions.Select((a, i) => new RevealedAction(i + 1, story.Players[i % story.Players.Length], false, a))], contextSize, contextSize / 4);
         var reader = new DmMemoryReader(_db.Db, new CardIndex(_db.Db), new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance));
-        var plan = DmPrompts.TryPlan(await TurnRunner.WithMemoryAsync(reader, adventure, turn, TurnRunner.Query(turn), default))
+        var plan = DmPrompts.TryPlan(await TurnRunner.WithMemoryAsync(reader, adventure, turn, TurnRunner.Actions(turn), default))
             ?? throw new InvalidOperationException("No prompt.");
         var notes = plan.Messages[^1].Content;
         var at = notes.IndexOf(story.Language == "de" ? "Erinnert:" : "Remembered:", StringComparison.Ordinal);
@@ -187,35 +193,121 @@ public sealed class LongAdventureRetrievalTests : IDisposable
         string[] actions = [story.Narration, string.Join(" ", story.Subjects.Zip(story.Events, (s, e) => $"{s} {e}."))];
 
         const int Room = 4000;
-        var query = new MemoryQuery(adventure, Rounds, language, [.. actions, story.Narration], Players: story.Players, Limit: 100, Room: Room);
+        var query = new MemoryQuery(adventure, Rounds, language, actions, [story.Narration], Players: story.Players, Limit: 100, Room: Room);
         var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
-        var scored = await retrieval.RetrieveAsync(query with { Limit = 2000 });
-        var offered = await retrieval.RetrieveAsync(query with { Actions = actions.Length });
+        // Without actions, the same words score alike.
+        var scored = await retrieval.RetrieveAsync(query with { Actions = [], Background = query.Sources, Limit = 2000 });
+        var offered = await retrieval.RetrieveAsync(query);
         var close = Enumerable.Range(0, offered.Count + 1).First(n => offered.Skip(n).SequenceEqual(scored.Except(offered.Take(n)).Take(offered.Count - n)));
         Assert.Equal(100, offered.Count);
         Assert.InRange(offered.Take(close).Sum(m => m.Text.Length), 1, Room * MemoryScoring.CloseMatchShare);
         // A round whose actions hold no word of any memory is the score's order alone.
-        var idle = query with { Sources = ["Hm!", story.Narration], Actions = 1 };
-        Assert.Equal(await retrieval.RetrieveAsync(idle with { Actions = 0 }), await retrieval.RetrieveAsync(idle));
+        var idle = query with { Actions = ["Hm!"] };
+        Assert.Equal(await retrieval.RetrieveAsync(idle with { Actions = [], Background = idle.Sources }), await retrieval.RetrieveAsync(idle));
+    }
+
+    [Theory]
+    [InlineData("en", "I wait.", "Many wait at gate {0}.")]
+    [InlineData("de", "Ich warte.", "Viele warten am Tor {0}.")]
+    public async Task A_common_word_of_an_action_brings_in_three_of_a_block_of_near_identical_memories_at_most(string language, string action, string text)
+    {
+        var story = Of(language);
+        var adventure = Adventure(story, perRound: 10);
+        _db.Memories(adventure, Enumerable.Range(1, 20).Select(n => new Row(n, string.Format(CultureInfo.InvariantCulture, text, n), Importance: 1)));
+
+        foreach (var context in new[] { 8192, 16384 })
+        {
+            var remembered = await RememberedAsync(story, adventure, context, action);
+            Assert.InRange(Regex.Count(remembered, Regex.Escape(text).Replace("\\{0}", "\\d+", StringComparison.Ordinal)), 1, MemoryScoring.MostCloseMatches);
+        }
     }
 
     [Fact]
-    public void Close_matches_are_each_actions_best_in_turn_at_least_half_as_good_as_its_best_match_ties_by_the_score()
+    public async Task A_part_of_a_word_counts_only_for_an_action_whose_words_no_memory_has()
+    {
+        // "sword" is inside "password": not what an action is about that has words the memories hold.
+        var english = Adventure(English, perRound: 10);
+        Assert.DoesNotContain("password", await RememberedAsync(English, english, 16384, "I walk back through the fog with my sword drawn."));
+
+        // The parts of a compound still find it, whatever longer words the action has.
+        const string Cave = "In der Drachenhöhle liegt ein goldener Kelch.";
+        var german = Adventure(German, perRound: 10);
+        _db.Memory(german, new Row(3, Cave, Importance: 1));
+        Assert.Contains(Cave, await RememberedAsync(German, german, 16384, "Ich gehe zur Höhle."));
+        Assert.Contains(Cave, await RememberedAsync(German, german, 16384, "Vorsichtig überprüfe ich sämtliche Ausrüstungsgegenstände, Kletterseile, "
+            + "Lederhandschuhe, Feuersteine, Wasserschläuche, Trockenfleisch und Fackelvorräte. Danach gehe ich zur Höhle."));
+        // One word that a memory has, and the parts count no more (ADR-0026).
+        Assert.DoesNotContain(Cave, await RememberedAsync(German, german, 16384, "Ich gehe im Nebel zur Höhle."));
+    }
+
+    [Theory]
+    [InlineData("en", "What is the smugglers' password?", "I show the healer the hand that was burned.")]
+    [InlineData("de", "Wie lautet das Losungswort der Schmuggler?", "Ich zeige dem Heiler die verbrannte Hand.")]
+    public async Task In_a_small_context_whose_section_gets_less_than_its_cap_the_close_matches_come_first_and_can_fill_it(string language, params string[] actions)
+    {
+        var story = Of(language);
+        var adventure = Adventure(story, perRound: 10);
+        static List<string> Lines(string remembered) => [.. remembered.Split('\n', StringSplitOptions.RemoveEmptyEntries).Skip(1)];
+        // At 8k, with room to spare, the section gets its cap: most of it is the score's.
+        var whole = Lines(await RememberedAsync(story, adventure, 8192, actions));
+        Assert.True(whole.Count > 3 * actions.Length, $"{whole.Count} lines.");
+
+        // The longer the rounds shown verbatim, the less is left for the section, down to a line for each action.
+        var lines = whole;
+        for (var length = 100; lines.Count > actions.Length; length++)
+        {
+            lines = Lines(await RememberedAsync(story, adventure, 8192, actions, older: string.Concat(Enumerable.Repeat(story.Quiet + " ", length))));
+        }
+
+        Assert.Equal(actions.Length, lines.Count);
+        Assert.Contains(story.Old[1].Text, lines[0]);
+        Assert.Contains(story.Old[3].Text, lines[1]);
+    }
+
+    /// <summary>Embeddings with a given cosine for each memory.</summary>
+    private sealed class Similar(IReadOnlyDictionary<long, double> cosines) : ISemanticRelevance
+    {
+        public Task<IReadOnlyDictionary<long, double>> RelevanceAsync(MemoryQuery query, CancellationToken ct = default) => Task.FromResult(cosines);
+    }
+
+    [Fact]
+    public async Task With_embeddings_the_close_matches_still_come_first_and_the_rest_keeps_the_order_the_similarity_gave_it()
+    {
+        var adventure = Adventure(English, perRound: 10);
+        var query = new MemoryQuery(adventure, Rounds, "en", ["What is the smugglers' password?"], [English.Narration], Players: English.Players, Limit: 2000);
+        var unasked = query with { Actions = [], Background = query.Sources };
+        var plain = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
+        var byWords = await plain.RetrieveAsync(unasked);
+        // The memories of the first rounds are the most like the turn; the password is the least like it.
+        var similar = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance,
+            new Similar(byWords.ToDictionary(m => m.Id, m => m.Text == English.Old[1].Text ? 0.1 : m.Round < 5 ? 0.7 : 0.4)));
+
+        var scored = await similar.RetrieveAsync(unasked);
+        var offered = await similar.RetrieveAsync(query);
+
+        Assert.NotEqual(byWords, scored);
+        Assert.Equal(English.Old[1].Text, offered[0].Text);
+        Assert.Equal(scored.Except([offered[0]]), offered.Skip(1));
+    }
+
+    [Fact]
+    public void Close_matches_are_each_actions_three_best_in_turn_at_least_half_as_good_as_its_best_match_ties_by_the_score()
     {
         static ScoredMemory Scored(long id) => new(new MemoryCandidate(id, 1, "fact", 5, "public"), 0, 0);
-        static TextMatches Matches((long Id, double Bm25)[] words, params (long Id, double Bm25)[] trigrams) =>
-            new(words.ToDictionary(w => w.Id, w => w.Bm25), trigrams.ToDictionary(t => t.Id, t => t.Bm25));
+        static ActionMatches Words(params (long Id, double Bm25)[] matches) => new(matches.ToDictionary(m => m.Id, m => m.Bm25));
+        static ActionMatches Parts(params (long Id, double Bm25)[] matches) => new(matches.ToDictionary(m => m.Id, m => m.Bm25), Parts: true);
         // In the score's order.
         List<ScoredMemory> ranked = [Scored(5), Scored(4), Scored(3), Scored(2), Scored(1)];
 
         // The first action's best is 1, then 4 before 2 (equal, by the score), 3 is too weak; the second's best is 2, then 5. A memory comes once,
         // and one that is no candidate (9: shown elsewhere) neither comes nor is measured against.
-        Assert.Equal([1, 2, 4, 5], MemoryScoring.CloseMatches(ranked,
-            [Matches([(1, 8), (2, 4), (4, 4), (3, 3.9)]), Matches([(2, 3), (5, 2), (9, 50)])]));
-        // A part of a compound only (the trigram table) is close when it is the best there; a lone weak match, below half the floor, is none.
-        Assert.Equal([3], MemoryScoring.CloseMatches(ranked, [Matches([], (3, 6), (4, 5))]));
-        Assert.Empty(MemoryScoring.CloseMatches(ranked, [Matches([(1, 0.4)])]));
+        Assert.Equal([1, 2, 4, 5], MemoryScoring.CloseMatches(ranked, [Words((1, 8), (2, 4), (4, 4), (3, 3.9)), Words((2, 3), (5, 2), (9, 50))]));
+        // Three at most of a block that matches equally well.
+        Assert.Equal([5, 4, 3], MemoryScoring.CloseMatches(ranked, [Words((1, 2), (2, 2), (3, 2), (4, 2), (5, 2))]));
+        // Of parts of words only the best is close; a lone weak match, below half the floor, is none.
+        Assert.Equal([3], MemoryScoring.CloseMatches(ranked, [Parts((3, 6), (4, 5))]));
+        Assert.Empty(MemoryScoring.CloseMatches(ranked, [Words((1, 0.4))]));
         Assert.Empty(MemoryScoring.CloseMatches(ranked, []));
-        Assert.Empty(MemoryScoring.CloseMatches([], [Matches([(1, 8)])]));
+        Assert.Empty(MemoryScoring.CloseMatches([], [Words((1, 8))]));
     }
 }
