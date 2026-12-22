@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace GhostQuillDM.Memory;
 
 /// <summary>
@@ -22,6 +24,8 @@ internal sealed class SecretContext
     private readonly List<ArchivistNewCard> _newCards;
     private readonly Lazy<List<Passage>> _narration;
     private readonly Lazy<List<PublicText>> _public;
+    private readonly Lazy<Dictionary<string, List<int>>> _where;
+    private readonly Dictionary<string, List<int>> _holding = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<(string Card, Secret Secret)> _guarded;
     private readonly HashSet<string> _stored;
 
@@ -35,21 +39,29 @@ internal sealed class SecretContext
         _published = [.. reply.CardUpdates.Where(MakesPublic).Select(u => u.Card)];
         _narration = new(() => Told(input.Narration, input.Round));
         _public = new(() => [.. input.Earlier.Where(e => !e.Secret).Select(e => new PublicText(e, Told(e.Text, e.Round)))]);
+        _where = new(WordsOfPublic);
         _said = new(_actions.Select(a => a.Text).Concat(input.Earlier.Where(e => !e.Secret).Select(e => e.Text)).SelectMany(Words), StringComparer.OrdinalIgnoreCase);
         _names = Names(reply);
 
-        // One marked DM-only again once the older one was out is that secret, not a new one; marked before, it is judged by itself.
         var earlier = Stored().ToList();
         _stored = [.. earlier.Select(i => i.Text)];
-        List<(string Card, Secret Secret, int? Out)> stored = [.. earlier.Select(i => (i.Card, Text: Named((i.Card, i.Text)).Text, i.Round))
-            .Select(i => (i.Card, Secret: Weigh(i.Text, i.Round), i.Text)).Select(i => (i.Card, i.Secret, OutSince(i.Text, i.Secret)))];
-        var known = stored.FindAll(s => s.Out is not null);
+        List<(string Card, string Text, Secret Secret, int? Out)> stored = [.. from item in earlier
+                                                                               let text = Named((item.Card, item.Text)).Text
+                                                                               let secret = Weigh(text, item.Round)
+                                                                               select (item.Card, text, secret, OutSince(text, secret))];
+        // One marked DM-only again once the older one was out is that secret, not a new one; marked before, it is judged by itself. Of those that read alike
+        // the first that was out stands for all.
+        var known = stored.Where(s => s.Out is not null).OrderBy(s => s.Out).DistinctBy(s => s.Text).ToList();
         bool Known(Secret secret) => known.Exists(k => k.Out <= secret.Round && secret.Repeats(k.Secret));
 
-        var fresh = Fresh(reply).Where(f => !Withheld(f.Text)).Select(Named).Select(f => (f.Card, Secret: Weigh(f.Text, input.Round)))
-            .Where(f => !ToldBefore(f.Secret, input.Round + 1));
+        var fresh = from item in Fresh(reply).Where(f => !Withheld(f.Text)).Select(Named)
+                    let secret = Weigh(item.Text, input.Round)
+                    where !ToldBefore(secret, input.Round + 1)
+                    select (item.Card, item.Text, Secret: secret);
         // The stored ones whether the prompt shows them or not (#74): a text is compared by the names and words of each, so it is held to those it is about.
-        _guarded = [.. fresh.Concat(stored.Where(s => s.Out is null).Select(s => (s.Card, s.Secret))).Where(s => !Known(s.Secret))];
+        // Those that read alike are compared once.
+        _guarded = [.. fresh.Concat(stored.Where(s => s.Out is null).Select(s => (s.Card, s.Text, s.Secret))).Where(s => !Known(s.Secret))
+            .DistinctBy(s => (s.Card, s.Text, string.Join(' ', s.Secret.Telling.SelectMany(i => i.Words)))).Select(s => (s.Card, s.Secret))];
     }
 
     public bool HasSecrets => _guarded.Count > 0;
@@ -185,13 +197,46 @@ internal sealed class SecretContext
         {
             return secret.Round;
         }
-        var told = _public.Value.Where(t => (t.Text.Round > secret.Round || (t.Text.Host && t.Text.Round == secret.Round)) && secret.ToldBy(t.Sentences))
+        var told = Near(secret).Where(t => (t.Text.Round > secret.Round || (t.Text.Host && t.Text.Round == secret.Round)) && secret.ToldBy(t.Sentences))
             .Min(t => (int?)t.Text.Round);
         return told ?? (secret.ToldBy(_narration.Value) ? _input.Round : null);
     }
 
+    /// <summary>
+    /// The public texts that may tell a secret, found by an index of their words: those with two of its words or more, one of them needed
+    /// (<see cref="Secret.Needed"/>). <see cref="Secret.ToldBy"/> says no to every other one, and in a long adventure that is nearly all.
+    /// </summary>
+    private IEnumerable<PublicText> Near(Secret secret)
+    {
+        var needed = secret.Needed.SelectMany(Holding).ToHashSet();
+        return secret.All.SelectMany(Holding).CountBy(at => at).Where(t => t.Value > 1 && needed.Contains(t.Key)).Select(t => _public.Value[t.Key]);
+    }
+
+    /// <summary>The public texts, by their place in the list, that hold a word in any form.</summary>
+    private List<int> Holding(string word)
+    {
+        if (!_holding.TryGetValue(word, out var texts))
+        {
+            _holding[word] = texts = [.. _where.Value.Where(w => SecretText.Holds(w.Key, word)).SelectMany(w => w.Value).Distinct()];
+        }
+        return texts;
+    }
+
+    private Dictionary<string, List<int>> WordsOfPublic()
+    {
+        var index = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (at, text) in _public.Value.Index())
+        {
+            foreach (var word in text.Sentences.SelectMany(s => s.Words.Concat(s.All)).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                (CollectionsMarshal.GetValueRefOrAddDefault(index, word, out _) ??= []).Add(at);
+            }
+        }
+        return index;
+    }
+
     /// <summary>Whether public memory of the rounds before <paramref name="round"/> tells a new secret; not by a mere connection, which two names meeting by chance make.</summary>
-    private bool ToldBefore(Secret secret, int round) => _public.Value.Exists(t => t.Text.Round < round && secret.ToldBy(t.Sentences, connected: false));
+    private bool ToldBefore(Secret secret, int round) => Near(secret).Any(t => t.Text.Round < round && secret.ToldBy(t.Sentences, connected: false));
 
     /// <summary>
     /// The reply's own DM-only items, each with its card: facts, notes, retirements, card changes, and the DM-only new cards.

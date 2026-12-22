@@ -238,6 +238,9 @@ internal static class SecretText
         return shorter.Length > MinLetters ? more <= 3 : more == 0 || (more == 1 && char.ToLowerInvariant(longer[^1]) is 's' or 'e' or 'n');
     }
 
+    /// <summary>Whether a text that has the word <paramref name="said"/> says <paramref name="word"/>: in any form, or in a compound.</summary>
+    public static bool Holds(string said, string word) => SameWord(said, word) || Compound(said, word);
+
     /// <summary>
     /// Whether one word, of seven letters or more, is part of the other ("Zisterne", "Kelderzisterne"). A text that says either tells of the other, but
     /// that one is public does not make the other so.

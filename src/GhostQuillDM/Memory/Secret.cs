@@ -36,6 +36,9 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
     /// <summary>The names it is recognised by: the player characters', who are in every sentence, only when it has no other.</summary>
     private List<SecretItem> Names { get; } = Items.Any(i => i.IsName && !i.Player) ? [.. Items.Where(i => i.IsName && !i.Player)] : [.. Items.Where(i => i.IsName)];
 
+    /// <summary>The words of which every text that tells it (<see cref="ToldBy"/>) holds one: those of no public name, or any where it is all names.</summary>
+    public IReadOnlyList<string> Needed { get; } = Items.Any(i => !i.IsName) ? [.. Items.Where(i => !i.IsName || Telling.Contains(i)).SelectMany(i => i.Words)] : All;
+
     /// <summary>Whether <paramref name="text"/> repeats some of it, so it may not be public.</summary>
     public bool HintedBy(Passage text)
     {
@@ -109,5 +112,5 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
     private static bool Says(Passage text, SecretItem item) => Holds(text.Words, item) && !Holds(text.Idle, item);
 
     private static bool Holds(IReadOnlyList<string> words, SecretItem item) =>
-        item.Words.Exists(w => words.Any(o => SecretText.SameWord(o, w) || SecretText.Compound(o, w)));
+        item.Words.Exists(w => words.Any(o => SecretText.Holds(o, w)));
 }

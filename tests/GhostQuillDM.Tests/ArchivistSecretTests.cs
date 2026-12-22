@@ -373,7 +373,7 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task A_note_the_prompt_showed_is_not_told_in_a_round_that_says_nothing_of_it()
+    public async Task A_dm_only_note_is_not_told_in_a_round_that_says_nothing_of_it()
     {
         // The Archivist reads the card's DM-only note in round 2's prompt and tells it, though the round's record holds nothing of it.
         var table = await Playing("en", ["The tide turns.", "Sefa waves.", "Sefa waves again."], n => n switch

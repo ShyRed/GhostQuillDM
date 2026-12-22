@@ -49,7 +49,7 @@ public static class ArchivistPrompts
     public const int MaxCards = 12;
 
     /// <summary>The most notes shown per card: its newest.</summary>
-    public const int NotesPerCard = 2;
+    private const int NotesPerCard = 2;
 
     /// <summary>
     /// The cards the round involves, most involved first, at most <see cref="MaxCards"/> (#18, ADR-0023): those whose name or alias the round's
@@ -57,7 +57,7 @@ public static class ArchivistPrompts
     /// (their titles and newest notes). Retired cards are included, so the Archivist does not create them again. A card's term that is a
     /// player character's name or a word of one is no trigger (<see cref="EntityCards.TriggerTerms"/>).
     /// </summary>
-    public static IReadOnlyList<EntityCard> InvolvedCards(ArchivistInput input)
+    private static IReadOnlyList<EntityCard> InvolvedCards(ArchivistInput input)
     {
         var matcher = new AliasMatcher(input.Cards.Select(c => (c.Id, EntityCards.TriggerTerms(c, input.Players))));
         var round = string.Join("\n", input.Actions.Where(a => !a.HoldingBack).Select(a => a.Text).Append(input.Narration));
