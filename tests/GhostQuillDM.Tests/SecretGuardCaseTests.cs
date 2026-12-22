@@ -207,6 +207,35 @@ public sealed class SecretGuardCaseTests
             Input(language, Planted + 1, "...", "...", told, new EarlierText(Planted, theft.Text, true, theft.Entities))).Reply.RoundSummary);
     }
 
+    /// <summary>
+    /// Told before it was marked is only a secret whose every word that tells something public memory had: in one text or over several, but not in one that
+    /// asks. What is told of its setting frees nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Corvin Hale waits at the north jetty to betray Mira to the robbers.", "Corvin will betray Mira to the robbers.",
+        "Corvin Hale waits at the north jetty for Mira.", "Corvin Hale betrays a friend to the robbers.", "Does Corvin Hale betray Mira to the robbers?")]
+    [InlineData("de", "Corvin Hale wartet am Nordsteg, um Mira an die Räuber zu verraten.", "Corvin will Mira an die Räuber verraten.",
+        "Corvin Hale wartet am Nordsteg auf Mira.", "Corvin Hale verrät einen Freund an die Räuber.", "Verrät Corvin Hale Mira an die Räuber?")]
+    public void A_secret_was_told_before_only_if_all_of_it_was(string language, string secret, string leak, string setting, string rest, string asked)
+    {
+        var fact = Secret(secret, "Corvin Hale");
+        Assert.All(new[] { true, false }, marked =>
+        {
+            Assert.Equal("", Kept(marked, setting));
+            Assert.Equal("", Kept(marked, $"{setting} {asked}"));
+            Assert.Equal(leak, Kept(marked, setting, rest));
+        });
+
+        // In the round that marks it, or in the next one.
+        string Kept(bool marked, params string[] told)
+        {
+            var earlier = told.Select(t => new EarlierText(Planted - 1, t, false, []));
+            return marked
+                ? SecretGuard.Apply(Reply(leak, fact), Input(language, Planted, "...", "...", [.. earlier])).Reply.RoundSummary
+                : SecretGuard.Apply(Reply(leak), Input(language, Planted + 1, "...", "...", [.. earlier, new EarlierText(Planted, secret, true, fact.Entities)])).Reply.RoundSummary;
+        }
+    }
+
     /// <summary>A secret that shares its people with an older one is that secret only if the older one was out when it was marked; before, it is another one.</summary>
     [Theory]
     [InlineData("en", "Marta Venn will hand the Lantern of Vell to the bishop in the cistern, who frees her son for it.", "The bishop frees Marta's son for the Lantern.")]
