@@ -75,31 +75,12 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
     }
 
     /// <summary>
-    /// Whether <paramref name="texts"/> told it before it was one: those that tell it (<see cref="ToldBy"/>, but not by a mere connection, which two names
-    /// meeting by chance make) say together all it has to tell, and one of them names all its people and things (<see cref="Names"/>), which may be public by
-    /// themselves. That Corvin waits at the jetty does not tell that he waits there to betray Mira, nor that the Lantern was stolen that Marta did it.
+    /// Whether one sentence says the whole secret: all it has to tell and all its names, a player character's too, as public names are nothing to tell by
+    /// themselves. It must tell it as well (<see cref="ToldBy"/>, but not by a mere connection, which two names meeting by chance make): of a secret of
+    /// public words only, the names alone say nothing.
     /// </summary>
-    public bool ToldInFullBy(IEnumerable<IReadOnlyList<Passage>> texts)
-    {
-        var left = Points.ToList();
-        var named = false;
-        foreach (var text in texts)
-        {
-            bool Said(SecretItem item) => text.Any(s => Says(s, item));
-            var names = !named && Names.TrueForAll(Said);
-            // The cheaper questions first: a text that says nothing of what is left need not be read for the rest.
-            if ((names || left.Exists(Said)) && ToldBy(text, connected: false))
-            {
-                left.RemoveAll(Said);
-                named |= names;
-                if (named && left.Count == 0)
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
+    public bool ToldInFullBy(Passage sentence) =>
+        Items.Where(i => i.IsName || Points.Contains(i)).All(i => Says(sentence, i)) && ToldBy([sentence], connected: false);
 
     /// <summary>
     /// Whether this secret is <paramref name="earlier"/> told again: they share a name, if it has any, and more than half of the words of the shorter one;

@@ -236,12 +236,12 @@ internal sealed class SecretContext
     }
 
     /// <summary>
-    /// Whether public memory of the rounds before <paramref name="round"/> told all of a new secret, its people named. Most have a word no such text
-    /// holds, which the index says without reading one.
+    /// Whether a sentence of public memory of the rounds before <paramref name="round"/> told a new secret in full. Most have a word no such text holds,
+    /// which the index says without reading one.
     /// </summary>
     private bool ToldBefore(Secret secret, int round) =>
         secret.Points.All(p => p.Words.Exists(w => Holding(w).Exists(at => _public.Value[at].Text.Round < round)))
-        && secret.ToldInFullBy(Near(secret).Where(t => t.Text.Round < round).Select(t => t.Sentences));
+        && Near(secret).Any(t => t.Text.Round < round && t.Sentences.Exists(secret.ToldInFullBy));
 
     /// <summary>
     /// The reply's own DM-only items, each with its card: facts, notes, retirements, card changes, and the DM-only new cards.
