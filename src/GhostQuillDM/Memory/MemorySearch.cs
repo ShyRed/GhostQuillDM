@@ -96,7 +96,10 @@ public static class MemorySearch
             "ins", "ans", "auf", "aus", "bei", "beim", "nach", "über", "unter", "vor", "hinter", "neben", "zwischen", "durch", "für", "gegen", "ohne",
             "bis", "seit", "während", "wegen", "trotz", "hin", "her", "wieder", "immer", "jetzt", "nun", "dabei", "damit", "dazu", "darauf", "daran",
             "darin", "davon", "dafür", "etwas", "jemand", "niemand", "nein", "sagt", "sagte", "geht", "ging", "gibt", "gab", "kommt", "kam", "macht",
-            "machte", "sieht", "sah", "lässt", "ließ", "es", "er", "du", "zu", "im", "in", "an", "am", "um", "ob", "so", "da", "wo", "ja", "ab",
+            "machte", "sieht", "sah", "lässt", "ließ",
+            // As players write them in their actions ("Ich gehe ..."). Not "sage" and "sagen": a "Sage" is a thing to ask about.
+            "gehe", "gehen", "komme", "kommen", "gebe", "geben", "mache", "machen", "sehe", "sehen", "nehme", "nehmen", "lasse", "lassen",
+            "es", "er", "du", "zu", "im", "in", "an", "am", "um", "ob", "so", "da", "wo", "ja", "ab",
         },
     };
 

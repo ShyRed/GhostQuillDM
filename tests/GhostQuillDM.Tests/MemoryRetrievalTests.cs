@@ -256,6 +256,7 @@ public sealed class MemoryRetrievalTests : IDisposable
     [Theory]
     [InlineData("en", "was were has have had are will would about over when where just very back")]
     [InlineData("de", "auf durch meine ist war hat sind wird nach bei wie als auch noch nur schon wenn dass für über vor kein")]
+    [InlineData("de", "gehe gehen komme kommen gebe geben mache machen sehe sehen nehme nehmen lasse lassen")]
     public void Function_words_of_running_text_are_no_terms(string language, string text)
     {
         Assert.Empty(MemorySearch.Terms(text, language));
@@ -774,9 +775,9 @@ public sealed class MemoryRetrievalSpeedTests(ITestOutputHelper output) : IDispo
             ["Jörg"]);
         var retrieval = new FtsMemoryRetrieval(_db.Db, NullLogger<FtsMemoryRetrieval>.Instance);
         Assert.Equal(FtsMemoryRetrieval.DefaultLimit, (await retrieval.RetrieveAsync(query)).Count);
-        var (alone, aloneFastest) = await TimesAsync(retrieval, query);
-        // The same words with no action searched for by itself (#69).
+        // The same words with no action searched for by itself (#69): first, so what is left of warming up slows the side the other is measured against.
         var (unasked, unaskedFastest) = await TimesAsync(retrieval, query with { Actions = [], Background = query.Sources });
+        var (alone, aloneFastest) = await TimesAsync(retrieval, query);
 
         // Nine more adventures as large, indexed: ten times the server's memories.
         for (var i = 0; i < 9; i++)

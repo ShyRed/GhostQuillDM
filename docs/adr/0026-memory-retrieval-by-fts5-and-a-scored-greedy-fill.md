@@ -81,9 +81,9 @@ So each of this round's actions is also searched for by itself, with up to 64 te
 
 - **It holds for every turn**, since it reads the actions. The harness's probe counts its question as an action.
 - **At most three per action.** With one common word to search for ("I wait."), every memory with that word matches about equally well, often a block of near-copies. The facts the score had lost in the two runs were each the first or second match of their question. The limit has a price: a question of several common words can have its answer further down. Of the 50 probes, one at 12k ("Wie heißt die Einsiedlerin in den Dünen, und was hat Mira ihr für den Weg gegeben?") has its fact in the prompt with five per action and not with three; the names are then still in other lines and in a chapter's summary.
-- **Parts of words count only for an action none of whose words any memory has.** "Sword" is inside "password", and "trip" inside "strip". So the trigram table is searched only when the words table found nothing; its best match then counts, and "Ich gehe zur Höhle" finds the "Drachenhöhle". What this does not stop, and what it costs:
+- **Parts of words count only for an action none of whose words any memory has.** Only memories the turn may be offered count here, not the round summaries the prompt shows anyway: the current scene mostly names what the players act on. "Sword" is inside "password", and "trip" inside "strip". So the trigram table is searched only when the words table found nothing; its best match then counts, and "Ich gehe zur Höhle" finds the "Drachenhöhle". What this does not stop, and what it costs:
   - An action with no other matching word still brings in the accident: "I draw my sword" the password, when no memory has a word that starts with "draw" or "swor".
-  - Terms are word beginnings, so a word can match another one: "gehe" finds "geheim".
+  - Terms are word beginnings, so a word can match another one: "Hand" finds "Handel". The commonest verbs of German actions ("gehe", "komme", "mache", "sehe") are stop words for that reason: "gehe" found "geheim".
   - One word that a memory has, however little it says, and the compound's part no longer makes a close match ("Ich gehe im Nebel zur Höhle"). A long action nearly always has such a word. The part still counts in the score, as before.
 - **The limit is a third of the cap, not of what the section gets.** At 16k the section mostly gets its cap, and then at least two thirds of it stay with the score. In a small context it often gets less, as the compacted rounds come first, and the close matches can fill it. That is meant: with room for one to three lines, what a player asks about is the better use of it.
 - **The constants bound the exception; they are not tuned.** Thresholds of 0.35 and 0.7, shares of a quarter and a half, and two or five matches per action left the same number of probes with their memory in the prompt at 16k and at 8k.
@@ -94,9 +94,9 @@ Measured by replaying the 50 probes and 58 DM turns of the two harness runs (rec
 |---|---|---|---|
 | Probes with a memory that holds the answer in the prompt, before → with close matches | 36 → 45 | 25 → 41 | 9 → 14 |
 | DM turns with a memories section at all | 58 | 56 | 20 |
-| Close matches' part of the section in those turns, median and most | 14%, 29% | 19%, all | 30%, all |
-| Those turns where it is more than a third / more than half / all | 0 / 0 / 0 | 4 / 1 / 1 | 8 / 5 / 4 |
-| Memories in the DM turns that gave way | 90 of 1,736 | 99 of 1,203 | 30 of 215 |
+| Close matches' part of the section in those turns, median and most | 14%, 29% | 19%, all | 31%, all |
+| Those turns where it is more than a third / more than half / all | 0 / 0 / 0 | 4 / 1 / 1 | 9 / 5 / 4 |
+| Memories in the DM turns that gave way | 92 of 1,736 | 101 of 1,203 | 32 of 215 |
 | Memories in turns and probes that gave way from the upper half of the score's order | none | 2 | 6 |
 
 It matches words. An action that asks in other words than the memory's ("who is the woman I look for?") finds nothing this way; the embeddings' similarity (ADR-0029) stays part of the score only. A common word can still bring in three weak matches for each action, up to the third. And with many actions in a small context, not even each action's best match fits.
@@ -138,7 +138,7 @@ The test fails above 150 ms, when ten times the server's memories cost more than
 
 ## Considered options
 
-- **A lower weight for sharing an entity instead of close matches (#69).** Simpler, and it does well on the two runs: at 0.25, 43 of 50 probes have their memory at 16k (45 with close matches) and 12 at 8k (14). But it replaces more of what the prompt showed (327 memories of 3,355 against 144), and it still loses facts an action only refers to among other words, in three of the four such cases of `LongAdventureRetrievalTests` and one of its two long actions. The crowd stays; it only weighs less.
+- **A lower weight for sharing an entity instead of close matches (#69).** Simpler, and it does well on the two runs: at 0.25, 43 of 50 probes have their memory at 16k (45 with close matches) and 12 at 8k (14). But it replaces more of what the prompt showed (327 memories of 3,355 against 146), and it still loses facts an action only refers to among other words, in three of the four such cases of `LongAdventureRetrievalTests` and one of its two long actions. The crowd stays; it only weighs less.
 - **Other weights instead of close matches (#69).** Weighing shares by how few memories share would have brought all the missed facts back in that run, but at ranks that grow with the adventure. A relevance weight above the sum of the others would let every memory with a word of an action outrank everything, without a bound.
 - **Only the actions' words in the query (#69).** Then the DM's turn and the scene find nothing, and the facts still lose the 1.0 for sharing.
 - **One shared index, or one with an adventure token in the query.** Rejected in [ADR-0028](0028-memory-index-tables-per-adventure-created-by-the-server.md).

@@ -233,11 +233,38 @@ public sealed class LongAdventureRetrievalTests : IDisposable
         const string Cave = "In der Drachenhöhle liegt ein goldener Kelch.";
         var german = Adventure(German, perRound: 10);
         _db.Memory(german, new Row(3, Cave, Importance: 1));
+        // "Gehe" is no word an action is about, though "geheimen" starts with it.
+        _db.Memory(german, new Row(4, "Die Gilde kennt einen geheimen Tunnel.", Importance: 1));
         Assert.Contains(Cave, await RememberedAsync(German, german, 16384, "Ich gehe zur Höhle."));
         Assert.Contains(Cave, await RememberedAsync(German, german, 16384, "Vorsichtig überprüfe ich sämtliche Ausrüstungsgegenstände, Kletterseile, "
             + "Lederhandschuhe, Feuersteine, Wasserschläuche, Trockenfleisch und Fackelvorräte. Danach gehe ich zur Höhle."));
         // One word that a memory has, and the parts count no more (ADR-0026).
         Assert.DoesNotContain(Cave, await RememberedAsync(German, german, 16384, "Ich gehe im Nebel zur Höhle."));
+    }
+
+    [Theory]
+    [InlineData("en", "I enter the house.", "The lighthouse has a second door.", "The heroes stand before the house.")]
+    [InlineData("de", "Ich betrete die Höhle.", "Die Drachenhöhle hat einen zweiten Eingang.", "Die Helden stehen vor der Höhle.")]
+    public async Task A_round_summary_the_prompt_shows_anyway_does_not_count_as_a_memory_that_has_the_actions_words(string language, string action, string fact,
+        string summary)
+    {
+        var story = Of(language);
+        var adventure = Adventure(story, perRound: 10);
+        _db.Memory(adventure, new Row(3, fact, Importance: 1));
+        Assert.Contains(fact, await RememberedAsync(story, adventure, 16384, action));
+
+        // The newest round's summary names what the players act on, as the current scene mostly does; it is no memory the retrieval may offer.
+        _db.Execute($"DELETE FROM memories WHERE adventure_id = {adventure} AND round = {Rounds - 1} AND kind = 'round_summary'");
+        _db.Memory(adventure, new Row(Rounds - 1, summary, "round_summary"));
+        var remembered = await RememberedAsync(story, adventure, 16384, action);
+        Assert.DoesNotContain(summary, remembered);
+        Assert.Contains(fact, remembered);
+
+        // A fact that has the word can be offered, so it is the match and the part of a word none.
+        _db.Memory(adventure, new Row(4, summary, Importance: 1));
+        remembered = await RememberedAsync(story, adventure, 16384, action);
+        Assert.Contains(summary, remembered);
+        Assert.DoesNotContain(fact, remembered);
     }
 
     [Theory]
