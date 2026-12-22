@@ -263,7 +263,7 @@ _Avoid_: Lookup, RAG, memory search (for the whole of it)
 A single resolved truth about the story, tied to the round it became true (e.g. "the bridge at Eldmoor is destroyed"). The entities it concerns are names; a name links to the entity card it is the name or alias of, also a card made later, and stays a name when no card has it.
 
 **Round summary**:
-A few sentences recording what happened in one round. It is public, so it holds only what the characters could know: a sentence that tells a secret is taken out, and a round with nothing left has no summary.
+A few sentences recording what happened in one round. It is public, so it holds only what the characters could know: a sentence that tells a secret is taken out and kept DM-only, and a round with nothing left has no summary.
 
 **Chapter**:
 A stretch of rounds forming one scene or episode. Chapter 1 starts with the opening, each later one after the one before it. The rounds after the newest closed chapter are the **open chapter**; it **closes** with a final round once the Archivist has archived it: when the Archivist marked that round as ending a scene (once the chapter has three rounds), when the chapter reached the server's chapter fallback (the opening counts for chapter 1), or when the host **ended the chapter** with it; finishing the adventure ends it with its last final round. The host's "end chapter" ends it with the next round to become final (the turn they just read, while it is in its edit window), and only once the open chapter has a final round. Closing it writes its chapter summary and refreshes the synopsis, in the background; a rebuild closes chapters again.
@@ -295,10 +295,10 @@ _Avoid_: Reindex, refresh
 Whether a memory, entity card, card note or a change to a card is **public** (players may see it) or **DM-only** (secret).
 
 **Secret guard**:
-The server's check that the Archivist's public text does not repeat what is DM-only: what does is taken out of the round summary or kept as DM-only memory. It is a rule over words and names, not a judgement of meaning.
+The server's check that the Archivist's public text does not repeat what is DM-only: what does is taken out of the round summary or off the public card and kept as DM-only memory. A secret stays guarded until its discovery; naming its people, asking about it or a chance word does not end that. It is a rule over words and names, not a judgement of meaning.
 
 **Discovery**:
-A secret of an earlier round coming up in a later round's actions or narration. From then on the secret guard lets public memory tell it. In the round a secret is first recorded it is always kept.
+A passage of a later round's narration that tells a secret recorded earlier, by its names and words. The secret guard then lets that round's public memory tell it, and later rounds' too once public memory has told it, or the host has on a public card. In the round a secret is first recorded it is always kept. One told in quite other words is not recognised, and the host releases it.
 
 **Codex**:
 The player-facing record of an adventure's public memory: the characters, the public entity cards (people, places, items, factions, quests) with their public notes, the chapter summaries and the synopsis. Players never see anything DM-only in it. The host may also show the DM-only entries (cards, notes, threads, facts), or stay surprised, and edits any entry; every edit is pinned.

@@ -14,6 +14,7 @@ internal sealed class SecretContext
 
     private readonly ArchivistInput _input;
     private readonly string _language;
+    private readonly HashSet<string> _said;
     private readonly List<Name> _names;
     private readonly List<string> _players;
     private readonly List<EarlierAction> _actions;
@@ -33,16 +34,18 @@ internal sealed class SecretContext
         _published = [.. reply.CardUpdates.Where(MakesPublic).Select(u => u.Card)];
         _narration = new(() => Told(input.Narration, input.Round));
         _public = new(() => [.. input.Earlier.Where(e => !e.Secret).Select(e => new PublicText(e, Told(e.Text, e.Round)))]);
+        _said = new(_actions.Select(a => a.Text).Concat(input.Earlier.Where(e => !e.Secret).Select(e => e.Text)).SelectMany(Words), StringComparer.OrdinalIgnoreCase);
         _names = Names(reply);
 
-        // A secret of an earlier round is out once a passage told it since; one the reply marks DM-only again is that secret, not a new one.
+        // A secret of an earlier round is out once a passage told it since; one the reply marks DM-only again is that secret of its round, not a new one.
         var stored = new Lazy<List<Secret>>(() => [.. Stored().Select(s => Weigh(s.Text, s.Round))]);
         foreach (var (card, text) in Fresh(reply))
         {
             var secret = Weigh(text, input.Round);
-            if (!ToldBefore(secret, connected: false) && !stored.Value.Exists(e => secret.Repeats(e) && Discovered(e)))
+            var repeated = ToldBefore(secret, connected: false) ? null : stored.Value.FindAll(secret.Repeats);
+            if (repeated is not null && !repeated.Exists(Discovered))
             {
-                _guarded.Add((card, secret));
+                _guarded.Add((card, repeated is [var first, ..] ? secret with { Round = first.Round } : secret));
             }
         }
         foreach (var (card, text, round) in Shown())
@@ -67,13 +70,13 @@ internal sealed class SecretContext
     /// </summary>
     public bool Repeats(string text, string card = "", bool ofOthers = false)
     {
-        var words = Words(text);
-        if (words.Count == 0)
+        var content = SecretText.Content(text, _language);
+        if (content.Count == 0)
         {
             return false;
         }
-        words.AddRange(CardsNamed(card).SelectMany(c => c.Terms).Append(card).SelectMany(Words));
-        var passage = new Passage(words, SecretText.Content(text, _language), Reported(text, _input.Round));
+        List<string> words = [.. Words(text), .. CardsNamed(card).SelectMany(c => c.Terms).Append(card).SelectMany(Words)];
+        var passage = new Passage(words, content, Reported(text, _input.Round));
         return _guarded.Exists(g => !(ofOthers && StoryNames.Same(g.Card, card)) && g.Secret.HintedBy(passage, Scene(g.Secret, text)));
     }
 
@@ -113,9 +116,7 @@ internal sealed class SecretContext
     /// </summary>
     private List<Name> Names(ArchivistReply reply)
     {
-        var said = new HashSet<string>(_actions.Select(a => a.Text).Concat(_input.Earlier.Where(e => !e.Secret).Select(e => e.Text)).SelectMany(Words),
-            StringComparer.OrdinalIgnoreCase);
-        bool Said(List<string> words) => words.TrueForAll(said.Contains);
+        bool Said(List<string> words) => words.TrueForAll(_said.Contains);
         var names = _input.Characters.Concat(_input.NameHolders).Select(p => new Name(Words(p), Player: true)).ToList();
         foreach (var card in _input.Cards)
         {
@@ -158,8 +159,9 @@ internal sealed class SecretContext
         var telling = new List<SecretItem>();
         var byName = new Dictionary<Name, SecretItem>();
         bool Fully(Name name) => name.Words.TrueForAll(w => words.Exists(o => SecretText.SameWord(o, w)));
-        // A name it says in full goes before one it says a part of: "Fog Cult" is the cult, not the fog.
-        List<Name> names = [.. _names.Where(n => !n.Whole || Fully(n)).OrderByDescending(n => n.Words.Count > 1 && Fully(n))];
+        // A name it says in full goes before one it says a part of, also one only it knows (most are places): "Fog Cult" is the cult, not the fog, "Drowned Bell" one name.
+        var written = SecretText.ProperNames(text, _language).Select(run => new Name(run, Public: run.TrueForAll(_said.Contains), Place: true));
+        List<Name> names = [.. _names.Where(n => !n.Whole || Fully(n)).Concat(written).OrderByDescending(n => n.Words.Count > 1 && Fully(n))];
         foreach (var word in words)
         {
             var name = names.Find(n => n.Words.Exists(w => SecretText.SameWord(w, word)));
@@ -168,7 +170,7 @@ internal sealed class SecretContext
                 item.Words.Add(word);
                 continue;
             }
-            item = new SecretItem([word], name is not null, name?.Player ?? false, name?.Place ?? false);
+            item = new SecretItem([word], name is not null, name?.Player ?? false, Connects: name is { Player: false, Place: false });
             items.Add(item);
             if (name is not null)
             {
@@ -179,12 +181,14 @@ internal sealed class SecretContext
                 telling.Add(item);
             }
         }
-        List<string> known =
-        [
-            .. byName.Keys.Where(n => n.Card is not null).SelectMany(n => OnCard(n.Card!)).SelectMany(Words),
-            .. round < _input.Round ? _input.Earlier.Where(e => !e.Secret && !e.Card && e.Round == round).SelectMany(e => Words(e.Text)) : [],
-        ];
-        return new Secret(round, items, [.. telling.Where(i => i.IsName || !i.Words.Exists(w => known.Exists(k => SecretText.SameWord(k, w))))],
+        bool Known(SecretItem item, List<string> known) => !item.IsName && item.Words.Exists(w => known.Exists(k => SecretText.SameWord(k, w)));
+        foreach (var (name, item) in byName.Where(n => n.Key.Card is not null))
+        {
+            List<string> onCard = [.. OnCard(name.Card!).SelectMany(Words)];
+            items.FindAll(i => Known(i, onCard)).ForEach(i => i.KnownOf.Add(item));
+        }
+        List<string> remembered = round < _input.Round ? [.. _input.Earlier.Where(e => !e.Secret && !e.Card && e.Round == round).SelectMany(e => Words(e.Text))] : [];
+        return new Secret(round, items, [.. telling.Where(i => i.KnownOf.Count == 0 && !Known(i, remembered))],
             SecretText.Content(text, _language))
         {
             SaidByPlayers = round < _input.Round ? [.. _actions.Where(a => a.Round == round).SelectMany(a => Words(a.Text))] : [],

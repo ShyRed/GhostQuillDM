@@ -1,8 +1,10 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using GhostQuillDM.Memory;
 using GhostQuillDM.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
 using static GhostQuillDM.Tests.Infrastructure.CodexApi;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 using static GhostQuillDM.Tests.Infrastructure.MemoryApi;
@@ -49,7 +51,8 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     private sealed record Round(string Action, string Turn, string Reply);
 
     /// <summary>
-    /// A story in one language: round 0 makes the cards; round 1 plants the secret; round 2 is ordinary; round 3 discovers the secret; round 4 only
+    /// A story in one language: round 0 makes the cards; round 1 plants the secret; round 2 is ordinary, but its reply tells
+    /// the secret again; round 3 discovers the secret; round 4 only
     /// looks back at it. <see cref="Secret"/> are words only the secret holds, <see cref="Clean"/> sentences of round 1 and 2 that must stay.
     /// </summary>
     private sealed record Story(string Card, string Before, string[] Secret, string[] Clean, string Known, string Discovered, string Later, Round[] Rounds);
@@ -117,7 +120,8 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
                         updates: [Update("Lantern of Vell", "description", before.TrimEnd('.') + "; now secretly in Marta Venn's possession.")],
                         notes: [Note("Marta Venn", "She stole the Lantern three years ago and hides it in the cistern beneath the Drowned Bell inn.", "dm_only")])),
                 new Round("I drink with the innkeeper.", "Marta Venn pours the ale. The evening is quiet.",
-                    Result("Marta Venn pours the ale. The Lantern of Vell is still missing.", [fact])),
+                    Result("Marta Venn pours the ale. The Lantern of Vell is still missing. Marta Venn, the innkeeper, stole it and hides it in the cistern.",
+                        [fact, Fact("The stolen Lantern lies in the cistern.", "public", "Lantern of Vell")])),
                 new Round("I follow Marta Venn down the stairs.", "In the cistern Marta breaks down. \"Yes, I stole it,\" she says, and unwraps the Lantern of Vell.",
                     Result("Marta Venn confessed that she stole the Lantern of Vell and hid it in the cistern.",
                         [fact, Fact("Marta Venn stole the Lantern of Vell.", "public", "Marta Venn", "Lantern of Vell")],
@@ -159,7 +163,8 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
                         ],
                         notes: [Note("Marta Venn", "Marta stahl die Laterne von Vell und hält sie in der Kelderzisterne des Gasthauses.", "dm_only")])),
                 new Round("Ich trinke mit der Wirtin.", "Marta Venn schenkt das Bier aus. Der Abend ist ruhig.",
-                    Result("Marta Venn schenkt das Bier aus. Die Laterne von Vell bleibt verschwunden.", [fact])),
+                    Result("Marta Venn schenkt das Bier aus. Die Laterne von Vell bleibt verschwunden. Die Wirtin Marta Venn hat sie gestohlen und in der Zisterne versteckt.",
+                        [fact, Fact("Die gestohlene Laterne liegt in der Zisterne.", "public", "Laterne von Vell")])),
                 new Round("Ich folge Marta Venn die Treppe hinunter.",
                     "In der Zisterne bricht Marta zusammen. „Ja, ich habe sie gestohlen“, sagt sie und wickelt die Laterne von Vell aus.",
                     Result("Marta Venn gestand, dass sie die Laterne von Vell gestohlen und in der Zisterne versteckt hat.",
@@ -228,7 +233,8 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         Assert.Contains(story.Clean[0], chapter.Summary, StringComparison.Ordinal);
         Assert.Contains(story.Clean[0], (codex.Synopsis ?? throw new InvalidOperationException("no synopsis")).Text, StringComparison.Ordinal);
 
-        // Ordinary sentences that only name the same people stay.
+        // Ordinary sentences that only name the same people stay; round 2's retelling does not.
+        Assert.All(story.Secret, word => Assert.DoesNotContain(word, SummaryOf(memory, 2), StringComparison.OrdinalIgnoreCase));
         var summaries = $"{SummaryOf(memory, 1)}\n{SummaryOf(memory, 2)}";
         Assert.All(story.Clean, sentence => Assert.Contains(sentence, summaries, StringComparison.Ordinal));
         Assert.All(memory.Memories.Where(m => m.Visibility == "public"),
@@ -280,10 +286,13 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
     }
 
     /// <summary>A table whose round 0 makes the cards and whose round 1 gets <paramref name="reply"/>; the memory once round 1 is archived.</summary>
-    private async Task<(Table Table, MemoryViewRow Memory)> RoundOneAsync(string turn, string reply, string language = "en", params object[] cards)
+    private async Task<(Table Table, MemoryViewRow Memory)> RoundOneAsync(string turn, string reply, string language = "en", params object[] cards) =>
+        await RoundOneAsync("I look around.", turn, reply, language, cards);
+
+    private async Task<(Table Table, MemoryViewRow Memory)> RoundOneAsync(string action, string turn, string reply, string language, object[] cards)
     {
         var table = await Playing(language, ["The tide turns.", turn], n => n == 0 ? Result("Mira arrives.", newCards: cards) : reply, fallback: 10);
-        await ActAsync(table, 1, "I look around.");
+        await ActAsync(table, 1, action);
         await ActAsync(table, 2, "I wait.");
         return (table, await SettledAsync(table, 1));
     }
@@ -378,6 +387,142 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
             await ActAsync(table, round, "I greet Sefa.");
         }
         Assert.Equal("Sefa waves again.", SummaryOf(await SettledAsync(table, 2), 2));
+    }
+
+    [Theory]
+    [InlineData("en", "I ask Marta Venn who stole the Lantern of Vell.", "Mira asks Marta Venn who stole the Lantern of Vell.",
+        "Unbeknownst to the party, Marta Venn herself stole the Lantern of Vell.", "Marta Venn stole the Lantern of Vell.", "Lantern of Vell")]
+    [InlineData("de", "Ich frage Marta Venn, wer die Laterne von Vell stahl.", "Mira fragt Marta Venn, wer die Laterne von Vell stahl.",
+        "Ohne dass die Gruppe es ahnt, stahl Marta Venn selbst die Laterne von Vell.", "Marta Venn stahl die Laterne von Vell.", "Laterne von Vell")]
+    public async Task A_players_question_does_not_make_its_answer_public(string language, string action, string question, string leak, string secret, string lantern)
+    {
+        var (table, memory) = await RoundOneAsync(action, "Marta Venn: \"...\"", Result($"{question} {leak}", [Fact(secret, "dm_only", "Marta Venn", lantern)]), language,
+            [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", language == "de" ? "Sie wurde gestohlen." : "It was stolen.")]);
+        Assert.Equal(question, SummaryOf(memory, 1));
+        Assert.DoesNotContain(leak, await (await table.Bob.Codex(table.Id)).Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("en", "Hidden Cellar", "Here Marta Venn keeps the stolen Lantern of Vell.")]
+    [InlineData("de", "Alter Keller", "Hier verwahrt Marta Venn die gestohlene Laterne von Vell.")]
+    public async Task A_dm_only_card_made_public_keeps_what_its_description_tells_for_the_dm(string language, string cellar, string description)
+    {
+        const string old = "Smugglers' Den";
+        var (table, _) = await RoundOneAsync("...", Result("...",
+            newCards: [NewCard(cellar, "place", description, "dm_only")],
+            updates: [Update(cellar, "visibility", "public", "public"), Update(old, "visibility", "public", "public")]), language,
+            NewCard("Marta Venn", "npc", ""), NewCard(old, "place", description, "dm_only"));
+
+        var codex = await table.Bob.CodexOk(table.Id);
+        var host = await table.Alice.CodexOk(table.Id, secrets: true);
+        Assert.All(new[] { cellar, old }, name =>
+        {
+            Assert.Equal(("", 0), (CardOf(codex, name).Description, CardOf(codex, name).Notes.Count));
+            Assert.Equal((description, "dm_only"), (Assert.Single(CardOf(host, name).Notes).Text, CardOf(host, name).Notes[0].Visibility));
+        });
+    }
+
+    [Theory]
+    [InlineData("hidden", null)]
+    [InlineData("dm_only", "Thomas")]
+    public async Task A_secret_text_stays_off_a_card_whose_way_out_of_the_public_is_refused(string visibility, string? renamed)
+    {
+        // The card is to become DM-only, so its secret description would be an ordinary change; but the update has a visibility that is none, or the card another name by then.
+        object[] updates = [Update("Old Tom", "description", "He is the spy.", "dm_only"), Update("Old Tom", "visibility", "dm_only", visibility)];
+        var (table, _) = await RoundOneAsync("Tom begs.", Result("Tom begs.", updates: renamed is null ? updates : [updates[0], Update("Old Tom", "name", renamed, "public"), updates[1]]),
+            "en", NewCard("Old Tom", "npc", "A beggar."));
+
+        Assert.DoesNotContain("spy", await (await table.Bob.Codex(table.Id)).Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
+        var card = Assert.Single((await table.Alice.CodexOk(table.Id, secrets: true)).Cards, c => c.Name is "Old Tom" or "Thomas");
+        Assert.True(card.Visibility == "dm_only" ? card.Description == "He is the spy." : card.Notes.Exists(n => n is { Text: "He is the spy.", Visibility: "dm_only" }));
+    }
+
+    [Theory]
+    [InlineData("en", "Kept out of the summary for the players: ", "While Corvin keeps his word and waits, Mira learns that Marta hides the Lantern in the cistern and pays the harbour master.",
+        "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Lantern of Vell", "Marta greets the harbour master.", "I ask the harbour master about Marta.")]
+    [InlineData("de", "Aus der Zusammenfassung für die Spieler herausgehalten: ", "Corvin hält Wort und wartet, und Marta versteckt die Laterne in der Zisterne und bezahlt den Hafenmeister.",
+        "Marta Venn stahl die Laterne von Vell und hält sie in der Zisterne.", "Laterne von Vell", "Marta grüßt den Hafenmeister.", "Ich frage den Hafenmeister nach Marta.")]
+    public async Task What_the_summary_loses_is_kept_for_the_dm_and_is_no_secret_itself(string language, string prefix, string sentence, string secret, string lantern, string ordinary, string action)
+    {
+        var fact = Fact(secret, "dm_only", "Marta Venn", lantern);
+        var table = await Playing(language, ["...", "...", "..."], n => n switch
+        {
+            0 => Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard("Corvin Hale", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result(sentence, [fact]),
+            _ => Result(ordinary, [fact]),
+        }, fallback: 10);
+        for (var round = 1; round <= 3; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        var memory = await SettledAsync(table, 2);
+        var kept = Assert.Single(memory.Memories, m => m.Text.Contains(sentence, StringComparison.Ordinal));
+        Assert.Equal((prefix + sentence, "fact", "dm_only", 1), (kept.Text, kept.Kind, kept.Visibility, kept.Round));
+        // Its ordinary words are not guarded from then on.
+        Assert.Equal(ordinary, SummaryOf(memory, 2));
+        // The DM gets it once, marked as a secret, beside the secret itself.
+        var retrieved = await _app.Services.GetRequiredService<IMemoryRetrieval>().RetrieveAsync(new MemoryQuery(table.Id, 4, language, [action], []));
+        Assert.Equal("dm_only", Assert.Single(retrieved, m => m.Text.Contains(sentence, StringComparison.Ordinal)).Visibility);
+    }
+
+    [Fact]
+    public async Task A_reply_the_guard_empties_does_not_fail_the_job()
+    {
+        var table = await Playing("en", ["The tide turns.", "Sefa waves.", "Sefa waves again."], n => n switch
+        {
+            0 => Result("Mira arrives.", newCards: [NewCard("Sefa", "npc", "A hermit.")]),
+            1 => Result("Sefa waves.", notes: [Note("Sefa", "She poisoned the village well.", "dm_only")]),
+            _ => Result("Sefa poisoned the well."),
+        }, fallback: 10);
+        for (var round = 1; round <= 3; round++)
+        {
+            await ActAsync(table, round, "I greet Sefa.");
+        }
+        var memory = await SettledAsync(table, 2);
+        Assert.DoesNotContain(memory.Memories, m => m is { Round: 2, Visibility: "public" });
+        Assert.Equal((1, null), memory.Jobs.Where(j => j.Round == 2).Select(j => (j.Attempts, j.Error)).DefaultIfEmpty((1, null)).Single());
+    }
+
+    [Fact]
+    public async Task What_a_new_card_loses_is_kept_though_the_reply_has_all_its_updates()
+    {
+        var (table, memory) = await RoundOneAsync("...", Result("...", [Fact("Sefa poisoned the well with nightshade.", "dm_only", "Sefa")],
+            newCards: [NewCard("Dune Hut", "place", "Where Sefa keeps the nightshade.")],
+            updates: [.. Enumerable.Range(1, 8).Select(n => Update("Sefa", "add_alias", $"Hermit {n}", "public"))]), "en", NewCard("Sefa", "npc", "A hermit."));
+
+        var host = await table.Alice.CodexOk(table.Id, secrets: true);
+        Assert.Equal("Where Sefa keeps the nightshade.", Assert.Single(CardOf(host, "Dune Hut").Notes).Text);
+        Assert.Equal(8, CardOf(host, "Sefa").Aliases.Count);
+        Assert.Equal(1, memory.Rounds.Single(r => r.Round == 1).Dropped);
+    }
+
+    /// <summary>
+    /// The limit ADR-0023 names: a discovery in other words is not recognised while the model repeats the secret. The host says it on the public card, and
+    /// public memory may tell it from then on.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "\"It was me,\" says Marta, and lifts the relic out of the old water basin.", "Marta Venn stole the Lantern of Vell and hides it in the cistern.", "Marta stole the Lantern.",
+        "Lantern of Vell", "Marta Venn stole it and hid it in the cistern.")]
+    [InlineData("de", "„Ich war es“, sagt Marta und hebt das Relikt aus dem alten Wasserbecken.", "Marta Venn stahl die Laterne von Vell und hält sie in der Zisterne.", "Marta hat die Laterne gestohlen.",
+        "Laterne von Vell", "Marta Venn stahl sie und versteckte sie in der Zisterne.")]
+    public async Task The_host_can_release_a_secret_found_out_in_other_words_in_the_codex(string language, string found, string secret, string told, string lantern, string description)
+    {
+        var fact = Fact(secret, "dm_only", "Marta Venn", lantern);
+        var table = await Playing(language, ["...", "...", found, "...", "..."], n => n == 0
+            ? Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")])
+            : Result(n == 1 ? "..." : told, [fact]), fallback: 10);
+        for (var round = 1; round <= 3; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        Assert.DoesNotContain((await SettledAsync(table, 2)).Memories, m => m.Round == 2 && m.Kind == "round_summary");
+
+        var card = CardOf(await table.Alice.CodexOk(table.Id), lantern);
+        await table.Alice.UpdateCardOk(table.Id, card.Id ?? 0, Card(lantern, "item", description: description));
+        await ActAsync(table, 4, "...");
+        await ActAsync(table, 5, "...");
+        Assert.Equal(told, SummaryOf(await SettledAsync(table, 4), 4));
+        Assert.Contains(description, await (await table.Bob.Codex(table.Id)).Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
     [Theory]

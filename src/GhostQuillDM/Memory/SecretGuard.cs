@@ -25,7 +25,8 @@ public sealed record GuardedReply(ArchivistReply Reply, IReadOnlyList<string> Wi
 /// DM-only ones and those its prompt showed (<see cref="SecretContext"/>), and turns what repeats a secret into DM-only memory.
 /// A secret stays protected until a passage really tells it (<see cref="Secret"/>): to name its people, to ask about it, or a chance word is not to tell.
 /// <list type="bullet">
-/// <item>A sentence that reports what a player's action says ("Mira asks Marta who stole the Lantern") is excused for that action's words.</item>
+/// <item>A sentence that reports what a player's action says ("Mira asks Marta who stole the Lantern") is excused for that action's words, and one about
+/// somebody else, for an earlier secret, for where the narration has the characters.</item>
 /// <item>A secret new in this round is guarded, also where the narration states it: an aside the characters do not witness reads the same.</item>
 /// <item>A secret of an earlier round is out once this round's narration, or public memory since, tells it, however often the Archivist marks it DM-only
 /// again. A later aside about it reads as its discovery.</item>

@@ -84,6 +84,29 @@ internal static class SecretText
         return first is not null && (party || players.Any(p => SameWord(p, first))) && !words.Exists(w => Unnoticed.Contains(w) || Without.Contains(w));
     }
 
+    /// <summary>
+    /// The names a text writes as such, by their words that count: two words or more in a row, each with a capital ("the Drowned Bell", "Zur Ertrunkenen
+    /// Glocke"; German capitalises its nouns, but hardly ever two in a row).
+    /// </summary>
+    public static IEnumerable<List<string>> ProperNames(string text, string language)
+    {
+        var run = new List<string>();
+        foreach (var part in StoryNames.Normalize(text).Split(' ', StringSplitOptions.RemoveEmptyEntries).Append(""))
+        {
+            var counts = part.Length > 0 && char.IsUpper(part[0]) ? Words(part, language) : [];
+            run.AddRange(counts);
+            // A mark after the word ends the name too.
+            if (counts.Count == 0 || !char.IsLetterOrDigit(part[^1]))
+            {
+                if (run.Count > 1)
+                {
+                    yield return run;
+                }
+                run = [];
+            }
+        }
+    }
+
     /// <summary>The word a sentence opens with, function words aside.</summary>
     public static string? First(string sentence, string language) =>
         MemorySearch.Words(StoryNames.Normalize(sentence)).FirstOrDefault(w => !MemorySearch.StopWord(w, language));
@@ -158,11 +181,13 @@ internal static class SecretText
             ? baseOfA == baseOfB
             : SameForm(a, b) || SameForm(WithoutGe(a), WithoutGe(b));
 
-    private static string WithoutGe(string word) => word.Length >= 6 && word.StartsWith("ge", StringComparison.OrdinalIgnoreCase) ? word[2..] : word;
+    private static ReadOnlySpan<char> WithoutGe(string word) =>
+        word.Length >= 6 && word.StartsWith("ge", StringComparison.OrdinalIgnoreCase) ? word.AsSpan(2) : word;
 
-    private static bool SameForm(string a, string b)
+    private static bool SameForm(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
     {
-        var (shorter, longer) = a.Length <= b.Length ? (a, b) : (b, a);
+        var shorter = a.Length <= b.Length ? a : b;
+        var longer = a.Length <= b.Length ? b : a;
         var common = 0;
         while (common < shorter.Length && char.ToUpperInvariant(shorter[common]) == char.ToUpperInvariant(longer[common]))
         {
