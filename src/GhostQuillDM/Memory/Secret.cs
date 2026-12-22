@@ -39,9 +39,6 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
     /// <summary>The words of which every text that tells it (<see cref="ToldBy"/>) holds one: those of no public name, or any where it is all names.</summary>
     public IReadOnlyList<string> Needed { get; } = Items.Any(i => !i.IsName) ? [.. Items.Where(i => !i.IsName || Telling.Contains(i)).SelectMany(i => i.Words)] : All;
 
-    /// <summary>What it has to tell: the things not public when it was written, and those public only of one of its names.</summary>
-    public IReadOnlyList<SecretItem> Points { get; } = [.. Items.Where(i => Telling.Contains(i) || i.KnownOf.Count > 0)];
-
     /// <summary>Whether <paramref name="text"/> repeats some of it, so it may not be public.</summary>
     public bool HintedBy(Passage text)
     {
@@ -50,13 +47,14 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
             || (Named(text) > 1 && SecretText.SaysUnnoticed(text.All));
     }
 
-    /// <summary>Whether a passage of the <paramref name="sentences"/> tells it; <paramref name="connected"/>: also by what one sentence connects.</summary>
-    public bool ToldBy(IReadOnlyList<Passage> sentences, bool connected = true)
+    /// <summary>Whether a passage of the <paramref name="sentences"/> tells it.</summary>
+    public bool ToldBy(IReadOnlyList<Passage> sentences)
     {
+        var telling = Items.Where(i => Telling.Contains(i) || i.KnownOf.Count > 0).ToList();
         for (var at = 0; at < sentences.Count; at++)
         {
             var sentence = sentences[at];
-            if ((connected && Connects(sentence)) || SameAs(sentence) || Told(sentence) || (at + 1 < sentences.Count && Told(sentence.With(sentences[at + 1]))))
+            if (Connects(sentence) || SameAs(sentence) || Told(sentence) || (at + 1 < sentences.Count && Told(sentence.With(sentences[at + 1]))))
             {
                 return true;
             }
@@ -65,22 +63,14 @@ internal sealed record Secret(int Round, IReadOnlyList<SecretItem> Items, IReadO
 
         bool Told(Passage passage)
         {
-            var told = Points.Where(i => Tells(i, passage) && Says(passage, i)).ToList();
+            var told = telling.Where(i => Tells(i, passage) && Says(passage, i)).ToList();
             return Names.Count == 0
-                ? told.Count > 1 && told.Count * 2 >= Points.Count
+                ? told.Count > 1 && told.Count * 2 >= telling.Count
                 : Names.Exists(n => Holds(passage.Words, n) && (told.Count(t => t != n) > 1 || (Only(n, told) && Names.TrueForAll(o => Holds(passage.Words, o)))));
         }
         // Whether what is told beside a name is the only thing the secret has to tell.
-        bool Only(SecretItem name, List<SecretItem> told) => Points.Count(t => t != name) == 1 && told.Exists(t => t != name);
+        bool Only(SecretItem name, List<SecretItem> told) => telling.Count(t => t != name) == 1 && told.Exists(t => t != name);
     }
-
-    /// <summary>
-    /// Whether one sentence says the whole secret: all it has to tell and all its names, a player character's too, as public names are nothing to tell by
-    /// themselves. It must tell it as well (<see cref="ToldBy"/>, but not by a mere connection, which two names meeting by chance make): of a secret of
-    /// public words only, the names alone say nothing.
-    /// </summary>
-    public bool ToldInFullBy(Passage sentence) =>
-        Items.Where(i => i.IsName || Points.Contains(i)).All(i => Says(sentence, i)) && ToldBy([sentence], connected: false);
 
     /// <summary>
     /// Whether this secret is <paramref name="earlier"/> told again: they share a name, if it has any, and more than half of the words of the shorter one;

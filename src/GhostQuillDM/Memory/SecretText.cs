@@ -144,6 +144,10 @@ internal static class SecretText
         !sentence.Contains('?') && !sentence.Contains("n't", StringComparison.OrdinalIgnoreCase) && !sentence.Contains("n’t", StringComparison.OrdinalIgnoreCase)
         && !MemorySearch.Words(StoryNames.Normalize(sentence)).Any((Untold.GetValueOrDefault(language) ?? Untold["en"]).Contains);
 
+    /// <summary>A text as it is compared word for word: without regard to case, spacing and the mark at its end, except that a question stays one.</summary>
+    public static string Verbatim(string text) =>
+        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).TrimEnd('.', '!', '…', ' ').ToUpperInvariant();
+
     /// <summary>
     /// The sentences of a text, one that denies, guesses or asks also parted at a colon or semicolon: "the Lantern was never lost: she stole it" denies one
     /// thing and tells another.

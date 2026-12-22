@@ -271,15 +271,14 @@ public sealed class SecretGuardCaseTests
     public void The_next_secret_about_the_same_people_is_guarded_though_the_older_one_is_out(string language, string next, string nextTold)
     {
         var theft = Theft(language);
-        EarlierText[] earlier =
-        [
-            new(Planted, theft.Text, true, theft.Entities), new(Planted + 1, Retold(language), false, []), new(Planted + 2, theft.Text.ToUpperInvariant().TrimEnd('.'), true, theft.Entities),
-            new(Planted + 2, next, true, theft.Entities),
-        ];
-        string Kept(params EarlierText[] told) =>
-            SecretGuard.Apply(Reply($"{Retold(language)} {nextTold}"), Input(language, Planted + 6, "...", "...", [.. earlier, .. told])).Reply.RoundSummary;
-        Assert.Equal(Retold(language), Kept());
-        Assert.Equal($"{Retold(language)} {nextTold}", Kept(new EarlierText(Planted + 4, nextTold, false, [])));
+        EarlierText[] earlier = [new(Planted, theft.Text, true, theft.Entities), new(Planted + 1, Retold(language), false, [])];
+        var marked = new EarlierText(Planted + 2, next, true, theft.Entities);
+        string Kept(string summary, params EarlierText[] more) =>
+            SecretGuard.Apply(Reply(summary), Input(language, Planted + 6, "...", "...", [.. earlier, .. more])).Reply.RoundSummary;
+        Assert.Equal("", Kept(nextTold, marked));
+        Assert.Equal(nextTold, Kept(nextTold, marked, new EarlierText(Planted + 4, nextTold, false, [])));
+        // Case, spacing and the end mark are no difference.
+        Assert.Equal(Retold(language), Kept(Retold(language), marked with { Text = theft.Text.ToUpperInvariant().Replace(" ", "  ", StringComparison.Ordinal).TrimEnd('.') }));
     }
 
     /// <summary>Words of a secret that stand in different sentences, or without its culprit, a player character too, did not tell it before it was marked.</summary>
