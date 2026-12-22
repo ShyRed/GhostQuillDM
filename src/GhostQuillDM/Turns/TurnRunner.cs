@@ -37,7 +37,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
                 var turn = input with { Actions = await settled };
                 if (readsMemory)
                 {
-                    turn = await WithMemoryAsync(job.AdventureId, turn, Query(turn), cancel);
+                    turn = await WithMemoryAsync(job.AdventureId, turn, Actions(turn), cancel);
                 }
                 if (DmPrompts.TryPlan(turn, out var failure) is { } plan)
                 {
@@ -51,22 +51,27 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
     }
 
     /// <summary>
-    /// The turn with the memory its prompt reads (<see cref="DmMemoryReader"/>), retrieved for <paramref name="sources"/> (what the turn is about,
-    /// <see cref="Query"/>). Also the memory test harness's probes (#25), which add their question to the sources.
+    /// The turn with the memory its prompt reads (<see cref="DmMemoryReader"/>), retrieved for what it is about: <paramref name="actions"/>
+    /// (<see cref="Actions"/>), the newest round's DM turn and the current scene. Also the memory test harness's probes (#25), which add their
+    /// question to the actions: it is asked as an action asks.
     /// </summary>
-    internal async Task<TurnInput> WithMemoryAsync(long adventureId, TurnInput turn, IReadOnlyList<string> sources, CancellationToken cancel) =>
+    internal Task<TurnInput> WithMemoryAsync(long adventureId, TurnInput turn, IReadOnlyList<string> actions, CancellationToken cancel) =>
+        WithMemoryAsync(memory, adventureId, turn, actions, cancel);
+
+    /// <summary><see cref="WithMemoryAsync(long, TurnInput, IReadOnlyList{string}, CancellationToken)"/> with the reader given (tests).</summary>
+    internal static async Task<TurnInput> WithMemoryAsync(DmMemoryReader memory, long adventureId, TurnInput turn, IReadOnlyList<string> actions,
+        CancellationToken cancel) =>
         turn with
         {
-            Memory = await memory.ReadAsync(adventureId, turn.Round, turn.Adventure.Language, [.. turn.Adventure.Characters.Select(c => c.Name)], sources,
-                FtsMemoryRetrieval.LimitFor(DmPrompts.MemoriesCap(turn)), cancel),
+            Memory = await memory.ReadAsync(adventureId, turn.Round, turn.Adventure.Language, [.. turn.Adventure.Characters.Select(c => c.Name)], actions,
+                turn.History.Count > 0 ? turn.History[^1].Narration : null, DmPrompts.MemoriesCap(turn), cancel),
         };
 
     /// <summary>
-    /// What the turn is about, for the memory retrieval (#20), one source each: this round's actions as the DM reads them (an action's condensed
-    /// version if it has one, ADR-0016) and the newest round's DM turn.
+    /// This round's actions for the memory retrieval (#20), as the DM reads them: an action's condensed version if it has one (ADR-0016), and none
+    /// of a character who holds back.
     /// </summary>
-    internal static IReadOnlyList<string> Query(TurnInput turn) =>
-        [.. turn.Actions.Where(a => !a.HoldingBack).Select(a => a.CondensedText ?? a.Text).Concat(turn.History.TakeLast(1).Select(r => r.Narration))];
+    internal static IReadOnlyList<string> Actions(TurnInput turn) => [.. turn.Actions.Where(a => !a.HoldingBack).Select(a => a.CondensedText ?? a.Text)];
 
     /// <summary>
     /// Starts writing <paramref name="job"/>, a regeneration of the opening (round 0), from the opening's prompt with the campaign bible

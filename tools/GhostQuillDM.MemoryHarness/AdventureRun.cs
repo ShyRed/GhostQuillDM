@@ -358,7 +358,7 @@ internal sealed class AdventureRun(HarnessOptions options, string model, Adventu
         var checks = await services.GetRequiredService<RoundStore>().CheckOutcomesAsync(users.AdventureId, next, ct);
         var input = await services.GetRequiredService<PlayService>().TurnInputAsync(adventure, next, [], checks, ct);
         input = input with { Actions = [.. input.Adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, HoldingBack: true, Text: ""))] };
-        input = await services.GetRequiredService<TurnRunner>().WithMemoryAsync(users.AdventureId, input, [probe.Question, .. TurnRunner.Query(input)], ct);
+        input = await services.GetRequiredService<TurnRunner>().WithMemoryAsync(users.AdventureId, input, [probe.Question, .. TurnRunner.Actions(input)], ct);
         if (DmPrompts.TryPlan(input) is not { } plan)
         {
             return Failed(probe, TurnErrors.ContextTooSmall, 0);
