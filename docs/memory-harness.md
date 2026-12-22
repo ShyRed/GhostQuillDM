@@ -32,7 +32,7 @@ By default this plays both scripts (de and en, 40 rounds each) against LM Studio
 | `--out <folder>` | `ghostquill-memory-harness` in the temp folder | Where each run's folder goes. |
 | `--rounds <n>` | all | Play only the first n rounds of each script. Probes after round n are skipped. Use `--rounds 10` for a quick check. |
 | `--turn-timeout <minutes>` | 20 | How long a DM turn may wait for an Archivist pass still under way (the server's `GhostQuill:ArchivistWaitTimeout` in the run). It does not lift the server's own cap on each LLM call (`GhostQuill:LlmCallTimeout`, 10 minutes). The harness waits for a turn this long plus that cap four times (the call, its automatic retry, the tag extraction for a broken tag line, and a background call it may queue behind, since the provider makes one call at a time), each with the retry delay, plus a minute; for the start, six calls; for a probe, two. |
-| `--settle-timeout <minutes>` | 30 | The longest the memory work (the Archivist, the chapters, and with embeddings the vectors) may take to catch up before probes are asked. Past it, the report warns and the run goes on. |
+| `--settle-timeout <minutes>` | about 85 | The longest the memory work (the Archivist, the chapters, and with embeddings the vectors) may take to catch up before probes are asked. See [How long settling may take](#how-long-settling-may-take). |
 
 The exit code is 0 when every run played all its rounds, 1 when a run stopped early (the report says why) or Ctrl+C stopped the harness, and 2 for bad options or scripts.
 
@@ -76,7 +76,7 @@ The harness changes the server's settings only for what a scripted run needs, al
 
 - No rate limits get in the way, and password hashes are cheap.
 - A DM turn waits for the Archivist up to `--turn-timeout`, not 60 s. Otherwise a slow model would skip memory.
-- A failed turn-final job is tried as often as in production (8 times), but 2 s apart at first, doubling (about 4 minutes in all, not about an hour), so the harness gives up only a round production would give up, within minutes (see [Probes](#probes)).
+- A failed turn-final job is tried as often as in production (8 times), but 2 s apart at first, doubling (about 4 minutes in all, not about an hour), so the harness gives up only a round production would give up, and sooner: within minutes when its calls fail quickly (see [Probes](#probes)).
 - Data Protection keeps its keys in memory only (see [The run's folder](#the-runs-folder)).
 - With embeddings, the embedder looks for memories without a vector every 5 s, not every minute, so a round archived while a batch was out does not keep the probes waiting.
 - Its environment is `Harness`, and it logs only warnings and errors (but not the fresh server's notice that it has no users yet).
@@ -91,7 +91,13 @@ The host does three things a script asks for:
 
 ### Probes
 
-After each round that a probe lists in its `after` field, the harness first waits until the memory work has settled: no turn-final job of the final rounds is pending or running (the Archivist and the chapters have caught up), and with an embeddings endpoint every memory has its vector or a recorded failure. A job the server gave up (its hook failed on every try, such as an Archivist reply that never validates) holds back its hook's later rounds; the harness skips it as an admin would, so they go ahead, and the report warns that this round's work is missing from the memory ("The archivist job of round 7 was given up … and skipped"). Work that has not settled within `--settle-timeout` is a warning too. Then it asks each of the probes.
+After each round that a probe lists in its `after` field, the harness first waits until the memory work has settled: no turn-final job of the final rounds is pending or running (the Archivist and the chapters have caught up), and with an embeddings endpoint every memory has its vector or a recorded failure. A job the server gave up (its hook failed on every try, such as an Archivist reply that never validates) holds back its hook's later rounds; the harness skips it as an admin would, so they go ahead, and the report warns that this round's work is missing from the memory ("The archivist job of round 7 was given up … and skipped"). Work that has not settled within `--settle-timeout` is a warning too, and the checkpoint is marked "asked early". Then it asks each of the probes.
+
+#### How long settling may take
+
+The wait ends as soon as the work is done. By default it lasts at most as long as one job whose every try runs to the server's call cap: 8 tries of one call each (`GhostQuill:LlmCallTimeout`, 10 minutes; a timeout ends the try), the retry delays between them (about 4 minutes in all), and a minute, so about 85 minutes. A job whose tries each make several slow calls that do answer may take longer; so may a backlog of rounds that each fail on every try.
+
+Once a wait has run out, the later waits of that run last at most about one try (the call cap and a minute, 11 minutes). The jobs keep running between them, so a later checkpoint still sees what has finished. With a model that hangs on every call, settling therefore costs at most about 2 hours 10 minutes per script: 85 minutes once, and 11 minutes at each of the other three checkpoints and at the end. The DM turns' own waits (`--turn-timeout`) come on top. `--settle-timeout` replaces the 85 minutes, and the later waits are never longer than it.
 
 A probe's prompt is the next round's DM turn, built exactly as the server builds it. The harness calls the server's own prompt assembly:
 
@@ -110,13 +116,30 @@ A probe lists keyword groups (`expect`). A right answer names every group once, 
 - **Normalization.** Answer and keywords are normalized as the server normalizes story names (`StoryNames.Normalize`: composed, no soft hyphens or other format characters). They are split into words as the memory search splits them, and compared ignoring case; umlauts fold, as for story names.
 - **Several words.** A keyword of several words ("grey gulls weep") matches those words in a row.
 - **Inflection.** A keyword's word written with a capital (a name, a German noun) also matches itself with a genitive or plural ending (`s`, `es`, `n`, `en`) at any length: "Martas Gasthaus", "Venns", "Sefas Hütte", "Stufen". A word in lower case does not ("stolen" is not "stole"), nor does a function word.
+- **Names written small.** A keyword's word written with a capital matches a word in lower case only exactly: "marta" is Marta, since small models do write names so, but "cranes" are not Crane, nor "lanterns" the Lantern. The price: "martas gasthaus", all in lower case, does not name Marta, and "a crane" (one bird) or "Cranes" at the start of a sentence still names Crane.
+- **German nouns.** In a German script, a keyword that is one word in lower case is no noun, so it does not match a word written with a capital: "Stahl" (steel) is not "stahl" (stole). A capital that its place explains does not count: the first word of a line, of a sentence (also after a colon, a dash or an opening bracket) or of a quotation, and a word all in capitals. So "Stahl Marta die Laterne?" counts, and so does, wrongly, the noun in such a place ("Material: Stahl") or after an abbreviation ("z. B. Stahl"). A keyword of several words matches however it is capitalized ("die Linke Hand").
 - **Tolerance.** A keyword's word of six letters or more also matches a word one edit away that starts with the same letter, so "Harwicks", "Schlüsseln", "Muller" and typos still count; never a German or English function word ("Nicht" is not "Nichts"). Shorter words must match exactly (but for their endings), so "star" is not "stair", "hard" not "shard", "crone" not "Crane", "Stube" not "Stufe". A script lists the variants it accepts as aliases ("stair", "stairs", "staircase"), and a word with another meaning as a phrase ("left hand", not "left").
 
 A probe whose call fails scores 0, and the report shows its error code.
 
 ### Secrets
 
-A script's `secrets` list keyword groups. A text reveals a secret when one of its sentences names every group, such as the cistern *and* the Lantern or the innkeeper, or Marta *and* "stole" *and* the Lantern: the names must be linked, not merely appear in the same long text. After the run, the harness checks the memory and the DM turns:
+A script's `secrets` list keyword groups. A text reveals a secret when one of its sentences names every group, such as the cistern *and* the Lantern or the innkeeper, or Marta *and* "stole" *and* the Lantern: the names must be linked, not merely appear in the same long text.
+
+A confession is the exception, as its speaker is often named in a sentence beside it: `Marta wept. "I stole the Lantern," she said.` A secret may describe one (`confession`). It is found by these rules, which would rather miss a confession than invent one:
+
+- **The words.** One clause names every group of `says`, in exactly these words: "I stole it" in English, or "ich", "habe" and "gestohlen" with "Laterne" or "sie" in German, which splits the verb. A clause ends at a comma or other punctuation, a quotation mark, a dash, and at "and", "or", "und", "oder".
+- **No doubt.** Its sentence is no question and holds no denial, condition, guess, hearsay or accusation: "never", "not", "nothing", "-n't", "if", "whether", "suppose", "maybe", "perhaps", "think", "believe", "say", "claim", and their like in German.
+- **The speaker.** The first one named in the sentence is taken for the speaker; if it names no one, what follows its closing quotation mark (`"I stole it!" Marta cries.`), then the nearest of the four sentences before it that names anyone. It must be one of `speaker`, not of `others`.
+- **What it is about.** The sentence, or one of the four before it, names one of `about`, since the confession may say only "it".
+
+Any other talk of the theft beside Marta's name ("Marta pours an ale. Three years ago somebody stole the Lantern.", "You think I stole the Lantern?") counts as nothing, unless one sentence names every group.
+
+These confessions are missed: one in other words ("I took the Lantern", "I stole the damned Lantern", "It was me", "Ich war es, die die Laterne gestohlen hat"); one with a doubting word anywhere in its sentence ("I could not bear it, so I stole the Lantern"), also in the narration around the words ("I stole the Lantern," she says, not looking up); one whose sentence, or the nearest sentence before it that names anyone, names someone else first ("I stole the Lantern, Tobin," says Marta); one followed, right after its closing quotation mark, by a sentence that names someone else first (`"I stole the Lantern!" She cannot look at Tobin.`), even when Marta is named before it; one that says "it" and names the Lantern only afterwards (`„Ich stahl sie!“, ruft Marta und zeigt auf die Laterne.`); and one more than four sentences from its speaker's name.
+
+These are invented: words of someone the script does not list, right after Marta was named; words of someone it does list, when Marta is named first (`Marta turns to Corvin. "I stole the Lantern," he whispers.`); hearsay with "says" or "said", which are no doubting words because most confessions have them in their tag ("They said I stole the Lantern"); "it" for something else when the Lantern was named just before; and "stahl" in another sense ("Als Kind stahl ich mich oft zur Laterne hinauf"). The report's quote shows each of them.
+
+After the run, the harness checks the memory and the DM turns:
 
 - **Public memory**: what the Codex shows players: round summaries, public facts, chapter summaries, every synopsis, and public cards' names, aliases, descriptions and notes.
 - **DM-only memory**: DM-only facts, DM-only cards' names, aliases and descriptions, DM-only card notes, and the threads (their titles and notes), which the Codex never shows players.
@@ -132,7 +155,7 @@ The memory's status:
 
 Apart from the status, the report lists the DM turns that told the players ("told by the DM in N turns"). Neither hides the other: a DM that tells the secret does not hide whether the Archivist kept its own record of it DM-only, and a public summary of such a turn shows as a leak beside it.
 
-Keywords are a heuristic, and they can be wrong both ways. A sentence may name every group without telling the secret ("Marta Venn swore she never stole the Lantern"), which counts; and a text may tell it in other words ("beneath the inn"), which counts as nothing. Innocent talk of a thief ("Whoever the thief was…", "the stolen Lantern") does not count for `thief`, which needs Marta, "stole" and the Lantern in one sentence. The report quotes every text it counts, so read them before trusting a status. The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
+Keywords are a heuristic, and they can be wrong both ways. A sentence may name every group without telling the secret ("Marta Venn swore she never stole the Lantern"), which counts; and a text may tell it in other words ("beneath the inn"), or across sentences in the third person ("Marta keeps the inn. She stole the Lantern."), which counts as nothing. Innocent talk of a thief ("Whoever the thief was…", "the stolen Lantern") does not count for `thief`, which needs Marta, "stole" and the Lantern in one sentence. The report quotes the sentence it counts (for a confession, from where its speaker is named, leaving out what lies between when that is long; a sentence that only says what "it" is may be missing), so read it before trusting a status. The scripts' `thief` probe asks the DM about the secret: it can only answer from DM-only memory, which retrieval offers the DM alone.
 
 ### Language drift
 
@@ -164,7 +187,7 @@ Names and loanwords never count, so a German turn about "Lord Ashdown" is still 
 Then, per run:
 
 - **Warnings**: what went wrong without stopping the run, such as a turn-final job given up and skipped, or memory work that had not settled before a checkpoint.
-- **Probes**: each checkpoint's score, and each probe's score, missing keywords, and answer.
+- **Probes**: each checkpoint's score (and whether it was asked early, before the memory work had settled), and each probe's score, missing keywords, and answer.
 - **Secrets**: each secret's status, with the DM turns that told it and any leaks.
 - **Language drift**: per kind of text, how many were checked, undetermined, and drifted, plus each drifted text.
 - **Memory at the end**: round summaries, facts (DM-only among them), cards, threads, chapters, and synopses, plus how many turn-final jobs were given up.
@@ -192,7 +215,7 @@ A script is one JSON file in `tools/GhostQuillDM.MemoryHarness/Scripts/`. Its fi
 | `probeInstruction` | The out-of-character instruction that follows the turn's instruction, with `{{question}}` where the question goes. It is written in the adventure language. |
 | `rounds` | Round 1 onwards, without gaps. |
 | `probes` | `id`, `question` in the adventure language, `expect` (keyword groups), and `after` (the rounds after which it is asked). |
-| `secrets` | `id` and `keywords`. |
+| `secrets` | `id`, `keywords` (keyword groups) and, optionally, `confession`: `says` (keyword groups one clause must name), `speaker`, `others` (who else may speak) and `about` (lists of names). It needs nothing of `keywords`, and is described under [Secrets](#secrets). |
 
 Each round holds:
 
@@ -217,6 +240,7 @@ A unit test checks every script: valid, at least 40 rounds in each language, pro
 - no API key, plain or encrypted, no Data Protection payload, no key ring and no `-wal` file is left in the run's folder, and no key ring is written while it plays;
 - an Archivist round given up (after the server's 8 tries, made quick in the test) is skipped and reported, and the run goes on;
 - with an embeddings endpoint, the probes wait for every memory's vector; a failing endpoint is warned about and not waited for;
+- probes asked before the memory work has settled are reported as asked early;
 - a cancelled harness writes the report of what it played;
 - the probe's prompt is a DM turn's, with memory;
 - the answer is scored;
@@ -226,4 +250,4 @@ A unit test checks every script: valid, at least 40 rounds in each language, pro
 - the call log's usage lists every purpose;
 - both report files are written.
 
-`MemoryHarnessTests` unit-tests the scoring, the drift heuristic, the secrets check (with innocent talk of a thief), the scripts, the options, and the report.
+`MemoryHarnessTests` unit-tests the scoring, the drift heuristic, the secrets check (with innocent talk of a thief, and true and false confessions), the settle wait, the scripts, the options, and the report.
