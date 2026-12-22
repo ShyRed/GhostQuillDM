@@ -582,7 +582,7 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         Assert.Equal(description, _app.Text("SELECT withheld FROM round_archives WHERE round = 1"));
 
         // A rebuild from the round after decides the same with what is stored, and so does one of everything.
-        foreach (var from in (int[])[2, 0])
+        foreach (var from in new[] { 2, 0 })
         {
             Assert.True((await table.Admin.Rebuild(table.Id, from)).IsSuccessStatusCode);
             Check(await SettledAsync(table, 5));
