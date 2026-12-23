@@ -1,13 +1,15 @@
 import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, field, message } from '../dom.js';
-import { draftNewer, draftOpen, dropIfGone, hasDraft, keepDraft, settleDrafts, settleDraftsByList, tellNote, waitingDraft, whileShown } from '../drafts.js';
+import { draftOpen, dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
+import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
 import { failedJobsSection } from './jobs.js';
 import { rebuildButton } from './memory.js';
+import { firstStepHead, setupView } from './setup.js';
 import { usageDetails, usageFacts, usageLoader } from './usage.js';
 
 const LANGUAGES = ['de', 'en'];
@@ -51,7 +53,8 @@ export function adventureList(adventures) {
       : el('a', { class: 'adventure-title', href: `#/adventures/${a.id}` }, a.title);
     const wanted = a.yourTurn || (a.needs ?? []).length > 0;
     return el('li', { class: wanted ? 'card adventure-item wanted' : 'card adventure-item' }, title, attentionBadges(a), meta,
-      a.role === 'requested' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null);
+      a.role === 'requested' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null,
+      isHostsSetup(a) ? el('div', { class: 'actions' }, el('a', { class: 'btn btn-small', href: `#/adventures/${a.id}` }, t('setup.continue'))) : null);
   }));
 }
 
@@ -133,16 +136,16 @@ export async function adventureListView(app) {
   return view;
 }
 
-/** Step one of Setup: title and the adventure language, which cannot change later. */
+/** The first step of the setup, before there is an adventure: its title and its language, which cannot change later. */
 export function newAdventureView() {
   const status = el('div');
   const title = el('input', { name: 'title', required: true, maxlength: 80 });
   const lang = el('select', { name: 'language' },
     LANGUAGES.map((code) => el('option', { value: code, selected: code === language() }, t(`adventures.language.${code}`))));
-  const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('adventures.create'));
+  const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('setup.create'));
   const form = el('form', { class: 'card narrow', novalidate: true },
-    el('h1', {}, t('adventures.new')),
-    field(t('adventures.field.title'), title),
+    ...firstStepHead(),
+    field(t('adventures.field.title'), title, t('setup.titleHint')),
     field(t('adventures.field.language'), lang, t('adventures.languageFixedHint')),
     status,
     el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.cancel'))));
@@ -152,7 +155,8 @@ export function newAdventureView() {
     status.replaceChildren();
     try {
       const adventure = await api('POST', '/api/adventures', { title: title.value, language: lang.value });
-      location.hash = `#/adventures/${adventure.id}`;
+      // In place of this form, which going back would open again, empty.
+      location.replace(setupUrl(adventure.id, 'story'));
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;
@@ -192,11 +196,9 @@ export function joinView() {
   return form;
 }
 
-/**
- * One adventure in Setup: the host configures and manages players; players see the settings. `reopenBible` is for a rebuild of the page while the
- * host was editing the campaign bible.
- */
-export async function adventureView(app, id, { reopenBible = false } = {}) {
+/** What the adventure's page and the host's setup show, once what is being saved is saved; drops the drafts that can no longer be. */
+export async function loadAdventure(app, id) {
+  await savesDone();
   const [adventure, providers, characters, round] = await Promise.all([
     api('GET', `/api/adventures/${id}`),
     api('GET', '/api/adventures/providers'),
@@ -206,14 +208,24 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
   // The newest written DM turn: round 1 opens with the opening.
   settleDrafts({ ...adventure, turn: round.round > 0 || round.phase === 'done' ? round.round : null });
   settleCharacterDrafts(id, characters, app.me);
+  return { adventure, providers, characters, round };
+}
+
+/**
+ * One adventure: the host manages it, players see its settings; for the host of one in Setup its checklist. `reopenBible` is for a rebuild of the
+ * page while the host was editing the campaign bible; `loaded` is what {@link loadAdventure} gave, if it was asked already.
+ */
+export async function adventureView(app, id, { reopenBible = false, loaded = null } = {}) {
+  const { adventure, providers, characters, round } = loaded ?? await loadAdventure(app, id);
+  if (isHostsSetup(adventure)) return setupView(app, id, 'start', { adventure, providers, characters, round });
   const isHost = adventure.role === 'host';
   const root = el('div', { class: 'stack' });
   const status = el('div');
 
-  async function reload(note, kind = 'success') {
+  async function reload(note) {
     const fresh = await adventureView(app, id, { reopenBible: draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null });
     root.replaceWith(fresh);
-    if (note) fresh.querySelector('[data-status]')?.replaceChildren(message(kind, note));
+    if (note) fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
   }
 
   async function run(action, note) {
@@ -241,7 +253,7 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
 
   status.dataset.status = '';
   root.append(head, status);
-  if (hasDraft(`${id}/settings`) && isHost && adventure.state === 'setup') root.append(settingsWaiting(id, () => settings.show()));
+  if (adventure.state === 'setup') root.append(message('info', t('setup.playerNote')));
   // Your turn: the player phase is open and this user's character has not acted yet.
   // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
   if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
@@ -249,38 +261,39 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
       el('strong', {}, t('phase.yourTurn')), ' ',
       el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
   }
-  const settings = isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : null;
-  // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
-  const bible = isHost && (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') ? biblePanel(adventure, reopenBible) : null;
   const finished = adventure.state === 'finished';
   // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
   if (isHost && finished) root.append(exportPanel(adventure));
   if (isHost) {
     if (!finished) root.append(contextWarning(id));
-    root.append(hostControls(adventure, characters, run, status, providers, [settings, bible], reload), usagePanel(id));
-    if (!finished) root.append(deadlinePanel(adventure, round, run));
-    if (!finished && adventure.state !== 'setup') root.append(chapterPanel(id));
-    if (bible) root.append(bible.section);
+    root.append(hostControls(adventure, run, providers), usagePanel(id));
+    if (!finished) root.append(deadlinePanel(adventure, round, run), chapterPanel(id));
+    root.append(biblePanel(adventure, reopenBible));
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
   if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
   root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
-  root.append(settings?.form ?? settingsSummary(adventure, providers));
+  root.append(settingsSummary(adventure, providers));
   if (isHost) {
     if (!finished) root.append(exportPanel(adventure));
-    root.append(el('section', { class: 'card danger-zone' },
-      el('h2', {}, t('adventures.deleteTitle')),
-      el('p', { class: 'muted' }, t('adventures.deleteHint')),
-      confirmButton(t('adventures.delete'), t('common.confirmDelete'), async () => {
-        try {
-          await api('DELETE', `/api/adventures/${id}`);
-          location.hash = '#/';
-        } catch (error) {
-          status.replaceChildren(message('error', errorText(error.code)));
-        }
-      })));
+    root.append(deletePanel(id, status));
   }
   return root;
+}
+
+/** Deletes the adventure for good, after a second click; a refusal is said in `status`. */
+export function deletePanel(id, status) {
+  return el('section', { class: 'card danger-zone' },
+    el('h2', {}, t('adventures.deleteTitle')),
+    el('p', { class: 'muted' }, t('adventures.deleteHint')),
+    confirmButton(t('adventures.delete'), t('common.confirmDelete'), async () => {
+      try {
+        await api('DELETE', `/api/adventures/${id}`);
+        location.hash = '#/';
+      } catch (error) {
+        status.replaceChildren(message('error', errorText(error.code)));
+      }
+    }));
 }
 
 // The object URL of the newest export handed to the browser. iOS Safari reads it only once the user confirms the download, so it is revoked a
@@ -377,77 +390,11 @@ export function exportPanel(adventure) {
     note);
 }
 
-/**
- * The host's controls for the adventure's life: start it from Setup (the DM writes the campaign bible, then the opening), pause and
- * resume it, and finish it for good. Starting asks first when one of the `parts` it depends on, the settings and the campaign bible (null when
- * there is none to edit), has unsaved changes: most settings are fixed afterwards, and the opening is written from the bible.
- */
-function hostControls(adventure, characters, run, status, providers, parts, reload) {
+/** The host's controls for the adventure's life once it has started: pause and resume it, and finish it for good. */
+function hostControls(adventure, run, providers) {
   const id = adventure.id;
   const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
   const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
-  if (adventure.state === 'setup') {
-    const ready = adventure.providerId !== null && characters.some((c) => c.player);
-    const start = el('button', { type: 'button', class: 'btn btn-primary' },
-      adventure.startFailure ? t('lifecycle.startAgain') : t('lifecycle.start'));
-    const unsaved = el('div', { role: 'alert' });
-    // `saved`: the settings were just saved, so a refused start shows them as they are now.
-    const begin = async (saved) => {
-      start.disabled = true;
-      status.replaceChildren();
-      asked = '';
-      unsaved.replaceChildren();
-      try {
-        await api('POST', `/api/adventures/${id}/start`);
-        location.hash = `#/adventures/${id}/feed`;
-      } catch (error) {
-        if (saved) await reload(errorText(error.code), 'error').catch(() => {});
-        status.replaceChildren(message('error', errorText(error.code)));
-        start.disabled = false;
-      }
-    };
-    const changed = () => parts.filter((part) => part && hasDraft(part.key));
-    const saveAndStart = async () => {
-      for (const part of changed()) {
-        // A newer saved version is replaced only from its own form, which says so.
-        if (draftNewer(part.key) || !(await part.save())) {
-          await part.show();
-          return;
-        }
-      }
-      await begin(true);
-    };
-    let asked = '';
-    // Asks about what is unsaved now; the question goes with the changes.
-    const ask = () => {
-      const about = changed();
-      const keys = about.map((part) => part.key).join();
-      if (keys === asked) return;
-      asked = keys;
-      unsaved.replaceChildren(about.length === 0 ? '' : el('div', { class: 'msg msg-info draft-note' },
-        el('div', {}, about.map((part) => el('p', {}, t(part.question)))),
-        el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: saveAndStart }, t('lifecycle.saveAndStart')),
-        el('button', { type: 'button', class: 'btn btn-small', onclick: () => begin(false) }, t('lifecycle.startWithout'))));
-    };
-    start.addEventListener('click', () => {
-      if (changed().length === 0) {
-        begin(false);
-        return;
-      }
-      asked = '';
-      ask();
-      whileShown(unsaved, () => { if (asked) ask(); });
-    });
-    section.append(
-      el('p', { class: 'muted' }, t('lifecycle.startHint')),
-      adventure.startFailure
-        ? message('error', t('lifecycle.startFailed', { reason: errorText(adventure.startFailure.error) }))
-        : '',
-      ready ? '' : el('small', { class: 'hint' }, t('lifecycle.notReady')),
-      el('div', { class: 'actions' }, start),
-      unsaved);
-    return section;
-  }
   if (adventure.state === 'finished') {
     section.append(el('p', { class: 'muted' }, t('lifecycle.finishedHint')));
     return section;
@@ -477,11 +424,6 @@ function hostControls(adventure, characters, run, status, providers, parts, relo
 }
 
 /**
- * The host's view of the adventure's token totals: numbers only, never the prompts or calls behind them (#29, ADR-0020). Only the host
- * may read them (players get 403), so only the host asks. The card fills itself, so the rest of the page neither waits for the request
- * nor breaks when it fails.
- */
-/**
  * The host's early warning (#19): when this adventure, as it is (its settings, characters and NPCs, its bible at its full share), needs more context
  * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is.
  */
@@ -497,7 +439,12 @@ export function contextWarning(id) {
   return host;
 }
 
-function usagePanel(id) {
+/**
+ * The host's view of the adventure's token totals: numbers only, never the prompts or calls behind them (#29, ADR-0020). Only the host
+ * may read them (players get 403), so only the host asks. The card fills itself, so the rest of the page neither waits for the request
+ * nor breaks when it fails.
+ */
+export function usagePanel(id) {
   const usage = usageLoader(() => api('GET', `/api/adventures/${id}/usage`), usageFacts);
   usage.refresh();
   return el('section', { class: 'card usage-panel' },
@@ -507,7 +454,7 @@ function usagePanel(id) {
 }
 
 /**
- * The turn deadline (#12): the host's setting, which they may change in Setup, Active and Paused (run is null for players, who only see
+ * The turn deadline (#12): the host's setting, which they may change here once it has started (run is null for players, who only see
  * it), and the time left in the round's player phase, counting down live.
  */
 function deadlinePanel(adventure, round, run) {
@@ -575,18 +522,15 @@ export function chapterFacts(chapter, end) {
 /**
  * The campaign bible, the DM's secret plan. Hidden until the host asks for it, so a host who plays can stay surprised; nothing is
  * loaded before that. The same goes for unsaved changes to it: the panel only says that there are some, unless the page is rebuilt under the
- * open editor (`reopen`). Returns the `section`, with `save()` (resolves to whether the unsaved changes were saved) and `show()`, which open the
- * editor if need be.
+ * open editor (`reopen`). In Setup there is one only after a start that failed at the opening: it is kept for the next one.
  */
-function biblePanel(adventure, reopen) {
+export function biblePanel(adventure, reopen = false) {
   const url = `/api/adventures/${adventure.id}/bible`;
   const key = `${adventure.id}/bible`;
   const body = el('div', { class: 'bible-body' });
   const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
   const waiting = waitingDraft(key, () => load(editNow));
-  // The open editor's save, if it is open.
-  let saveOpen = null;
   const section = el('section', { class: 'card bible' },
     el('h2', {}, t('bible.title')),
     el('p', { class: 'muted' }, t('bible.hint')),
@@ -594,7 +538,6 @@ function biblePanel(adventure, reopen) {
     el('div', { class: 'actions' }, reveal));
 
   function hide() {
-    saveOpen = null;
     body.replaceChildren();
     status.replaceChildren();
     reveal.textContent = t('bible.reveal');
@@ -614,7 +557,6 @@ function biblePanel(adventure, reopen) {
   }
 
   function show(bible) {
-    saveOpen = null;
     reveal.textContent = t('bible.hide');
     reveal.onclick = hide;
     waiting.update();
@@ -653,7 +595,8 @@ function biblePanel(adventure, reopen) {
     });
     form.append(draft.note,
       el('div', { class: 'actions' }, save, el('button', { type: 'button', class: 'btn', onclick: () => { draft.close(); load(); } }, t('common.back'))));
-    saveOpen = async () => {
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
       save.disabled = true;
       status.replaceChildren();
       let saved = null;
@@ -663,11 +606,6 @@ function biblePanel(adventure, reopen) {
         status.replaceChildren(message('error', errorText(error.code)));
       }
       save.disabled = false;
-      return saved;
-    };
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const saved = await saveOpen();
       if (!saved) return;
       show(saved);
       status.replaceChildren(message('success', t('bible.saved')));
@@ -678,21 +616,10 @@ function biblePanel(adventure, reopen) {
 
   reveal.onclick = () => load();
   if (reopen) load(edit);
-  return {
-    section, key, question: 'lifecycle.unsavedBible',
-    async save() {
-      if (!saveOpen) await load(edit);
-      // Opening it may have found a newer version.
-      return saveOpen !== null && !draftNewer(key) && (await saveOpen()) !== null;
-    },
-    async show() {
-      if (!saveOpen) await load(edit);
-      section.scrollIntoView({ block: 'center' });
-    },
-  };
+  return section;
 }
 
-function invitePanel(adventure, run) {
+export function invitePanel(adventure, run) {
   const code = el('code', { class: 'invite-code' }, adventure.inviteCode);
   const copy = navigator.clipboard
     ? el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
@@ -712,7 +639,7 @@ function invitePanel(adventure, run) {
       t('adventures.regenerate'))));
 }
 
-function requestsPanel(adventure, run) {
+export function requestsPanel(adventure, run) {
   const requests = adventure.joinRequests ?? [];
   const full = adventure.players.length >= adventure.maxPlayers;
   return el('section', { class: 'card' },
@@ -736,7 +663,7 @@ function requestsPanel(adventure, run) {
  * asking to join again; the users blocked so far can be let back in. A player leaves, after confirming. The host cannot leave: they finish
  * or delete the adventure instead.
  */
-function playersPanel(adventure, characters, run, status) {
+export function playersPanel(adventure, characters, run, status) {
   const isHost = adventure.role === 'host';
   const open = adventure.state !== 'finished';
   const characterOf = (userId) => characters.find((c) => c.player?.id === userId);
@@ -816,138 +743,6 @@ function settingsSummary(adventure, providers) {
       row(t('adventures.field.maxPlayers'), String(adventure.maxPlayers)),
       row(t('adventures.field.maxHp'), String(adventure.maxHp)),
       row(t('deadline.field'), adventure.turnDeadlineSeconds == null ? t('deadline.none') : formatDuration(adventure.turnDeadlineSeconds))));
-}
-
-/** At the top of the host's page, as the settings are far down: they came back with unsaved changes. */
-function settingsWaiting(id, go) {
-  const node = el('div', { class: 'msg msg-info draft-note' },
-    el('p', {}, t('draft.settings')),
-    el('button', { type: 'button', class: 'btn btn-small', onclick: go }, t('draft.toSettings')));
-  // Told when the page is shown; what happens to the changes after that, the form tells.
-  tellNote(`${id}/settings above`, node, t('draft.settings'));
-  whileShown(node, () => { node.hidden = !hasDraft(`${id}/settings`); });
-  return node;
-}
-
-/** The settings as {@link settingsForm} holds them: as text, as its fields do. */
-function settingsValues(a) {
-  return {
-    title: a.title, premise: a.premise, genre: a.genre, tone: a.tone, lines: a.lines, veils: a.veils,
-    providerId: String(a.providerId ?? ''), deathMode: a.deathMode, maxPlayers: String(a.maxPlayers), maxHp: String(a.maxHp),
-    attributeMin: String(a.attributeMin), attributeMax: String(a.attributeMax), attributes: a.attributes,
-  };
-}
-
-/** The host's settings in Setup: the `form`, `save()` (resolves to whether they were saved; the form says why not) and `show()`, which leads to it. */
-function settingsForm(adventure, providers, reload) {
-  const formStatus = el('div');
-  const input = (name, attrs = {}) => el('input', { name, ...attrs });
-  const area = (name, value, max, rows = 3) => el('textarea', { name, rows, maxlength: max }, value);
-  const title = input('title', { required: true, maxlength: 80, value: adventure.title });
-  const premise = area('premise', adventure.premise, 4000, 5);
-  const genre = input('genre', { maxlength: 100, value: adventure.genre });
-  const tone = input('tone', { maxlength: 100, value: adventure.tone });
-  const lines = area('lines', adventure.lines, 2000);
-  const veils = area('veils', adventure.veils, 2000);
-  const provider = el('select', { name: 'providerId' },
-    el('option', { value: '' }, t('adventures.noProvider')),
-    providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
-  const deathMode = el('select', { name: 'deathMode' },
-    ['heroic', 'deadly'].map((mode) => el('option', { value: mode, selected: mode === adventure.deathMode }, t(`adventures.death.${mode}`))));
-  const min = input('attributeMin', { type: 'number', min: -10, max: 10, value: adventure.attributeMin });
-  const max = input('attributeMax', { type: 'number', min: -10, max: 10, value: adventure.attributeMax });
-  const maxPlayers = input('maxPlayers', { type: 'number', min: 1, max: adventure.maxPlayersLimit, value: adventure.maxPlayers });
-  const maxHp = input('maxHp', { type: 'number', min: 1, max: 100, value: adventure.maxHp });
-
-  const attributeList = el('div', { class: 'attribute-list' });
-  const addAttribute = (name = '') => {
-    const nameInput = input('attribute', { maxlength: 32, value: name, 'aria-label': t('adventures.attributeName') });
-    const row = el('div', { class: 'attribute-row' }, nameInput,
-      el('button', { type: 'button', class: 'btn btn-small', 'aria-label': t('adventures.removeAttribute'), title: t('adventures.removeAttribute'),
-        onclick: () => row.remove() }, '✕'));
-    attributeList.append(row);
-    return nameInput;
-  };
-
-  const form = el('form', { class: 'card', novalidate: true },
-    el('h2', {}, t('adventures.settingsTitle')),
-    field(t('adventures.field.title'), title),
-    field(t('adventures.field.premise'), premise, t('adventures.premiseHint')),
-    el('div', { class: 'grid-2' },
-      field(t('adventures.field.genre'), genre),
-      field(t('adventures.field.tone'), tone),
-      field(t('adventures.field.lines'), lines, t('adventures.linesHint')),
-      field(t('adventures.field.veils'), veils, t('adventures.veilsHint')),
-      field(t('adventures.field.provider'), provider, providers.length === 0 ? t('adventures.noProvidersHint') : null),
-      field(t('adventures.field.deathMode'), deathMode, t('adventures.deathHint')),
-      field(t('adventures.field.maxPlayers'), maxPlayers, t('adventures.maxPlayersHint', { max: adventure.maxPlayersLimit })),
-      field(t('adventures.field.maxHp'), maxHp, t('adventures.maxHpHint')),
-      field(t('adventures.field.language'), el('input', { value: t(`adventures.language.${adventure.language}`), disabled: true }),
-        t('adventures.languageFixed'))),
-    el('fieldset', { class: 'fieldset' },
-      el('legend', { class: 'field-label' }, t('adventures.field.attributes')),
-      el('small', { class: 'hint' }, t('adventures.attributesHint')),
-      attributeList,
-      el('button', { type: 'button', class: 'btn btn-small', onclick: () => addAttribute().focus() }, t('adventures.addAttribute')),
-      el('div', { class: 'range-row' },
-        field(t('adventures.field.attributeMin'), min),
-        field(t('adventures.field.attributeMax'), max))),
-    formStatus);
-  const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
-  const actions = el('div', { class: 'actions' }, submit);
-
-  const url = `/api/adventures/${adventure.id}`;
-  const inputs = { title, premise, genre, tone, lines, veils, providerId: provider, deathMode, maxPlayers, maxHp, attributeMin: min, attributeMax: max };
-  const key = `${adventure.id}/settings`;
-  const saved = settingsValues(adventure);
-  const draft = keepDraft(form, key, {
-    saved,
-    returnTold: true,
-    read: () => ({
-      ...Object.fromEntries(Object.entries(inputs).map(([name, node]) => [name, node.value])),
-      attributes: [...attributeList.querySelectorAll('input')].map((i) => i.value).filter((v) => v.trim() !== ''),
-    }),
-    write: (values) => {
-      for (const [name, node] of Object.entries(inputs)) node.value = values[name];
-      // A choice that is no longer offered: the saved one, or no provider.
-      if (deathMode.selectedIndex < 0) deathMode.value = saved.deathMode;
-      if (provider.selectedIndex < 0) provider.value = '';
-      attributeList.replaceChildren();
-      values.attributes.forEach((name) => addAttribute(name));
-    },
-    latest: async () => settingsValues(await api('GET', url)),
-  });
-  form.append(draft.note, actions);
-
-  const number = (value) => (value === '' ? null : Number(value));
-  const put = async (values) => {
-    const body = { ...values };
-    for (const name of ['providerId', 'attributeMin', 'attributeMax', 'maxPlayers', 'maxHp']) body[name] = number(values[name]);
-    return settingsValues(await api('PUT', url, body));
-  };
-
-  async function save(then) {
-    formStatus.replaceChildren();
-    try {
-      if (!(await draft.save(put))) return false;
-      await then?.();
-      return true;
-    } catch (error) {
-      formStatus.replaceChildren(message('error', errorText(error.code)));
-      return false;
-    }
-  }
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    save(() => reload(t('adventures.saved')));
-  });
-  return {
-    form, key, question: 'lifecycle.unsavedSettings', save: () => save(),
-    show() {
-      actions.scrollIntoView({ block: 'center' });
-      submit.focus({ preventScroll: true });
-    },
-  };
 }
 
 // The admins' list of every adventure (#30): filtered by state and sorted by last activity (the server's order), creation or title, in the

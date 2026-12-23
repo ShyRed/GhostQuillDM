@@ -42,6 +42,7 @@ public sealed class BrowserTab : IDisposable
           this.childNodes = [];
           this.append(...children);
         };
+        elements.removeAttribute = function (name) { delete this.attributes[name]; };
         elements.replaceWith = function (node) {
           const parent = this.parentNode;
           if (!parent || node === this) return;
@@ -124,6 +125,7 @@ public sealed class BrowserTab : IDisposable
         globalThis.location = {
           get hash() { return hash; },
           set hash(value) { const next = value.startsWith('#') ? value : `#${value}`; if (next === hash) return; hash = next; entries.push({ hash, state: null }); Promise.resolve().then(() => fire('hashchange')); },
+          replace(value) { hash = value; entries[entries.length - 1] = { hash, state: null }; Promise.resolve().then(() => fire('hashchange')); },
         };
         globalThis.navigator = { language: 'en' };
         const area = (name) => ({
@@ -152,10 +154,12 @@ public sealed class BrowserTab : IDisposable
         // Requests go to the test server at once; with hold set to "METHOD url", that request is sent only at release().
         globalThis.requests = [];
         globalThis.hold = null;
+        globalThis.offline = false;
         globalThis.release = null;
         globalThis.fetch = (url, init = {}) => {
           const method = init.method ?? 'GET';
           requests.push(`${method} ${url}`);
+          if (offline) return Promise.reject(new TypeError('Failed to fetch'));
           const reply = () => {
             const [status, type, ...body] = send(method, url, init.body ?? null).split('\n');
             const text = body.join('\n');

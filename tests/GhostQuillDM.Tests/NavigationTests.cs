@@ -42,7 +42,7 @@ public sealed class NavigationTests : IAsyncLifetime
         tab.Run("scrollTo(0, 700); history.back();");
 
         Assert.Equal(Adventure, tab.Hash);
-        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        Assert.Equal("h1: Bereit zum Start?", tab.Focused);
         Assert.Equal("700", tab.Run("return scrollY;"));
     }
 
@@ -79,6 +79,6 @@ public sealed class NavigationTests : IAsyncLifetime
 
         tab.Type("username", "alice").Type("password", Api.Password).Press("Sign in");
 
-        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        Assert.Equal("h1: Bereit zum Start?", tab.Focused);
     }
 }

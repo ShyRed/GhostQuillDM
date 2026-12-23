@@ -92,38 +92,55 @@ export function deadlineLine(onPassed) {
 }
 
 /**
- * The host's turn deadline setting (Setup, Active and Paused): none, a preset or a custom value in minutes, hours or days. run(action, note)
- * saves it the way the adventure page saves its other host actions.
+ * The choice of a turn deadline: none, a preset or a custom value in minutes, hours or days. `value()` is null for none, or the seconds; `set()`
+ * shows such a value. `id` names the choice for its label.
+ */
+export function deadlineChoice(id = null) {
+  const choice = el('select', { name: 'turnDeadline', id, 'aria-label': id ? null : t('deadline.field') },
+    el('option', { value: '' }, t('deadline.none')),
+    PRESETS.map((s) => el('option', { value: String(s) }, formatDuration(s))),
+    el('option', { value: 'custom' }, t('deadline.custom')));
+  const amount = el('input', { name: 'turnDeadlineAmount', type: 'number', min: 1, step: 1, inputmode: 'numeric', 'aria-label': t('deadline.amount') });
+  const unit = el('select', { name: 'turnDeadlineUnit', 'aria-label': t('deadline.unit') },
+    UNITS.map(([name]) => el('option', { value: name }, t(`deadline.unit.${name}`))));
+  const customRow = el('div', { class: 'deadline-custom' }, amount, unit);
+  const showRow = () => { customRow.hidden = choice.value !== 'custom'; };
+  choice.addEventListener('change', showRow);
+  return {
+    node: el('div', { class: 'deadline-choice' }, choice, customRow),
+    input: choice,
+    value() {
+      if (choice.value === '') return null;
+      if (choice.value !== 'custom') return Number(choice.value);
+      const seconds = Math.round(Number(amount.value) * (UNITS.find(([name]) => name === unit.value)?.[1] ?? MINUTE));
+      // An empty or unreadable custom value must not clear the deadline (JSON turns NaN into null): 0 is refused by the server with
+      // invalid_turn_deadline like any value outside its range.
+      return Number.isFinite(seconds) ? seconds : 0;
+    },
+    set(seconds) {
+      const custom = seconds !== null && !PRESETS.includes(seconds);
+      const [unitName, unitSize] = custom ? UNITS.find(([, s]) => seconds % s === 0) ?? ['minute', MINUTE] : ['hour', HOUR];
+      choice.value = custom ? 'custom' : String(seconds ?? '');
+      amount.value = custom ? seconds / unitSize : 1;
+      unit.value = unitName;
+      showRow();
+    },
+  };
+}
+
+/**
+ * The host's turn deadline setting once the adventure has started (Active and Paused). run(action, note) saves it the way the adventure page saves
+ * its other host actions.
  */
 export function deadlineForm(adventure, run) {
-  const current = adventure.turnDeadlineSeconds ?? null;
-  const custom = current !== null && !PRESETS.includes(current);
-  const choice = el('select', { name: 'turnDeadline', 'aria-label': t('deadline.field') },
-    el('option', { value: '', selected: current === null }, t('deadline.none')),
-    PRESETS.map((s) => el('option', { value: String(s), selected: s === current }, formatDuration(s))),
-    el('option', { value: 'custom', selected: custom }, t('deadline.custom')));
-  const [unitName, unitSize] = custom ? UNITS.find(([, s]) => current % s === 0) ?? ['minute', MINUTE] : ['hour', HOUR];
-  const amount = el('input', { name: 'turnDeadlineAmount', type: 'number', min: 1, step: 1, inputmode: 'numeric',
-    value: custom ? current / unitSize : 1, 'aria-label': t('deadline.amount') });
-  const unit = el('select', { name: 'turnDeadlineUnit', 'aria-label': t('deadline.unit') },
-    UNITS.map(([name]) => el('option', { value: name, selected: name === unitName }, t(`deadline.unit.${name}`))));
-  const customRow = el('div', { class: 'deadline-custom', hidden: !custom }, amount, unit);
-  choice.addEventListener('change', () => { customRow.hidden = choice.value !== 'custom'; });
-
+  const choice = deadlineChoice();
+  choice.set(adventure.turnDeadlineSeconds ?? null);
   const form = el('form', { class: 'inline-form deadline-form', novalidate: true },
-    field(t('deadline.field'), el('div', { class: 'deadline-choice' }, choice, customRow), t('deadline.hint')),
+    field(t('deadline.field'), choice.node, t('deadline.hint')),
     el('button', { type: 'submit', class: 'btn' }, t('common.save')));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    let seconds = null;
-    if (choice.value === 'custom') {
-      seconds = Math.round(Number(amount.value) * (UNITS.find(([name]) => name === unit.value)?.[1] ?? MINUTE));
-    } else if (choice.value !== '') {
-      seconds = Number(choice.value);
-    }
-    // An empty or unreadable custom value must not clear the deadline (JSON turns NaN into null): send 0, which the server refuses with
-    // invalid_turn_deadline like any value outside its range.
-    if (seconds !== null && !Number.isFinite(seconds)) seconds = 0;
+    const seconds = choice.value();
     run(() => api('PUT', `/api/adventures/${adventure.id}/turn-deadline`, { seconds }),
       seconds === null ? t('deadline.cleared') : t('deadline.saved'));
   });
