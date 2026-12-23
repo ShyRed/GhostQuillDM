@@ -8,6 +8,9 @@ const GAP_PX = 8;
  * moves by itself. A bar at the bottom of the screen says that a newer round is there than the one the reader has reached, or else that it is
  * their turn while the action box is out of sight, or else that they are reading earlier rounds, and takes them there or back.
  *
+ * A page that ends soon below a round cannot be scrolled to it. So whenever the page goes to a round there is free room at its end, `space`. Once the
+ * panels below the story have answered, it is as high as the reader's position needs, and it goes as the page grows or the reader scrolls up.
+ *
  * `story`: { newest() → { round, state, article, heading } | null, rounds(), earlierRounds }; `phase`: { round(), awaitsAction(), actionBox, write() }.
  */
 export function readingPosition({ story, phase }) {
@@ -15,8 +18,14 @@ export function readingPosition({ story, phase }) {
   const button = el('button', { type: 'button', class: 'btn btn-primary btn-small' });
   const node = el('div', { class: 'turn-bar', hidden: true }, el('div', { class: 'turn-bar-row' }, el('div', { class: 'turn-bar-box' }, text, button)));
 
+  // It says nothing and takes no part in the page but for its height.
+  const space = el('div', { class: 'feed-space', 'aria-hidden': 'true', hidden: true });
+
   let open = false;
   let frame = 0;
+  let room = 0;
+  let answered = false;
+  let observer = null;
   /** The highest round the reader has got to, and whether it was finished then (or has been while they stayed at it). */
   let reached = -1;
   let reachedFinished = false;
@@ -39,8 +48,24 @@ export function readingPosition({ story, phase }) {
     return box.bottom > topEdge() && (box.top < middle || box.bottom <= bottomEdge());
   }
 
+  function setRoom(px) {
+    room = px;
+    space.hidden = px === 0;
+    space.style.height = `${px}px`;
+  }
+
+  /** Takes away the free room the reader's position does not need (any more); one pixel stays over, because the page's height is a rounded number. */
+  function fitRoom() {
+    if (room === 0 || !answered || !open) return;
+    const missing = window.scrollY + window.innerHeight - (document.documentElement.scrollHeight - room);
+    const needed = missing > 0 ? Math.ceil(missing) + 1 : 0;
+    if (needed < room) setRoom(needed);
+  }
+
   function goTo(turn, takeFocus = true) {
+    setRoom(window.innerHeight);
     window.scrollTo(0, window.scrollY + turn.article.getBoundingClientRect().top - topEdge() - GAP_PX);
+    fitRoom();
     reach(turn);
     // The keyboard and a screen reader go on from here too.
     if (takeFocus) turn.heading.focus({ preventScroll: true });
@@ -101,7 +126,12 @@ export function readingPosition({ story, phase }) {
     act?.();
     updateSoon();
   });
-  window.addEventListener('scroll', updateSoon, { passive: true });
+  function onScroll() {
+    fitRoom();
+    updateSoon();
+  }
+
+  window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', updateSoon);
   // The page decides where it opens, also after a reload; a position the browser restores would come before the story is there.
   const setRestoration = (value) => { if (window.history) window.history.scrollRestoration = value; };
@@ -109,6 +139,17 @@ export function readingPosition({ story, phase }) {
 
   return {
     node,
+    space,
+    /** `content` holds everything whose height decides where the page ends. */
+    watch(content) {
+      observer = new ResizeObserver(fitRoom);
+      observer.observe(content);
+    },
+    /** The panels below the story show what the server has said, or that it could not be reached. */
+    answered() {
+      answered = true;
+      fitRoom();
+    },
     /** The newest rounds are drawn and on the screen, for the first time or after the server's database was restored: the page opens there. */
     open() {
       open = true;
@@ -139,7 +180,8 @@ export function readingPosition({ story, phase }) {
     roundChanged: updateSoon,
     stop() {
       cancelAnimationFrame(frame);
-      window.removeEventListener('scroll', updateSoon);
+      window.removeEventListener('scroll', onScroll);
+      observer?.disconnect();
       window.removeEventListener('resize', updateSoon);
       // Not the value found at the start: the browser keeps it per visited page, and a second visit would find 'manual'.
       setRestoration('auto');

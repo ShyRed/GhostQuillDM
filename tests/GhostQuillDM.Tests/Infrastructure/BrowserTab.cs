@@ -121,6 +121,7 @@ public sealed class BrowserTab : IDisposable
         };
         globalThis.scrollY = 0;
         globalThis.innerHeight = 800;
+        globalThis.ResizeObserver = class { observe() {} disconnect() {} };
         globalThis.scrollBy = (x, y) => { globalThis.scrollY += y; };
         // Nothing has a size here: where the text stands is what FeedViewTests looks at.
         elements.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });

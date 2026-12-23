@@ -20,6 +20,11 @@ public sealed class FeedViewTests : IDisposable
         Element.prototype.getBoundingClientRect = function () {
           return this.id === 'action-text' ? { top: 50000 - window.scrollY, bottom: 50200 - window.scrollY, height: 200 } : measured.call(this);
         };
+        // The layout tells its observers that it has another size.
+        const observers = new Set();
+        globalThis.ResizeObserver = class { constructor(callback) { this.callback = callback; } observe() { observers.add(this); } disconnect() { observers.delete(this); } };
+        globalThis.resized = () => { for (const observer of observers) observer.callback(); };
+        globalThis.watching = () => observers.size;
         globalThis.EventSource = class {
           static CONNECTING = 0;
           constructor(url) { this.url = url; this.handlers = {}; globalThis.stream = this; streamsOpened += 1; }
@@ -172,32 +177,112 @@ public sealed class FeedViewTests : IDisposable
         Assert.Equal(1, Number("scrolls"));
     }
 
-    /// <summary>A page that ends below a newest round of 200 px, with the round's panel below it once that has something to show; no browser scrolls past the end.</summary>
-    private const string ShortNewestRound = """
-        const pageEnd = () => 500 + 1000 * (rounds().split(' ').length - 1) + 200 + (find(view, (n) => n.classes.has('phase')).hidden ? 0 : 900) + (view.classes.has('opening') ? 800 : 0);
+    /// <summary>
+    /// A page with an end, which no browser scrolls past: below a short newest round stand the round's panel and the party card, once they have
+    /// something to show, and the room the page keeps free.
+    /// </summary>
+    private const string PageWithAnEnd = """
+        globalThis.newestHeight = 200;
+        globalThis.panelHeight = 100;
+        globalThis.partyHeight = 50;
+        const shows = (name) => !find(view, (n) => n.classes.has(name)).hidden;
+        globalThis.room = () => { const space = find(view, (n) => n.classes.has('feed-space')); return space.hidden ? 0 : parseFloat(space.style.height); };
+        const pageEnd = () => Math.max(800, 500 + 1000 * (rounds().split(' ').length - 1) + newestHeight + (shows('phase') ? panelHeight : 0) + (shows('party') ? partyHeight : 0) + room());
+        Object.defineProperty(document.documentElement, 'scrollHeight', { get: pageEnd });
         let y = 0;
         Object.defineProperty(window, 'scrollY', { get: () => { y = Math.max(0, Math.min(y, pageEnd() - 800)); return y; }, set: (value) => { y = value; } });
         """;
 
-    [Fact]
-    public void A_short_newest_round_is_at_the_top_too_before_the_panels_below_it_have_answered_and_after()
+    /// <summary>The page's height without the free room, when its three rounds and the panels show something.</summary>
+    private const int ShortPage = 500 + 2000 + 200 + 100;
+
+    [Theory]
+    [InlineData("answerRound(6);")]
+    [InlineData("refuse = '/round'; answerRound(6);")]
+    [InlineData("panelHeight = 900; answerRound(6);")]
+    public void A_short_newest_round_is_at_the_top_when_the_page_opens_and_stays_there_when_the_panels_have_answered(string answers)
     {
-        Run(ShortNewestRound + "told(5); openFeed();");
+        Run(PageWithAnEnd + "told(5); openFeed();");
         Assert.Equal(TopOf(2), Number("window.scrollY"));
 
-        Run("answerRound(6);");
+        Run(answers);
 
-        Assert.False(_engine.Evaluate("view.classes.has('opening')").AsBoolean());
         Assert.Equal(TopOf(2), Number("window.scrollY"));
         Assert.Equal(1, Number("scrolls"));
     }
 
-    [Fact]
-    public void The_space_below_the_story_goes_also_when_a_panel_cannot_be_loaded()
+    [Theory]
+    [InlineData("refuse = '/round';")]
+    [InlineData("refuse = '/characters'; answerRound(6);")]
+    [InlineData("const real = fetch; fetch = (url, options) => (/round|characters/.test(url) ? Promise.reject(new TypeError()) : real(url, options));")]
+    [InlineData("answerRound(6);")]
+    public void It_is_there_too_when_the_panels_answer_or_fail_before_the_page_has_opened(string before)
     {
-        Run("refuse = '/round'; told(5); openFeed();");
+        Run(PageWithAnEnd + before + "told(5); openFeed();");
 
-        Assert.False(_engine.Evaluate("view.classes.has('opening')").AsBoolean());
+        Assert.Equal(TopOf(2), Number("window.scrollY"));
+        Assert.InRange(Number("room()"), 1, 799);
+    }
+
+    [Fact]
+    public void The_free_room_below_the_story_is_what_the_reader_still_needs_and_goes_without_moving_the_text()
+    {
+        Run(PageWithAnEnd + "told(5); openFeed();");
+        Run("answerRound(6);");
+        var needed = TopOf(2) + 800 - ShortPage;
+        Assert.InRange(Number("room()"), needed, needed + 1);
+
+        // The DM writes on: the text takes the room.
+        Run("newestHeight = 300; resized();");
+        Assert.InRange(Number("room()"), needed - 100, needed - 99);
+        Assert.Equal(TopOf(2), Number("window.scrollY"));
+
+        // The reader scrolls up: what they left is not kept for them.
+        Run($"readerScrollsTo({TopOf(2) - 150});");
+        Assert.InRange(Number("room()"), needed - 250, needed - 249);
+        Assert.Equal(TopOf(2) - 150, Number("window.scrollY"));
+        Run("readerScrollsTo(0);");
+        Assert.Equal(0, Number("room()"));
+
+        // It does not come back by itself.
+        Run("newestHeight = 100; resized(); fire('scroll');");
+        Assert.Equal(0, Number("room()"));
+    }
+
+    [Fact]
+    public void The_free_room_waits_for_the_round_and_for_the_characters()
+    {
+        Run(PageWithAnEnd + """
+            const real = fetch;
+            fetch = async (url, options) => { if (url.endsWith('/characters')) await new Promise((resolve) => { globalThis.charactersAnswer = resolve; }); return real(url, options); };
+            told(5); openFeed();
+            """);
+        Run("answerRound(6); fire('scroll'); resized();");
+        Assert.Equal(800, Number("room()"));
+
+        Run("charactersAnswer();");
+
+        Assert.InRange(Number("room()"), 1, 799);
+    }
+
+    [Fact]
+    public void The_bar_takes_the_reader_to_the_top_of_a_short_new_round_too()
+    {
+        Run(PageWithAnEnd + "answerRound(6); told(5); openFeed();");
+        Run("readerScrollsTo(500); feedStarts(6);");
+
+        Run("click('Read it ↓');");
+
+        Assert.Equal(TopOf(3), Number("window.scrollY"));
+    }
+
+    [Fact]
+    public void A_story_of_one_round_needs_no_free_room()
+    {
+        Run(PageWithAnEnd + "told(0); openFeed();");
+
+        Assert.Equal(0, Number("room()"));
+        Assert.Equal(0, Number("window.scrollY"));
     }
 
     [Fact]
@@ -386,6 +471,7 @@ public sealed class FeedViewTests : IDisposable
         Assert.True(_engine.Evaluate("soFar().hidden").AsBoolean());
 
         Run("chapters = [{ number: 1, firstRound: 0, lastRound: 5, closed: true }, { number: 2, firstRound: 6, lastRound: 6, closed: false }]; feedStarts(6);");
+        Run("pass(150);");
 
         Assert.False(_engine.Evaluate("soFar().hidden").AsBoolean());
         Assert.Equal("The story so far: 1 chapter, rounds 0–5", Text("find(soFar(), (n) => n.tag === 'summary').textContent"));
@@ -393,8 +479,55 @@ public sealed class FeedViewTests : IDisposable
         // Somebody is reading it: it stays as it is, the title with the list.
         Run("openSoFar();");
         Run("chapters[1].closed = true; feedEnds(6);");
+        Run("pass(150);");
         Assert.Equal("The story so far: 1 chapter, rounds 0–5", Text("find(soFar(), (n) => n.tag === 'summary').textContent"));
         Assert.Contains("Chapter 2 (now)", Text("visible(soFar())"));
+    }
+
+    [Fact]
+    public void The_text_stays_where_it_is_when_the_card_appears_above_it()
+    {
+        Run("""
+            const before = Element.prototype.getBoundingClientRect;
+            Element.prototype.getBoundingClientRect = function () { return this.classes.has('story') ? { top: 300 + (soFar().hidden ? 0 : 70) - window.scrollY } : before.call(this); };
+            chapters = [{ number: 1, firstRound: 0, lastRound: 5, closed: false }]; told(5); openFeed();
+            """);
+        Run("readerScrollsTo(1000); chapters[0].closed = true; feedStarts(6);");
+
+        Run("pass(150);");
+
+        Assert.False(_engine.Evaluate("soFar().hidden").AsBoolean());
+        Assert.Equal(1070, Number("window.scrollY"));
+    }
+
+    [Fact]
+    public void Many_rounds_at_once_ask_for_the_chapters_once_and_an_overtaken_answer_is_dropped()
+    {
+        Run("chapters = [{ number: 1, firstRound: 0, lastRound: 5, closed: true }]; told(5); openFeed();");
+        Run("requests.length = 0; for (let n = 6; n <= 15; n++) { feedStarts(n); feedEnds(n); }");
+        Run("holdStory = true; pass(150);");
+        Assert.Equal("story?last=1", Text("asked('story?').join()"));
+
+        // Another round while the answer is on its way; the newer answer comes first.
+        Run("chapters = [...chapters, { number: 2, firstRound: 6, lastRound: 15, closed: true }]; feedStarts(16); pass(150);");
+        Run("heldAnswers.pop()();");
+        Run("release();");
+
+        Assert.Equal("The story so far: 2 chapters, rounds 0–15", Text("find(soFar(), (n) => n.tag === 'summary').textContent"));
+    }
+
+    [Fact]
+    public void Leaving_the_page_ends_a_long_way_back_after_the_requests_under_way()
+    {
+        Run("told(200); openFeed();");
+        Run("openSoFar();");
+        Run("requests.length = 0; holdStory = true; click('Read from the beginning');");
+        Run("feedStarts(201); view.cleanup();");
+
+        Run("release();");
+        Run("pass(100000);");
+
+        Assert.Equal(5, Number("asked('story?').length"));
     }
 
     [Theory]
@@ -685,6 +818,7 @@ public sealed class FeedViewTests : IDisposable
 
         Assert.True(_engine.Evaluate("stream.closed").AsBoolean());
         Assert.Equal(0, Number("Object.values(listeners).reduce((sum, set) => sum + set.size, 0)"));
+        Assert.Equal(0, Number("watching()"));
     }
 
     [Fact]

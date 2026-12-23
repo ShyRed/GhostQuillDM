@@ -139,7 +139,7 @@ export async function feedView(app, id) {
       if (SHEET_CHANGES.has(type)) party.refreshSoon();
       if (NOTIFY_CHANGES.has(type)) checkSoon();
       // A chapter closes in the background once a turn is final, and the feed does not say so.
-      if (type === 'dm_turn_started' || type === 'dm_turn') soFar.refresh();
+      if (type === 'dm_turn_started' || type === 'dm_turn') soFar.refreshSoon();
       position.event(type, data);
     },
     failed(text) {
@@ -151,15 +151,16 @@ export async function feedView(app, id) {
     },
   });
 
-  const view = el('div', { class: 'stack feed-view opening' }, head, errors,
-    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, soFar.node, story.node, phase.node, party.node), chat.node), position.node);
-  // Until the panels below the story have something to show, there is room for them: without it, a page that ends below a short newest round
-  // could not be scrolled to it.
-  Promise.all([phase.ready, party.ready]).then(() => view.classList.remove('opening'));
+  const layout = el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, soFar.node, story.node, phase.node, party.node), chat.node);
+  const view = el('div', { class: 'stack feed-view' }, head, errors, layout, position.space, position.node);
+  position.watch(layout);
+  Promise.all([phase.ready, party.ready]).then(() => position.answered());
   view.cleanup = () => {
     left = true;
     clearTimeout(opening);
     connection.stop();
+    story.stop();
+    soFar.stop();
     position.stop();
     phase.stop();
     party.stop();
@@ -327,7 +328,7 @@ export function storyPanel(adventure, tell = () => {}) {
   let earlier = [];
   /** Events the stream brought for rounds that are not shown: { type, data, id }. */
   let unshown = [];
-  /** Counts what was drawn anew, so that an answer asked for before does not come into the new story. */
+  /** Counts what was drawn anew (or that the page was left), so that an answer asked for before does not come into the new story. */
   let drawn = 0;
   /** Drawing a slice: nothing in it is news. */
   let drawing = false;
@@ -1065,6 +1066,11 @@ export function storyPanel(adventure, tell = () => {}) {
     if (turn && !goTo(turn) && came) tellAbove(came);
   }
 
+  /** The page is left: what is still to be loaded for it no longer is. */
+  function stop() {
+    drawn += 1;
+  }
+
   function setEditWindow(next) {
     editWindow = next;
     windowKnown = true;
@@ -1072,7 +1078,7 @@ export function storyPanel(adventure, tell = () => {}) {
   }
 
   refresh();
-  return { node, list, handle, show, showFrom, setEditWindow, newest, turnOf, rounds: () => turns.size, earlierRounds };
+  return { node, list, handle, show, showFrom, setEditWindow, newest, turnOf, rounds: () => turns.size, earlierRounds, stop };
 }
 
 /**

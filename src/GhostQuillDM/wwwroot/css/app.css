@@ -338,8 +338,8 @@ a.adventure-title:hover { color: var(--accent); }
 
 /* The feed's bar: a new round, or the user's turn. It lies over the page, in line with the story, and moves nothing. */
 .feed-view { padding-bottom: 3rem; }
-/* Room for the panels below the story until they have something to show, so the page can open at a short newest round. */
-.feed-view.opening { padding-bottom: 100vh; }
+/* Free room at the page's end, so that a short newest round can stand at the top of the screen (reading-position.js). */
+.feed-space { margin-top: -1rem; }
 .turn-bar { position: fixed; z-index: 9; inset: auto 0 0; pointer-events: none; }
 .turn-bar-row { max-width: 1040px; margin: 0 auto; padding: 0 1rem calc(0.6rem + env(safe-area-inset-bottom, 0px)); display: grid; gap: 1rem; }
 .turn-bar-box {
