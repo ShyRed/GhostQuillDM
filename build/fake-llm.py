@@ -44,6 +44,9 @@ that share words are alike; a few words stand for others ("einsam" for "allein",
 memory can be found by its meaning without a word the full-text search would find; such a word weighs 20 times as much as another, as the
 one thing a short text is about. An input holding "embed-fail" gets HTTP 500, and an
 embedding model named "wrong-model" is answered by "fake-loaded-model" (for trying the model substitution check).
+Every answer is HTTP/1.0 and closes its connection without announcing it, as the simplest servers do: the app must cope with that (#78).
+Set FAKE_LLM_LOG to a file to get a line per step of every connection (#78): its number, then accepted, read (the path and the type of
+response_format), answered (the status, once the answer is written), closed, or an error by its class. Never a prompt, a header or a key.
 """
 import hashlib
 import threading
@@ -52,6 +55,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPLIES = {
@@ -314,10 +318,66 @@ def embedding(text):
     return [v / length for v in vector]
 
 
+LOG_PATH = os.environ.get("FAKE_LLM_LOG")
+LOG_LOCK = threading.Lock()
+
+
+def log_step(number, step):
+    """One line of the connection log (see above), with the time as the app's call log has it (UTC)."""
+    if not LOG_PATH:
+        return
+    with LOG_LOCK, open(LOG_PATH, "a", encoding="utf-8", newline="\n") as log:
+        log.write(f"{datetime.now(timezone.utc):%H:%M:%S.%f} connection {number}: {step}\n")
+
+
+class Server(ThreadingHTTPServer):
+    """The server, with its connections numbered and logged from accept to close."""
+    accepted = 0
+
+    def __init__(self, *args):
+        self.numbers = {}
+        super().__init__(*args)
+
+    def get_request(self):
+        try:
+            request, address = super().get_request()
+        except OSError as error:
+            # socketserver passes over this without a word.
+            log_step("?", f"not accepted: {type(error).__name__}")
+            raise
+        self.accepted += 1
+        self.numbers[request] = self.accepted
+        log_step(self.accepted, "accepted")
+        return request, address
+
+    def handle_error(self, request, client_address):
+        log_step(self.numbers.get(request, "?"), f"error: {type(sys.exc_info()[1]).__name__}")
+        super().handle_error(request, client_address)
+
+    def shutdown_request(self, request):
+        number = self.numbers.pop(request, "?")
+        super().shutdown_request(request)
+        log_step(number, "closed")
+
+
 class Handler(BaseHTTPRequestHandler):
+    status = None
+
+    def log_step(self, step):
+        log_step(self.server.numbers.get(self.connection, "?"), step)
+
+    def handle_one_request(self):
+        super().handle_one_request()
+        self.log_step(f"answered {self.status}" if self.status else "ended without a request")
+
+    def send_response(self, code, message=None):
+        self.status = int(code)
+        super().send_response(code, message)
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         if self.path.startswith("/fail-next/"):
+            self.log_step(f"read {self.path}")
             times = self.path.rsplit("/", 1)[1]
             if not times.isdigit():
                 self.send_response(400)
@@ -329,6 +389,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = json.loads(self.rfile.read(length) or b"{}")
+        self.log_step(f"read {self.path}, response_format {(body.get('response_format') or {}).get('type', 'none')}")
         if self.path.endswith("/embeddings"):
             inputs = body.get("input", [])
             inputs = [inputs] if isinstance(inputs, str) else inputs
@@ -440,4 +501,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 5099
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+Server(("127.0.0.1", port), Handler).serve_forever()
