@@ -118,4 +118,34 @@ public sealed class ChapterUiTests
         Assert.Contains(language == "de" ? "aufgegeben" : "given up", html);
         Assert.Contains(language == "de" ? "Die Antwort für die Kapitelzusammenfassung war leer." : "The chapter summary's reply was empty.", html);
     }
+
+    [Theory]
+    [InlineData("en", "waits until the host chooses a provider")]
+    [InlineData("de", "wartet, bis der Host einen Anbieter wählt")]
+    public void Admins_see_that_memory_work_waits_for_a_provider_and_the_page_looks_again_only_now_and_then(string language, string waits)
+    {
+        object Memory(bool waiting) => new
+        {
+            adventureId = 7, title = "The Sunken Crown", rounds = Array.Empty<object>(), memories = Array.Empty<object>(), threads = Array.Empty<object>(),
+            cards = Array.Empty<object>(), chapters = Array.Empty<object>(), synopses = Array.Empty<object>(),
+            jobs = new object[] { new { round = 4, state = "pending", attempts = 1, error = "no_provider", waitingForProvider = waiting } },
+            chapterJobs = new object[] { new { round = 4, state = "pending", attempts = 0, waitingForProvider = false } },
+        };
+        string Shown(bool waiting) => Run(language, """
+            const waits = [];
+            globalThis.setTimeout = (_, ms) => { waits.push(ms); return 0; };
+            const html = (await memoryView({}, 7)).html();
+            return `${waits.join()}|${html}`;
+            """, new() { ["/api/admin/adventures/7/memory"] = "200 " + Json(Memory(waiting)) });
+
+        var html = Shown(waiting: true);
+        // The chapters' job behind the Archivist's waits with it; the page does not ask every two seconds for either.
+        Assert.StartsWith("30000|", html);
+        Assert.Contains(waits, html);
+        // The host's instruction ("choose a provider in the settings") is not the admin's.
+        Assert.DoesNotContain(language == "de" ? "Wähle zuerst in den Einstellungen" : "Choose a provider in the settings", html);
+        var running = Shown(waiting: false);
+        Assert.StartsWith("2000|", running);
+        Assert.DoesNotContain(waits, running);
+    }
 }

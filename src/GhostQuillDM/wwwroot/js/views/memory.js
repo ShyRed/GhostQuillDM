@@ -26,13 +26,14 @@ export function rebuildButton(adventureId, status, done) {
   }, 'btn btn-small');
 }
 
-/** A hook's jobs that are not done: their state, round, tries and last error. */
+/** A hook's jobs that are not done: their state, round, tries and last error, or that they wait for the host to choose a provider (#90). */
 function openJobs(jobs) {
   const open = jobs.filter((j) => j.state !== 'done');
   return open.length === 0 ? null : el('ul', { class: 'memory-list' }, open.map((j) => el('li', {},
     el('span', { class: `badge ${j.state === 'failed' ? 'badge-locked' : 'badge-pending'}` }, label('memory.job', j.state)), ' ',
     t('memory.jobLine', { round: j.round, attempts: j.attempts }),
-    j.error ? el('span', { class: 'muted', title: j.error }, ` · ${label('error', j.error)}`) : null)));
+    j.waitingForProvider ? el('span', { class: 'muted' }, ` · ${t('memory.jobWaitsForProvider')}`)
+      : j.error ? el('span', { class: 'muted', title: j.error }, ` · ${label('error', j.error)}`) : null)));
 }
 
 function jobsCard(memory) {
@@ -178,11 +179,12 @@ function roundCard(round, memories, cards) {
 
 /**
  * How long until the view looks again: 2 s while the first open job (rounds run in order, the others wait for it) runs or is due within 10 s,
- * 30 s while it waits for a later try, null when every job is settled.
+ * 30 s while it waits for a later try, or while the adventure has no provider (`noProvider`), null when every job is settled.
  */
-function nextLook(jobs) {
+function nextLook(jobs, noProvider) {
   const first = jobs.filter((j) => j.state === 'pending' || j.state === 'running').sort((a, b) => a.round - b.round)[0];
   if (!first) return null;
+  if (noProvider) return 30000;
   const soon = first.state === 'running' || first.nextAttemptAt == null || new Date(first.nextAttemptAt).getTime() - Date.now() < 10000;
   return soon ? 2000 : 30000;
 }
@@ -213,9 +215,10 @@ export async function memoryView(app, adventureId) {
       rounds.length === 0
         ? el('p', { class: 'muted' }, t('memory.none'))
         : el('div', { class: 'stack' }, rounds.map((round) => roundCard(round, memory.memories.filter((m) => m.round === round.round), cards))));
-    // Look again soon while the Archivist works or a job is due within moments; slowly while jobs only wait for a later try; not at all
-    // when nothing is left to do.
-    const looks = [nextLook(memory.jobs), nextLook(memory.chapterJobs)].filter((d) => d !== null);
+    // Look again soon while the Archivist works or a job is due within moments; slowly while jobs only wait for a later try or a provider;
+    // not at all when nothing is left to do.
+    const noProvider = [...memory.jobs, ...memory.chapterJobs].some((j) => j.waitingForProvider);
+    const looks = [nextLook(memory.jobs, noProvider), nextLook(memory.chapterJobs, noProvider)].filter((d) => d !== null);
     const delay = looks.length === 0 ? null : Math.min(...looks);
     if (!stopped && delay !== null) {
       timer = setTimeout(() => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))), delay);

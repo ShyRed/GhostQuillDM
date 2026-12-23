@@ -32,6 +32,7 @@ public sealed record LlmJob(long ProviderId, LlmJobPriority Priority, long? Adve
 /// of background work and of DM turns queued after it, while DM turns queued before it still go first. This order holds per
 /// provider only: if an adventure switches provider, its jobs on the old and the new provider do not wait for each other.</item>
 /// <item>A job cancelled while queued never runs; a running job sees the cancellation through its token.</item>
+/// <item>Deleting a provider ends its queued jobs, which never run (<see cref="RemoveProvider"/>).</item>
 /// </list>
 /// The queue lives in memory: a restart forgets queued jobs, and their callers are gone with the process anyway.
 /// </summary>
@@ -50,13 +51,16 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
     }
 
     /// <summary>
-    /// Forgets a deleted provider, so a new provider that gets the same id starts afresh.
-    /// Jobs already queued or running for it finish as they would have.
+    /// Closes a deleted provider's lanes for good (#90): its queued jobs fail with <see cref="LlmErrors.NoProvider"/> and never run, and so does a job
+    /// that read the provider before the delete and only reaches the queue now; running jobs finish. The closed lanes stay, one small entry each: no
+    /// later provider gets the id while the server runs (<see cref="ProviderStore.CreateAsync"/>).
     /// </summary>
     public void RemoveProvider(long providerId)
     {
-        _lanes.TryRemove((providerId, false), out _);
-        _lanes.TryRemove((providerId, true), out _);
+        foreach (var embeddings in new[] { false, true })
+        {
+            _lanes.GetOrAdd((providerId, embeddings), static _ => new ProviderLane(1)).Close();
+        }
     }
 
     /// <summary>The jobs of a provider waiting for their turn (for tests).</summary>
@@ -106,6 +110,7 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
         private int _running;
         private int _maxParallel = maxParallel;
         private long _nextPosition;
+        private bool _closed;
 
         public int QueuedCount
         {
@@ -127,11 +132,31 @@ public sealed class LlmJobQueue(Func<long, CancellationToken, Task<int?>> stored
             }
         }
 
+        /// <summary>Ends the queued jobs and refuses every later one.</summary>
+        public void Close()
+        {
+            lock (_lock)
+            {
+                _closed = true;
+                foreach (var waiter in _queued)
+                {
+                    waiter.Turn.TrySetException(Removed());
+                }
+                _queued.Clear();
+            }
+        }
+
+        private static LlmException Removed() => new(LlmErrors.NoProvider, "The provider was deleted before the call was made.");
+
         public async Task<IDisposable> EnterAsync(LlmJob job, CancellationToken ct)
         {
             Waiter waiter;
             lock (_lock)
             {
+                if (_closed)
+                {
+                    throw Removed();
+                }
                 waiter = new Waiter(job, _nextPosition++);
                 _queued.Add(waiter);
                 StartReadyJobs();
