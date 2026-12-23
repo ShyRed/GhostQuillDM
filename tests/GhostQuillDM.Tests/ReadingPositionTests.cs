@@ -103,7 +103,7 @@ public sealed class ReadingPositionTests : IDisposable
     private double Number(string expression) => _engine.Evaluate(expression).AsNumber();
 
     // The top of a round's article (its index is its number here), 8 px below the header.
-    private static double TopOf(int round) => 500 + (1000 * round) - 100 - 8;
+    private static double TopOf(int round) => 500 + (1000.0 * round) - 100 - 8;
 
     [Fact]
     public void The_page_opens_at_the_top_of_the_newest_round_and_scrolls_once_for_the_whole_replay()
