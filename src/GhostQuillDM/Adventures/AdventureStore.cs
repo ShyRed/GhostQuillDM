@@ -34,6 +34,10 @@ public sealed class AdventureStore(Db db)
         END
         """;
 
+    /// <summary>
+    /// Stores a new adventure. Its provider is the one of the host's newest adventure that has one (deleting a provider unsets it), else the
+    /// server's only provider; otherwise it stays unchosen.
+    /// </summary>
     public async Task<long> CreateAsync(long hostId, string title, string language, int maxPlayers, IReadOnlyList<string> attributes,
         DateTimeOffset now, CancellationToken ct = default)
     {
@@ -43,8 +47,10 @@ public sealed class AdventureStore(Db db)
         // Codes come from 31^8 (~8.5e11) values; a collision fails the UNIQUE constraint rather than sharing a code.
         await using (var insert = connection.Command(
             """
-            INSERT INTO adventures (host_id, title, language, max_players, invite_code, created_at)
-            VALUES ($host, $title, $language, $max, $code, $now)
+            INSERT INTO adventures (host_id, title, language, max_players, invite_code, created_at, provider_id)
+            VALUES ($host, $title, $language, $max, $code, $now, COALESCE(
+                (SELECT provider_id FROM adventures WHERE host_id = $host AND provider_id IS NOT NULL ORDER BY id DESC LIMIT 1),
+                (SELECT MIN(id) FROM providers HAVING COUNT(*) = 1)))
             RETURNING id
             """, transaction)
             .With("$host", hostId)
