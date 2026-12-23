@@ -1,11 +1,23 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
+import { draftOpen, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
 export const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
 
 const sheetUrl = (adventureId, id) => `#/adventures/${adventureId}/characters/${id}`;
+// Unsaved changes (drafts.js): the builder's, and those of a sheet's forms, `…/details` and `…/attributes`.
+const newDraft = (adventureId) => `${adventureId}/characters/new`;
+const sheetDrafts = (adventureId, id) => `${adventureId}/characters/${id}/`;
+
+/** Drops the drafts the user can no longer save: of characters that are not (or no longer) theirs, and of a new one while they have one. */
+export function settleCharacterDrafts(adventureId, characters, me) {
+  for (const c of characters) {
+    if (c.player?.id !== me.id) dropDrafts(sheetDrafts(adventureId, c.id));
+    else if (!c.dead) dropDrafts(newDraft(adventureId));
+  }
+}
 
 /** Who plays the character: "Yours", "Played by …", or who played it before it lost its player (#14), if that user still exists. */
 function playerLabel(character, me) {
@@ -68,27 +80,32 @@ export function charactersPanel(adventure, characters, me, run = null) {
     !mine && isHost && !finished ? el('small', { class: 'hint' }, t(full ? fullHint : 'characters.hostBuildHint')) : null);
 }
 
+const detailsOf = ({ name, concept, appearance, background }) => ({ name, concept, appearance, background });
+const NO_DETAILS = { name: '', concept: '', appearance: '', background: '' };
+
 /** The four fields that are the player's to write, as inputs; shared by the builder and the edit form. */
-function detailFields(values = {}) {
-  const name = el('input', { name: 'name', required: true, maxlength: 60, autocomplete: 'off', value: values.name ?? '' });
-  const concept = el('input', { name: 'concept', maxlength: 120, autocomplete: 'off', value: values.concept ?? '' });
-  const appearance = el('textarea', { name: 'appearance', rows: 3, maxlength: 1000 }, values.appearance ?? '');
-  const background = el('textarea', { name: 'background', rows: 5, maxlength: 4000 }, values.background ?? '');
+function detailFields() {
+  const name = el('input', { name: 'name', required: true, maxlength: 60, autocomplete: 'off' });
+  const concept = el('input', { name: 'concept', maxlength: 120, autocomplete: 'off' });
+  const appearance = el('textarea', { name: 'appearance', rows: 3, maxlength: 1000 });
+  const background = el('textarea', { name: 'background', rows: 5, maxlength: 4000 });
+  const inputs = { name, concept, appearance, background };
   return {
-    inputs: { name, concept, appearance, background },
+    inputs,
     nodes: [
       field(t('characters.field.name'), name),
       field(t('characters.field.concept'), concept, t('characters.conceptHint')),
       field(t('characters.field.appearance'), appearance, t('characters.appearanceHint')),
       field(t('characters.field.background'), background, t('characters.backgroundHint')),
     ],
-    body: () => ({ name: name.value, concept: concept.value, appearance: appearance.value, background: background.value }),
+    read: () => ({ name: name.value, concept: concept.value, appearance: appearance.value, background: background.value }),
+    write: (values) => { for (const [key, input] of Object.entries(inputs)) input.value = values[key]; },
   };
 }
 
-/** One attribute with − and + buttons, kept within the adventure's range; starts at <initial> (0 if not given). */
-function attributeStepper(name, min, max, initial = 0) {
-  let value = Math.min(Math.max(initial, min), max);
+/** One attribute with − and + buttons, kept within the adventure's range; starts at 0, or the value in the range nearest to it. */
+function attributeStepper(name, min, max) {
+  let value = Math.min(Math.max(0, min), max);
   const output = el('output', { class: 'stepper-value', 'aria-live': 'polite' }, signed(value));
   const down = el('button', { type: 'button', class: 'icon-btn', 'aria-label': t('characters.decrease', { name }), title: t('characters.decrease', { name }) }, '−');
   const up = el('button', { type: 'button', class: 'icon-btn', 'aria-label': t('characters.increase', { name }), title: t('characters.increase', { name }) }, '+');
@@ -105,26 +122,32 @@ function attributeStepper(name, min, max, initial = 0) {
     node: el('div', { class: 'stepper', role: 'group', 'aria-label': name },
       el('span', { class: 'stepper-name' }, name), el('span', { class: 'stepper-controls' }, down, output, up)),
     value: () => ({ name, value }),
+    set: update,
   };
 }
 
-/** One stepper per attribute of the adventure, starting from the given values where a name still matches (in any case). */
-function attributeSteppers(adventure, current = []) {
+/** One stepper per attribute of the adventure; `write` sets them to the given values where a name still matches (in any case), else to 0. */
+function attributeSteppers(adventure) {
   const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
-  const steppers = adventure.attributes.map((name) => attributeStepper(name, adventure.attributeMin, adventure.attributeMax,
-    current.find((v) => sameName(v.name, name))?.value ?? 0));
+  const steppers = adventure.attributes.map((name) => attributeStepper(name, adventure.attributeMin, adventure.attributeMax));
   return {
     node: el('fieldset', { class: 'fieldset' },
       el('legend', { class: 'field-label' }, t('characters.attributes')),
       el('small', { class: 'hint' }, t('characters.attributesHint', { min: signed(adventure.attributeMin), max: signed(adventure.attributeMax) })),
       el('div', { class: 'stepper-list' }, steppers.map((s) => s.node))),
-    values: () => steppers.map((s) => s.value()),
+    read: () => steppers.map((s) => s.value()),
+    write: (values) => { for (const s of steppers) s.set(values.find((v) => sameName(v.name, s.value().name))?.value ?? 0); },
   };
 }
 
 /** The character builder: the player-owned fields and one value per attribute of the adventure. */
 export async function characterBuilderView(app, adventureId) {
-  const adventure = await api('GET', `/api/adventures/${adventureId}`);
+  const [adventure, characters] = await Promise.all([
+    api('GET', `/api/adventures/${adventureId}`),
+    api('GET', `/api/adventures/${adventureId}/characters`),
+  ]).catch(dropIfGone(`${adventureId}/`));
+  settleDrafts(adventure);
+  settleCharacterDrafts(adventureId, characters, app.me);
   const status = el('div');
   const details = detailFields();
   const steppers = attributeSteppers(adventure);
@@ -133,19 +156,35 @@ export async function characterBuilderView(app, adventureId) {
     el('h1', {}, t('characters.builderTitle')),
     // Attribute values can be re-set only in Setup; a character built later keeps them as built.
     el('p', { class: 'muted' }, t(adventure.state === 'setup' ? 'characters.builderIntro' : 'characters.builderIntroLater', { title: adventure.title })),
+    // The attributes and HP come from the settings as they are saved.
+    adventure.state === 'setup' && hasDraft(`${adventureId}/settings`)
+      ? el('div', { class: 'msg msg-info draft-note' },
+        el('p', {}, t('characters.savedSettings')),
+        el('a', { class: 'btn btn-small', href: `#/adventures/${adventureId}` }, t('draft.toSettings')))
+      : null,
     ...details.nodes,
     steppers.node,
     el('p', { class: 'muted' }, t('characters.startingHp', { hp: adventure.maxHp })),
     adventure.role === 'host' ? el('small', { class: 'hint' }, t('characters.hostBuildHint')) : null,
-    status,
-    el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('common.cancel'))));
+    status);
+  const draft = keepDraft(form, newDraft(adventureId), {
+    saved: { ...NO_DETAILS, attributes: [] },
+    read: () => ({ ...details.read(), attributes: steppers.read() }),
+    write: (values) => {
+      details.write(values);
+      steppers.write(values.attributes);
+    },
+  });
+  form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('common.back'))));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
     status.replaceChildren();
     try {
-      const sheet = await api('POST', `/api/adventures/${adventureId}/characters`, { ...details.body(), attributes: steppers.values() });
-      location.hash = sheetUrl(adventureId, sheet.id);
+      await draft.save(async (values) => {
+        const sheet = await api('POST', `/api/adventures/${adventureId}/characters`, values);
+        location.hash = sheetUrl(adventureId, sheet.id);
+      });
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;
@@ -157,11 +196,12 @@ export async function characterBuilderView(app, adventureId) {
 
 /** A character sheet. The host and every player see it; only the character's player edits their fields. */
 export async function characterSheetView(app, adventureId, characterId) {
-  const [adventure, sheet] = await Promise.all([
-    api('GET', `/api/adventures/${adventureId}`),
-    api('GET', `/api/adventures/${adventureId}/characters/${characterId}`),
-  ]);
+  const url = `/api/adventures/${adventureId}/characters/${characterId}`;
+  const drafts = sheetDrafts(adventureId, characterId);
+  const [adventure, sheet] = await Promise.all([api('GET', `/api/adventures/${adventureId}`), api('GET', url)]).catch(dropIfGone(drafts));
   const isMine = sheet.player?.id === app.me.id;
+  settleDrafts(adventure);
+  settleCharacterDrafts(adventureId, [sheet], app.me);
   const root = el('div', { class: 'stack' });
   const status = el('div');
 
@@ -176,12 +216,17 @@ export async function characterSheetView(app, adventureId, characterId) {
   const canChangeAttributes = isMine && adventure.state === 'setup';
   const changeAttributes = canChangeAttributes
     ? el('button', { type: 'button', class: `btn btn-small${sheet.attributesNeedUpdating ? ' btn-primary' : ''}`,
-      onclick: () => { root.replaceWith(attributesForm()); } },
+      onclick: () => open(attributesForm) },
     t(sheet.attributesNeedUpdating ? 'characters.updateAttributes' : 'characters.changeAttributes'))
     : null;
   const edit = isMine && adventure.state !== 'finished'
-    ? el('button', { type: 'button', class: 'btn', onclick: () => { root.replaceWith(editForm()); } }, t('characters.edit'))
+    ? el('button', { type: 'button', class: 'btn', onclick: () => open(editForm) }, t('characters.edit'))
     : null;
+  // While a start is under way, unsaved attribute values are kept but cannot be saved: nothing is said of them.
+  const waiting = [
+    waitingDraft(`${drafts}details`, () => open(editForm)),
+    ...(canChangeAttributes ? [waitingDraft(`${drafts}attributes`, () => open(attributesForm))] : []),
+  ];
 
   // Heroic death mode (#14, spec §4): a Down character dies only with its player's consent, which they give here, confirmed.
   const letDie = isMine && sheet.down && adventure.state !== 'finished'
@@ -211,6 +256,7 @@ export async function characterSheetView(app, adventureId, characterId) {
           el('span', {}, adventure.title))),
       el('div', { class: 'actions' }, edit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('characters.backToAdventure')))),
     status,
+    waiting[0].node,
     // The DOM's own append() writes null as text, so what is not there is an empty list.
     ...(departed ? [message('info', t(departed, { name: sheet.name }))] : []),
     ...(letDie || buildNew ? [el('div', { class: 'out-actions' },
@@ -229,6 +275,7 @@ export async function characterSheetView(app, adventureId, characterId) {
         sheet.attributesNeedUpdating ? message('info', t('characters.attributesNeedUpdating')) : null,
         el('dl', { class: 'attribute-grid' }, sheet.attributes.map((a) => el('div', {},
           el('dt', {}, a.name), el('dd', {}, signed(a.value))))),
+        waiting[1]?.node,
         changeAttributes ? el('div', { class: 'actions' }, changeAttributes) : null,
         el('h2', { class: 'sheet-subhead' }, t('characters.conditions')),
         chips(sheet.conditions, t('characters.conditionsNone')),
@@ -250,63 +297,86 @@ export async function characterSheetView(app, adventureId, characterId) {
     fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
   }
 
-  function cancelLink(form) {
+  function open(form) {
+    root.replaceWith(form());
+  }
+
+  /** Back to the sheet: unsaved changes stay, and the sheet says so. */
+  function backLink(form, draft) {
     return el('a', { class: 'btn', href: sheetUrl(adventureId, characterId), onclick: (event) => {
       event.preventDefault();
+      draft.close();
+      waiting.forEach((w) => w.update());
       form.replaceWith(root);
-    } }, t('common.cancel'));
+      edit?.focus();
+    } }, t('common.back'));
   }
 
   function attributesForm() {
     const formStatus = el('div');
-    const steppers = attributeSteppers(adventure, sheet.attributes);
+    const steppers = attributeSteppers(adventure);
     const save = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
     const form = el('form', { class: 'card builder', novalidate: true },
       el('h1', {}, t('characters.attributesTitle')),
       el('p', { class: 'muted' }, t('characters.attributesIntro')),
       steppers.node,
       formStatus);
-    form.append(el('div', { class: 'actions' }, save, cancelLink(form)));
+    const draft = keepDraft(form, `${drafts}attributes`, {
+      saved: sheet.attributes,
+      read: steppers.read,
+      write: steppers.write,
+      latest: async () => (await api('GET', url)).attributes,
+    });
+    form.append(draft.note, el('div', { class: 'actions' }, save, backLink(form, draft)));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
       formStatus.replaceChildren();
       try {
-        await api('PUT', `/api/adventures/${adventureId}/characters/${characterId}/attributes`, { attributes: steppers.values() });
-        await showSaved(form, t('characters.attributesSaved'));
+        if (await draft.save(async (attributes) => (await api('PUT', `${url}/attributes`, { attributes })).attributes)) {
+          await showSaved(form, t('characters.attributesSaved'));
+        }
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
-        save.disabled = false;
       }
+      save.disabled = false;
     });
     return form;
   }
 
   function editForm() {
     const formStatus = el('div');
-    const details = detailFields(sheet);
+    const details = detailFields();
     const save = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
     const form = el('form', { class: 'card builder', novalidate: true },
       el('h1', {}, t('characters.editTitle')),
       ...details.nodes,
       formStatus);
-    form.append(el('div', { class: 'actions' }, save, cancelLink(form)));
+    const draft = keepDraft(form, `${drafts}details`, {
+      saved: detailsOf(sheet),
+      read: details.read,
+      write: details.write,
+      latest: async () => detailsOf(await api('GET', url)),
+    });
+    form.append(draft.note, el('div', { class: 'actions' }, save, backLink(form, draft)));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
       formStatus.replaceChildren();
       try {
-        await api('PUT', `/api/adventures/${adventureId}/characters/${characterId}`, details.body());
-        await showSaved(form, t('characters.saved'));
+        if (await draft.save(async (values) => detailsOf(await api('PUT', url, values)))) await showSaved(form, t('characters.saved'));
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
-        save.disabled = false;
       }
+      save.disabled = false;
     });
     setTimeout(() => details.inputs.name.focus());
     return form;
   }
 
   status.dataset.status = '';
+  // A form that was open with unsaved changes when its page went away is open again.
+  if (draftOpen(`${drafts}details`)) return editForm();
+  if (canChangeAttributes && draftOpen(`${drafts}attributes`)) return attributesForm();
   return root;
 }
