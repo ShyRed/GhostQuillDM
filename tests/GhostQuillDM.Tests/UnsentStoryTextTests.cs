@@ -28,6 +28,7 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
 
     private readonly TestApp _app = new();
     private readonly List<BrowserTab> _tabs = [];
+    private readonly Dictionary<HttpClient, SimulatedBrowser> _browsers = [];
     private Table _table = null!;
     /// <summary>While it is not done, the DM is writing.</summary>
     private Task _writing = Task.CompletedTask;
@@ -59,9 +60,14 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     private string ActionUrl => $"PUT /api/adventures/{_table.Id}/action";
     private string OocUrl => $"POST /api/adventures/{_table.Id}/ooc";
 
-    private BrowserTab Open(HttpClient who, Dictionary<string, string>? sessionStorage = null, SimulatedBrowser? browser = null)
+    /// <summary>Opens the playing page in a tab of the user's one browser; <paramref name="sessionStorage"/> is what a reloaded or duplicated tab has.</summary>
+    private BrowserTab Open(HttpClient who, Dictionary<string, string>? sessionStorage = null)
     {
-        var tab = new BrowserTab(browser ?? new SimulatedBrowser(who), Feed, sessionStorage);
+        if (!_browsers.TryGetValue(who, out var browser))
+        {
+            _browsers[who] = browser = new SimulatedBrowser(who);
+        }
+        var tab = new BrowserTab(browser, Feed, sessionStorage is null ? null : new(sessionStorage));
         _tabs.Add(tab);
         return tab;
     }
@@ -422,10 +428,9 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     [InlineData(Ooc)]
     public async Task Text_sent_from_one_tab_is_no_draft_in_the_other(string form)
     {
-        var browser = new SimulatedBrowser(_table.Bob);
-        var first = Open(_table.Bob, browser: browser).Type(form, "I bar the door.");
+        var first = Open(_table.Bob).Type(form, "I bar the door.");
         // Duplicating a tab copies its storage.
-        var second = Open(_table.Bob, new Dictionary<string, string>(first.SessionStorage), browser);
+        var second = Open(_table.Bob, first.SessionStorage);
         Assert.Equal("I bar the door.", second.Value(form));
 
         first.Press(SendOf(form));
@@ -612,12 +617,12 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         var copy = new Dictionary<string, string>(tab.SessionStorage);
         tab.Press(SaveTurn);
         // Reloaded before the answer came.
-        var reloaded = Open(_table.Alice, new(copy));
+        var reloaded = Open(_table.Alice, copy);
         Assert.Empty(reloaded.SessionStorage);
         Assert.False(reloaded.Offers(Continue));
         await _table.ActOk(_table.Bob, 1, "I sail.");
         Hear(tab);
-        reloaded = Open(_table.Alice, new(copy));
+        reloaded = Open(_table.Alice, copy);
 
         Assert.Equal(("", ""), (Kept(tab), Kept(reloaded)));
         Assert.Empty(reloaded.SessionStorage);
@@ -641,6 +646,26 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         tab.Press(SaveTurn);
         Hear(tab);
         Assert.Equal("The host's own words.", _table.TurnText(0));
+        Assert.False(Shows(tab, Turn));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task What_the_host_types_while_the_turn_is_being_saved_stays_and_the_saved_turn_is_no_news()
+    {
+        var tab = await TypedAsync(Turn, "One.");
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/turn';");
+        tab.Press(SaveTurn).Type(Turn, "One. Two.");
+        tab.Run("release();");
+        Hear(tab);
+
+        Assert.Equal("One.", _table.TurnText(0));
+        Assert.Equal("One. Two.", tab.Value(Turn));
+        Assert.Contains("You have unsaved changes.", tab.Page);
+        Assert.DoesNotContain("new version", tab.Page);
+        tab.Press(SaveTurn);
+        Hear(tab);
+        Assert.Equal("One. Two.", _table.TurnText(0));
         Assert.False(Shows(tab, Turn));
         Assert.Empty(tab.SessionStorage);
     }
@@ -750,9 +775,8 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     [Fact]
     public void Signing_out_drops_everything_in_every_tab()
     {
-        var browser = new SimulatedBrowser(_table.Bob);
-        var first = Open(_table.Bob, browser: browser).Type(Action, "Typed here.");
-        var second = Open(_table.Bob, browser: browser).Type(Ooc, "Typed there.");
+        var first = Open(_table.Bob).Type(Action, "Typed here.");
+        var second = Open(_table.Bob).Type(Ooc, "Typed there.");
 
         first.Press("Sign out");
         first.TellOtherTabs();
