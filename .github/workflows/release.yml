@@ -37,27 +37,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-      - name: Package archives
-        run: |
-          set -euo pipefail
-          mkdir -p release
-          for dir in dist/ghostquilldm-*; do
-            rid="${dir#dist/ghostquilldm-}"
-            cp README.md LICENSE "$dir/"
-            chmod +x "$dir/GhostQuillDM" 2>/dev/null || true
-            if [[ "$rid" == win-* ]]; then
-              (cd "$dir" && zip -q -r "../../release/GhostQuillDM-${GITHUB_REF_NAME}-${rid}.zip" .)
-            else
-              tar -C "$dir" -czf "release/GhostQuillDM-${GITHUB_REF_NAME}-${rid}.tar.gz" .
-            fi
-          done
-          (cd release && sha256sum * > SHA256SUMS.txt)
-      - name: Prepare image context
-        run: |
-          mkdir -p docker/linux-amd64 docker/linux-arm64
-          cp -r dist/ghostquilldm-linux-x64/* docker/linux-amd64/
-          cp -r dist/ghostquilldm-linux-arm64/* docker/linux-arm64/
-          chmod +x docker/linux-*/GhostQuillDM
+      # The archives go to release/, the image's build context to docker/. CI has tested what this script makes (#84).
+      - name: Package archives and image context
+        run: build/package.sh dist "$GITHUB_REF_NAME"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

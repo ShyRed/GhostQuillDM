@@ -1,5 +1,5 @@
-# Runtime image for the Native AOT binary (built by CI, see .github/workflows/release.yml).
-# The build context holds linux-amd64/ and linux-arm64/ folders with the published files.
+# Runtime image for the Native AOT binary (built and tested by CI, see .github/workflows/ci.yml, and published by release.yml).
+# The build context holds linux-amd64/ and linux-arm64/ folders with the published files, as build/package.sh makes them.
 FROM mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute AS prep
 RUN mkdir -p /data
 
