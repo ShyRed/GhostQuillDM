@@ -87,6 +87,10 @@ public sealed class SetupStepsTests : IAsyncLifetime
     private static void FailNext(BrowserTab tab, string method) =>
         tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method === '{method}') {{ globalThis.fetch = real; return Promise.reject(new TypeError('x')); }} return real(url, init); }};");
 
+    /// <summary>The next request with this method waits, and fails as without a connection when the script calls <c>lose()</c>.</summary>
+    private static void LoseNext(BrowserTab tab, string method) =>
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method !== '{method}') return real(url, init); globalThis.fetch = real; return new Promise((_, reject) => {{ globalThis.lose = () => reject(new TypeError('x')); }}); }};");
+
     /// <summary>The checklist's lines of one kind: ok, miss or note.</summary>
     private static string Lines(BrowserTab tab, string kind) =>
         tab.Run($"return document.getElementById('app').querySelectorAll('li').filter((li) => li.classes.has('check-{kind}')).map((li) => li.textContent).join(' | ');");
@@ -457,6 +461,91 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Contains("Not saved yet: Rules", tab.Page);
         tab.Press(SaveNext("players"));
         Assert.Equal((Step("players"), 10), (tab.Hash, (await Saved()).MaxHp));
+    }
+
+    [Fact]
+    public async Task A_step_the_host_has_left_says_nothing_about_a_save_that_failed()
+    {
+        var tab = Open(Step("story")).Type("premise", "A city under the ice.");
+        LoseNext(tab, "PATCH");
+        tab.Press(SaveNext("boundaries"));
+        GoTo(tab, "players");
+        // What is unsaved is sent again on leaving; the old step stands until that is answered.
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}'; lose();");
+        Assert.Contains("What is the story about?", tab.Page);
+        Assert.DoesNotContain(T("error.network"), tab.Page);
+
+        tab.Run("release();");
+
+        Assert.Contains("Who plays?", tab.Page);
+        Assert.DoesNotContain("was not saved", tab.Page);
+        Assert.Equal("A city under the ice.", (await Saved()).Premise);
+    }
+
+    [Fact]
+    public void Save_changes_that_fails_after_the_host_went_on_says_why_on_the_next_step()
+    {
+        var tab = Open(Step("story")).Type("premise", "Mine.");
+        tab.Hash = "#/";
+        tab.Hash = Adventure;
+        LoseNext(tab, "PATCH");
+        tab.Press("Save changes");
+        GoTo(tab, "rules");
+
+        tab.Run("lose();");
+
+        Assert.Contains("How do you want to play?", tab.Page);
+        Assert.Contains($"“Story” was not saved. {T("error.network")}", tab.Page);
+        GoTo(tab, "players");
+        Assert.DoesNotContain("was not saved", tab.Page);
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("changed elsewhere")]
+    public async Task Attributes_that_cannot_be_applied_after_the_host_went_on_say_why_on_the_next_step(string why)
+    {
+        var tab = Open(Step("rules")).Press("Change attributes");
+        TypeAttribute(tab, 0, why == "refused" ? "Wits" : "Might");
+        if (why != "refused")
+        {
+            await Elsewhere("attributes", new[] { "Strength", "Agility", "Wits", "Charm" }, new[] { "Lore", "Wits" });
+        }
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+        tab.Press("Apply attributes");
+        GoTo(tab, "players");
+
+        tab.Run("release();");
+
+        Assert.Contains("Who plays?", tab.Page);
+        Assert.Contains($"“Rules” was not saved. {T(why == "refused" ? "error.invalid_attributes" : "setup.changedElsewhere")}", tab.Page);
+        Assert.Contains("not saved", StepLink(tab, "rules"));
+    }
+
+    [Fact]
+    public async Task What_the_server_refused_stays_marked_until_it_is_changed()
+    {
+        var tab = Open(Step("rules")).Press("Change attributes");
+        TypeAttribute(tab, 0, "Wits");
+        tab.Press("Apply attributes");
+        Assert.Equal(T("error.invalid_attributes"), ErrorAt(tab, "attributes"));
+
+        // Enter tells no change; leaving the field does.
+        tab.Run("document.getElementById('app').querySelector('[name=\"attribute\"]').dispatch('change');");
+        Assert.Equal(T("error.invalid_attributes"), ErrorAt(tab, "attributes"));
+        TypeAttribute(tab, 0, "Might");
+        Assert.Equal("", ErrorAt(tab, "attributes"));
+        tab.Press("Cancel");
+
+        // The same value may be right by the next time, so it is asked about again.
+        await _table.HostPlaysAsync();
+        tab.Type("maxPlayers", "1").Press(SaveNext("players"));
+        tab.Run("named('maxPlayers').dispatch('change');");
+        Assert.Equal(T("error.max_players_below_players"), ErrorAt(tab, "maxPlayers"));
+        tab.Run("requests.length = 0;");
+        tab.Press(SaveNext("players"));
+        Assert.Equal("1", tab.Run("return requests.filter((r) => r.startsWith('PATCH')).length;"));
+        Assert.Equal(T("error.max_players_below_players"), ErrorAt(tab, "maxPlayers"));
     }
 
     [Fact]
@@ -857,6 +946,57 @@ public sealed class SetupStepsTests : IAsyncLifetime
         tab.Press("Start the adventure");
 
         Assert.Equal($"#/adventures/{other.Id}/feed", tab.Hash);
+    }
+
+    [Theory]
+    [InlineData("setup/story")]
+    [InlineData("feed")]
+    public async Task Leaving_the_checklist_before_it_has_looked_again_stops_the_start(string to)
+    {
+        var tab = Open(Adventure);
+        tab.Run($"requests.length = 0; hold = 'GET /api/adventures/{_table.Id}';");
+        tab.Press("Start the adventure");
+        tab.Hash = $"{Adventure}/{to}";
+        var title = tab.Run("return document.title;");
+
+        tab.Run("release();");
+
+        Assert.Equal($"{Adventure}/{to}", tab.Hash);
+        Assert.Equal("0", tab.Run("return requests.filter((r) => r.startsWith('POST')).length;"));
+        Assert.Equal("setup", (await _table.Adventure()).State);
+        Assert.Equal(title, tab.Run("return document.title;"));
+    }
+
+    [Theory]
+    [InlineData("#/account", "#/account")]
+    [InlineData("story", "feed")]
+    public async Task A_start_on_its_way_takes_only_a_host_who_is_still_in_the_setup_to_the_story(string to, string end)
+    {
+        var tab = Open(Adventure);
+        tab.Run($"hold = 'POST /api/adventures/{_table.Id}/start';");
+        tab.Press("Start the adventure");
+        tab.Hash = to == "story" ? Step("story") : to;
+
+        tab.Run("release();");
+
+        Assert.Equal(end == "feed" ? $"{Adventure}/feed" : end, tab.Hash);
+        Assert.NotEqual("setup", (await _table.Adventure()).State);
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task The_note_after_a_failed_start_names_the_button_that_leads_back(string language)
+    {
+        await Speak(language);
+        _script = Failing("http_500");
+        var tab = Open(Adventure).Press(T("lifecycle.start"));
+        Assert.Equal("setup", (await _table.WaitForOpeningAsync()).State);
+
+        Assert.Contains(T("feed.details"), T("story.startFailedHost"));
+        tab.Hash = $"{Adventure}/feed";
+        tab.Press(T("feed.details"));
+        Assert.True(tab.Offers(T("lifecycle.startAgain")));
     }
 
     [Fact]

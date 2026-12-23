@@ -363,7 +363,7 @@
   "story.earlierShownRound": "Round {round} is above now.",
   "story.earlierShownOpening": "The opening is above now.",
   "story.startFailed": "The DM could not begin: {reason}",
-  "story.startFailedHost": "Fix the cause and start the adventure again at the end of its setup.",
+  "story.startFailedHost": "Fix the cause and start the adventure again under “Adventure details”.",
   "story.startFailedPlayer": "The host can start the adventure again.",
   "story.state.setup": "The adventure is back in setup.",
   "story.state.active": "The adventure is under way.",
