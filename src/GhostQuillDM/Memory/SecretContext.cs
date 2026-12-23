@@ -65,6 +65,11 @@ internal sealed class SecretContext
 
     public bool HasSecrets => _guarded.Count > 0;
 
+    /// <summary>Whether a text is a DM-only item of an earlier round already, word for word: a memory, a card's note or a DM-only card's description.</summary>
+    public bool Stores(string text) => _input.Earlier.Any(m => m.Secret && m.Text == text)
+        || _input.Cards.Any(c => (c.Visibility == ArchivistSchema.DmOnly && c.Description == text)
+            || c.Notes.Any(n => n.Visibility == ArchivistSchema.DmOnly && n.Text == text));
+
     /// <summary>Whether an update makes a card public.</summary>
     public static bool MakesPublic(ArchivistCardUpdate update) =>
         update.Field == EntityCards.Visibility && update.Value == ArchivistSchema.Public && update.Visibility is null or ArchivistSchema.Public;

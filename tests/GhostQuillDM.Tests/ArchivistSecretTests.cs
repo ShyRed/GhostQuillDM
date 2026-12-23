@@ -691,8 +691,8 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         }
         await CheckAsync();
 
-        // As rounds were archived before #76: rebuilt from there on, and then as a whole.
-        Assert.Equal(2, _app.Scalar($"UPDATE round_archives SET withheld = '{stored}' WHERE round = 2 RETURNING round"));
+        // As rounds were archived before #76 (the app itself never edits one: its trigger refuses): rebuilt from there on, and then as a whole.
+        Assert.Equal(2, _app.Scalar($"DROP TRIGGER round_archives_verbatim; UPDATE round_archives SET withheld = '{stored}' WHERE round = 2 RETURNING round"));
         foreach (var from in new[] { 2, 0 })
         {
             Assert.True((await table.Admin.Rebuild(table.Id, from)).IsSuccessStatusCode);

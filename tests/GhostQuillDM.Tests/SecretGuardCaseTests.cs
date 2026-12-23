@@ -63,6 +63,16 @@ public sealed class SecretGuardCaseTests
         Assert.Equal("", Later(language, Retold(language), "...", "...", new EarlierText(Planted + 1, narration, false, [])));
     }
 
+    /// <summary>A limit ADR-0023 names (#76): a word of the list for denials and guesses in a real confession blocks it.</summary>
+    [Theory]
+    [InlineData("en", "Marta can no longer keep silent and confesses that she stole the Lantern.", "Marta confesses that she stole the Lantern.")]
+    [InlineData("de", "Marta kann nicht länger schweigen und gesteht, dass sie die Laterne stahl.", "Marta gesteht, dass sie die Laterne stahl.")]
+    public void A_confession_with_a_word_of_denial_does_not_release_a_secret(string language, string blocked, string plain)
+    {
+        Assert.Equal("", Later(language, Retold(language), blocked));
+        Assert.Equal(Retold(language), Later(language, Retold(language), plain));
+    }
+
     [Theory]
     [InlineData("en", "In the cistern Marta breaks down. \"Yes, I stole it,\" she says.")]
     [InlineData("en", "Marta confesses that the Lantern was never lost: she stole it and keeps it in the cistern.")]

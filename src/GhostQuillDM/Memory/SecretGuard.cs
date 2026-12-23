@@ -16,7 +16,7 @@ public sealed record EarlierAction(int Round, string Character, string Text);
 /// A reply after the guard: the <see cref="Reply"/> to validate, a code per text withheld (<see cref="ArchivistDrops"/>), the DM-only fact that keeps the
 /// summary's withheld sentences, if they say more than the secrets do, and the card changes that keep withheld card texts
 /// (<see cref="CardRequest.Kept"/>). The last two come on top of the reply's own operations and their limits. <see cref="Texts"/>: every text it made
-/// DM-only, which is never guarded as a secret in a later round.
+/// DM-only that was not stored so already, which is never guarded as a secret in a later round.
 /// </summary>
 public sealed record GuardedReply(ArchivistReply Reply, IReadOnlyList<string> Withheld, ValidFact? Kept, List<ArchivistCardUpdate> KeptOnCards)
 {
@@ -85,10 +85,12 @@ public static class SecretGuard
         {
             RoundSummary = summary, Facts = facts, NewCards = cards, CardUpdates = updates, CardNotes = Notes(reply.CardNotes), RetiredCards = Notes(reply.RetiredCards),
         };
-        // What is DM-only now and was not: a text the model marked DM-only elsewhere in the reply is its secret, wherever else it stands.
+        // What is DM-only now and was not: a text the model marked DM-only elsewhere in the reply, or that an earlier round stored so, is its secret, wherever
+        // else it stands (#76); one the guard withheld in that earlier round is listed there.
         return new GuardedReply(guarded, withheld, keptFact, kept)
         {
-            Texts = [.. DmOnly(guarded with { CardUpdates = [.. updates, .. kept] }).Append(keptFact?.Text ?? "").Except(DmOnly(reply)).Where(t => t.Length > 0)],
+            Texts = [.. DmOnly(guarded with { CardUpdates = [.. updates, .. kept] }).Append(keptFact?.Text ?? "").Except(DmOnly(reply))
+                .Where(t => t.Length > 0 && !context.Stores(t))],
         };
 
         // As they are stored: an update is a note, of a name or alias in a phrase.
