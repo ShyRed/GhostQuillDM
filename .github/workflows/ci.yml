@@ -89,7 +89,7 @@ jobs:
           - rid: linux-arm64
             os: ubuntu-24.04-arm
     runs-on: ${{ matrix.os }}
-    # A normal run takes 1 to 2 minutes; the tests bound their own waits too.
+    # A normal run takes about half a minute; the tests bound their own waits too.
     timeout-minutes: 15
     env:
       # From the run's own tag, as for the smoke test above.

@@ -104,7 +104,7 @@ expect_status() {
   [[ "$got" == "$1" ]] || fail "$2 (HTTP $got instead of $1)"
 }
 
-provider_json() { echo "{\"name\":\"nobody\",\"baseUrl\":\"http://127.0.0.1:9/v1\",\"apiKey\":\"docker-test-key\",\"narrationModel\":\"none\"}"; }
+PROVIDER='{"name":"nobody","baseUrl":"http://127.0.0.1:9/v1","apiKey":"docker-test-key","narrationModel":"none"}'
 
 # As on a new computer: neither the container nor its volume is there, and the README's first start makes both.
 new_computer() {
@@ -143,7 +143,7 @@ awk -v uid="$APP_UID" 'NR > 1 && $2 != uid { other = 1 } END { exit (NR != 2 || 
 
 echo "== something to recognise"
 create_adventure "Before the backup"
-PROVIDER_ID="$(api -d "$(provider_json)" "$URL/api/admin/providers" | sed -E 's/^\{"id":([0-9]+).*/\1/')"
+PROVIDER_ID="$(api -d "$PROVIDER" "$URL/api/admin/providers" | sed -E 's/^\{"id":([0-9]+).*/\1/')"
 expect_key connection_failed
 
 echo "== backup"
@@ -176,7 +176,7 @@ cp "$JAR" "$WORK/old-cookies.txt"
 api -c "$JAR" -d '{"username":"admin","password":"docker-test-password"}' "$URL/api/auth/login" >/dev/null || fail "the restored user cannot sign in"
 expect_adventures "Before the backup"
 expect_key api_key_unreadable
-api -X PUT -d "$(provider_json)" "$URL/api/admin/providers/$PROVIDER_ID" >/dev/null || fail "the API key was not entered again"
+api -X PUT -d "$PROVIDER" "$URL/api/admin/providers/$PROVIDER_ID" >/dev/null || fail "the API key was not entered again"
 expect_key connection_failed
 
 echo "== restore on a new computer, with the keys"
