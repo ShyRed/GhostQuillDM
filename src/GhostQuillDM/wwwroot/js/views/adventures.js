@@ -1,7 +1,7 @@
 import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { draftOpen, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
+import { draftNewer, draftOpen, dropIfGone, hasDraft, keepDraft, settleDrafts, settleDraftsByList, waitingDraft, whileShown } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
@@ -203,7 +203,8 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
     api('GET', `/api/adventures/${id}/characters`),
     api('GET', `/api/adventures/${id}/round`),
   ]).catch(dropIfGone(`${id}/`));
-  settleDrafts(adventure);
+  // The newest written DM turn: round 1 opens with the opening.
+  settleDrafts({ ...adventure, turn: round.round > 0 || round.phase === 'done' ? round.round : null });
   settleCharacterDrafts(id, characters, app.me);
   const isHost = adventure.role === 'host';
   const root = el('div', { class: 'stack' });
@@ -240,6 +241,7 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
 
   status.dataset.status = '';
   root.append(head, status);
+  if (hasDraft(`${id}/settings`) && isHost && adventure.state === 'setup') root.append(settingsWaiting(id, () => settings.show()));
   // Your turn: the player phase is open and this user's character has not acted yet.
   // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
   if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
@@ -248,16 +250,17 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
       el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
   }
   const settings = isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : null;
+  // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
+  const bible = isHost && (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') ? biblePanel(adventure, reopenBible) : null;
   const finished = adventure.state === 'finished';
   // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
   if (isHost && finished) root.append(exportPanel(adventure));
   if (isHost) {
     if (!finished) root.append(contextWarning(id));
-    root.append(hostControls(adventure, characters, run, status, providers, settings, reload), usagePanel(id));
+    root.append(hostControls(adventure, characters, run, status, providers, [settings, bible], reload), usagePanel(id));
     if (!finished) root.append(deadlinePanel(adventure, round, run));
     if (!finished && adventure.state !== 'setup') root.append(chapterPanel(id));
-    // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
-    if (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') root.append(biblePanel(adventure, reopenBible));
+    if (bible) root.append(bible.section);
     if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
   }
   if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
@@ -376,9 +379,10 @@ export function exportPanel(adventure) {
 
 /**
  * The host's controls for the adventure's life: start it from Setup (the DM writes the campaign bible, then the opening), pause and
- * resume it, and finish it for good. With unsaved `settings`, starting asks first: most of them are fixed afterwards.
+ * resume it, and finish it for good. Starting asks first when one of the `parts` it depends on, the settings and the campaign bible (null when
+ * there is none to edit), has unsaved changes: most settings are fixed afterwards, and the opening is written from the bible.
  */
-function hostControls(adventure, characters, run, status, providers, settings, reload) {
+function hostControls(adventure, characters, run, status, providers, parts, reload) {
   const id = adventure.id;
   const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
   const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
@@ -391,10 +395,10 @@ function hostControls(adventure, characters, run, status, providers, settings, r
     const begin = async (saved) => {
       start.disabled = true;
       status.replaceChildren();
+      asked = '';
       unsaved.replaceChildren();
       try {
         await api('POST', `/api/adventures/${id}/start`);
-        dropDrafts(`${id}/settings`);
         location.hash = `#/adventures/${id}/feed`;
       } catch (error) {
         if (saved) await reload(errorText(error.code), 'error').catch(() => {});
@@ -402,19 +406,37 @@ function hostControls(adventure, characters, run, status, providers, settings, r
         start.disabled = false;
       }
     };
+    const changed = () => parts.filter((part) => part && hasDraft(part.key));
     const saveAndStart = async () => {
-      if (await settings.save()) await begin(true);
-      else settings.show();
+      for (const part of changed()) {
+        // A newer saved version is replaced only from its own form, which says so.
+        if (draftNewer(part.key) || !(await part.save())) {
+          await part.show();
+          return;
+        }
+      }
+      await begin(true);
+    };
+    let asked = '';
+    // Asks about what is unsaved now; the question goes with the changes.
+    const ask = () => {
+      const about = changed();
+      const keys = about.map((part) => part.key).join();
+      if (keys === asked) return;
+      asked = keys;
+      unsaved.replaceChildren(about.length === 0 ? '' : el('div', { class: 'msg msg-info draft-note' },
+        el('div', {}, about.map((part) => el('p', {}, t(part.question)))),
+        el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: saveAndStart }, t('lifecycle.saveAndStart')),
+        el('button', { type: 'button', class: 'btn btn-small', onclick: () => begin(false) }, t('lifecycle.startWithout'))));
     };
     start.addEventListener('click', () => {
-      if (!hasDraft(`${id}/settings`)) {
+      if (changed().length === 0) {
         begin(false);
         return;
       }
-      unsaved.replaceChildren(el('div', { class: 'msg msg-info draft-note' },
-        el('p', {}, t('lifecycle.unsavedSettings')),
-        el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: saveAndStart }, t('lifecycle.saveAndStart')),
-        el('button', { type: 'button', class: 'btn btn-small', onclick: () => begin(false) }, t('lifecycle.startWithout'))));
+      asked = '';
+      ask();
+      whileShown(unsaved, () => { if (asked) ask(); });
     });
     section.append(
       el('p', { class: 'muted' }, t('lifecycle.startHint')),
@@ -553,7 +575,8 @@ export function chapterFacts(chapter, end) {
 /**
  * The campaign bible, the DM's secret plan. Hidden until the host asks for it, so a host who plays can stay surprised; nothing is
  * loaded before that. The same goes for unsaved changes to it: the panel only says that there are some, unless the page is rebuilt under the
- * open editor (`reopen`).
+ * open editor (`reopen`). Returns the `section`, with `save()` (resolves to whether the unsaved changes were saved) and `show()`, which open the
+ * editor if need be.
  */
 function biblePanel(adventure, reopen) {
   const url = `/api/adventures/${adventure.id}/bible`;
@@ -562,6 +585,8 @@ function biblePanel(adventure, reopen) {
   const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
   const waiting = waitingDraft(key, () => load(editNow));
+  // The open editor's save, if it is open.
+  let saveOpen = null;
   const section = el('section', { class: 'card bible' },
     el('h2', {}, t('bible.title')),
     el('p', { class: 'muted' }, t('bible.hint')),
@@ -569,6 +594,7 @@ function biblePanel(adventure, reopen) {
     el('div', { class: 'actions' }, reveal));
 
   function hide() {
+    saveOpen = null;
     body.replaceChildren();
     status.replaceChildren();
     reveal.textContent = t('bible.reveal');
@@ -588,6 +614,7 @@ function biblePanel(adventure, reopen) {
   }
 
   function show(bible) {
+    saveOpen = null;
     reveal.textContent = t('bible.hide');
     reveal.onclick = hide;
     waiting.update();
@@ -626,20 +653,24 @@ function biblePanel(adventure, reopen) {
     });
     form.append(draft.note,
       el('div', { class: 'actions' }, save, el('button', { type: 'button', class: 'btn', onclick: () => { draft.close(); load(); } }, t('common.back'))));
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
+    saveOpen = async () => {
       save.disabled = true;
       status.replaceChildren();
+      let saved = null;
       try {
-        let saved;
-        if (await draft.save(async (values) => { saved = await api('PUT', url, values); return { text: saved.text }; })) {
-          show(saved);
-          status.replaceChildren(message('success', t('bible.saved')));
-        }
+        await draft.save(async (values) => { saved = await api('PUT', url, values); return { text: saved.text }; });
       } catch (error) {
         status.replaceChildren(message('error', errorText(error.code)));
       }
       save.disabled = false;
+      return saved;
+    };
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const saved = await saveOpen();
+      if (!saved) return;
+      show(saved);
+      status.replaceChildren(message('success', t('bible.saved')));
     });
     body.replaceChildren(form);
     waiting.node.hidden = true;
@@ -647,7 +678,18 @@ function biblePanel(adventure, reopen) {
 
   reveal.onclick = () => load();
   if (reopen) load(edit);
-  return section;
+  return {
+    section, key, question: 'lifecycle.unsavedBible',
+    async save() {
+      if (!saveOpen) await load(edit);
+      // Opening it may have found a newer version.
+      return saveOpen !== null && !draftNewer(key) && (await saveOpen()) !== null;
+    },
+    async show() {
+      if (!saveOpen) await load(edit);
+      section.scrollIntoView({ block: 'center' });
+    },
+  };
 }
 
 function invitePanel(adventure, run) {
@@ -775,6 +817,15 @@ function settingsSummary(adventure, providers) {
       row(t('deadline.field'), adventure.turnDeadlineSeconds == null ? t('deadline.none') : formatDuration(adventure.turnDeadlineSeconds))));
 }
 
+/** At the top of the host's page, as the settings are far down: they came back with unsaved changes. */
+function settingsWaiting(id, go) {
+  const node = el('div', { class: 'msg msg-info draft-note' },
+    el('p', {}, t('draft.settings')),
+    el('button', { type: 'button', class: 'btn btn-small', onclick: go }, t('draft.toSettings')));
+  whileShown(node, () => { node.hidden = !hasDraft(`${id}/settings`); });
+  return node;
+}
+
 /** The settings as {@link settingsForm} holds them: as text, as its fields do. */
 function settingsValues(a) {
   return {
@@ -784,7 +835,7 @@ function settingsValues(a) {
   };
 }
 
-/** The host's settings in Setup: the `form`, `save()` (resolves to whether they were saved; the form says why not) and `show()`. */
+/** The host's settings in Setup: the `form`, `save()` (resolves to whether they were saved; the form says why not) and `show()`, which leads to it. */
 function settingsForm(adventure, providers, reload) {
   const formStatus = el('div');
   const input = (name, attrs = {}) => el('input', { name, ...attrs });
@@ -839,19 +890,23 @@ function settingsForm(adventure, providers, reload) {
         field(t('adventures.field.attributeMin'), min),
         field(t('adventures.field.attributeMax'), max))),
     formStatus);
-  const actions = el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save')));
+  const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
+  const actions = el('div', { class: 'actions' }, submit);
 
   const url = `/api/adventures/${adventure.id}`;
   const inputs = { title, premise, genre, tone, lines, veils, providerId: provider, deathMode, maxPlayers, maxHp, attributeMin: min, attributeMax: max };
-  const draft = keepDraft(form, `${adventure.id}/settings`, {
-    saved: settingsValues(adventure),
+  const key = `${adventure.id}/settings`;
+  const saved = settingsValues(adventure);
+  const draft = keepDraft(form, key, {
+    saved,
     read: () => ({
       ...Object.fromEntries(Object.entries(inputs).map(([name, node]) => [name, node.value])),
       attributes: [...attributeList.querySelectorAll('input')].map((i) => i.value).filter((v) => v.trim() !== ''),
     }),
     write: (values) => {
       for (const [name, node] of Object.entries(inputs)) node.value = values[name];
-      // A provider that is no longer offered.
+      // A choice that is no longer offered: the saved one, or no provider.
+      if (deathMode.selectedIndex < 0) deathMode.value = saved.deathMode;
       if (provider.selectedIndex < 0) provider.value = '';
       attributeList.replaceChildren();
       values.attributes.forEach((name) => addAttribute(name));
@@ -882,7 +937,13 @@ function settingsForm(adventure, providers, reload) {
     event.preventDefault();
     save(() => reload(t('adventures.saved')));
   });
-  return { form, save: () => save(), show: () => actions.scrollIntoView({ block: 'center' }) };
+  return {
+    form, key, question: 'lifecycle.unsavedSettings', save: () => save(),
+    show() {
+      actions.scrollIntoView({ block: 'center' });
+      submit.focus({ preventScroll: true });
+    },
+  };
 }
 
 // The admins' list of every adventure (#30): filtered by state and sorted by last activity (the server's order), creation or title, in the

@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, waitingDraft } from '../drafts.js';
+import { draftOpen, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
@@ -156,6 +156,12 @@ export async function characterBuilderView(app, adventureId) {
     el('h1', {}, t('characters.builderTitle')),
     // Attribute values can be re-set only in Setup; a character built later keeps them as built.
     el('p', { class: 'muted' }, t(adventure.state === 'setup' ? 'characters.builderIntro' : 'characters.builderIntroLater', { title: adventure.title })),
+    // The attributes and HP come from the settings as they are saved.
+    adventure.state === 'setup' && hasDraft(`${adventureId}/settings`)
+      ? el('div', { class: 'msg msg-info draft-note' },
+        el('p', {}, t('characters.savedSettings')),
+        el('a', { class: 'btn btn-small', href: `#/adventures/${adventureId}` }, t('draft.toSettings')))
+      : null,
     ...details.nodes,
     steppers.node,
     el('p', { class: 'muted' }, t('characters.startingHp', { hp: adventure.maxHp })),
@@ -216,7 +222,11 @@ export async function characterSheetView(app, adventureId, characterId) {
   const edit = isMine && adventure.state !== 'finished'
     ? el('button', { type: 'button', class: 'btn', onclick: () => open(editForm) }, t('characters.edit'))
     : null;
-  const waiting = [waitingDraft(`${drafts}details`, () => open(editForm)), waitingDraft(`${drafts}attributes`, () => open(attributesForm))];
+  // While a start is under way, unsaved attribute values are kept but cannot be saved: nothing is said of them.
+  const waiting = [
+    waitingDraft(`${drafts}details`, () => open(editForm)),
+    ...(canChangeAttributes ? [waitingDraft(`${drafts}attributes`, () => open(attributesForm))] : []),
+  ];
 
   // Heroic death mode (#14, spec §4): a Down character dies only with its player's consent, which they give here, confirmed.
   const letDie = isMine && sheet.down && adventure.state !== 'finished'
@@ -265,7 +275,7 @@ export async function characterSheetView(app, adventureId, characterId) {
         sheet.attributesNeedUpdating ? message('info', t('characters.attributesNeedUpdating')) : null,
         el('dl', { class: 'attribute-grid' }, sheet.attributes.map((a) => el('div', {},
           el('dt', {}, a.name), el('dd', {}, signed(a.value))))),
-        waiting[1].node,
+        waiting[1]?.node,
         changeAttributes ? el('div', { class: 'actions' }, changeAttributes) : null,
         el('h2', { class: 'sheet-subhead' }, t('characters.conditions')),
         chips(sheet.conditions, t('characters.conditionsNone')),
@@ -367,6 +377,6 @@ export async function characterSheetView(app, adventureId, characterId) {
   status.dataset.status = '';
   // A form that was open with unsaved changes when its page went away is open again.
   if (draftOpen(`${drafts}details`)) return editForm();
-  if (draftOpen(`${drafts}attributes`)) return attributesForm();
+  if (canChangeAttributes && draftOpen(`${drafts}attributes`)) return attributesForm();
   return root;
 }

@@ -82,6 +82,9 @@ Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finish
 One piece of the DM's instructions in one adventure language, with placeholders filled in when a prompt is built; every language has the same set.
 _Avoid_: System prompt (that is only one of the messages)
 
+**Draft**:
+What a user has typed into a form (the adventure's settings, the campaign bible, a character) but not saved. It stays in their browser until they save or discard it; the server never sees it. The UI calls it "unsaved changes".
+
 ### Characters and mechanics
 
 **Character**:

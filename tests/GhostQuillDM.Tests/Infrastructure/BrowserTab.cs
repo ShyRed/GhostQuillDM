@@ -13,13 +13,16 @@ public sealed class SimulatedBrowser(HttpClient client)
     /// <summary>A browser that keeps no site data: every access to its storage throws.</summary>
     public bool KeepsNoSiteData { get; init; }
 
+    /// <summary>No room left in <c>localStorage</c>: writing to it throws, removing from it works.</summary>
+    public bool LocalStorageFull { get; set; }
+
     internal List<BrowserTab> Tabs { get; } = [];
 }
 
 /// <summary>
 /// The whole web UI in one browser tab: the real <c>app.js</c> and its modules in Jint against the real test server, on a small DOM with
 /// bubbling events, form values as a browser keeps them, hash navigation and the tab's own <c>sessionStorage</c>. Timers never run by
-/// themselves. A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
+/// themselves (<see cref="PassMinute"/> runs what the page repeats every minute). A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
 /// </summary>
 public sealed class BrowserTab : IDisposable
 {
@@ -113,15 +116,19 @@ public sealed class BrowserTab : IDisposable
         };
         globalThis.navigator = { language: 'en' };
         const area = (name) => ({
-          getItem: (key) => storageGet(name, key), setItem: (key, value) => storageSet(name, key, String(value)), removeItem: (key) => storageRemove(name, key),
+          getItem: (key) => storageGet(name, key), setItem: (key, value) => { if (!storageSet(name, key, String(value))) throw new Error('QuotaExceededError'); }, removeItem: (key) => storageRemove(name, key),
         });
         for (const name of ['localStorage', 'sessionStorage']) {
           Object.defineProperty(globalThis, name, { get() { if (keepsNoSiteData) throw new Error('SecurityError'); return area(name); } });
         }
-        // Timers never run by themselves; the tests need none.
+        // Timers never run by themselves; the tests run the ones of a minute.
         let timers = 0;
-        for (const name of ['setTimeout', 'setInterval']) globalThis[name] = () => ++timers;
-        for (const name of ['clearTimeout', 'clearInterval']) globalThis[name] = () => {};
+        const minutes = new Map();
+        globalThis.setTimeout = () => ++timers;
+        globalThis.clearTimeout = () => {};
+        globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); return timers; };
+        globalThis.clearInterval = (id) => { minutes.delete(id); };
+        globalThis.passMinute = () => { for (const callback of [...minutes.values()]) callback(); };
         globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
         globalThis.EventSource = class { addEventListener() {} close() {} };
         globalThis.Intl = {
@@ -129,7 +136,7 @@ public sealed class BrowserTab : IDisposable
           NumberFormat: class { format(value) { return String(value); } },
           RelativeTimeFormat: class { format(value) { return String(value); } },
         };
-        // Requests go to the test server at once; with hold set to "METHOD url", that request's answer waits until release().
+        // Requests go to the test server at once; with hold set to "METHOD url", that request is sent only at release().
         globalThis.requests = [];
         globalThis.hold = null;
         globalThis.release = null;
@@ -141,10 +148,9 @@ public sealed class BrowserTab : IDisposable
             const text = body.join('\n');
             return { status: Number(status), ok: status < 400, headers: { get: () => type }, json: async () => JSON.parse(text) };
           };
-          const answer = reply();
-          if (hold !== `${method} ${url}`) return Promise.resolve(answer);
+          if (hold !== `${method} ${url}`) return Promise.resolve(reply());
           hold = null;
-          return new Promise((resolve) => { release = () => resolve(answer); });
+          return new Promise((resolve) => { release = () => resolve(reply()); });
         };
 
         // The user: what they see, type and press on the page.
@@ -177,8 +183,8 @@ public sealed class BrowserTab : IDisposable
         _engine.Execute(StoryPanelTests.FakeDom);
         _engine.SetValue("keepsNoSiteData", browser.KeepsNoSiteData);
         _engine.SetValue("storageGet", new Func<string, string, string?>((area, key) => Area(area).GetValueOrDefault(key)));
-        _engine.SetValue("storageSet", new Action<string, string, string>(Set));
-        _engine.SetValue("storageRemove", new Action<string, string>((area, key) => Area(area).Remove(key)));
+        _engine.SetValue("storageSet", new Func<string, string, string, bool>(Set));
+        _engine.SetValue("storageRemove", new Action<string, string>(Remove));
         _engine.SetValue("send", new Func<string, string, string?, string>(Send));
         _engine.Execute(Harness);
         Hash = hash;
@@ -242,6 +248,9 @@ public sealed class BrowserTab : IDisposable
         return this;
     }
 
+    /// <summary>A minute passes: runs what the page repeats every minute, such as asking for the adventure list.</summary>
+    public void PassMinute() => Run("passMinute();");
+
     public bool Offers(string label) => Run($"return pressable({System.Text.Json.JsonSerializer.Serialize(label)}).length > 0;") == "true";
 
     public void Dispose()
@@ -253,8 +262,12 @@ public sealed class BrowserTab : IDisposable
     private Dictionary<string, string> Area(string name) => name == "localStorage" ? _browser.LocalStorage : SessionStorage;
 
     /// <summary>Stores a value; one in <c>localStorage</c> that changed is told to the browser's other tabs once this tab's work is done.</summary>
-    private void Set(string area, string key, string value)
+    private bool Set(string area, string key, string value)
     {
+        if (area == "localStorage" && _browser.LocalStorageFull)
+        {
+            return false;
+        }
         var values = Area(area);
         var changed = values.GetValueOrDefault(key) != value;
         values[key] = value;
@@ -262,9 +275,18 @@ public sealed class BrowserTab : IDisposable
         {
             _untold.Add((key, value));
         }
+        return true;
     }
 
-    private readonly List<(string Key, string Value)> _untold = [];
+    private void Remove(string area, string key)
+    {
+        if (Area(area).Remove(key) && area == "localStorage")
+        {
+            _untold.Add((key, null));
+        }
+    }
+
+    private readonly List<(string Key, string? Value)> _untold = [];
 
     /// <summary>Delivers the storage events this tab's writes caused to the browser's other tabs.</summary>
     public void TellOtherTabs()

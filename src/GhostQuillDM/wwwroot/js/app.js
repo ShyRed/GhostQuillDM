@@ -13,8 +13,8 @@ import { callDetailView, callLogView } from './views/calls.js';
 import { memoryView } from './views/memory.js';
 import { codexView } from './views/codex.js';
 import { settingsView } from './views/settings.js';
-import { startNotifications, stopNotifications } from './notify.js';
-import { endDrafts, onSessionChange, startDrafts } from './drafts.js';
+import { startNotifications, stopNotifications, watchList } from './notify.js';
+import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, settleDrafts, startDrafts } from './drafts.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -68,6 +68,7 @@ const app = {
       this.me = null;
     }
     if (this.me) startDrafts(this.me.id);
+    else dropEndedDrafts();
     if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
     await render();
   },
@@ -115,6 +116,21 @@ function renderNav() {
 }
 
 let renderSeq = 0;
+let unwatchStarts = null;
+
+/**
+ * Unsaved settings outlive the start of their adventure until its opening is written. The open feed does not look after them, so the adventure
+ * list (asked for every minute) tells when they can go; until then closing the tab warns.
+ */
+function watchStarts() {
+  unwatchStarts?.();
+  unwatchStarts = null;
+  if (!app.me || !hasSetupDraft()) return;
+  unwatchStarts = watchList((adventures) => {
+    adventures.forEach(settleDrafts);
+    if (!hasSetupDraft()) watchStarts();
+  });
+}
 
 async function render() {
   const seq = ++renderSeq;
@@ -124,6 +140,7 @@ async function render() {
   // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
   if (app.me?.status === 'active' && !app.me.mustChangePassword) startNotifications(app.me.id);
   else stopNotifications();
+  watchStarts();
   const path = route();
   let view;
   try {

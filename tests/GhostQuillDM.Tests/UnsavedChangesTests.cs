@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.AspNetCore.Http;
 using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 
 namespace GhostQuillDM.Tests;
@@ -22,13 +23,20 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     private readonly TestApp _app = new();
     private readonly List<BrowserTab> _tabs = [];
     private Table _table = null!;
+    // What the DM's model answers, in order, and what it waits for first.
+    private Func<HttpContext, Task> _script = Sequence(Reply(Bible), Reply("The tide turns."));
+    private Task _hold = Task.CompletedTask;
 
     private string Adventure => $"#/adventures/{_table.Id}";
     private string Builder => $"{Adventure}/characters/new";
 
     public async Task InitializeAsync()
     {
-        _table = await Table.CreateAsync(_app, Sequence(Reply(Bible), Reply("The tide turns.")));
+        _table = await Table.CreateAsync(_app, async context =>
+        {
+            await _hold;
+            await _script(context);
+        });
         foreach (var user in new[] { _table.Alice, _table.Bob })
         {
             (await user.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
@@ -334,8 +342,12 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         var tab = Open(Adventure).Type("premise", "A city under the ice.").Press("Start the adventure").Press("Start without the changes");
         var started = await _table.Alice.GetAdventure(_table.Id);
         Assert.Equal(("active", Table.Premise), (started.State, started.Premise));
-        Assert.Empty(tab.SessionStorage);
+        // The changes are kept only for a start that fails: once the opening exists, the open feed forgets them within a minute.
         await _table.WaitForOpeningAsync();
+        tab.PassMinute();
+        Assert.Equal($"{Adventure}/feed", tab.Hash);
+        Assert.Empty(tab.SessionStorage);
+        Assert.False(tab.WarnsOnClosing);
     }
 
     [Fact]
@@ -377,6 +389,200 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         Assert.Equal("1", tab.Run("return document.getElementById('app').querySelectorAll('.msg-error').length;"));
     }
 
+    /// <summary>The DM's answers when the bible or the opening fails, on its first try and its automatic retry, and the next start succeeds.</summary>
+    private static Func<HttpContext, Task> FailingAt(string stage) => stage == "bible"
+        ? Sequence(Failing("http_500"), Failing("http_500"), Reply(Bible), Reply("The tide turns."))
+        : Sequence(Reply(Bible), Failing("http_500"), Failing("http_500"), Reply("The tide turns."));
+
+    /// <summary>Starts from <paramref name="tab"/>, and the opening fails.</summary>
+    private async Task<BrowserTab> FailedStartAsync(BrowserTab tab)
+    {
+        _script = FailingAt("opening");
+        tab.Press("Start the adventure");
+        Assert.Equal("setup", (await _table.WaitForOpeningAsync()).State);
+        return tab;
+    }
+
+    [Theory]
+    [InlineData("bible")]
+    [InlineData("opening")]
+    public async Task A_start_that_fails_later_brings_the_unsaved_settings_and_attribute_values_back(string stage)
+    {
+        var mira = Assert.Single(await _table.Bob.Characters(_table.Id));
+        var bob = Open($"{Adventure}/characters/{mira.Id}", new SimulatedBrowser(_table.Bob)).Press("Change attribute values").Press("Raise Charm");
+        var tab = Open(Adventure).Type("premise", "A city under the ice.");
+        var opening = new TaskCompletionSource();
+        _hold = opening.Task;
+        _script = FailingAt(stage);
+
+        tab.Press("Start the adventure").Press("Start without the changes");
+
+        // While the start is under way nothing of them is shown, and nothing dropped, whatever page is visited.
+        foreach (var page in new[] { "#/", $"{Adventure}/characters/{mira.Id}", Adventure })
+        {
+            tab.Hash = page;
+            Assert.DoesNotContain("A city under the ice.", tab.Page);
+            Assert.False(tab.Offers(Discard));
+            bob.Hash = page;
+            Assert.False(bob.Offers(Discard));
+            Assert.DoesNotContain(Waiting, bob.Page);
+        }
+        tab.PassMinute();
+        opening.SetResult();
+        Assert.Equal("setup", (await _table.WaitForOpeningAsync()).State);
+
+        tab.Hash = "#/";
+        tab.Hash = Adventure;
+        Assert.Equal("A city under the ice.", tab.Value("premise"));
+        Assert.Contains(Back, tab.Page);
+        bob.Hash = $"{Adventure}/characters/{mira.Id}";
+        Assert.Contains("+1", bob.Page);
+        Assert.Contains(Back, bob.Page);
+
+        // Started again, now for good: they do not come back.
+        tab.Press("Start again").Press("Start without the changes");
+        Assert.Equal("active", (await _table.WaitForOpeningAsync()).State);
+        tab.Hash = Adventure;
+        Assert.DoesNotContain("A city under the ice.", tab.Page);
+        Assert.Empty(tab.SessionStorage);
+        bob.Hash = "#/";
+        bob.Hash = $"{Adventure}/characters/{mira.Id}";
+        Assert.False(bob.Offers(Discard));
+        Assert.Empty(bob.SessionStorage);
+    }
+
+    [Fact]
+    public async Task Starting_again_asks_about_an_unsaved_campaign_bible_too()
+    {
+        var tab = await FailedStartAsync(Open(Adventure));
+        tab.Hash = Adventure;
+        tab.Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.").Press("Back");
+
+        tab.Press("Start again");
+
+        Assert.Equal("setup", (await _table.Adventure()).State);
+        Assert.Contains("You have changed the campaign bible but not saved it.", tab.Page);
+        Assert.DoesNotContain("You have changed the settings but not saved them.", tab.Page);
+        tab.Type("premise", "A city under the ice.");
+        Assert.Contains("You have changed the settings but not saved them.", tab.Page);
+
+        tab.Press("Save and start");
+
+        Assert.Equal("active", (await _table.WaitForOpeningAsync()).State);
+        Assert.Equal("The king drowned twice.", (await BibleAsync()).Text);
+        Assert.Equal("A city under the ice.", (await _table.Alice.GetAdventure(_table.Id)).Premise);
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task Saving_and_starting_never_replaces_a_newer_version()
+    {
+        var tab = await FailedStartAsync(Open(Adventure));
+        tab.Hash = Adventure;
+        tab.Press("Show the campaign bible").Press("Edit").Type("bible", "Typed here.").Press("Back");
+        (await _table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/bible", new { text = "Saved on the phone." })).EnsureSuccessStatusCode();
+
+        tab.Press("Start again").Press("Save and start").Press("Save and start");
+
+        Assert.Equal("setup", (await _table.Adventure()).State);
+        Assert.Equal("Saved on the phone.", (await BibleAsync()).Text);
+        Assert.Equal("Typed here.", tab.Value("bible"));
+        Assert.Contains(Newer, tab.Page);
+
+        // The same for settings that came back beside a newer version.
+        DiscardIn(tab);
+        tab.Type("premise", "Typed here.");
+        tab.Hash = "#/account";
+        (await SaveSettings("Saved on the phone.")).EnsureSuccessStatusCode();
+        tab.Hash = Adventure;
+        tab.Press("Start again").Press("Save and start");
+        Assert.Equal(("setup", "Saved on the phone."), ((await _table.Adventure()).State, (await _table.Alice.GetAdventure(_table.Id)).Premise));
+    }
+
+    [Fact]
+    public void The_start_question_goes_away_with_the_changes_it_asks_about()
+    {
+        var tab = Open(Adventure).Type("premise", "Typed here.").Press("Start the adventure");
+        Assert.True(tab.Offers("Save and start"));
+
+        DiscardIn(tab);
+
+        Assert.False(tab.Offers("Save and start"));
+        Assert.DoesNotContain("You have changed the settings", tab.Page);
+    }
+
+    // ---- Unsaved settings and the rest of the setup
+
+    [Fact]
+    public void The_character_builder_says_that_it_uses_the_saved_settings_and_leads_back_to_them()
+    {
+        var tab = Open(Builder);
+        Assert.DoesNotContain("saved attributes and HP", tab.Page);
+        tab.Hash = Adventure;
+        Assert.False(tab.Offers("Go to the settings"));
+        tab.Type("maxHp", "15");
+
+        tab.Hash = Builder;
+
+        Assert.Contains("The adventure's settings have unsaved changes. This character uses the saved attributes and HP.", tab.Page);
+        Assert.Contains("10 HP", tab.Page);
+        tab.Press("Go to the settings");
+        Assert.Equal(Adventure, tab.Hash);
+        // The page says so at its top too, as the form is far down, for as long as it is so.
+        Assert.Contains("The settings further down have unsaved changes.", tab.Page);
+        tab.Press("Go to the settings");
+        Assert.Equal("Save", tab.Run("return document.activeElement.textContent;"));
+        DiscardIn(tab);
+        Assert.DoesNotContain("The settings further down", tab.Page);
+        Assert.False(tab.Offers("Go to the settings"));
+    }
+
+    // ---- Drafts of another version of the form
+
+    [Theory]
+    [InlineData("delete d.values.attributes; delete d.values.tone; delete d.base.tone; d.values.gone = 'x'; d.base.gone = 'x';", "A city under the ice.", false)]
+    [InlineData("d.values.attributes = [{ name: 'Lore' }]; d.values.tone = null; d.values.deathMode = 'gentle';", "A city under the ice.", false)]
+    [InlineData("d.values = null; d.base = null;", Table.Premise, true)]
+    [InlineData("d.values = 'text';", Table.Premise, true)]
+    [InlineData("stored.drafts = null;", Table.Premise, true)]
+    [InlineData("for (const key in stored.drafts) stored.drafts[key] = null;", Table.Premise, true)]
+    public void A_draft_that_does_not_fit_the_form_takes_what_is_missing_from_the_saved_version(string change, string premise, bool dropped)
+    {
+        var tab = Open(Adventure).Type("premise", "A city under the ice.");
+        tab.Run($$"""
+            const stored = JSON.parse(sessionStorage.getItem('gq.drafts'));
+            const d = Object.values(stored.drafts)[0];
+            {{change}}
+            sessionStorage.setItem('gq.drafts', JSON.stringify(stored));
+            """);
+
+        tab = Reload(tab);
+
+        Assert.Equal((premise, "Wistful", "heroic"), (tab.Value("premise"), tab.Value("tone"), tab.Value("deathMode")));
+        Assert.Equal("Strength,Agility,Wits,Charm",
+            tab.Run("return document.getElementById('app').querySelectorAll('[name=\"attribute\"]').map((i) => i.value).join(',');"));
+        Assert.DoesNotContain(Newer, tab.Page);
+        Assert.Equal(dropped, tab.SessionStorage.Count == 0);
+        tab.Type("genre", "Horror").PressIn("premise", "Save");
+        Assert.Contains("Settings saved.", tab.Page);
+    }
+
+    [Fact]
+    public async Task A_character_draft_that_does_not_fit_does_not_break_its_form()
+    {
+        var tab = Open(Builder).Type("name", "Corin").Press("Raise Wits");
+        tab.Run("sessionStorage.setItem('gq.drafts', sessionStorage.getItem('gq.drafts').replace(/\"attributes\":\\[\\{.*?\\]/, '\"attributes\":[null,3]'));");
+        tab = Reload(tab);
+        Assert.Equal("Corin", tab.Value("name"));
+
+        var mira = Assert.Single(await _table.Bob.Characters(_table.Id));
+        var sheet = Open($"{Adventure}/characters/{mira.Id}", new SimulatedBrowser(_table.Bob)).Press("Change attribute values").Press("Lower Wits");
+        sheet.Run("const s = JSON.parse(sessionStorage.getItem('gq.drafts')); Object.values(s.drafts)[0].values = { Wits: 1 }; sessionStorage.setItem('gq.drafts', JSON.stringify(s));");
+        sheet = Reload(sheet);
+        Assert.Contains("+3", sheet.Page);
+        Assert.Empty(sheet.SessionStorage);
+    }
+
     // ---- A newer saved version
 
     [Fact]
@@ -409,6 +615,14 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         Assert.Contains(Newer, tab.Page);
         Assert.Equal("Typed here.", tab.Value("premise"));
         Assert.Equal("Saved on the phone.", (await _table.Alice.GetAdventure(_table.Id)).Premise);
+        // Yet another version: the page says so again, in other words, each time.
+        foreach (var (saved, says) in new[] { ("On the tablet.", "Yet another version"), ("On the phone again.", Newer) })
+        {
+            (await SaveSettings(saved)).EnsureSuccessStatusCode();
+            tab.PressIn("premise", "Save");
+            Assert.Contains(says, tab.Page);
+            Assert.Equal(saved, (await _table.Alice.GetAdventure(_table.Id)).Premise);
+        }
         tab.PressIn("premise", "Save");
         Assert.Equal("Typed here.", (await _table.Alice.GetAdventure(_table.Id)).Premise);
     }
@@ -471,6 +685,24 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         Assert.Equal("First. Second.", tab.Value("premise"));
         Assert.Contains(Back, tab.Page);
         Assert.DoesNotContain(Newer, tab.Page);
+    }
+
+    [Fact]
+    public async Task A_save_that_ends_after_the_user_left_and_came_back_is_known_to_the_form_that_is_back()
+    {
+        var tab = Open(Adventure).Type("premise", "First.");
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}';");
+        tab.PressIn("premise", "Save");
+        tab.Hash = "#/account";
+        tab.Hash = Adventure;
+        Assert.Contains(Back, tab.Page);
+
+        tab.Run("release();");
+
+        Assert.DoesNotContain(Back, tab.Page);
+        Assert.Empty(tab.SessionStorage);
+        tab.Type("premise", "First. Second.").PressIn("premise", "Save");
+        Assert.Equal("First. Second.", (await _table.Alice.GetAdventure(_table.Id)).Premise);
     }
 
     // ---- Drafts that can no longer be saved
@@ -591,6 +823,85 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         first.Hash = Builder;
         Assert.DoesNotContain("SECRET", string.Concat(first.SessionStorage.Values) + first.Page);
         Assert.DoesNotContain("SECRET", string.Concat(browser.LocalStorage.Values));
+    }
+
+    /// <summary>A browser of alice's own cookies with a tab in which she has typed something secret.</summary>
+    private async Task<(SimulatedBrowser Browser, BrowserTab Tab)> TypedByAliceAsync()
+    {
+        var browser = new SimulatedBrowser(_app.Browser());
+        (await browser.Client.Login("alice")).EnsureSuccessStatusCode();
+        return (browser, Open(Builder, browser).Type("background", "ALICES-SECRET"));
+    }
+
+    [Fact]
+    public async Task A_tab_closed_before_the_sign_out_and_opened_again_after_it_keeps_nothing()
+    {
+        var (browser, typed) = await TypedByAliceAsync();
+        var closed = new Dictionary<string, string>(typed.SessionStorage);
+        var other = Open("#/", browser);
+        _tabs.Remove(typed);
+        typed.Dispose();
+        other.Press("Sign out");
+        Assert.NotEmpty(closed);
+
+        var reopened = new BrowserTab(browser, Builder, closed);
+        _tabs.Add(reopened);
+
+        Assert.True(reopened.Offers("Sign in"));
+        Assert.Empty(reopened.SessionStorage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_key_pressed_while_a_tab_learns_of_the_sign_out_stores_nothing(bool told)
+    {
+        var (browser, tab) = await TypedByAliceAsync();
+        var other = Open("#/", browser).Press("Sign out");
+        tab.Run("hold = 'GET /api/auth/me';");
+        if (told)
+        {
+            other.TellOtherTabs();
+        }
+
+        tab.Type("background", "ALICES-SECRET, more of it");
+
+        Assert.DoesNotContain("more of it", string.Concat(tab.SessionStorage.Values));
+        if (!told)
+        {
+            other.TellOtherTabs();
+        }
+        Assert.Empty(tab.SessionStorage);
+        tab.Run("release();");
+        Assert.True(tab.Offers("Sign in"));
+        Assert.Empty(tab.SessionStorage);
+        Assert.False(tab.WarnsOnClosing);
+    }
+
+    [Fact]
+    public async Task A_key_pressed_while_the_tab_itself_signs_out_stores_nothing()
+    {
+        var (_, tab) = await TypedByAliceAsync();
+        tab.Run("hold = 'POST /api/auth/logout';");
+        tab.Press("Sign out").Type("background", "ALICES-SECRET, more of it");
+
+        tab.Run("const field = named('background'); release(); await Promise.resolve(); for (let i = 0; i < 20; i++) { field.dispatch('input'); await Promise.resolve(); }");
+
+        Assert.True(tab.Offers("Sign in"));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task Signing_out_reaches_the_other_tabs_when_the_browser_has_no_room_for_more_site_data()
+    {
+        var (browser, tab) = await TypedByAliceAsync();
+        var other = Open("#/", browser);
+        browser.LocalStorageFull = true;
+
+        other.Press("Sign out").TellOtherTabs();
+
+        Assert.Empty(tab.SessionStorage);
+        Assert.True(tab.Offers("Sign in"));
     }
 
     [Fact]
