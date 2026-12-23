@@ -22,7 +22,7 @@ public sealed class SimulatedBrowser(HttpClient client)
 /// <summary>
 /// The whole web UI in one browser tab: the real <c>app.js</c> and its modules in Jint against the real test server, on a small DOM with
 /// bubbling events, form values as a browser keeps them, hash navigation and the tab's own <c>sessionStorage</c>. Timers never run by
-/// themselves (<see cref="PassMinute"/> runs what the page repeats every minute). A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
+/// themselves (<see cref="PassMinute"/> runs what the page repeats every minute, <see cref="Heard"/> what it does right after it was shown). A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
 /// </summary>
 public sealed class BrowserTab : IDisposable
 {
@@ -67,8 +67,8 @@ public sealed class BrowserTab : IDisposable
           },
           set(value) { this.typed = String(value); },
         });
-        Object.defineProperty(elements, 'checked', { get() { return this.ticked ?? this.attributes.checked !== undefined; }, set(value) { this.ticked = Boolean(value); } });
         Object.defineProperty(elements, 'selectedIndex', { get() { return all(this, (o) => o.tag === 'option').findIndex((o) => optionValue(o) === this.value); } });
+        Object.defineProperty(elements, 'checked', { get() { return this.ticked ?? this.attributes.checked !== undefined; }, set(value) { this.ticked = Boolean(value); } });
         // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined.
         const matches = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
           if (part[0] === '.') return node.classes.has(part.slice(1));
@@ -87,7 +87,8 @@ public sealed class BrowserTab : IDisposable
           for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
           return event;
         };
-        elements.focus = function () { document.activeElement = this; };
+        elements.focus = function () { if (this.isConnected) document.activeElement = this; }; // as in a browser, nothing before it is on the page
+        elements.contains = function (node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; };
         const create = document.createElement;
         document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
 
@@ -98,7 +99,7 @@ public sealed class BrowserTab : IDisposable
         document.addEventListener = () => {};
         document.removeEventListener = () => {};
         const byId = {};
-        for (const [tag, id] of [['main', 'app'], ['nav', 'nav'], ['select', 'lang'], ['button', 'theme']]) {
+        for (const [tag, id] of [['main', 'app'], ['nav', 'nav'], ['select', 'lang'], ['button', 'theme'], ['div', 'announcer']]) {
           byId[id] = document.createElement(tag);
           document.body.append(byId[id]);
         }
@@ -110,10 +111,20 @@ public sealed class BrowserTab : IDisposable
         globalThis.addEventListener = (type, fn) => { const known = (windowListeners[type] ??= []); if (!known.includes(fn)) known.push(fn); };
         globalThis.removeEventListener = (type, fn) => { windowListeners[type] = (windowListeners[type] ?? []).filter((l) => l !== fn); };
         globalThis.fire = (type, event = {}) => { for (const fn of [...(windowListeners[type] ?? [])]) fn(event); return event; };
+        // The history's entries: following a link adds one, back() returns to the one before.
+        const entries = [{ hash: '', state: null }];
+        globalThis.history = {
+          scrollRestoration: 'auto',
+          get state() { return entries.at(-1).state; },
+          replaceState(state) { entries.at(-1).state = state; },
+          back() { entries.pop(); hash = entries.at(-1).hash; Promise.resolve().then(() => fire('hashchange')); },
+        };
+        globalThis.scrollY = 0;
+        globalThis.scrollTo = (x, y) => { globalThis.scrollY = y; };
         let hash = '';
         globalThis.location = {
           get hash() { return hash; },
-          set hash(value) { const next = value.startsWith('#') ? value : `#${value}`; if (next === hash) return; hash = next; Promise.resolve().then(() => fire('hashchange')); },
+          set hash(value) { const next = value.startsWith('#') ? value : `#${value}`; if (next === hash) return; hash = next; entries.push({ hash, state: null }); Promise.resolve().then(() => fire('hashchange')); },
         };
         globalThis.navigator = { language: 'en' };
         const area = (name) => ({
@@ -125,7 +136,9 @@ public sealed class BrowserTab : IDisposable
         // Timers never run by themselves; the tests run the ones of a minute.
         let timers = 0;
         const minutes = new Map();
-        globalThis.setTimeout = () => ++timers;
+        let soon = [];
+        globalThis.setTimeout = (callback, ms) => { if (!ms) soon.push(callback); return ++timers; };
+        globalThis.passMoment = () => { const due = soon; soon = []; for (const callback of due) callback(); };
         globalThis.clearTimeout = () => {};
         globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); return timers; };
         globalThis.clearInterval = (id) => { minutes.delete(id); };
@@ -258,6 +271,14 @@ public sealed class BrowserTab : IDisposable
 
     /// <summary>A minute passes: runs what the page repeats every minute, such as asking for the adventure list.</summary>
     public void PassMinute() => Run("passMinute();");
+
+    /// <summary>
+    /// What screen readers were told since the last call: runs what the page does right after it was shown, and empties the line for announcements.
+    /// </summary>
+    public string Heard() => Run("passMoment(); const line = document.getElementById('announcer'); const told = line.childNodes.map((n) => n.textContent).join(' | '); line.replaceChildren(); return told;");
+
+    /// <summary>The element with the focus: its tag and text.</summary>
+    public string Focused => Run("const f = document.activeElement; return f && f.isConnected ? `${f.tag}: ${f.textContent}` : '';");
 
     public bool Offers(string label) => Run($"return pressable({System.Text.Json.JsonSerializer.Serialize(label)}).length > 0;") == "true";
 

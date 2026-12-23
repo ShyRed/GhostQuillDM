@@ -2,7 +2,7 @@
 // sends only the settings changed on this screen, so it never overwrites what another admin saved meanwhile; the server checks each and
 // refuses the whole save when one is out of range, naming that one by its error code.
 import { api } from '../api.js';
-import { el, message } from '../dom.js';
+import { announce, el, message } from '../dom.js';
 import { keepDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
@@ -80,6 +80,7 @@ export async function settingsView() {
         const body = changedSettings(settings, { ...typed, ...Object.fromEntries(NUMBERS.map((s) => [s.name, Number(typed[s.name])])) });
         if (Object.keys(body).length === 0) {
           status.replaceChildren(message('info', t('settings.unchanged')));
+          announce(t('settings.unchanged'));
         } else {
           settings = await api('PUT', '/api/admin/settings', body);
           status.replaceChildren(message('success', t('users.settingsSaved')));

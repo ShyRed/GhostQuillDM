@@ -250,6 +250,74 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         Assert.Equal("First. Second.", (await CardAsync(_jorg)).Description);
     }
 
+    // ---- Read out (the page is no live region)
+
+    /// <summary>The one thing screen readers were told.</summary>
+    private static string Once(BrowserTab tab)
+    {
+        var heard = tab.Heard();
+        Assert.NotEqual("", heard);
+        Assert.DoesNotContain(" | ", heard);
+        return heard;
+    }
+
+    /// <summary>The page is built anew where it stands, without another visit.</summary>
+    private static void RebuildInPlace(BrowserTab tab) => tab.Run("document.getElementById('lang').dispatch('change');");
+
+    [Fact]
+    public void Each_note_is_read_out_once_and_not_again_when_the_page_is_rebuilt()
+    {
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed for Jörg.");
+        Assert.Equal(Unsaved, Once(tab));
+        PressTool(tab, "chapter", 0);
+        Assert.Equal("Unsaved changes: Jörg", Once(tab));
+        tab.Type("text", "Typed for the chapter.");
+        Assert.Equal(Unsaved, Once(tab));
+
+        // What waits was told; the open editor now says that its text is back, and the next rebuild has nothing new.
+        RebuildInPlace(tab);
+        Assert.Equal(Back, Once(tab));
+        RebuildInPlace(tab);
+        tab.Type("search", "Jörg").Type("search", "");
+        Assert.Equal("", tab.Heard());
+
+        // Another visit tells both again.
+        tab.Hash = "#/account";
+        Assert.Equal("", tab.Heard());
+        tab.Hash = Codex;
+        Assert.Equal(["Unsaved changes: Jörg", Back], tab.Heard().Split(" | ").Order(StringComparer.Ordinal));
+
+        tab.PressIn("text", "Back");
+        Assert.Equal("Unsaved changes: Chapter 1", Once(tab));
+        tab.Press(Continue);
+        Assert.Equal(Back, Once(tab));
+        tab.PressIn("description", "Save");
+        Assert.Equal("Saved and pinned.", Once(tab));
+        tab.Press(Discard);
+        Assert.Equal("Really discard?", Once(tab));
+        tab.Press("Really discard?");
+        Assert.Equal("Changes discarded.", Once(tab));
+    }
+
+    [Fact]
+    public void Nothing_of_a_dm_only_entry_is_read_out_before_the_host_asks()
+    {
+        const string NotShown = "There are unsaved changes to an entry that is not shown here. Continuing also shows the DM-only entries.";
+        var tab = PressTool(Open().Press(ShowSecrets), "card", _cult).Type("description", "SECRET, typed.");
+        tab.Heard();
+
+        tab.Press(HideSecrets);
+        Assert.Equal(NotShown, Once(tab));
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+        Assert.Equal(NotShown, Once(tab));
+        RebuildInPlace(tab);
+        Assert.Equal("", tab.Heard());
+
+        tab.Press(ShowSecrets);
+        Assert.Equal("Unsaved changes: SECRET-CULT", Once(tab));
+    }
+
     // ---- An entry changed meanwhile
 
     [Theory]
@@ -266,6 +334,7 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         }).EnsureSuccessStatusCode();
         var tab = PressTool(Open(), kind, Entry(kind)).Type(Field(kind), "Typed here.");
         await ChangeAsync("Changed elsewhere.");
+        tab.Heard();
 
         tab.PressIn(Field(kind), "Save");
 
@@ -273,8 +342,9 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         Assert.Equal("Typed here.", tab.Value(Field(kind)));
         Assert.Contains(Newer, tab.Page);
         Assert.Contains("Changed elsewhere.", tab.Run("return visible(document.getElementById('app').querySelector('.draft-newer'));"));
-        // The note is a live region of its own.
-        Assert.Contains(Newer, tab.Run("return formOf(named('" + Field(kind) + "')).querySelector('[role=\"status\"]').textContent;"));
+        // It is announced once, and the note itself is no live region that would be read a second time.
+        Assert.StartsWith(Newer, Once(tab), StringComparison.Ordinal);
+        Assert.Equal("0 0", tab.Run("const note = document.getElementById('app').querySelector('.draft-newer').parentNode; return `${note.querySelectorAll('[role]').length} ${note.querySelectorAll('[aria-live]').length}`;"));
 
         // Yet another version stops the save again and is shown instead.
         await ChangeAsync("Changed again.");
@@ -282,6 +352,7 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         Assert.Equal("Changed again.", await SavedAsync(kind));
         Assert.Contains("Changed again.", tab.Run("return visible(document.getElementById('app').querySelector('.draft-newer'));"));
         Assert.Contains("has changed once more", tab.Page);
+        Assert.StartsWith("This entry has changed once more.", Once(tab), StringComparison.Ordinal);
 
         // It is still shown after a reload.
         tab = Rebuild(tab, "reload");

@@ -4,7 +4,7 @@
 // `12/characters/3/details`; others start with a word: `new-adventure`, and `admin/` for what only admins can save. Passwords and API keys
 // never go into a draft. They belong to one signed-in session of the browser: `gq.session` in localStorage changes whenever someone
 // signs out or another user signs in, and drafts of an older session are dropped, in every tab. A session that only expired leaves them.
-import { confirmButton, el } from './dom.js';
+import { announce, confirmButton, el } from './dom.js';
 import { t } from './i18n.js';
 
 const DRAFTS_KEY = 'gq.drafts';
@@ -21,6 +21,25 @@ let drafts = {};
 let session = null;
 // The newest form of each key: a save that ends after its page was rebuilt is told to the form shown now.
 const forms = new Map();
+
+// The notes about drafts that screen readers were told, by what they are about, each with the node that shows it.
+const told = new Map();
+
+/**
+ * Has screen readers told what the note `node` says (`text`, null when it says nothing), once: not again while it stays, nor when a rebuild of
+ * the page puts the same note there again. A note made for a page still being built is told when it is on the page, if it gets there.
+ */
+export function tellNote(about, node, text) {
+  const before = told.get(about);
+  if (text === null) {
+    told.delete(about);
+    return;
+  }
+  told.set(about, { node, text });
+  if (before?.text === text && before.node.isConnected) return;
+  if (node.isConnected) announce(text);
+  else setTimeout(() => { if (node.isConnected && told.get(about)?.node === node && told.get(about).text === text) announce(text); });
+}
 
 function read(area, key) {
   try { return globalThis[area].getItem(key); } catch { return null; }
@@ -198,12 +217,11 @@ function fitted(values, like) {
  * they were saved: if another version was saved since the draft began, it only says so, and the next save replaces that one. A draft kept by
  * another version of the app may not fit the form: see {@link fitted}.
  * `separate`: the form's fields are saved one by one, so what was saved since in fields the user left alone just moves into the form.
- * `beside(version)` makes the node that shows a newer version next to the user's text.
+ * `beside(version)` makes the node that shows a newer version next to the user's text. `returnTold`: the page itself tells that the changes are back.
  * `close()` remembers that the user closed the form without saving.
  */
-export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, separate = false, beside = null }) {
-  // A live region of its own that is always there: many screen readers miss one that appears together with its text.
-  const text = el('p', { role: 'status' });
+export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, separate = false, beside = null, returnTold = false }) {
+  const text = el('p');
   const newer = el('div', { class: 'draft-newer', hidden: true });
   const discard = confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
     setSaved(base);
@@ -212,8 +230,7 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     // The button that had the focus is gone.
     form.querySelector('button[type="submit"]')?.focus();
   });
-  discard.hidden = true;
-  const note = el('div', {}, text, discard, newer);
+  const note = el('div', { class: 'msg msg-info draft-note', hidden: true }, text, discard, newer);
   let base;
   let clean;
   let state = '';
@@ -226,16 +243,17 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     clean = readForm();
   }
 
-  /** The page changes only with the state, never with each key press: screen readers read it out. */
+  /** The note changes only with the state, never with each key press, and each state is announced. */
   function show(next) {
     if (next === state) return;
     state = next;
-    note.className = next === '' ? '' : 'msg msg-info draft-note';
     const compare = beside && isNewer();
+    note.hidden = next === '';
     text.textContent = next === '' ? '' : t(`draft.${next}${compare ? 'Beside' : ''}`);
-    discard.hidden = next === '' || next === 'discarded';
+    discard.hidden = next === 'discarded';
     newer.hidden = !compare;
     newer.replaceChildren(...(compare ? [beside(base)] : []));
+    tellNote(key, note, next === '' || (next === 'restored' && returnTold) ? null : text.textContent);
   }
 
   const isNewer = () => state === 'newer' || state === 'newerAgain';
@@ -349,17 +367,44 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
 
 /**
  * Stands in for a form that is not open: says (`text`) that it has unsaved changes and opens it, or drops them and calls `discarded`, if given.
- * `update()` looks again.
+ * `update()` looks again, `hide()` is for when the form is open. `opening`: the page opens the form by itself, so screen readers are not told of
+ * a note that is gone at once.
  */
-export function waitingDraft(key, open, { text = t('draft.waiting'), discarded = null } = {}) {
+export function waitingDraft(key, open, { text = t('draft.waiting'), discarded = null, opening = false } = {}) {
   const node = el('div', { class: 'msg msg-info draft-note' },
     el('p', {}, text),
     el('button', { type: 'button', class: 'btn btn-small', 'aria-description': text, onclick: open }, t('draft.continue')),
     discarded && confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
       dropDrafts(key);
+      announce(t('draft.discarded'));
       discarded();
     }));
-  const update = () => { node.hidden = !hasDraft(key); };
-  update();
-  return { node, update };
+  const show = (shown, told) => {
+    node.hidden = !shown;
+    tellNote(`${key} waiting`, node, told ? text : null);
+  };
+  const update = () => show(hasDraft(key), hasDraft(key));
+  show(hasDraft(key), hasDraft(key) && !opening);
+  return { node, update, hide: () => show(false, false) };
+}
+
+/**
+ * The list of a page's forms under `prefix` that have unsaved changes and are not open: `text(key)` says which one it is, `open(key)` opens it,
+ * and `discarded(key)` is called once its changes were dropped. `show(openKey)` looks again; a note that says the same stays the same node, so it
+ * is announced once however often the page looks.
+ */
+export function waitingDrafts(prefix, { text, open, discarded }) {
+  const node = el('div', { class: 'draft-list' });
+  let notes = new Map();
+  function show(openKey) {
+    const before = notes;
+    notes = new Map(draftKeys(prefix).filter((key) => key !== openKey).map((key) => {
+      const says = text(key);
+      const known = before.get(key);
+      if (known?.says === says) return [key, known];
+      return [key, { says, node: waitingDraft(key, () => open(key), { text: says, discarded: () => discarded(key) }).node }];
+    }));
+    node.replaceChildren(...[...notes.values()].map((note) => note.node));
+  }
+  return { node, show };
 }

@@ -1,9 +1,10 @@
 import { api, ApiError } from '../api.js';
 import { deadlineLine, formatDuration } from '../deadline.js';
-import { confirmButton, el, message } from '../dom.js';
+import { announce, confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
+import { readingPosition } from '../reading-position.js';
 
 /** A roll's modifier with its sign, a zero included (+0), and a real minus sign. */
 const modifier = (n) => (n < 0 ? `−${-n}` : `+${n}`);
@@ -41,11 +42,15 @@ export async function feedView(app, id) {
   const stateBadge = el('span', { class: 'badge badge-state' }, t(`adventures.state.${adventure.state}`));
   const status = el('span', { class: 'conn', role: 'status' });
   const errors = el('div');
-  const story = storyPanel(adventure);
+  const story = storyPanel(adventure, (text) => position.tell(text));
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
-  const phase = phasePanel(adventure, (round) => story.setEditWindow(round?.editWindow ?? null));
+  const phase = phasePanel(adventure, (round) => {
+    story.setEditWindow(round?.editWindow ?? null);
+    position.roundChanged();
+  });
   const party = partyPanel(app, adventure);
   const chat = oocPanel(app, adventure);
+  const position = readingPosition({ story, phase, state: adventure.state, onOpened: () => chat.setLive(true) });
 
   const head = el('div', { class: 'page-head' },
     el('div', {},
@@ -62,10 +67,12 @@ export async function feedView(app, id) {
     status(state) {
       status.className = `conn conn-${state}`;
       status.textContent = t(`ooc.status.${state}`);
+      if (state === 'live') position.connected();
     },
     reset() {
       story.reset();
       chat.reset();
+      position.reset();
     },
     event(type, data) {
       if (type === 'ooc') chat.append(data);
@@ -78,6 +85,7 @@ export async function feedView(app, id) {
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
       if (SHEET_CHANGES.has(type)) party.refreshSoon();
       if (NOTIFY_CHANGES.has(type)) checkSoon();
+      position.event(type, data, LIVE.includes(type));
     },
     failed(text) {
       errors.replaceChildren(message('error', text));
@@ -88,10 +96,11 @@ export async function feedView(app, id) {
     },
   });
 
-  const view = el('div', { class: 'stack' }, head, errors,
-    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, story.node, phase.node, party.node), chat.node));
+  const view = el('div', { class: 'stack feed-view' }, head, errors,
+    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, story.node, phase.node, party.node), chat.node), position.node);
   view.cleanup = () => {
     connection.stop();
+    position.stop();
     phase.stop();
     party.stop();
   };
@@ -219,8 +228,11 @@ function feedConnection(app, id, on) {
  * its text disappears and the retry streams in its place; a turn that still fails leaves the DM "lost in thought". The latest DM turn
  * says whether it is still in its edit window or final; while it is open, the host can regenerate it (the new version streams in place of
  * the shown one, which comes back if regenerating fails, and the host may retry) or edit its text (#10).
+ *
+ * `tell(text)` has screen readers told what nobody may miss and nothing else on the page says: a start or a regeneration that failed, the
+ * adventure's end, a death, and a turn deadline that passed with nobody acting. The other lines of the story are only shown.
  */
-export function storyPanel(adventure) {
+export function storyPanel(adventure, tell = () => {}) {
   const isHost = adventure.role === 'host';
   let state = adventure.state;
   /** The latest DM turn while it is in its edit window ({ round, attempt, kind }), as the round's view last said; null once final. */
@@ -253,12 +265,6 @@ export function storyPanel(adventure) {
     placeholder.textContent = t('feed.storyPending');
   }
 
-  function keepScrolled(change) {
-    const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
-    change();
-    if (nearBottom) node.scrollIntoView({ block: 'end' });
-  }
-
   function turnFor(data) {
     let turn = turns.get(data.roundId);
     if (!turn) {
@@ -272,13 +278,29 @@ export function storyPanel(adventure) {
       const effects = el('ul', { class: 'turn-effects', 'aria-label': t('story.mechanics.title') });
       const mechanics = el('div', { class: 'turn-mechanics' });
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
-      list.append(el('article', { class: 'turn', 'aria-label': title },
-        el('div', { class: 'turn-head' }, el('h3', { class: 'turn-title' }, title), badge), actions, checks, body, label, effects, mechanics, controls, note));
-      turn = { round: data.round, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false,
+      const heading = el('h3', { class: 'turn-title', tabindex: -1 }, title);
+      const article = el('article', { class: 'turn', 'aria-label': title },
+        el('div', { class: 'turn-head' }, heading, badge), actions, checks, body, label, effects, mechanics, controls, note);
+      list.append(article);
+      turn = { round: data.round, article, heading, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false,
         retryable: false, retryButton: null, editing: false, editor: null, actions, checks, body, label, effects, mechanics, controls, badge, note, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
+  }
+
+  /**
+   * The newest round in the story, whether or not its DM turn is written: `state` is 'here' (written), 'writing', or 'started' (its actions
+   * are there, but its DM turn failed, or the adventure was finished before it was written).
+   */
+  function newest() {
+    let latest = null;
+    for (const turn of turns.values()) {
+      if (!latest || turn.round > latest.round) latest = turn;
+    }
+    if (!latest) return null;
+    const failed = state === 'finished' || (latest.text === '' && !latest.retrying && (latest.failed ?? 0) > 0);
+    return { round: latest.round, article: latest.article, heading: latest.heading, state: latest.good ? 'here' : failed ? 'started' : 'writing' };
   }
 
   /** The latest DM turn shown: the round's with the highest number that has a finished attempt. */
@@ -639,7 +661,7 @@ export function storyPanel(adventure) {
     turn.label.textContent = '';
     turn.body.classList.add('streaming');
     cancelAnimationFrame(turn.frame);
-    turn.frame = requestAnimationFrame(() => keepScrolled(() => turn.body.replaceChildren(renderMarkdown(turn.text))));
+    turn.frame = requestAnimationFrame(() => turn.body.replaceChildren(renderMarkdown(turn.text)));
   }
 
   /**
@@ -656,8 +678,10 @@ export function storyPanel(adventure) {
       turn.note.replaceChildren();
       return;
     }
+    const text = isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer');
+    tell(text);
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
-      el('span', {}, isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer')),
+      el('span', {}, text),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
     // The note was replaced: renderWindow adds the host's Retry to it while the turn can be regenerated.
     turn.retryButton = null;
@@ -693,7 +717,7 @@ export function storyPanel(adventure) {
         turn.body.replaceChildren();
         continue;
       }
-      turn.body.closest('.turn').remove();
+      turn.article.remove();
       turns.delete(roundId);
     }
   }
@@ -703,6 +727,8 @@ export function storyPanel(adventure) {
     const reason = data.failure ? errorText(data.failure.error) : '';
     const text = t(key, { reason });
     const hint = data.failure ? t(isHost ? 'story.startFailedHost' : 'story.startFailedPlayer') : null;
+    if (data.failure) tell(`${text} ${hint}`);
+    else if (data.state === 'finished') tell(text);
     list.append(el('p', { class: data.failure ? 'story-event story-event-error' : 'story-event' },
       el('span', {}, text), hint ? el('span', { class: 'muted' }, ` ${hint}`) : null,
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
@@ -744,68 +770,70 @@ export function storyPanel(adventure) {
   }
 
   function handle(type, data) {
-    keepScrolled(() => {
-      if (CAST_CHANGES.has(type)) {
-        storyEvent(castText(type, data), data.at);
-        return;
-      }
-      if (type === 'codex_changed') {
-        storyEvent(codexText(data), data.at);
-        return;
-      }
-      if (type === 'turn_deadline') {
-        storyEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
-        return;
-      }
-      if (type === 'turn_deadline_passed') {
-        storyEvent(t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round }), data.at);
-        return;
-      }
-      if (type === 'adventure_state') {
-        state = data.state;
-        if (state === 'setup' || state === 'finished') dropUnfinished();
-        stateLine(data);
-      } else if (type === 'dm_turn') {
-        const turn = turnFor(data);
-        if (!(turn.good && turn.good.attempt >= data.attempt)) showFinished(turn, data);
-        turn.note.replaceChildren();
-      } else if (type === 'dm_turn_started') {
-        if (data.deadline) storyEvent(t('story.deadlinePassed', { number: data.round }), data.at);
-        const turn = turnFor(data);
-        showActions(turn, data.round, data.actions);
-        showChecks(turn, data.checks ?? []);
-        turn.note.replaceChildren();
-      } else if (type === 'mechanics_applied') {
-        showEffects(turnFor(data), data.changes);
-      } else if (type === 'dm_turn_regenerating') {
-        const turn = turnFor(data);
-        turn.regenerating = data.attempt;
-        turn.retryable = false;
-        turn.retryButton = null;
-        turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
-      } else if (type === 'dm_turn_retrying') {
-        const turn = turnFor(data);
-        if (!(turn.good && turn.good.attempt >= data.attempt)) showRetrying(turn, data);
-      } else if (type === 'dm_turn_failed') {
-        const turn = turnFor(data);
-        if (data.regeneration) showRegenerationFailure(turn, data);
-        else if (!turn.settled && turn.attempt <= data.attempt) showFailure(turn, data);
-      } else if (type === 'dm_turn_final') {
-        if (editWindow?.round === data.round) editWindow = null;
-      } else if (type === 'action_submitted') {
-        // Who has acted shows in the round's phase panel; the story only gets the actions once the DM turn starts.
-        return;
-      } else {
-        const turn = turnFor(data);
-        // Live text of an attempt already shown in finished form or failed, or older than the one shown, is stale.
-        if (turn.attempt > data.attempt || (turn.good && turn.good.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return;
-        if (turn.editing) return;
-        const text = type === 'dm_turn_delta' && turn.attempt === data.attempt && !turn.settled ? turn.text + data.text : data.text;
-        showStreaming(turn, data, text);
-      }
-      refresh();
-      renderWindow();
-    });
+    if (CAST_CHANGES.has(type)) {
+      const text = castText(type, data);
+      storyEvent(text, data.at);
+      if (type === 'character_died') tell(text);
+      return;
+    }
+    if (type === 'codex_changed') {
+      storyEvent(codexText(data), data.at);
+      return;
+    }
+    if (type === 'turn_deadline') {
+      storyEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
+      return;
+    }
+    if (type === 'turn_deadline_passed') {
+      const text = t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round });
+      storyEvent(text, data.at);
+      tell(text);
+      return;
+    }
+    if (type === 'adventure_state') {
+      state = data.state;
+      if (state === 'setup' || state === 'finished') dropUnfinished();
+      stateLine(data);
+    } else if (type === 'dm_turn') {
+      const turn = turnFor(data);
+      if (!(turn.good && turn.good.attempt >= data.attempt)) showFinished(turn, data);
+      turn.note.replaceChildren();
+    } else if (type === 'dm_turn_started') {
+      if (data.deadline) storyEvent(t('story.deadlinePassed', { number: data.round }), data.at);
+      const turn = turnFor(data);
+      showActions(turn, data.round, data.actions);
+      showChecks(turn, data.checks ?? []);
+      turn.note.replaceChildren();
+    } else if (type === 'mechanics_applied') {
+      showEffects(turnFor(data), data.changes);
+    } else if (type === 'dm_turn_regenerating') {
+      const turn = turnFor(data);
+      turn.regenerating = data.attempt;
+      turn.retryable = false;
+      turn.retryButton = null;
+      turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
+    } else if (type === 'dm_turn_retrying') {
+      const turn = turnFor(data);
+      if (!(turn.good && turn.good.attempt >= data.attempt)) showRetrying(turn, data);
+    } else if (type === 'dm_turn_failed') {
+      const turn = turnFor(data);
+      if (data.regeneration) showRegenerationFailure(turn, data);
+      else if (!turn.settled && turn.attempt <= data.attempt) showFailure(turn, data);
+    } else if (type === 'dm_turn_final') {
+      if (editWindow?.round === data.round) editWindow = null;
+    } else if (type === 'action_submitted') {
+      // Who has acted shows in the round's phase panel; the story only gets the actions once the DM turn starts.
+      return;
+    } else {
+      const turn = turnFor(data);
+      // Live text of an attempt already shown in finished form or failed, or older than the one shown, is stale.
+      if (turn.attempt > data.attempt || (turn.good && turn.good.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return;
+      if (turn.editing) return;
+      const text = type === 'dm_turn_delta' && turn.attempt === data.attempt && !turn.settled ? turn.text + data.text : data.text;
+      showStreaming(turn, data, text);
+    }
+    refresh();
+    renderWindow();
   }
 
   function reset() {
@@ -822,7 +850,7 @@ export function storyPanel(adventure) {
   }
 
   refresh();
-  return { node, handle, reset, setEditWindow };
+  return { node, handle, reset, setEditWindow, newest, rounds: () => turns.size };
 }
 
 /**
@@ -957,8 +985,7 @@ export function phasePanel(adventure, onRound) {
       if (check.roll) {
         return el('li', { class: `phase-check rolled ${check.roll.success ? 'success' : 'failure'}` },
           el('span', {}, asked),
-          el('strong', { class: 'phase-check-result', role: 'status' }, t(check.roll.success ? 'phase.checks.success' : 'phase.checks.failure', {
-            die: check.roll.die, modifier: modifier(check.roll.modifier), total: check.roll.total, difficulty: check.difficulty })));
+          el('strong', { class: 'phase-check-result' }, rollText(check)));
       }
       const roll = el('button', { type: 'button', class: 'btn btn-primary' }, t('phase.checks.roll'));
       roll.addEventListener('click', () => sendRoll(check, roll));
@@ -966,12 +993,17 @@ export function phasePanel(adventure, onRound) {
     }));
   }
 
+  const rollText = ({ roll, difficulty }) => t(roll.success ? 'phase.checks.success' : 'phase.checks.failure',
+    { die: roll.die, modifier: modifier(roll.modifier), total: roll.total, difficulty });
+
   async function sendRoll(check, button) {
     button.disabled = true;
     checksErrors.replaceChildren();
     try {
       round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.id });
       render();
+      const rolled = round.myChecks?.find((c) => c.id === check.id && c.roll);
+      if (rolled) announce(rollText(rolled));
     } catch (error) {
       checksErrors.replaceChildren(message('error', errorText(error.code)));
       button.disabled = false;
@@ -1182,6 +1214,15 @@ export function phasePanel(adventure, onRound) {
   return {
     node,
     refreshSoon,
+    round: () => round,
+    /** Whether the user's character can act in this round and has not yet. */
+    awaitsAction: () => playing() && !form.hidden && !round.myAction,
+    actionBox: text,
+    /** Brings the user to the action box, ready to write. */
+    write() {
+      form.scrollIntoView({ block: 'start' });
+      text.focus({ preventScroll: true });
+    },
     setState(next) {
       state = next;
       render();
@@ -1265,7 +1306,9 @@ export function partyPanel(app, adventure) {
 function oocPanel(app, adventure) {
   const id = adventure.id;
   const empty = el('li', { class: 'ooc-empty muted' }, t('ooc.none'));
-  const list = el('ol', { class: 'ooc-list', 'aria-live': 'polite', 'aria-label': t('ooc.title') }, empty);
+  const list = el('ol', { class: 'ooc-list' }, empty);
+  const log = el('div', { role: 'log', 'aria-live': 'off', 'aria-label': t('ooc.title') }, list);
+  let live = false;
   const errors = el('div');
   const input = el('textarea', { name: 'text', rows: 2, maxlength: MAX_OOC_LENGTH, placeholder: t('ooc.placeholder'),
     'aria-label': t('ooc.placeholder') });
@@ -1278,7 +1321,7 @@ function oocPanel(app, adventure) {
   }
 
   function append(ooc) {
-    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+    const nearBottom = live && list.scrollHeight - list.scrollTop - list.clientHeight < 48;
     empty.remove();
     list.append(el('li', { class: ooc.authorId === app.me.id ? 'ooc-message own' : 'ooc-message' },
       el('div', { class: 'ooc-meta' },
@@ -1290,6 +1333,17 @@ function oocPanel(app, adventure) {
 
   function reset() {
     list.replaceChildren(empty);
+    setLive(false);
+  }
+
+  /**
+   * Once the replay is over the chat shows its newest message, and new ones are read out as they come; during the replay neither happens
+   * for each message.
+   */
+  function setLive(next) {
+    live = next;
+    log.setAttribute('aria-live', live ? 'polite' : 'off');
+    if (live) list.scrollTop = list.scrollHeight;
   }
 
   function disable() {
@@ -1329,8 +1383,8 @@ function oocPanel(app, adventure) {
   const node = el('section', { class: 'card ooc', 'aria-labelledby': 'ooc-title' },
     el('div', { class: 'ooc-head' }, el('h2', { id: 'ooc-title' }, t('ooc.title'))),
     el('p', { class: 'hint' }, t('ooc.hint')),
-    list,
+    log,
     errors,
     form);
-  return { node, append, reset, setState, disable };
+  return { node, append, reset, setState, setLive, disable };
 }

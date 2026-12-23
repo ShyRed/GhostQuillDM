@@ -170,6 +170,37 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Each_note_of_the_provider_page_is_read_out_once_and_not_again_when_the_page_is_rebuilt()
+    {
+        static void RebuildInPlace(BrowserTab tab) => tab.Run("document.getElementById('lang').dispatch('change');");
+        var tab = Open(Providers).Press("Edit").Type("name", "first, renamed");
+        Assert.Equal(Unsaved, tab.Heard());
+        tab.Press("Edit", 1);
+        Assert.Equal("Unsaved changes: first", tab.Heard());
+        tab.Type("name", "second, renamed").Type("apiKey", "SECRET-KEY");
+        Assert.Equal(Unsaved, tab.Heard());
+
+        RebuildInPlace(tab);
+        Assert.Equal(Back, tab.Heard());
+        RebuildInPlace(tab);
+        Assert.Equal("", tab.Heard());
+
+        // On the next visit the page waits for the statistics after it has the providers: told when it is there.
+        tab.Hash = "#/account";
+        tab.Run("hold = 'GET /api/admin/usage';");
+        tab.Hash = Providers;
+        Assert.Equal("", tab.Heard());
+        tab.Run("release();");
+        Assert.Equal(["Unsaved changes: first", Back], tab.Heard().Split(" | ").Order(StringComparer.Ordinal));
+
+        (await _admin.PutAsJsonAsync($"/api/admin/providers/{_second}", Provider("elsewhere"))).EnsureSuccessStatusCode();
+        tab.PressIn("name", "Save");
+        Assert.EndsWith("Saving replaces the newer version, discarding shows it.", tab.Heard(), StringComparison.Ordinal);
+        tab.PressIn("name", "Back");
+        Assert.StartsWith("Unsaved changes: ", tab.Heard(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_provider_saved_elsewhere_is_only_overwritten_knowingly_and_the_typed_key_survives_the_question()
     {
         var tab = Open(Providers).Press("Edit").Type("name", "typed").Type("apiKey", "SECRET-KEY");

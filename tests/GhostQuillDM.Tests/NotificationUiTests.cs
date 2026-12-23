@@ -322,6 +322,22 @@ public sealed class NotificationUiTests : IDisposable
     }
 
     [Fact]
+    public void Why_the_browser_shows_no_notifications_is_announced_after_the_click_and_not_when_the_list_opens()
+    {
+        Run("""
+            globalThis.told = document.createElement('div');
+            document.getElementById = (id) => (id === 'announcer' ? told : null);
+            startNotifications(1);
+            Notification.answer = 'denied';
+            globalThis.box = find(notificationToggle(), (n) => n.tag === 'input'); box.checked = true; box.dispatch('change');
+            """);
+        const string Denied = "This browser blocks notifications for this site. Allow them in the browser's site settings, then turn them on here.";
+        Assert.Equal(Denied, Run("return visible(told);"));
+
+        Assert.Equal(Denied, Run("return visible(notificationToggle()).includes('This browser blocks') ? visible(told) : 'no note';"));
+    }
+
+    [Fact]
     public void The_toggle_is_usable_again_when_the_browsers_permission_request_fails()
     {
         Run("startNotifications(1); Notification.requestPermission = async () => { throw new Error('no'); };");

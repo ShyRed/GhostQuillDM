@@ -4,7 +4,7 @@
 // so it is set as text, never as Markdown or HTML.
 import { api } from '../api.js';
 import { el, field, message } from '../dom.js';
-import { draftKeys, draftOpen, draftValues, dropDrafts, dropIfGone, keepDraft, settleDrafts, waitingDraft } from '../drafts.js';
+import { draftKeys, draftOpen, draftValues, dropDrafts, dropIfGone, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 const KINDS = ['npc', 'place', 'item', 'faction', 'quest'];
@@ -249,7 +249,6 @@ export async function codexView(app, id) {
   // The open editor: what it edits (its kind, and its entry's name among them, see refOf), its draft's key and its draft.
   let open = null;
   const status = el('div');
-  const waiting = el('div', { class: 'draft-list' });
   const editor = el('div');
   const body = el('div', { class: 'stack' });
   const heading = el('h1', {});
@@ -314,18 +313,29 @@ export async function codexView(app, id) {
   }
 
   /** The editors with unsaved changes that are not open. In the players' view a DM-only entry is not named, and nothing of its text is shown. */
-  function showWaiting() {
-    waiting.replaceChildren(...(codex.canEdit ? draftKeys(drafts).filter((key) => key !== open?.key) : []).map((key) => {
+  const waiting = waitingDrafts(drafts, {
+    text: (key) => {
       const [kind, ref] = partsOf(key);
       const item = entryOf(codex, kind, ref);
-      const discarded = () => {
-        showWaiting();
-        focusOpener(kind, ref);
-      };
-      if (item === undefined) return waitingDraft(key, () => showThenEdit(kind, ref), { text: t('codex.waitingNotShown'), discarded }).node;
-      const text = !secrets && isSecret(key, item) ? t('codex.waitingSecret') : t('draft.waitingFor', { name: kind === 'card' && item ? item.name : titleOf(kind, item) });
-      return waitingDraft(key, () => edit(kind, item), { text, discarded }).node;
-    }));
+      if (item === undefined) return t('codex.waitingNotShown');
+      if (!secrets && isSecret(key, item)) return t('codex.waitingSecret');
+      return t('draft.waitingFor', { name: kind === 'card' && item ? item.name : titleOf(kind, item) });
+    },
+    open: (key) => {
+      const [kind, ref] = partsOf(key);
+      const item = entryOf(codex, kind, ref);
+      if (item === undefined) showThenEdit(kind, ref);
+      else edit(kind, item);
+    },
+    discarded: (key) => {
+      showWaiting();
+      focusOpener(...partsOf(key));
+    },
+  });
+
+  function showWaiting() {
+    if (codex.canEdit) waiting.show(open?.key);
+    else waiting.node.replaceChildren();
   }
 
   /** The host asks for the text of an entry that is not in the players' view: shows the DM-only entries, and the editor if it is one of them. */
@@ -520,7 +530,7 @@ export async function codexView(app, id) {
       codex.host ? el('small', { class: 'hint' }, t('codex.secrets.hint')) : null,
       codex.host ? el('div', { class: 'actions' }, newCard, showSecrets) : null),
     status,
-    waiting,
+    waiting.node,
     editor,
     body);
 }

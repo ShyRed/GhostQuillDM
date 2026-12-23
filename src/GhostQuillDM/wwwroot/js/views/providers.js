@@ -1,6 +1,6 @@
 import { api, ApiError } from '../api.js';
-import { confirmButton, el, field, message } from '../dom.js';
-import { draftKeys, draftOpen, dropDrafts, keepDraft, waitingDraft } from '../drafts.js';
+import { announce, confirmButton, el, field, message } from '../dom.js';
+import { draftKeys, draftOpen, dropDrafts, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -21,7 +21,6 @@ function formValues(provider) {
 export async function providersView() {
   const status = el('div');
   const listHost = el('div', { class: 'table-wrap' });
-  const waitingHost = el('div', { class: 'draft-list' });
   const formHost = el('div');
   const testHost = el('div', { class: 'stack' });
   let stream = null;
@@ -46,17 +45,18 @@ export async function providersView() {
     showWaiting();
   }
 
+  const providerOf = (key) => providers.find((p) => draftKey(p) === key) ?? null;
+
   /** The forms with unsaved changes that are not open. */
-  function showWaiting() {
-    waitingHost.replaceChildren(...draftKeys(DRAFTS).filter((key) => key !== open?.key).map((key) => {
-      const provider = providers.find((p) => draftKey(p) === key) ?? null;
-      const discarded = () => {
-        showWaiting();
-        focusOpener(key);
-      };
-      return waitingDraft(key, () => showForm(provider), { text: t('draft.waitingFor', { name: provider?.name ?? t('providers.add') }), discarded }).node;
-    }));
-  }
+  const waiting = waitingDrafts(DRAFTS, {
+    text: (key) => t('draft.waitingFor', { name: providerOf(key)?.name ?? t('providers.add') }),
+    open: (key) => showForm(providerOf(key)),
+    discarded: (key) => {
+      showWaiting();
+      focusOpener(key);
+    },
+  });
+  const showWaiting = () => waiting.show(open?.key);
 
   /** Once a form or a note about it is gone, the keyboard goes on at the button that opens the form. */
   function focusOpener(key) {
@@ -202,12 +202,15 @@ export async function providersView() {
         if (!done) return;
         if (open?.draft === draft) closeForm();
         await load();
+        showWaiting();
         focusOpener(draftKey(provider));
         // A key goes only to the server it was entered for (#90, #24): a save that moved the provider or its embeddings endpoint without a new key forgot it.
-        status.replaceChildren(...[
-          saved?.apiKeyForgotten ? message('info', t('providers.apiKeyForgotten', { name: saved.name })) : null,
-          saved?.embeddingKeyForgotten ? message('info', t('providers.embeddingKeyForgotten', { name: saved.name })) : null,
-        ].filter(Boolean));
+        const forgotten = [
+          saved?.apiKeyForgotten ? t('providers.apiKeyForgotten', { name: saved.name }) : null,
+          saved?.embeddingKeyForgotten ? t('providers.embeddingKeyForgotten', { name: saved.name }) : null,
+        ].filter(Boolean);
+        status.replaceChildren(...forgotten.map((text) => message('info', text)));
+        forgotten.forEach(announce);
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
       } finally {
@@ -278,7 +281,7 @@ export async function providersView() {
 
   /** The embeddings test (#24): the endpoint embeds a short text; the result says its dimension, the model that answered and the latency. */
   function embeddingTest(provider) {
-    const result = el('div', { 'aria-live': 'polite' });
+    const result = el('div');
     const run = el('button', { type: 'button', class: 'btn', disabled: !provider.embeddingModel }, t('providers.embeddingTestStart'));
     run.addEventListener('click', async () => {
       run.disabled = true;
@@ -343,7 +346,6 @@ export async function providersView() {
       open = null;
       formHost.replaceChildren();
     }
-    showWaiting();
     if (providers.length === 0) {
       listHost.replaceChildren(el('p', { class: 'muted' }, t('providers.none')));
       return;
@@ -366,7 +368,7 @@ export async function providersView() {
           el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: () => showTest(p) }, t('providers.test')),
           el('button', { type: 'button', class: 'btn btn-small', id: draftKey(p), onclick: () => showForm(p) }, t('common.edit')),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
-            try { await api('DELETE', `/api/admin/providers/${p.id}`); await load(); }
+            try { await api('DELETE', `/api/admin/providers/${p.id}`); await load(); showWaiting(); }
             catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
           })))))));
   }
@@ -377,14 +379,15 @@ export async function providersView() {
   await Promise.all([load(), usage.refresh()]);
   // A form that was open with unsaved changes when the page went away is open again.
   const left = draftKeys(DRAFTS).find(draftOpen);
-  if (left) showForm(providers.find((p) => draftKey(p) === left) ?? null, false);
+  if (left) showForm(providerOf(left), false);
+  else showWaiting();
   const view = el('div', { class: 'stack' },
     el('h1', {}, t('providers.title')),
     el('p', { class: 'muted' }, t('providers.intro')),
     el('div', { class: 'actions' }, add),
     status,
     listHost,
-    waitingHost,
+    waiting.node,
     formHost,
     testHost,
     el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node));
