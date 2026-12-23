@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using GhostQuillDM.Llm;
@@ -71,13 +72,13 @@ public sealed class TokenCapTests : IAsyncDisposable
 
     private async Task<string> Stream(string model = "fake-7b", int? maxTokens = 500, TimeSpan? timeout = null)
     {
-        var text = "";
+        var text = new StringBuilder();
         await foreach (var item in Gateway.StreamChatAsync(Target(model), LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.DmTurn),
             [new("user", "Hello")], maxTokens, timeout))
         {
-            text += (item as LlmTextDelta)?.Text;
+            text.Append((item as LlmTextDelta)?.Text);
         }
-        return text;
+        return text.ToString();
     }
 
     private Task<JsonChatResult<Verdict>> Json(string model = "fake-7b") =>
