@@ -172,6 +172,10 @@ public sealed class TokenCapTests : IAsyncDisposable
     [InlineData(400, """{"error":{"message":"No.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}""")]
     [InlineData(400, """{"error":{"message":"Unrecognized request argument supplied: max_tokens","type":"invalid_request_error","param":null,"code":null}}""")]
     [InlineData(422, """{"detail":"`max_tokens` is not supported, use `max_completion_tokens`"}""")]
+    [InlineData(400, """{"error":{"message":"This model does not support max_tokens.","type":"invalid_request_error"}}""")]
+    [InlineData(400, """{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model.","param":"","code":""}}""")]
+    [InlineData(400, """{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model.","param":"None","code":"400"}}""")]
+    [InlineData(400, """{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model.","param":"null","code":null}}""")]
     public async Task A_refusal_is_recognised_by_its_fields_or_its_words(int status, string refusal)
     {
         var llm = await Server(Route(body => TokenCapOf(body) == Old, HttpError(status, refusal), Reply("Hi")));
@@ -185,6 +189,8 @@ public sealed class TokenCapTests : IAsyncDisposable
     [InlineData("""{"error":{"message":"bad request"}}""")]
     [InlineData("""{"error":{"message":"max_tokens is too large: 500. This model supports at most 400 completion tokens, whereas you provided 500.","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}""")]
     [InlineData("""{"error":{"message":"'max_tokens' or 'max_completion_tokens' is too large: 500. This model's maximum length is 400 tokens and your request has 100 input tokens.","type":"BadRequestError","param":null,"code":400}}""")]
+    [InlineData("""{"error":{"message":"max_tokens is not supported above 400 for this model."}}""")]
+    [InlineData("""{"error":{"message":"This model does not support 'max_tokens' over 400."}}""")]
     [InlineData("""{"error":{"message":"Unsupported value: 'max_tokens' does not support 500 with this model.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_value"}}""")]
     [InlineData("""{"error":{"message":"Unsupported parameter: 'stream_options' is not supported with this model.","type":"invalid_request_error","param":"stream_options","code":"unsupported_parameter"}}""")]
     [InlineData("""{"error":{"message":"max_tokens is not supported together with it.","type":"invalid_request_error","param":"response_format","code":null}}""")]
@@ -385,10 +391,10 @@ public sealed class TokenCapTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData(16384, null, 4000, 4000)]
-    [InlineData(4096, null, 2048, 2048)]
-    [InlineData(65536, 4096, 4000, 2048)]
-    public async Task The_provider_tests_leave_a_reasoning_model_room_within_half_the_context(int context, int? utilityContext, int streamed, int json)
+    [InlineData(16384, null, 2048, 4000)]
+    [InlineData(4096, null, 1024, 2048)]
+    [InlineData(65536, 4096, 2048, 2048)]
+    public async Task The_stream_test_asks_for_what_a_dm_call_gets_and_the_json_test_for_what_the_archivist_gets(int context, int? utilityContext, int streamed, int json)
     {
         var llm = await Server(StreamOrJson(Greeting));
         await Save(Provider(llm.BaseUrl, "fake-7b", context, utilityContext));
@@ -400,7 +406,7 @@ public sealed class TokenCapTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task The_stream_test_asks_for_as_much_as_a_dm_turn_when_that_is_more()
+    public async Task The_stream_test_follows_the_dms_configured_limit()
     {
         WithDmMaxTokens(9000);
         var llm = await Server(StreamOrJson(Greeting));
@@ -412,9 +418,10 @@ public sealed class TokenCapTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task The_stream_test_says_when_a_model_spent_the_cap_thinking()
+    public async Task The_stream_test_fails_for_a_model_that_would_think_past_a_dm_calls_cap()
     {
-        await Server(Thinking(4000, Reply("never")));
+        // Less than the 4,000 tokens the JSON test asks for, more than the 2,048 of the bible: the start would fail the same way.
+        await Server(Thinking(3000, Reply("never")));
 
         var events = await TestStream();
 
@@ -422,6 +429,6 @@ public sealed class TokenCapTests : IAsyncDisposable
         Assert.Contains("empty_reply_cut_off", events[1].Data);
         // The call itself ran to its end: its tokens are on record.
         var call = Assert.Single(await _admin!.WaitForCallsAsync(null, 1));
-        Assert.Equal(("ok", 4000), (call.Outcome, call.CompletionTokens));
+        Assert.Equal(("ok", 2048), (call.Outcome, call.CompletionTokens));
     }
 }

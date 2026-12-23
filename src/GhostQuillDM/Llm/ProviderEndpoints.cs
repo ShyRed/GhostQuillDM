@@ -201,8 +201,8 @@ public static class ProviderEndpoints
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
-        // With a cap, as every DM call has one, so the test meets the same refusals (#82): a DM turn's, or the JSON test's if that is more.
-        var cap = Math.Max(DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens), ArchivistPrompts.MaxTokens(provider.ContextSize));
+        // The cap of a DM call, no more: a model that refuses it, or thinks past it, fails here rather than when an adventure starts (#82).
+        var cap = DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens);
         ChatMessage[] messages = [new("user", string.IsNullOrWhiteSpace(prompt) ? DefaultTestPrompt : prompt)];
         // An admin is waiting for the answer, so the test runs with the priority of a DM turn.
         return TypedResults.ServerSentEvents(Relay(

@@ -147,6 +147,24 @@ public sealed class MemoryHarnessRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Calls_repeated_because_the_server_refused_a_parameter_or_a_json_mode_are_not_reported_as_failed()
+    {
+        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.RefusingMaxTokens(Dm()));
+        llm.Archivist = FakeLlmServer.Route(body => FakeLlmServer.ResponseFormatOf(body) is not null, FakeLlmServer.RejectResponseFormat(),
+            FakeLlmServer.Completion(Archived));
+        using var log = new StringWriter();
+
+        var (report, _) = await Harness.RunAsync(Options(llm), log);
+
+        var run = Assert.Single(report.Runs);
+        Assert.True(run.Error is null, run.Error + "\n" + log);
+        // The refused tries are there (the bible's max_tokens, the Archivist's two JSON modes), but none counts as failed.
+        Assert.Equal(2, run.Usage.Single(u => u.Purpose == LlmPurposes.Bible).Calls);
+        Assert.True(run.Usage.Single(u => u.Purpose == LlmPurposes.Archivist).Calls >= 4);
+        Assert.All(run.Usage, u => Assert.Equal(0, u.Failed));
+    }
+
+    [Fact]
     public async Task An_archivist_round_given_up_is_skipped_and_reported_and_the_run_goes_on()
     {
         await using var llm = await FakeLlmServer.StartAsync(Dm());

@@ -367,7 +367,7 @@
   "error.invalid_bible": "Die Kampagnenbibel darf nicht leer sein.",
   "error.bible_too_long": "Die Kampagnenbibel ist zu lang (höchstens 20.000 Zeichen).",
   "error.empty_reply": "Das Modell hat ohne Text geantwortet.",
-  "error.empty_reply_cut_off": "Das Modell hat sein Token-Limit aufgebraucht, bevor es Text geschrieben hat (ein Reasoning-Modell braucht für DM-Züge ein höheres GhostQuill:DmMaxTokens und eine Kontextgröße von mindestens dem Vierfachen davon).",
+  "error.empty_reply_cut_off": "Das Modell hat sein Token-Limit aufgebraucht, bevor es Text geschrieben hat (ein Reasoning-Modell verbraucht es beim Denken). Beim Erzählmodell: Erhöhe GhostQuill:DmMaxTokens und stelle eine Kontextgröße von mindestens dem Vierfachen davon ein. Beim Hilfsmodell: Wähle eines, das wenig oder gar nicht denkt.",
   "error.interrupted": "Der Server wurde neu gestartet, bevor das fertig war.",
   "phase.whoTitle": "Wer schon gehandelt hat",
   "phase.players": "Spielerphase: Alle schreiben ihre Handlung gleichzeitig und können sie bearbeiten, bis der DM-Zug beginnt. Er beginnt, sobald alle gehandelt haben, die Zugfrist abläuft oder der Host ihn startet.",
