@@ -315,24 +315,28 @@ public sealed class TokenCapTests : IAsyncDisposable
     [Fact]
     public async Task A_bible_whose_cap_is_spent_thinking_fails_the_start_with_a_clear_error_and_a_higher_limit_mends_it()
     {
-        var script = RefusingMaxTokens(Thinking(3000, Sequence(Reply("The bible."), Reply("The tide turns."))));
+        var script = RefusingMaxTokens(Thinking(5000, Sequence(Reply("The bible."), Reply("The tide turns."))));
         await using (var table = await Table.CreateAsync(_app, script))
         {
             await table.StartOk();
             var settled = await table.WaitForOpeningAsync();
 
             Assert.Equal(("setup", new StartFailureRow("bible", "empty_reply_cut_off")), (settled.State, settled.StartFailure));
-            // Not tried again: it would end the same way.
-            Assert.Equal([Old, New], Caps(table.Llm));
-            var call = await table.Admin.CallOk((await table.Admin.WaitForCallsAsync(table.Id, 2))[1].Id);
-            Assert.Equal(("length", 2048, 2048), (call.FinishReason, call.MaxTokens, call.Call.ReasoningTokens));
+            // Tried once more with a larger cap (#87), half of the context, in the parameter that is known by then; the thinking takes that too.
+            Assert.Equal([Old, New, New], Caps(table.Llm));
+            var calls = await table.Admin.WaitForCallsAsync(table.Id, 3);
+            foreach (var (row, cap) in new[] { (calls[1], 2048), (calls[2], 4096) })
+            {
+                var call = await table.Admin.CallOk(row.Id);
+                Assert.Equal(("length", cap, cap), (call.FinishReason, call.MaxTokens, call.Call.ReasoningTokens));
+            }
         }
 
         // A quarter of the context is the most a DM call asks for, so the context has to be big enough too.
-        WithDmMaxTokens(4096);
+        WithDmMaxTokens(6000);
         await using (var table = await Table.CreateAsync(_app, script))
         {
-            (await table.Admin.PutAsJsonAsync($"/api/admin/providers/{table.ProviderId}", Provider(table.Llm.BaseUrl))).EnsureSuccessStatusCode();
+            (await table.Admin.PutAsJsonAsync($"/api/admin/providers/{table.ProviderId}", Provider(table.Llm.BaseUrl, contextSize: 32768))).EnsureSuccessStatusCode();
             await table.StartOk();
 
             Assert.Equal("active", (await table.WaitForOpeningAsync()).State);
@@ -420,7 +424,7 @@ public sealed class TokenCapTests : IAsyncDisposable
     [Fact]
     public async Task The_stream_test_fails_for_a_model_that_would_think_past_a_dm_calls_cap()
     {
-        // Less than the 4,000 tokens the JSON test asks for, more than the 2,048 of the bible: the start would fail the same way.
+        // Less than the 4,000 tokens the JSON test asks for, more than the 2,048 of the opening: the start would fail the same way.
         await Server(Thinking(3000, Reply("never")));
 
         var events = await TestStream();

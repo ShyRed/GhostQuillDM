@@ -345,7 +345,7 @@ An LLM call whose reply is one JSON object matching a schema, used for structure
 _Avoid_: Structured output call, function call
 
 **Token cap**:
-The most tokens an LLM call's reply may have, a reasoning model's thinking included. A server that refuses the parameter it is sent in gets the call once more with the other one, which is remembered per provider and model.
+The most tokens an LLM call's reply may have, a reasoning model's thinking included. A server that refuses the parameter it is sent in gets the call once more with the other one, which is remembered per provider and model. A reply that reaches it is **cut off**: a DM turn is kept as it is, a campaign bible is written once more with a larger cap.
 _Avoid_: Token budget (that is the prompt's)
 
 **Embeddings**:

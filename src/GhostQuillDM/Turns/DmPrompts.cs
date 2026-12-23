@@ -147,6 +147,18 @@ public static class DmPrompts
     public static int ReplyReserve(int contextSize, int dmMaxTokens) => Math.Max(1, Math.Min(dmMaxTokens, contextSize / 4));
 
     /// <summary>
+    /// The token cap of the campaign bible's second call after one of <paramref name="first"/> tokens cut it off (#87): four times that, but at
+    /// most half of the provider's context, and never more than the context leaves beside the prompt, estimated by
+    /// <paramref name="charsPerToken"/>. Null when that is no larger than the first: another call would be cut off the same way.
+    /// </summary>
+    public static int? LargerReply(int contextSize, int first, IReadOnlyList<ChatMessage> prompt, double charsPerToken)
+    {
+        var promptTokens = prompt.Sum(m => MessageOverheadTokens + (int)Math.Ceiling(Length(m.Content) / charsPerToken));
+        var larger = (int)Math.Min(4L * first, Math.Min(contextSize / 2, contextSize - promptTokens));
+        return larger > first ? larger : null;
+    }
+
+    /// <summary>
     /// How long a chapter summary and the synopsis are asked to be (#21, ADR-0027), in characters, by the narration model's prompt budget: a chapter
     /// summary a quarter of the compacted rounds' cap (300 to 1,500), the synopsis its section's cap less the section's heading (300 to 4,000), so the
     /// DM's prompt shows several chapters, and the synopsis whole.

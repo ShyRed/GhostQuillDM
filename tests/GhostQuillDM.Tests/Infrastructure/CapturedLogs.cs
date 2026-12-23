@@ -6,16 +6,18 @@ namespace GhostQuillDM.Tests.Infrastructure;
 public sealed class CapturedLogs : ILoggerProvider
 {
     private readonly Lock _lock = new();
-    private readonly List<string> _messages = [];
+    private readonly List<(LogLevel Level, string Message)> _entries = [];
 
-    public IReadOnlyList<string> Messages
+    public IReadOnlyList<string> Messages => MessagesFrom(LogLevel.Trace);
+
+    /// <summary>The messages logged as a warning or worse.</summary>
+    public IReadOnlyList<string> Warnings => MessagesFrom(LogLevel.Warning);
+
+    private List<string> MessagesFrom(LogLevel least)
     {
-        get
+        lock (_lock)
         {
-            lock (_lock)
-            {
-                return [.. _messages];
-            }
+            return [.. _entries.Where(e => e.Level >= least).Select(e => e.Message)];
         }
     }
 
@@ -26,11 +28,11 @@ public sealed class CapturedLogs : ILoggerProvider
         // Nothing to release.
     }
 
-    private void Add(string message)
+    private void Add(LogLevel level, string message)
     {
         lock (_lock)
         {
-            _messages.Add(message);
+            _entries.Add((level, message));
         }
     }
 
@@ -41,6 +43,6 @@ public sealed class CapturedLogs : ILoggerProvider
         public bool IsEnabled(LogLevel logLevel) => true;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            logs.Add(formatter(state, exception));
+            logs.Add(logLevel, formatter(state, exception));
     }
 }

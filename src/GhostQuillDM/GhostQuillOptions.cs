@@ -96,7 +96,8 @@ public sealed class GhostQuillOptions
 
     /// <summary>
     /// The most tokens a DM call (a DM turn, the opening or the campaign bible) asks the model for (<c>max_tokens</c>); never more than a quarter
-    /// of the provider's context (<see cref="Turns.DmPrompts.ReplyReserve"/>).
+    /// of the provider's context (<see cref="Turns.DmPrompts.ReplyReserve"/>). A campaign bible cut off by it gets one more call with up to four times
+    /// as many (<see cref="Turns.DmPrompts.LargerReply"/>, #87).
     /// </summary>
     public int DmMaxTokens { get; set; } = 2048;
 

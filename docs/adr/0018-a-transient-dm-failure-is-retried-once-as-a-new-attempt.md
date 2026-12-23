@@ -12,7 +12,7 @@ Once, not more: a provider that fails twice in a row is usually down or misconfi
 
 We chose a new attempt over retrying inside the same attempt because the event log promises that settled attempts never change and every attempt has its own live key (ADR-0014). Retrying inside one attempt would have mixed two streams under one key, or needed a way to reset a live text, and would have lost the first error.
 
-**The campaign bible** has no attempts and is DM-only (never streamed), so its retry is just a second call; the first error is only logged.
+**The campaign bible** has no attempts and is DM-only (never streamed), so its retry is just a second call; the first error is only logged. A bible cut off by its token cap, with or without text, is not repeated as it was but written once more with a larger cap (#87, ADR-0014). That call follows the first or its automatic retry and has no retry of its own.
 
 **After the retry.** If the retry fails too, the turn fails as before: its attempt is recorded with its own error code and a `dm_turn_failed` event. Players see "the DM is lost in thought", the host sees the reason and gets a Retry: the same `POST …/turn` that starts a DM turn (ADR-0015), so the same rules apply (host only, refused while Paused). The host's Retry is an ordinary attempt (`auto_retry` = 0) and gets its own automatic retry. A failed regeneration keeps the version before it (ADR-0017); the host retries by regenerating again. A failed opening or bible still returns the adventure to Setup (ADR-0014).
 
