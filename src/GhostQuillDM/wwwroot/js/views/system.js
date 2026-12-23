@@ -9,6 +9,8 @@ export async function systemView() {
   return el('div', { class: 'stack' },
     el('h1', {}, t('system.title')),
     el('dl', { class: 'facts card' },
+      // "0.1.0+<commit>", with the commit shortened as GitHub shows it.
+      el('dt', {}, t('system.version')), el('dd', {}, report.version.replace(/\+(\w{7})\w*$/, ' ($1)')),
       el('dt', {}, t('system.runtime')), el('dd', {}, report.runtime),
       el('dt', {}, t('system.aot')), el('dd', {}, yesNo(report.nativeAot)),
       el('dt', {}, t('system.invariant')), el('dd', {}, yesNo(report.invariantGlobalization)),

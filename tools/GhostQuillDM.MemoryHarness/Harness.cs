@@ -48,7 +48,7 @@ public static class Harness
     }
 
     /// <summary>
-    /// The server's version and the commit it was built from, as its assembly's informational version says (<c>1.0.0+&lt;commit&gt;</c>: the SDK
+    /// The server's version and the commit it was built from, as its assembly's informational version says (<c>0.0.0-dev+&lt;commit&gt;</c>: the SDK
     /// adds the commit when it builds from a git checkout); "unknown" without one.
     /// </summary>
     public static (string Version, string Commit) AppVersion()

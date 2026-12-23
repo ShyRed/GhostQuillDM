@@ -98,6 +98,7 @@
   "providers.testUsage": "Tokens: {prompt} in, {completion} out",
   "providers.testDone": "Done.",
   "system.title": "System checks",
+  "system.version": "GhostQuillDM version",
   "system.runtime": "Runtime",
   "system.aot": "Native AOT",
   "system.invariant": "Invariant globalization",

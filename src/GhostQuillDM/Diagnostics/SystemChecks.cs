@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -10,6 +11,7 @@ namespace GhostQuillDM.Diagnostics;
 public sealed record CheckResult(string Name, bool Passed, string? Detail = null);
 
 public sealed record SystemReport(
+    string Version,
     string Runtime,
     bool NativeAot,
     bool InvariantGlobalization,
@@ -45,6 +47,8 @@ public static class SystemChecks
         checks.AddRange(GermanCasing());
 
         return new SystemReport(
+            // The release's version and the commit it was built from ("0.1.0+<commit>"), or 0.0.0-dev for any other build (Directory.Build.props).
+            Version: typeof(SystemChecks).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown",
             Runtime: RuntimeInformation.FrameworkDescription,
             // PublishAot also turns IsDynamicCodeSupported off for JIT runs, so ask the JIT instead:
             // a native AOT binary has never compiled a method at runtime.
