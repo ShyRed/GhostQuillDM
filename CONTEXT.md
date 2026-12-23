@@ -87,7 +87,7 @@ One piece of the DM's instructions in one adventure language, with placeholders 
 _Avoid_: System prompt (that is only one of the messages)
 
 **Draft**:
-What a user has typed into a form (a setup step, the campaign bible, a character) but not saved. It stays in their browser until they save or discard it; the server never sees it. The UI calls it "unsaved changes".
+What a user has typed into a form (a new adventure, a setup step, the campaign bible, a character, a Codex entry, a provider, the server settings) but not saved. It stays in their browser until they save or discard it; the server never sees it. The UI calls it "unsaved changes".
 
 ### Characters and mechanics
 

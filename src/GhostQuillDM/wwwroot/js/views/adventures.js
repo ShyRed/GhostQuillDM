@@ -82,6 +82,7 @@ export function notificationToggle() {
       state = notificationState();
     }
     show(state);
+    if (NOTES[state]) announce(t(NOTES[state]));
   });
   return el('div', { class: 'notify-toggle' },
     el('label', { class: 'check' }, box, el('span', {}, t('notify.toggle'))),
@@ -147,16 +148,30 @@ export function newAdventureView() {
     ...firstStepHead(),
     field(t('adventures.field.title'), title, t('setup.titleHint')),
     field(t('adventures.field.language'), lang, t('adventures.languageFixedHint')),
-    status,
-    el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.cancel'))));
+    status);
+  const draft = keepDraft(form, 'new-adventure', {
+    saved: { title: '', language: language() },
+    read: () => ({ title: title.value, language: lang.value }),
+    write: (values) => {
+      title.value = values.title;
+      lang.value = LANGUAGES.includes(values.language) ? values.language : language();
+    },
+  });
+  form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.back'))));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
     status.replaceChildren();
     try {
-      const adventure = await api('POST', '/api/adventures', { title: title.value, language: lang.value });
-      // In place of this form, which going back would open again, empty.
-      location.replace(setupUrl(adventure.id, 'story'));
+      const saved = await draft.save(async (values) => {
+        const adventure = await api('POST', '/api/adventures', values);
+        const next = setupUrl(adventure.id, 'story');
+        // In place of this form, which going back would open again, empty; but not of a page the user went to meanwhile.
+        if (location.hash === '#/adventures/new') location.replace(next);
+        else location.hash = next;
+      });
+      // Still being created, from this page before it was rebuilt; if that fails, the user can try again.
+      if (!saved) submit.disabled = false;
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;
@@ -530,7 +545,7 @@ export function biblePanel(adventure, reopen = false) {
   const body = el('div', { class: 'bible-body' });
   const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
-  const waiting = waitingDraft(key, () => load(editNow));
+  const waiting = waitingDraft(key, () => load(editNow), { opening: reopen });
   const section = el('section', { class: 'card bible' },
     el('h2', {}, t('bible.title')),
     el('p', { class: 'muted' }, t('bible.hint')),
@@ -611,7 +626,7 @@ export function biblePanel(adventure, reopen = false) {
       status.replaceChildren(message('success', t('bible.saved')));
     });
     body.replaceChildren(form);
-    waiting.node.hidden = true;
+    waiting.hide();
   }
 
   reveal.onclick = () => load();

@@ -191,7 +191,7 @@ public sealed class CodexUiTests
     {
         var html = Run(language, """
             const card = { id: 1, name: 'Jörg', kind: 'npc', aliases: ['the innkeeper', 'Jörgs'], description: 'The innkeeper.', visibility: 'public', status: 'active', pinned: [], notes: [] };
-            return [cardForm(card, () => {}, () => {}).html(), cardForm(null, () => {}, () => {}).html()].join('\n---\n');
+            return [cardForm(card).form.html(), cardForm(null).form.html()].join('\n---\n');
             """);
 
         var parts = html.Split("\n---\n");
@@ -218,7 +218,8 @@ public sealed class CodexUiTests
             globalThis.fetch = async (url, init) => {
               if (url.startsWith('i18n/')) return { ok: true, json: async () => JSON.parse(english) };
               requests.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`);
-              const body = url.includes('/codex/') ? '{}' : codexReply;
+              // A saved card is answered with, an unpin's answer is not read.
+              const body = init?.method === 'PUT' ? JSON.stringify(JSON.parse(codexReply).cards[0]) : url.includes('/codex/') ? '{}' : codexReply;
               return { status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => JSON.parse(body) };
             };
             globalThis.settle = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
@@ -256,7 +257,8 @@ public sealed class CodexUiTests
         Assert.Equal("POST /api/adventures/7/codex/chapters/0/unpin ", sent[1]);
         Assert.Equal("GET /api/adventures/7/codex ", sent[2]);
         Assert.Equal("""PUT /api/adventures/7/codex/cards/1 {"name":"Jörg Ashford","kind":"npc","aliases":["Jörg","the innkeeper"],"description":"The host says so.","visibility":"public","status":"retired","version":41}""",
-            sent[3]);
-        Assert.Equal("GET /api/adventures/7/codex ", sent[4]);
+            sent[4]);
+        // Before the save the Codex is asked for the card as it is now, and after it for all of it.
+        Assert.Equal(("GET /api/adventures/7/codex ", "GET /api/adventures/7/codex "), (sent[3], sent[5]));
     }
 }

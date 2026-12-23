@@ -7,7 +7,7 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// What is typed into the setup's steps, the campaign bible's editor and the character forms is kept in the browser until it is saved or
-/// discarded (#91, #99, spec §8, wwwroot/js/drafts.js): the real web UI in a <see cref="BrowserTab"/> against the real server. How the steps
+/// discarded (#91, #98, #99, spec §8, wwwroot/js/drafts.js): the real web UI in a <see cref="BrowserTab"/> against the real server. How the steps
 /// are saved is in <see cref="SetupStepsTests"/>.
 /// </summary>
 public sealed class UnsavedChangesTests : IAsyncLifetime
@@ -210,6 +210,29 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         tab.Heard();
         tab.Hash = sheet;
         Assert.Equal(Back, tab.Heard());
+    }
+
+    [Fact]
+    public async Task The_bibles_note_is_read_out_only_while_its_editor_is_closed()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
+        Assert.Equal(Unsaved, tab.Heard());
+
+        // The page is rebuilt under the open editor, which is there again once the server has sent the bible.
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/bible';");
+        tab.Press("Pause");
+        Assert.DoesNotContain(Waiting, tab.Heard());
+        tab.Run("release();");
+        Assert.Equal("The king drowned twice.", tab.Value("bible"));
+        Assert.Equal(Back, tab.Heard());
+
+        tab.PressIn("bible", "Back");
+        Assert.Equal(Waiting, tab.Heard());
+        tab.Press(Continue);
+        Assert.Equal(Back, tab.Heard());
+        tab.PressIn("bible", "Back");
+        Assert.Equal(Waiting, tab.Heard());
     }
 
     [Fact]
@@ -546,6 +569,31 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         bob.Hash = $"{Adventure}/characters/{mira.Id}";
         Assert.False(bob.Offers(Discard));
         Assert.Empty(bob.SessionStorage);
+    }
+
+    [Fact]
+    public void Nothing_is_kept_for_a_page_that_has_gone_even_when_no_draft_changed_while_it_was_shown()
+    {
+        var tab = Open(Story);
+        Assert.Equal("1 0", tab.Run("""
+            const { whileShown } = await import('./js/drafts.js');
+            const node = document.createElement('div');
+            let calls = 0;
+            document.body.append(node);
+            whileShown(node, () => { calls++; });
+            const seen = [];
+            type('premise', 'Typed here.');
+            seen.push(calls);
+            const never = document.createElement('div');
+            let later = 0;
+            // As a page is built: what it watches is set up before it is shown.
+            whileShown(never, () => { later++; });
+            document.body.append(never);
+            never.remove();
+            type('premise', 'Typed here, too.');
+            seen.push(later);
+            return seen.join(' ');
+            """));
     }
 
     // ---- Unsaved settings and the rest of the setup
