@@ -66,17 +66,18 @@ public static class FeedEndpoints
 
     /// <summary>
     /// A slice of the story (ADR-0032): <c>?last=3</c>, <c>?before={round}&amp;count=10</c> (count is 10 without it) or <c>?chapterOf={round}</c>. Any
-    /// other combination, or a number of rounds outside 1 to <see cref="StorySlices.MaxRounds"/>, is an <c>invalid_request</c>.
+    /// other combination, a value that is no number, or a number of rounds outside 1 to <see cref="StorySlices.MaxRounds"/>, is an
+    /// <c>invalid_request</c>. They come as text, so that one that cannot be read gets that answer too.
     /// </summary>
     private static async Task<Results<Ok<StorySlice>, JsonHttpResult<ApiError>>> Story(
-        long id, int? last, int? before, int? count, int? chapterOf, HttpContext http, StoryStore story, CancellationToken ct)
+        long id, string? last, string? before, string? count, string? chapterOf, HttpContext http, StoryStore story, CancellationToken ct)
     {
         StoryRange? range = (last, before, count, chapterOf) switch
         {
-            ({ } rounds, null, null, null) when IsRounds(rounds) => new StoryRange.Last(rounds),
-            (null, { } round, null, null) => new StoryRange.Before(round, StorySlices.MaxRounds),
-            (null, { } round, { } rounds, null) when IsRounds(rounds) => new StoryRange.Before(round, rounds),
-            (null, null, null, { } round) => new StoryRange.ChapterOf(round),
+            ({ } text, null, null, null) when TryRounds(text, out var rounds) => new StoryRange.Last(rounds),
+            (null, { } text, null, null) when TryNumber(text, out var round) => new StoryRange.Before(round, StorySlices.MaxRounds),
+            (null, { } text, { } many, null) when TryNumber(text, out var round) && TryRounds(many, out var rounds) => new StoryRange.Before(round, rounds),
+            (null, null, null, { } text) when TryNumber(text, out var round) => new StoryRange.ChapterOf(round),
             _ => null,
         };
         if (range is null)
@@ -86,7 +87,8 @@ public static class FeedEndpoints
         var outcome = await story.SliceAsync(UserId(http), id, range, ct);
         return outcome.Value is { } slice ? TypedResults.Ok(slice) : Problem(outcome);
 
-        static bool IsRounds(int rounds) => rounds is >= 1 and <= StorySlices.MaxRounds;
+        static bool TryNumber(string text, out int number) => int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out number);
+        static bool TryRounds(string text, out int rounds) => TryNumber(text, out rounds) && rounds is >= 1 and <= StorySlices.MaxRounds;
     }
 
     /// <summary>The <see cref="StorySlices.OocMessages"/> OOC messages before event <paramref name="before"/>, for paging back from a slice's.</summary>

@@ -73,15 +73,15 @@ public sealed class StorySliceTests : IAsyncDisposable
     private static async Task Ok(Task<HttpResponseMessage> request) => Assert.True((await request).IsSuccessStatusCode);
 
     /// <summary>
-    /// An adventure in which everything happens that the feed can hold: a start that failed, OOC chat, regenerated and edited turns, a turn the DM
-    /// retried by itself, one the host retried, a regeneration that failed, mechanics, a deadline, a pause, a player coming and going, a
+    /// An adventure in which nearly everything happens that the feed can hold: a start that failed after the DM's own retry, a player joining
+    /// before the opening is rewritten, OOC chat, regenerated and edited turns, a turn the DM retried by itself, one the host retried, a regeneration that failed, mechanics, a deadline, a pause, a player coming and going, a
     /// Codex edit, and the end.
     /// </summary>
     private async Task<Table> EventfulAdventure()
     {
         const string hurt = "\n\n[[hp: Mira | -1]]";
         var table = _table = await Table.CreateAsync(_app, Sequence(
-            Reply("The bible."), Failing("http_400"), Reply("OPENING-ONE"), Reply("OPENING-TWO" + hurt),
+            Reply("The bible."), Failing("http_500"), Failing("http_500"), Reply("OPENING-ONE"), Reply("OPENING-TWO" + hurt),
             Reply("ROUND-ONE" + hurt), Failing("http_500"), Reply("ROUND-TWO" + hurt),
             Failing("http_400"), Reply("ROUND-THREE" + hurt), Failing("http_400"), Failing("http_500"), Reply("ROUND-THREE-AGAIN" + hurt),
             Reply("ROUND-FOUR"), Reply("ROUND-FIVE"), Failing("http_400")));
@@ -91,6 +91,10 @@ public sealed class StorySliceTests : IAsyncDisposable
         Assert.Equal("setup", (await table.WaitForOpeningAsync()).State);
         await table.StartOk();
         await table.WaitForPhaseAsync(1, "players");
+        // Lines between the opening and its new version: it has no dm_turn_started to keep its place above them.
+        var (dave, daveMe) = await _app.ActiveUser(table.Admin, "dave");
+        await AdventureApi.AddPlayer(table.Alice, table.Id, dave, daveMe);
+        await Ok(table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/turn-deadline", new { seconds = 43_200 }));
         await Ok(table.Regenerate(0));
         await table.WaitForPhaseAsync(1, "players");
 
@@ -289,7 +293,7 @@ public sealed class StorySliceTests : IAsyncDisposable
                 pages.Add(older);
             }
             var all = StorySlices.Current([.. feed.Take(count).Where(e => e.Type != "ooc").Select(e => new StoryEvent(e.Id, e.Type, JsonElement.Parse(e.Data)))]);
-            Assert.Equal(all.Select(e => (e.Id, e.Data.GetRawText())),
+            Assert.Equal(all.OrderBy(e => e.Id).Select(e => (e.Id, e.Data.GetRawText())),
                 pages.SelectMany(p => p.Events).OrderBy(e => e.Id).Select(e => (e.Id, e.Data.GetRawText())));
             Assert.Equal(count == 0 ? 0 : feed[count - 1].Id, newest.Through);
         });
@@ -362,6 +366,43 @@ public sealed class StorySliceTests : IAsyncDisposable
         for (var cut = 0; cut <= all.Count; cut++)
         {
             Assert.Equal(kept, Show(StorySlices.Current([.. StorySlices.Current([.. all.Take(cut)]), .. all.Skip(cut)])));
+        }
+    }
+
+    /// <summary>
+    /// The same shorthand, with <c>j</c> for a line (someone joined) and <c>u</c> for a start that failed (back to Setup). The answer names the events
+    /// kept by their number, in the order they come in.
+    /// </summary>
+    [Theory]
+    [InlineData("tjt", "32")]
+    [InlineData("tjgjt", "524")]
+    [InlineData("tjtjt", "524")]
+    [InlineData("tjgr", "124")]
+    [InlineData("rj", "12")]
+    [InlineData("rjt", "32")]
+    // The screen drops the opening of a start that failed: the next start's opening comes below the line that says so.
+    [InlineData("rjujt", "2345")]
+    [InlineData("rjurjt", "2365")]
+    [InlineData("rjurjtjt", "23857")]
+    // Later rounds keep their place by their dm_turn_started.
+    [InlineData("tjtxNsjtjt", "324567910")]
+    public void A_new_version_of_the_opening_stands_where_the_opening_stood(string events, string kept)
+    {
+        var round = 0;
+        var all = events.Select((e, i) =>
+        {
+            round += e == 'N' ? 1 : 0;
+            var type = e switch
+            {
+                's' => "dm_turn_started", 't' => "dm_turn", 'r' => "dm_turn_retrying", 'g' => "dm_turn_regenerating", 'x' => "dm_turn_final",
+                'u' => "adventure_state", _ => "player_joined",
+            };
+            return new StoryEvent(i + 1, type, JsonElement.Parse(e == 'u' ? """{"state":"setup"}""" : $$"""{"round":{{round}}}"""));
+        }).ToList();
+
+        for (var cut = 0; cut <= all.Count; cut++)
+        {
+            Assert.Equal(kept, string.Concat(StorySlices.Current([.. StorySlices.Current([.. all.Take(cut)]), .. all.Skip(cut)]).Select(e => e.Id)));
         }
     }
 
@@ -464,23 +505,25 @@ public sealed class StorySliceTests : IAsyncDisposable
     [InlineData("story?before=2147483647", "invalid_round")]
     [InlineData("story?chapterOf=1", "invalid_round")]
     [InlineData("story?chapterOf=-1", "invalid_round")]
-    [InlineData("story?last=three", null)]
-    [InlineData("story?chapterOf=99999999999", null)]
+    [InlineData("story?last=three", "invalid_request")]
+    [InlineData("story?last=", "invalid_request")]
+    [InlineData("story?last=3.0", "invalid_request")]
+    [InlineData("story?last=3&last=4", "invalid_request")]
+    [InlineData("story?before=1&count=x", "invalid_request")]
+    [InlineData("story?before=99999999999", "invalid_request")]
+    [InlineData("story?chapterOf=99999999999", "invalid_request")]
     [InlineData("ooc", "invalid_event_id")]
     [InlineData("ooc?before=", "invalid_event_id")]
     [InlineData("ooc?before=-1", "invalid_event_id")]
     [InlineData("ooc?before=x", "invalid_event_id")]
-    public async Task What_makes_no_slice_is_refused(string request, string? error)
+    public async Task What_makes_no_slice_is_refused(string request, string error)
     {
         var table = await Playing();
 
         var response = await table.Bob.GetAsync($"/api/adventures/{table.Id}/{request}");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        if (error is not null)
-        {
-            Assert.Equal(error, await response.ErrorCode());
-        }
+        Assert.Equal(error, await response.ErrorCode());
     }
 
     [Fact]

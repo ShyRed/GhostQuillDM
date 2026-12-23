@@ -32,8 +32,9 @@ public sealed record StoryChapter(int? Number, int FirstRound, int LastRound, bo
 public sealed record OocPage(List<StoryEvent> Messages, bool More);
 
 /// <summary>
-/// A slice of an adventure's story (ADR-0032): the stored feed events of rounds <see cref="FirstRound"/> to <see cref="LastRound"/>, by id, without
-/// the OOC chat and without what a later attempt overtook (<see cref="StorySlices.Current"/>). <see cref="NewestRound"/> is the newest round
+/// A slice of an adventure's story (ADR-0032): the stored feed events of rounds <see cref="FirstRound"/> to <see cref="LastRound"/>, in the order to
+/// show them, without the OOC chat and without what a later attempt overtook. That is the order of their ids, except that a new version of the
+/// opening stands where the opening stood (<see cref="StorySlices.Current"/>). <see cref="NewestRound"/> is the newest round
 /// told: the newest whose DM turn has started, or 0. <see cref="Through"/> is the adventure's newest feed event in the same snapshot: a stream
 /// opened with <c>?after=</c> it goes on from exactly here. <see cref="Ooc"/> only for <see cref="StoryRange.Last"/>.
 /// </summary>
@@ -99,11 +100,13 @@ public static class StorySlices
     /// <item>where the round is now, when its newest event is a failure, an automatic retry or a regeneration: the page must say so. Not
     /// once the turn is final, when nothing is under way any more.</item>
     /// </list>
-    /// Every other event stays. Dropping again after more events came gives the same as dropping once from all of them.
+    /// Every other event stays. A later round keeps its place among the lines around it by its <c>dm_turn_started</c>. The opening has none, so its
+    /// newest turn takes the place of its first attempt: a join before the host rewrote the opening stays below it. Dropping again after more events came gives the same as dropping once from all of them.
     /// </summary>
     public static List<StoryEvent> Current(IReadOnlyList<StoryEvent> events)
     {
         var keep = new HashSet<long>();
+        var places = new Dictionary<long, StoryEvent>();
         foreach (var round in events.Where(e => IsAttempt(e.Type)).GroupBy(e => Round(e.Data)))
         {
             var newest = round.Last();
@@ -111,7 +114,8 @@ public static class StorySlices
             {
                 keep.Add(newest.Id);
             }
-            if (round.LastOrDefault(e => e.Type == TurnEventTypes.DmTurn) is { } turn)
+            var turn = round.LastOrDefault(e => e.Type == TurnEventTypes.DmTurn);
+            if (turn is not null)
             {
                 keep.Add(turn.Id);
             }
@@ -124,8 +128,46 @@ public static class StorySlices
                     keep.Add(last.Id);
                 }
             }
+            else if (turn is not null && Opened(events, round.Key) is { } opened && opened.Id != turn.Id)
+            {
+                keep.Remove(turn.Id);
+                places[opened.Id] = turn;
+            }
         }
-        return [.. events.Where(e => !IsAttempt(e.Type) || keep.Contains(e.Id))];
+        var current = new List<StoryEvent>();
+        foreach (var e in events)
+        {
+            if (places.TryGetValue(e.Id, out var moved))
+            {
+                current.Add(moved);
+            }
+            else if (!IsAttempt(e.Type) || keep.Contains(e.Id))
+            {
+                current.Add(e);
+            }
+        }
+        return current;
+    }
+
+    /// <summary>
+    /// The first attempt at a round without a <c>dm_turn_started</c>, since the last start that failed: the line saying so ends what the screen showed
+    /// of that start's opening, and the next start's comes below it.
+    /// </summary>
+    private static StoryEvent? Opened(IReadOnlyList<StoryEvent> events, int round)
+    {
+        StoryEvent? opened = null;
+        foreach (var e in events)
+        {
+            if (e.Type == TurnEventTypes.AdventureState && e.Data.GetProperty("state").GetString() == "setup")
+            {
+                opened = null;
+            }
+            else if (opened is null && IsAttempt(e.Type) && Round(e.Data) == round)
+            {
+                opened = e;
+            }
+        }
+        return opened;
     }
 
     /// <summary>Whether the event says how far an attempt at a round's DM turn is.</summary>
