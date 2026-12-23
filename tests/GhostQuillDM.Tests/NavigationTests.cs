@@ -135,7 +135,9 @@ public sealed class NavigationTests : IAsyncLifetime
         Assert.Equal("Moving", tab.Value("name"));
         tab.Heard();
 
-        tab.Type("baseUrl", "http://127.0.0.1:10/v1").Press("Save");
+        tab.Type("baseUrl", "http://127.0.0.1:10/v1");
+        Assert.Equal("You have unsaved changes.", tab.Heard());
+        tab.Press("Save");
 
         Assert.Equal("Moving: the stored API key was removed, because the base URL is now on another server. Enter the key for the new server if it needs one.", tab.Heard());
     }
