@@ -184,7 +184,7 @@ docker run --rm -v ghostquill-data:/data -v "${PWD}:/host" busybox sh -c "cp -r 
 docker pull ghcr.io/shyred/ghostquilldm
 docker stop ghostquill
 docker rm ghostquill
-docker run -d --name ghostquill -p 8080:8080 ghcr.io/shyred/ghostquilldm
+docker run -d --name ghostquill -p 8080:8080 -v ghostquill-data:/data ghcr.io/shyred/ghostquilldm
 ```
 
 ### When something is stuck
