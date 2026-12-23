@@ -206,8 +206,13 @@ PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || fail "python is needed for the fake LLM server"
 FAKE_LLM_LOG="$LLM_LOG" "$PYTHON" "$HERE/fake-llm.py" "$LLM_PORT" &
 LLM_PID=$!
-wait_for curl -fsS --max-time "$PROBE_TIME" -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
-  || fail "fake LLM server did not start"
+# The answer must come from this run's server, whose own log has it: a fake LLM of another run on the port answers too, but it has seen this
+# test's prompts before and says so in its replies ("(Fassung 2)"), which makes this run's prompts longer (#108).
+fake_llm_answers() {
+  curl -fsS --max-time "$PROBE_TIME" -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
+    && grep -q ': answered 200' "$LLM_LOG"
+}
+wait_for fake_llm_answers || fail "this run's fake LLM server does not answer on port ${LLM_PORT} (another process on it? SMOKE_LLM_PORT sets another port)"
 curl -fsS -b "$JAR" -H 'Content-Type: application/json' \
   -d "{\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"apiKey\":\"smoke-key\",\"narrationModel\":\"fake-7b\"}" \
   "$URL/api/admin/providers" >"$WORK/provider.json"
@@ -723,8 +728,13 @@ grep -q '"status":"npc","formerPlayer":{"id":[0-9]*,"username":"late"},"departur
 grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"},"departure":"left"' "$WORK/cast.json" || fail "the leaver's character is not written out"
 # Round 10's DM turn runs on a smaller narration context, so its older rounds no longer fit verbatim and are compacted into their round
 # summaries and chapter 1's (#19, #21, checked below); the utility model keeps 8,192 tokens for the Archivist.
+# 5,600 tokens leave the retrieved facts their whole cap (#108): 8% of (5,600 - 1,400 for the reply) x 2.75 characters per token = 924
+# characters. The ten "bemerkt" facts of rounds 0 to 9 rank before the first "betreten" one, and they take 718 with it. (On 4,600 tokens the
+# section had what the other sections left, 200 characters, for the 198 of two "bemerkt" facts and the shorter "betreten" one after them.)
+# The rounds are compacted up to about 7,000 tokens.
+SMALL_CONTEXT="${SMOKE_SMALL_CONTEXT:-5600}"
 PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""
-curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${PROVIDER_BODY},\"contextSize\":${SMALL_CONTEXT},\"utilityContextSize\":8192}" \
   "$URL/api/admin/providers/${PROVIDER_ID}" >/dev/null || fail "the provider's context could not be made smaller"
 # Round 10's DM turn reads the memory checked below. It waits for a memory pass under way (round 9's Archivist, which round 10's action starts),
 # but not for a job that failed and waits for its retry: play never waits for one (spec §5, ADR-0027). So before the action, the memory of
@@ -768,7 +778,7 @@ PY
 # From here on the provider has the fake LLM's embeddings endpoint, with nomic's prefixes. Round 10's turn is regenerated on the smaller context
 # it was written on, so its verbatim window (checked below) stays where it was.
 EMBEDDINGS_BODY="${PROVIDER_BODY},\"embeddingModel\":\"text-embedding-nomic-embed-text-v1.5\",\"embeddingDimension\":768,\"embeddingPrefix\":\"nomic\""
-curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${EMBEDDINGS_BODY},\"contextSize\":${SMOKE_SMALL_CONTEXT:-4600},\"utilityContextSize\":8192}" \
+curl -fsS -b "$JAR" -X PUT "${JSON[@]}" -d "{${EMBEDDINGS_BODY},\"contextSize\":${SMALL_CONTEXT},\"utilityContextSize\":8192}" \
   "$URL/api/admin/providers/${PROVIDER_ID}" >"$WORK/provider-embeddings.json" \
   || fail "the provider's embeddings endpoint could not be saved"
 grep -q '"embeddingModel":"text-embedding-nomic-embed-text-v1.5","embeddingDimension":768,"embeddingPrefix":"nomic"' "$WORK/provider-embeddings.json" \
@@ -959,10 +969,13 @@ assert remembered and all(re.match(r"^- Runde \d+: ", line) for line in remember
 assert all(int(re.match(r"^- Runde (\d+): ", line).group(1)) < 10 for line in remembered), remembered
 assert any(re.match(r"^- Runde \d+: .* hat die Drachenhöhle betreten\.$", line) for line in remembered), remembered
 assert any(re.match(r"^- Runde \d+: Der Drache hat .* schon bemerkt\. \(geheim\)$", line) for line in remembered), remembered
+# Best first: of facts alike but for their round, the newer comes first.
+noticed = [int(re.match(r"^- Runde (\d+): ", line).group(1)) for line in remembered if "schon bemerkt" in line]
+assert noticed[0] == 9 and noticed == sorted(noticed, reverse=True), remembered
 assert not any("handelten" in line and f"Runde {n}:" in line for line in remembered for n in range(start - 1, 10)), remembered
 # A chapter summary or the synopsis is never retrieved as a memory too (#20 indexes the memories only).
 assert not any("fake-chapter-summary" in line or "fake-synopsis" in line for line in remembered), remembered
-print("memory prompt ok")
+print(f"memory prompt ok: rounds verbatim from {start}, {len(remembered)} memories retrieved")
 PY
 # Chapter 1 (rounds 0 and 1) stands for its rounds by its summary in the compacted rounds of a later DM turn (#21): in those whose section reaches
 # back to it.
