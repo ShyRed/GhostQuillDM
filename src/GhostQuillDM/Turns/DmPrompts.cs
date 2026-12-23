@@ -141,10 +141,37 @@ public static class DmPrompts
     ];
 
     /// <summary>
+    /// <see cref="Opening(OpeningInput, string)"/> on a provider's context: a bible too long for what the context leaves beside the reply's reserve
+    /// (<paramref name="maxTokens"/>) and the rest of the prompt, by <paramref name="charsPerToken"/>, is cut from its end with the marker, as in a
+    /// DM turn's prompt; one that fits goes in whole. Nothing else is cut: if the rest does not fit even without the bible, the prompt is the uncut
+    /// one, and the server decides.
+    /// </summary>
+    public static IReadOnlyList<ChatMessage> Opening(OpeningInput input, string bible, int contextSize, int maxTokens, double charsPerToken)
+    {
+        var whole = Opening(input, bible);
+        var text = bible.Trim();
+        var over = whole.Sum(m => Length(m.Content) + Overhead(charsPerToken)) - Budget(charsPerToken, contextSize, maxTokens);
+        var room = Length(text) - over;
+        return over <= 0 || room < 0 ? whole : Opening(input, CutEnd(text, room, PromptTemplates.Text(input.Language, "cut-marker")));
+    }
+
+    /// <summary>
     /// The tokens a DM turn leaves for its reply and asks the model for: <c>GhostQuill:DmMaxTokens</c>, but at most a quarter of the
     /// provider's context, so a small context still leaves room for the prompt.
     /// </summary>
     public static int ReplyReserve(int contextSize, int dmMaxTokens) => Math.Max(1, Math.Min(dmMaxTokens, contextSize / 4));
+
+    /// <summary>
+    /// The token cap of the campaign bible's second call after one of <paramref name="first"/> tokens cut it off (#87): four times that, but at
+    /// most half of the provider's context, and never more than the context leaves beside the prompt, estimated by
+    /// <paramref name="charsPerToken"/>. Null when that is no larger than the first: another call would be cut off the same way.
+    /// </summary>
+    public static int? LargerReply(int contextSize, int first, IReadOnlyList<ChatMessage> prompt, double charsPerToken)
+    {
+        var promptTokens = prompt.Sum(m => MessageOverheadTokens + (int)Math.Ceiling(Length(m.Content) / charsPerToken));
+        var larger = (int)Math.Min(4L * first, Math.Min(contextSize / 2, contextSize - promptTokens));
+        return larger > first ? larger : null;
+    }
 
     /// <summary>
     /// How long a chapter summary and the synopsis are asked to be (#21, ADR-0027), in characters, by the narration model's prompt budget: a chapter

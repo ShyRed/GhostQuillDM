@@ -192,7 +192,11 @@ internal static class SecretText
         }
     }
 
-    private static bool Abbreviated(string text, int start, int dot)
+    /// <summary>
+    /// Whether the dot at <paramref name="dot"/> follows a number, a single letter or a capitalised word of two, read back to
+    /// <paramref name="start"/> at most: it then ends no sentence.
+    /// </summary>
+    internal static bool Abbreviated(string text, int start, int dot)
     {
         var from = dot;
         while (from > start && char.IsLetterOrDigit(text[from - 1]))

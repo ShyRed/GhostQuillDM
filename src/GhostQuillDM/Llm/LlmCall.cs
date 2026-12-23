@@ -5,7 +5,8 @@ namespace GhostQuillDM.Llm;
 /// <summary>
 /// What an LLM call is for, as the call log records it (ADR-0020): its <see cref="Purpose"/> (<see cref="LlmPurposes"/>), the adventure
 /// it belongs to (none for an admin's provider test), and for a DM turn the round and attempt. <see cref="Retry"/> marks a call that
-/// repeats an earlier one: the automatic retry after a transient failure, or the JSON chat's retry with the validation error.
+/// repeats an earlier one: the automatic retry after a transient failure, the campaign bible's second call with a larger token cap (#87), or the
+/// JSON chat's retry with the validation error.
 /// </summary>
 public sealed record LlmCallInfo(string Purpose, long? AdventureId = null, int? Round = null, int? Attempt = null, bool Retry = false);
 

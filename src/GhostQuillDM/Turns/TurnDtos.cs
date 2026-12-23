@@ -31,7 +31,8 @@ public static class TurnErrors
 
     /// <summary>
     /// The model's reply had no text because it reached its token cap first (finish reason <c>length</c>): typically a reasoning model
-    /// that spent <c>GhostQuill:DmMaxTokens</c> thinking. Not retried: it would end the same way.
+    /// that spent <c>GhostQuill:DmMaxTokens</c> thinking. Not retried, as it would end the same way; only a
+    /// campaign bible gets another call, with a larger cap (#87).
     /// </summary>
     public const string EmptyReplyCutOff = "empty_reply_cut_off";
 

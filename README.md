@@ -21,7 +21,7 @@ The web UI is in German and English and works on phones. The server is one progr
   - **Size:** about 7 to 8 billion parameters or more.
   - **Context:** at least 8k tokens, better 16k (16,384). Load the model with that much, and enter the same number in GhostQuillDM. Far more context than needed can make a local model slow, and Ollama may load a model with only 4k unless you set more.
   - **JSON:** the memory needs replies in JSON. The server asks for a JSON schema and falls back to simpler ways if yours does not support it. The provider test shows which one works.
-  - **Reasoning models** spend part of each reply on thinking. If DM turns fail because the model "used up its token limit", raise `GhostQuill__DmMaxTokens` (see [Settings](#settings)). This needs a context of more than 8k, as a reply never gets more than a quarter of it. The limits of the utility model (it shortens long actions and keeps the memory) cannot be set, and a small context makes some of them smaller still, so choose one that thinks little or not at all.
+  - **Reasoning models** spend part of each reply on thinking. If DM turns fail because the model "used up its token limit", raise `GhostQuill__DmMaxTokens` (see [Settings](#settings)). This needs a context of more than 8k, as a reply never gets more than a quarter of it. Only the campaign bible, written when an adventure starts, gets a second try with a higher limit by itself if it was cut off; if that is not enough either, it is kept without its unfinished end, and the server log says so. If there is no usable text at all, the start fails. The limits of the utility model (it shortens long actions and keeps the memory) cannot be set, and a small context makes some of them smaller still, so choose one that thinks little or not at all.
 
 **How well does the DM remember?** So far one small model has been measured: Granite 4.1 8B (Q4_K_M) with 16k of context and no embedding model. It played one scripted adventure of 40 rounds in each language and was asked about the story on the way. Its right answers:
 
@@ -35,10 +35,10 @@ A secret planted in the story did not reach the players in either language. That
 **Which servers and models work?** The project was tried with LM Studio and with one cloud service, Anthropic's.
 
 - Ollama and llama.cpp should work by their documentation, but have not been tested.
-- **Anthropic's OpenAI-compatible API** (`https://api.anthropic.com/v1`) was tried with Claude Haiku 5.5 on 2026-12-23: the provider tests and a short adventure in English.
+- **Anthropic's OpenAI-compatible API** (`https://api.anthropic.com/v1`) was tried with Claude Haiku 5.5 on 2026-12-23: the provider tests and short adventures in English and German.
   - It needs a version later than 0.1.0. With 0.1.0, Anthropic refuses the requests for JSON, so the adventure gets no memory.
   - It offers no embeddings. Leave the embedding model empty, or use another server for it.
-  - This model thinks before it writes, and Anthropic does not report how much. That counts toward the longest reply, so see "Reasoning models" above.
+  - This model thinks before it writes, and Anthropic does not report how much. That counts toward the longest reply, and with the default limit one of 20 DM turns was cut off. A higher `GhostQuill__DmMaxTokens` is worth setting for it, see "Reasoning models" above.
   - Anthropic says [this interface](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) is meant mainly for testing and comparing models. For most uses it is not a long-term solution.
 - OpenAI has not been tried.
 - **OpenAI's o-series and GPT-5 models** are reported to refuse the usual setting for the longest reply. The server then uses the one they ask for. This was tested with a stand-in only, never with OpenAI itself. These models also think before they write, so see "Reasoning models" above.
@@ -131,7 +131,7 @@ The others are environment variables, or entries in `appsettings.json` next to t
 | `GhostQuill__DataDirectory` | `data` | The folder of the database and the keys; a relative path starts at the program's folder. In the Docker image: `/data`. |
 | `GhostQuill__TrustedProxies` | none | See [HTTPS](#https). |
 | `GhostQuill__AlwaysSecureCookies` | `false` | Mark the session cookie as secure even if the server cannot tell that users come by HTTPS. |
-| `GhostQuill__DmMaxTokens` | `2048` | The longest DM reply in tokens, thinking included; never more than a quarter of the context, so a higher value has no effect at 8,192. |
+| `GhostQuill__DmMaxTokens` | `2048` | The longest DM reply in tokens, thinking included; never more than a quarter of the context, so a higher value has no effect at 8,192. Only the second try at a cut-off campaign bible gets more: up to four times as much, at most half of the context. |
 | `GhostQuill__LlmCallTimeout` | `00:10:00` | The longest a model call may take. More than 10 minutes helps only the DM's turns: the calls for the memory and the chapters end after 10 minutes anyway. |
 | `GhostQuill__LlmIdleTimeout` | `00:05:00` | How long a reply may stand still before it counts as failed. |
 

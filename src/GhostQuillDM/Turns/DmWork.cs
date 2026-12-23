@@ -11,9 +11,14 @@ namespace GhostQuillDM.Turns;
 /// <summary>
 /// A model's reply: its text, usage and why it stopped (<c>length</c>: cut off by max_tokens), or the error code it failed with, whether
 /// that failure is <see cref="Transient"/> (worth one automatic retry, #11, <see cref="LlmFailures"/>) and how long to wait before it.
+/// <see cref="MaxTokens"/> is the token cap the reply had, for one that ended (0 for a call that failed otherwise).
 /// </summary>
-public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReason, string? Error, bool Transient = false, TimeSpan RetryDelay = default)
+public sealed record DmReply(string Text, TokenUsage? Usage, string? FinishReason, string? Error, bool Transient = false, TimeSpan RetryDelay = default,
+    int MaxTokens = 0)
 {
+    /// <summary>Whether the reply ended by its token cap, with or without any text.</summary>
+    public bool CutOff => Error == TurnErrors.EmptyReplyCutOff || (Error is null && FinishReason == "length");
+
     public static DmReply Failed(string error, bool transient = false, TimeSpan retryDelay = default) =>
         new(string.Empty, null, null, error, transient, retryDelay);
 }
@@ -33,7 +38,8 @@ public sealed record TurnPrompt(IReadOnlyList<ChatMessage> Messages, IReadOnlyLi
 /// and the DM turns of later rounds (<see cref="TurnRunner"/>):
 /// <list type="bullet">
 /// <item>Each LLM call is an interactive job of the adventure's provider (someone is waiting), asks for at most
-/// <c>GhostQuill:DmMaxTokens</c> tokens, but never more than a quarter of the provider's context (<see cref="DmPrompts.ReplyReserve"/>), and ends as <c>timeout</c> after <c>GhostQuill:LlmCallTimeout</c>, counted from when it
+/// <c>GhostQuill:DmMaxTokens</c> tokens, but never more than a quarter of the provider's context (<see cref="DmPrompts.ReplyReserve"/>; only a
+/// campaign bible that was cut off gets one call with more, <see cref="OpeningRunner"/>), and ends as <c>timeout</c> after <c>GhostQuill:LlmCallTimeout</c>, counted from when it
 /// leaves the provider's queue.</item>
 /// <item>A DM turn streams as a live text of the feed (<see cref="LiveTurn"/>), under a fresh live key per attempt, and its finished
 /// text is stored in the event log together with the feed event that ends the live text, by a new command of the adventure.</item>
@@ -52,6 +58,7 @@ public sealed class DmWork(
     AdventureCommandQueue queue,
     TurnDeadlines deadlines,
     CardIndex cards,
+    TokenCalibrationStore calibration,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options,
     IHostApplicationLifetime lifetime,
@@ -222,6 +229,16 @@ public sealed class DmWork(
     }
 
     /// <summary>
+    /// The prompt of the opening, at a start or a regeneration: the bible in it is cut to what the context of the provider, as it is now, leaves
+    /// (<see cref="DmPrompts.Opening(OpeningInput, string, int, int, double)"/>); the stored one stays whole.
+    /// </summary>
+    public async Task<TurnPrompt?> OpeningPromptAsync(long providerId, OpeningInput input, string bible, CancellationToken cancel) =>
+        TurnPrompt.Of(await providers.GetAsync(providerId, cancel) is { } provider
+            ? DmPrompts.Opening(input, bible, provider.ContextSize, DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens),
+                await calibration.CharsPerTokenAsync(provider.Id, provider.NarrationModel, input.Language, cancel))
+            : DmPrompts.Opening(input, bible));
+
+    /// <summary>
     /// The mechanics an attempt is stored with (ADR-0019): its tags that parsed, plus its broken ones as the utility model rewrote them. If
     /// that fails, the tags that parsed stay and the attempt records <see cref="MechanicsErrors.Unreadable"/>, so the host learns that the rest
     /// was dropped. Null when cancelled.
@@ -274,7 +291,8 @@ public sealed class DmWork(
     /// <paramref name="onText"/>. <paramref name="call"/> names the adventure and what the call is for (the call log records it).
     /// Failures become error codes; null means the work was cancelled (the adventure was finished or deleted, or the server is
     /// stopping) and nothing is to be recorded. <paramref name="maxTokens"/> caps the reply; by default it is the reply reserve of a DM turn on
-    /// the provider's context (<see cref="DmPrompts.ReplyReserve"/>), so the bible and the opening never ask for more than a quarter of it.
+    /// the provider's context (<see cref="DmPrompts.ReplyReserve"/>), so the bible and the opening do not ask for more than a quarter of it (but for
+    /// the bible's second call after it was cut off, #87).
     /// </summary>
     public async Task<DmReply?> GenerateAsync(long providerId, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, Action<string>? onText,
         CancellationToken cancel, int? maxTokens = null)
@@ -283,13 +301,14 @@ public sealed class DmWork(
         var text = new StringBuilder();
         TokenUsage? usage = null;
         string? finishReason = null;
+        int replyTokens;
         try
         {
             if (await providers.GetNarrationTargetAsync(providerId, cancel) is not { } target)
             {
                 return DmReply.Failed(TurnErrors.NoProvider);
             }
-            var replyTokens = maxTokens ?? (await providers.GetAsync(providerId, cancel) is { } provider
+            replyTokens = maxTokens ?? (await providers.GetAsync(providerId, cancel) is { } provider
                 ? DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens)
                 : options.Value.DmMaxTokens);
             // The time cap starts when the job leaves the provider's queue (LlmGateway): waiting behind others is no fault of this call.
@@ -337,11 +356,11 @@ public sealed class DmWork(
         var reply = text.ToString();
         if (!string.IsNullOrWhiteSpace(reply))
         {
-            return new DmReply(reply, usage, finishReason, null);
+            return new DmReply(reply, usage, finishReason, null, MaxTokens: replyTokens);
         }
         // No text at all: a passing hiccup, unless the model reached its token cap first (a reasoning model that spent it thinking), which
         // would end the same way again.
-        return finishReason == "length" ? DmReply.Failed(TurnErrors.EmptyReplyCutOff) : DmReply.Failed(TurnErrors.EmptyReply, transient: true);
+        return finishReason == "length" ? DmReply.Failed(TurnErrors.EmptyReplyCutOff) with { MaxTokens = replyTokens } : DmReply.Failed(TurnErrors.EmptyReply, transient: true);
     }
 
     /// <summary>Logs background work that failed in a way its own clean-up could not record.</summary>
