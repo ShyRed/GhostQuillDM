@@ -16,7 +16,7 @@ The changed settings are then checked together with the ones that stay, by the s
 
 - **A version number for the settings, as an entity card has (ADR-0030).** It needs a column that every way of writing a setting must keep up to date, and it says only that something changed. The client would have to load the adventure again, find out what, merge and send again, in a loop, even when the other person changed a different setting. A card is edited and pinned as a whole, so there the version is the right size; settings are independent of each other. The browser already keeps the saved version a draft began from (#91), so it has `from` at hand.
 - **`PATCH` without `from`.** Different settings would no longer overwrite each other, but the same one still would, unnoticed.
-- **Only replacing `PUT`.** It stays for the setup form as it is today, and for scripts. Once the guided setup has replaced that form, nothing in the UI should use it.
+- **Only replacing `PUT`.** It stays for scripts. The guided setup (ADR-0034) replaced the form that used it, so nothing in the UI does.
 
 ## Consequences
 

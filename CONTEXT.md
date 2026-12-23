@@ -78,12 +78,16 @@ _Avoid_: World doc, lore
 **Adventure state**:
 Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finished**. A start that fails returns the adventure to Setup.
 
+**Setup step**:
+One of the six parts the host's setup is shown in: Basics, Story, Boundaries, Rules, Players and Start, which is a checklist. Steps are only a view of an adventure in Setup: the adventure has no "current step", and any step can be opened at any time.
+_Avoid_: Wizard page, phase
+
 **Prompt template**:
 One piece of the DM's instructions in one adventure language, with placeholders filled in when a prompt is built; every language has the same set.
 _Avoid_: System prompt (that is only one of the messages)
 
 **Draft**:
-What a user has typed into a form (the adventure's settings, the campaign bible, a character) but not saved. It stays in their browser until they save or discard it; the server never sees it. The UI calls it "unsaved changes".
+What a user has typed into a form (a setup step, the campaign bible, a character) but not saved. It stays in their browser until they save or discard it; the server never sees it. The UI calls it "unsaved changes".
 
 ### Characters and mechanics
 
