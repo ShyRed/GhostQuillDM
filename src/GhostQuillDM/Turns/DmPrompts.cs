@@ -141,6 +141,21 @@ public static class DmPrompts
     ];
 
     /// <summary>
+    /// <see cref="Opening(OpeningInput, string)"/> on a provider's context: a bible too long for what the context leaves beside the reply's reserve
+    /// (<paramref name="maxTokens"/>) and the rest of the prompt, by <paramref name="charsPerToken"/>, is cut from its end with the marker, as in a
+    /// DM turn's prompt; one that fits goes in whole. Nothing else is cut: if the rest does not fit even without the bible, the prompt is the uncut
+    /// one, and the server decides.
+    /// </summary>
+    public static IReadOnlyList<ChatMessage> Opening(OpeningInput input, string bible, int contextSize, int maxTokens, double charsPerToken)
+    {
+        var whole = Opening(input, bible);
+        var text = bible.Trim();
+        var over = whole.Sum(m => Length(m.Content) + Overhead(charsPerToken)) - Budget(charsPerToken, contextSize, maxTokens);
+        var room = Length(text) - over;
+        return over <= 0 || room < 0 ? whole : Opening(input, CutEnd(text, room, PromptTemplates.Text(input.Language, "cut-marker")));
+    }
+
+    /// <summary>
     /// The tokens a DM turn leaves for its reply and asks the model for: <c>GhostQuill:DmMaxTokens</c>, but at most a quarter of the
     /// provider's context, so a small context still leaves room for the prompt.
     /// </summary>

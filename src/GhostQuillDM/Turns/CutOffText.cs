@@ -11,24 +11,47 @@ public static class CutOffText
     /// <summary>Longer abbreviations of English and German prose that rarely end a sentence; the shorter ones <see cref="SecretText.Abbreviated"/> knows.</summary>
     private static readonly HashSet<string> Abbreviations = new(StringComparer.OrdinalIgnoreCase)
     {
-        "approx", "bspw", "bzw", "ca", "capt", "evtl", "geb", "ggf", "inkl", "mrs", "prof", "sgt", "sog", "vgl", "vs",
+        "adm", "approx", "bgm", "bros", "bspw", "bzw", "ca", "capt", "col", "cpl", "ehem", "evtl", "geb", "gegr", "gen", "ggf", "inkl", "insb", "maj",
+        "mrs", "msgr", "prof", "rev", "sgt", "sog", "vgl", "vs",
     };
 
     /// <summary>
     /// <paramref name="text"/> up to its last complete sentence or line, whichever ends later, without the white space after it; empty when nothing in
-    /// it is complete. A line is complete once its line break is there: headings and list items need no full stop. In the last line a sentence ends as
+    /// it is complete, or only headings are (<see cref="Heading"/>): nobody could play from those. A line is complete once its line break is there: headings and list items need no full stop. In the last line a sentence ends as
     /// <see cref="SecretText.Sentences"/> has it (also before closing emphasis), but not after an abbreviation, nor where a small letter goes on
     /// (<c>„Geh!“ sagte sie</c>), and by the same rules where the text breaks off: a dot after "3" or "Dr" there is no end. In doubt the text gets
     /// shorter, never half a sentence longer. Every end is a character of its own, so no surrogate pair is parted.
     /// </summary>
     public static string Ended(string text)
     {
+        var ended = AtLastEnd(text);
+        foreach (var line in ended.AsSpan().EnumerateLines())
+        {
+            if (!Heading(line))
+            {
+                return ended;
+            }
+        }
+        return "";
+    }
+
+    private static string AtLastEnd(string text)
+    {
         var line = text.LastIndexOf('\n') + 1;
         for (var at = text.Length - 1; at >= line; at--)
         {
-            if (text[at] is '.' or '!' or '?' or '…' && SentenceEnd(text, line, at) is { } end)
+            if (text[at] is not ('.' or '!' or '?' or '…'))
+            {
+                continue;
+            }
+            if (SentenceEnd(text, line, at) is { } end)
             {
                 return text[..end];
+            }
+            // The marks right before it end no sentence either: what follows them is the same. So a long run of them is read once.
+            while (at > line && Closers.Contains(text[at - 1]))
+            {
+                at--;
             }
         }
         return text[..line].TrimEnd();
@@ -56,6 +79,33 @@ public static class CutOffText
             next++;
         }
         return next < text.Length && char.IsLower(text[next]) ? null : end;
+    }
+
+    /// <summary>
+    /// Whether a line only says what follows it: a Markdown heading, or a bold label (<c>**Setting**</c>, <c>1. **Setting:**</c>; not a bold
+    /// sentence). A rule, a fence or an empty line says nothing either.
+    /// </summary>
+    private static bool Heading(ReadOnlySpan<char> line)
+    {
+        line = line.Trim();
+        if (line.IndexOfAnyExcept("-*_=~`#> ") < 0)
+        {
+            return true;
+        }
+        var marker = line.IndexOf(' ');
+        if (marker > 0 && (line[..marker] is "-" or "*" or "+"
+            || (marker > 1 && line[marker - 1] is '.' or ')' && line[..(marker - 1)].IndexOfAnyExceptInRange('0', '9') < 0)))
+        {
+            line = line[(marker + 1)..].TrimStart();
+        }
+        var level = line.IndexOfAnyExcept('#');
+        if (level is >= 1 and <= 6 && line[level] == ' ')
+        {
+            return true;
+        }
+        line = line.TrimEnd(": ");
+        return line.Length > 4 && (line.StartsWith("**") && line.EndsWith("**") || line.StartsWith("__") && line.EndsWith("__"))
+            && line[2..^2].IndexOf(line[..2]) < 0 && line[2..^2].TrimEnd("\"')]”“’‘»«*_ ") is [.., not ('.' or '!' or '?' or '…')];
     }
 
     /// <summary>Whether the text before a dot ends in a longer abbreviation or a Roman number ("Ludwig XIV.").</summary>

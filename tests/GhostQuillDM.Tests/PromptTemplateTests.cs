@@ -1,3 +1,4 @@
+using GhostQuillDM.Llm;
 using GhostQuillDM.Turns;
 
 namespace GhostQuillDM.Tests;
@@ -54,6 +55,32 @@ public sealed class PromptTemplateTests
             new PromptCharacter("Jörg", "Kartograf", "", "Zeile eins\nZeile zwei", [new("Kraft", -1), new("Witz", 3)], 10, 10, [], []),
             new PromptCharacter("Mira", "", "Tintenflecken", "", [new("Kraft", 2), new("Witz", 0)], 8, 10, ["vergiftet"], ["Seil"]),
         ]);
+
+    [Theory]
+    [InlineData("de", 2.7)]
+    [InlineData("en", 3.0)]
+    public void The_opening_shows_the_whole_bible_while_it_fits_and_cuts_it_with_the_marker_when_it_does_not(string language, double perToken)
+    {
+        const int Context = 4096;
+        const int Reply = 1024;
+        var input = Input with { Language = language };
+        var marker = PromptTemplates.Text(language, "cut-marker");
+        static int Size(IReadOnlyList<ChatMessage> prompt) => prompt.Sum(m => m.Content.EnumerateRunes().Count());
+        var budget = (int)((Context - Reply) * perToken) - (2 * (int)Math.Ceiling(8 * perToken));
+        // Counted in code points: the emoji is one character.
+        var fits = "🐉" + new string('b', budget - Size(DmPrompts.Opening(input, "b")));
+
+        var whole = DmPrompts.Opening(input, fits, Context, Reply, perToken);
+        Assert.Equal(DmPrompts.Opening(input, fits), whole);
+        Assert.Equal(budget, Size(whole));
+
+        var cut = DmPrompts.Opening(input, fits + "b", Context, Reply, perToken);
+        Assert.InRange(Size(cut), budget - 1, budget);
+        Assert.Contains($"b {marker}", cut[0].Content);
+
+        // Not even the rest fits: the prompt is what it always was.
+        Assert.Equal(DmPrompts.Opening(input, fits), DmPrompts.Opening(input, fits, 1024, 256, perToken));
+    }
 
     [Fact]
     public void The_opening_prompt_is_in_the_adventure_language_and_rendered_the_same_every_time()

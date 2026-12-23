@@ -80,7 +80,7 @@ public sealed class TurnRunner(TurnStore store, DmWork work, ActionCondenser con
     public void BeginOpening(TurnJob job, long providerId, OpeningInput input, string bible)
     {
         BeginWritten(job.AdventureId, cancel => work.StreamTurnAsync(job, providerId, input.Language,
-            () => Task.FromResult<TurnPrompt?>(TurnPrompt.Of(DmPrompts.Opening(input, bible))), FailAsync, cancel));
+            () => work.OpeningPromptAsync(providerId, input, bible, cancel), FailAsync, cancel));
     }
 
     /// <summary>

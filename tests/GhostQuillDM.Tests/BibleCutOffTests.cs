@@ -35,19 +35,21 @@ public sealed class BibleCutOffTests : IAsyncDisposable
         _app?.Dispose();
     }
 
-    private async Task<Table> Table(int dmMaxTokens, params Func<HttpContext, Task>[] script)
+    private Task<Table> Table(int dmMaxTokens, params Func<HttpContext, Task>[] script) => Table(new Dictionary<string, string>
     {
-        _app = new TestApp(services: s => s.AddSingleton<ILoggerProvider>(_logs), settings: new Dictionary<string, string>
-        {
-            ["GhostQuill:DmMaxTokens"] = $"{dmMaxTokens}",
-            ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
-            ["GhostQuill:LlmCallTimeout"] = "00:00:04",
-            ["GhostQuill:LlmRetryDelay"] = "00:00:00.100",
-        });
-        return _table = await Infrastructure.Table.CreateAsync(_app, Sequence(script));
-    }
+        ["GhostQuill:DmMaxTokens"] = $"{dmMaxTokens}",
+        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        ["GhostQuill:LlmCallTimeout"] = "00:00:04",
+        ["GhostQuill:LlmRetryDelay"] = "00:00:00.100",
+    }, "en", script);
 
     private Task<Table> Table(params Func<HttpContext, Task>[] script) => Table(2048, script);
+
+    private async Task<Table> Table(Dictionary<string, string> settings, string language, params Func<HttpContext, Task>[] script)
+    {
+        _app = new TestApp(services: s => s.AddSingleton<ILoggerProvider>(_logs), settings: settings);
+        return _table = await Infrastructure.Table.CreateAsync(_app, Sequence(script), language: language);
+    }
 
     /// <summary>A reply that reaches its token cap after <paramref name="text"/>.</summary>
     private static Func<HttpContext, Task> CutOff(string text) => Stream(Delta(text), Finish("length"), "[DONE]");
@@ -261,16 +263,16 @@ public sealed class BibleCutOffTests : IAsyncDisposable
     [InlineData("delete")]
     public async Task Finishing_or_deleting_the_adventure_cancels_the_larger_call(string how)
     {
+        // The usual timeouts, so nothing but the cancellation can end the call before the stream's own gate of 10 s opens.
         var aborted = new TaskCompletionSource();
-        var table = await Table(CutOff(Half), NoticeAbort(aborted, Stream(new TaskCompletionSource().Task, Delta(Whole), Finish(), "[DONE]")), Reply("Never."));
+        var table = await Table([], "en", CutOff(Half), NoticeAbort(aborted, Stream(new TaskCompletionSource().Task, Delta(Whole), Finish(), "[DONE]")), Reply("Never."));
         await table.StartOk();
         await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count == 2, "the larger call");
 
         var response = how == "finish" ? await table.Lifecycle("finish") : await table.Alice.DeleteAsync($"/api/adventures/{table.Id}");
         Assert.True(response.IsSuccessStatusCode);
 
-        // Long before the stream's own gate of 10 s, and before the call's time cap.
-        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (how == "finish")
         {
             Assert.Equal("cancelled", (await table.Admin.WaitForCallsAsync(table.Id, 2))[1].Outcome);
@@ -306,6 +308,71 @@ public sealed class BibleCutOffTests : IAsyncDisposable
         Assert.Empty(BibleWarnings);
     }
 
+    [Fact]
+    public async Task A_bible_too_long_for_the_openings_context_is_cut_in_its_prompt_only_also_when_the_start_or_the_opening_is_repeated()
+    {
+        // German on 8k with four long sheets, and a wordy model whose larger call writes some 3,000 tokens.
+        var bible = "**Schauplatz**\n" + string.Concat(Enumerable.Range(1, 200).Select(i => $"- Geheimnis {i}: Der König lebt unter dem Hafen.\n")).TrimEnd();
+        var table = await Table([], "de", CutOff(Half), Reply(bible), Failing("http_400"), Reply("Die Flut kommt."), Reply("Die Flut geht."));
+        await table.HostPlaysAsync(); // Corin, beside bob's Mira.
+        foreach (var name in new[] { "carol", "dave" })
+        {
+            var (player, me) = await _app!.ActiveUser(table.Admin, name);
+            await player.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), me);
+            var sheet = CharacterApi.Mira($"Sir {name}");
+            sheet["background"] = string.Concat(Enumerable.Repeat("Kartograf im Exil. ", 125));
+            await player.CreateCharacterOk(table.Id, sheet);
+        }
+
+        await table.StartOk();
+        Assert.Equal(new StartFailureRow("opening", "http_error"), (await table.WaitForOpeningAsync()).StartFailure);
+        Assert.Equal(bible, await Bible(table));
+
+        // Started again, the opening is written from the kept bible; then the host has it written once more.
+        await Begins(table);
+        Assert.Equal(HttpStatusCode.OK, (await table.Alice.PostAsJsonAsync($"/api/adventures/{table.Id}/turn/regenerate", new { round = 0 })).StatusCode);
+        await PlayEvents.WaitUntilAsync(() => table.Llm.Requests.Count == 5, "the regenerated opening's request");
+
+        Assert.Equal([2048, 4096, 2048, 2048, 2048], Caps(table));
+        foreach (var request in table.Llm.Requests.Skip(2))
+        {
+            var texts = request.Body.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("content").GetString()!).ToList();
+            Assert.Contains("- Geheimnis 1: ", texts[0]);
+            Assert.Contains("[…gekürzt]", texts[0]);
+            Assert.DoesNotContain("- Geheimnis 200: ", texts[0]);
+            Assert.Contains("Sir dave", texts[0]);
+            // Prompt and reply fill the context by the usual estimate (2.7 characters a token in German, 8 tokens a message), and no more.
+            Assert.InRange(texts.Sum(t => 8 + (t.EnumerateRunes().Count() / 2.7)) + 2048, 8192 - 30, 8192);
+        }
+        Assert.Equal(bible, await Bible(table));
+    }
+
+    [Theory]
+    [InlineData("- She lied.\n- **Olm", "- She lied.")]
+    // Headings alone are no text: Markdown's, and lines that are only a bold label.
+    [InlineData("**Setting**\n- The harb", "")]
+    [InlineData("# The Drowned Crown\n\n---\n\n## Setting\n\nThe harb", "")]
+    [InlineData("**Setting:**\n\n__Key NPCs__:\n1. **Runa**\n- **Olm**:\n   - Innk", "")]
+    [InlineData("```\n**Setting**\n", "")]
+    [InlineData("**Setting**\n- A harbour\n**Secrets**\n- The k", "**Setting**\n- A harbour\n**Secrets**")]
+    [InlineData("**Setting**: a harbour\n- The k", "**Setting**: a harbour")]
+    [InlineData("**The king lives.**\n- The k", "**The king lives.**")]
+    [InlineData("**Runa** and **Olm**\n- The k", "**Runa** and **Olm**")]
+    [InlineData("#1 suspect\n- The k", "#1 suspect")]
+    public void A_text_of_nothing_but_headings_is_none(string text, string expected) => Assert.Equal(expected, CutOffText.Ended(text));
+
+    [Fact]
+    public void Ending_a_text_takes_no_longer_for_a_long_run_of_marks()
+    {
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        // What a model stuck in a loop may write.
+        Assert.Equal("She lied.", CutOffText.Ended("She lied. He" + new string('.', 60_000) + "a"));
+        Assert.Equal("She lied.", CutOffText.Ended("She lied. He" + new string('!', 60_000) + " a"));
+
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(2), $"{started.Elapsed}");
+    }
+
     [Theory]
     // English and German sentences, also within quotes, brackets and emphasis.
     [InlineData("She lied. He kn", "She lied.")]
@@ -326,6 +393,11 @@ public sealed class BibleCutOffTests : IAsyncDisposable
     [InlineData("Er kam. Die Gilde bzw. der Ra", "Er kam.")]
     [InlineData("Er kam. Es sind ca. 20 Ma", "Er kam.")]
     [InlineData("She came. Mrs. Hollow kno", "She came.")]
+    [InlineData("She came. It is led by Rev. Marsh, wh", "She came.")]
+    [InlineData("She came. Guards of Col. Brandt and Gen. Hale", "She came.")]
+    [InlineData("She came. The Hale Bros. Compa", "She came.")]
+    [InlineData("Er kam. Bgm. Olm wei", "Er kam.")]
+    [InlineData("Er kam. Die ehem. Wache", "Er kam.")]
     [InlineData("She came. Traps, e.g. *old* one", "She came.")]
     [InlineData("Er kam. König Ludwig XIV. Er wa", "Er kam.")]
     // A complete last sentence stays, with or without the line's end.

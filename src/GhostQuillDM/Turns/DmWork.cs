@@ -58,6 +58,7 @@ public sealed class DmWork(
     AdventureCommandQueue queue,
     TurnDeadlines deadlines,
     CardIndex cards,
+    TokenCalibrationStore calibration,
     TimeProvider clock,
     IOptions<GhostQuillOptions> options,
     IHostApplicationLifetime lifetime,
@@ -226,6 +227,16 @@ public sealed class DmWork(
             }
         }
     }
+
+    /// <summary>
+    /// The prompt of the opening, at a start or a regeneration: the bible in it is cut to what the context of the provider, as it is now, leaves
+    /// (<see cref="DmPrompts.Opening(OpeningInput, string, int, int, double)"/>); the stored one stays whole.
+    /// </summary>
+    public async Task<TurnPrompt?> OpeningPromptAsync(long providerId, OpeningInput input, string bible, CancellationToken cancel) =>
+        TurnPrompt.Of(await providers.GetAsync(providerId, cancel) is { } provider
+            ? DmPrompts.Opening(input, bible, provider.ContextSize, DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens),
+                await calibration.CharsPerTokenAsync(provider.Id, provider.NarrationModel, input.Language, cancel))
+            : DmPrompts.Opening(input, bible));
 
     /// <summary>
     /// The mechanics an attempt is stored with (ADR-0019): its tags that parsed, plus its broken ones as the utility model rewrote them. If
