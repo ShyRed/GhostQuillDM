@@ -214,6 +214,10 @@ _Avoid_: Event log (that is the DM's source of truth), timeline, chat log
 One thing that happens in an adventure feed. A **stored** feed event is kept for good and caught up on after a lost connection; a **live-only** feed event (a keep-alive, or a piece of a DM turn still being written) is only seen by whoever is connected at the time.
 _Avoid_: Message, notification
 
+**Story slice**:
+The stored feed events of a run of rounds, without the OOC chat and without attempts a later one overtook: what a browser loads instead of the whole adventure feed. A round can be in one once it is **told**, that is, once its DM turn has started.
+_Avoid_: Page, chunk, excerpt
+
 **Command**:
 One change to an adventure, handled strictly one after another with the adventure's other commands. Changes to a user (locking, deleting) are not commands of the adventures they play in.
 _Avoid_: Job (that is LLM work), request

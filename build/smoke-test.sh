@@ -3,7 +3,7 @@
 # Data Protection keys surviving a restart, the cross-origin guard, LLM streaming over SSE, the adventure and character APIs, the
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
-# regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
+# regenerated, edited, then final with round 4's first action), story slices, DM failures (round 5's turn written on the automatic retry, round 6's
 # failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), a model that refuses max_tokens (#82), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
 # admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the adventure list's "your turn" and
@@ -235,6 +235,12 @@ echo
 grep -q '"deathMode":"deadly"' "$WORK/configured.json" || fail "settings not saved"
 grep -q 'Königreich' "$WORK/configured.json" || fail "non-ASCII premise not stored intact"
 grep -q '"attributes":\["Kraft","Witz"\]' "$WORK/configured.json" || fail "attribute list not saved"
+curl -fsS -b "$JAR" -X PATCH "${JSON[@]}" -d '{"genre":{"from":"","to":"Fantasy"},"maxHp":{"from":10,"to":10}}' "$URL/api/adventures/${ADVENTURE_ID}" \
+  | grep_q '"genre":"Fantasy".*"attributes":\["Kraft","Witz"\]' || fail "a single setting was not saved, or others changed with it"
+curl -sS -b "$JAR" -X PATCH "${JSON[@]}" -d '{"genre":{"from":"","to":"Horror"}}' "$URL/api/adventures/${ADVENTURE_ID}" \
+  | grep_q '"error":"settings_changed","fields":\["genre"\]' || fail "a setting changed in the meantime was overwritten"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -X PATCH "${JSON[@]}" -d '{"genre":null}' "$URL/api/adventures/${ADVENTURE_ID}")"
+[ "$STATUS" = 400 ] || fail "a setting sent as a plain null answered $STATUS, not 400"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/invite-code" | tee "$WORK/invite.json"
 echo
 CODE="$(sed -E 's/.*"inviteCode":"([^"]+)".*/\1/' "$WORK/invite.json")"
@@ -546,6 +552,22 @@ grep -q 'event: dm_turn_regenerating' "$WINDOW" || fail "no dm_turn_regenerating
 grep -q '"round":3,"attempt":2,"text":"Der Boden.*read-condensed (Fassung 2)' "$WINDOW" || fail "the regenerated turn did not stream to the player"
 grep -q '"round":3,"attempt":3,"text":"Smoke-edit: Der Drache.*"kind":"edited"' "$WINDOW" || fail "the edited turn did not reach the player"
 grep -q '"round":3,"attempt":3,' <(grep -A2 'event: dm_turn_final' "$WINDOW") || fail "round 3's edited turn did not become final"
+
+echo "== story slices: rounds and OOC chat read from the feed, a stream going on after them (ADR-0032, new JSON types under AOT)"
+story() { curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures/${ADVENTURE_ID}/$1"; }
+story 'story?before=4&count=1' | tee "$WORK/slice.json"
+echo
+grep -q '^{"firstRound":3,"lastRound":3,' "$WORK/slice.json" || fail "the slice before round 4 is not round 3"
+grep -q '"type":"dm_turn_started","data":{"roundId":[0-9]*,"round":3,' "$WORK/slice.json" || fail "round 3's slice has no revealed actions"
+grep -q '"type":"dm_turn","data":{"roundId":[0-9]*,"round":3,"attempt":3,"text":"Smoke-edit' "$WORK/slice.json" || fail "round 3's slice lacks the edited turn"
+if grep -q '"type":"dm_turn","data":{"roundId":[0-9]*,"round":3,"attempt":[12],' "$WORK/slice.json"; then fail "round 3's slice has a superseded turn"; fi
+story 'story?chapterOf=0' | grep_q '"chapters":\[{"number":1,"firstRound":0,' || fail "the chapter of the opening cannot be read"
+story 'story?last=3' >"$WORK/last.json"
+grep -q '"ooc":{"messages":\[.*first-ooc.*second-ooc.*\],"more":false}' "$WORK/last.json" || { cat "$WORK/last.json" >&2; fail "the last rounds come without the OOC chat"; }
+grep -qE '"through":[1-9][0-9]*' "$WORK/last.json" || fail "the slice does not say where the stream goes on"
+story "ooc?before=$((FIRST_ID + 1))" | grep_q '^{"messages":\[{"id":'"${FIRST_ID}"',.*first-ooc.*\],"more":false}$' || fail "older OOC messages cannot be read"
+STATUS="$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/adventures/${ADVENTURE_ID}/story?last=3")"
+[[ "$STATUS" == "401" ]] || fail "an anonymous story request returned $STATUS instead of 401"
 
 echo "== DM failures: a turn failing once is retried by itself, one failing twice waits for the host's Retry (#11, new SSE event under AOT)"
 for _ in $(seq 1 100); do curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/round" | grep_q '"round":5,"phase":"players"' && break; sleep 0.2; done

@@ -258,6 +258,7 @@
   "error.invalid_characters": "Text may not contain control characters.",
   "error.user_hosts_adventures": "This user hosts adventures that others take part in. Lock the user instead, or delete those adventures first under “All adventures”.",
   "error.not_in_setup": "That is only possible while the adventure is in setup.",
+  "error.settings_changed": "The same settings were changed elsewhere in the meantime. Nothing was saved. Load the page again to see the current version.",
   "feed.open": "Story & chat",
   "feed.details": "Adventure details",
   "feed.storyTitle": "Story",
