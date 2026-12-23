@@ -7,7 +7,7 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// What is typed into the adventure settings, the campaign bible's editor and the character forms is kept in the browser until it is saved or
-/// discarded (#91, spec §8, wwwroot/js/drafts.js): the real web UI in a <see cref="BrowserTab"/> against the real server.
+/// discarded (#91, #98, spec §8, wwwroot/js/drafts.js): the real web UI in a <see cref="BrowserTab"/> against the real server.
 /// </summary>
 public sealed class UnsavedChangesTests : IAsyncLifetime
 {
@@ -509,6 +509,53 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
 
         Assert.False(tab.Offers("Save and start"));
         Assert.DoesNotContain("You have changed the settings", tab.Page);
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("newer")]
+    public async Task When_the_settings_are_saved_but_the_bible_is_not_the_page_says_so_and_the_keyboard_goes_on_in_the_bible(string why)
+    {
+        var tab = await FailedStartAsync(Open(Adventure));
+        tab.Hash = Adventure;
+        tab.Type("premise", "A city under the ice.").Press("Show the campaign bible").Press("Edit").Type("bible", why == "refused" ? "" : "Typed here.");
+        if (why == "newer")
+        {
+            (await _table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/bible", new { text = "Saved on the phone." })).EnsureSuccessStatusCode();
+        }
+
+        tab.Press("Start again").Press("Save and start");
+
+        Assert.Equal(("setup", "A city under the ice."), ((await _table.Adventure()).State, (await _table.Alice.GetAdventure(_table.Id)).Premise));
+        Assert.Equal("The settings are saved, but the campaign bible is not, so the adventure has not started.",
+            tab.Run("return document.getElementById('app').querySelector('.bible').querySelectorAll('[role=\"alert\"]').at(-1).textContent;"));
+        Assert.Equal("true", tab.Run("return document.activeElement === named('bible') && document.activeElement.isConnected;"));
+        Assert.DoesNotContain("You have changed the settings but not saved them.", tab.Page);
+    }
+
+    [Fact]
+    public void Nothing_is_kept_for_a_page_that_has_gone_even_when_no_draft_changed_while_it_was_shown()
+    {
+        var tab = Open(Adventure);
+        Assert.Equal("1 0", tab.Run("""
+            const { whileShown } = await import('./js/drafts.js');
+            const node = document.createElement('div');
+            let calls = 0;
+            document.body.append(node);
+            whileShown(node, () => { calls++; });
+            const seen = [];
+            type('premise', 'Typed here.');
+            seen.push(calls);
+            const never = document.createElement('div');
+            let later = 0;
+            // As a page is built: what it watches is set up before it is shown.
+            whileShown(never, () => { later++; });
+            document.body.append(never);
+            never.remove();
+            type('premise', 'Typed here, too.');
+            seen.push(later);
+            return seen.join(' ');
+            """));
     }
 
     // ---- Unsaved settings and the rest of the setup

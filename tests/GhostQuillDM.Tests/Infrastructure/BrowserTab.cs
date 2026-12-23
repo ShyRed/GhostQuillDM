@@ -67,6 +67,7 @@ public sealed class BrowserTab : IDisposable
           },
           set(value) { this.typed = String(value); },
         });
+        Object.defineProperty(elements, 'checked', { get() { return this.ticked ?? this.attributes.checked !== undefined; }, set(value) { this.ticked = Boolean(value); } });
         Object.defineProperty(elements, 'selectedIndex', { get() { return all(this, (o) => o.tag === 'option').findIndex((o) => optionValue(o) === this.value); } });
         // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined.
         const matches = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
@@ -155,7 +156,7 @@ public sealed class BrowserTab : IDisposable
 
         // The user: what they see, type and press on the page.
         globalThis.page = () => visible(byId.app).replace(/\s+/g, ' ');
-        globalThis.named = (name) => byId.app.querySelector(`[name="${name}"]`) ?? (() => { throw new Error(`no field ${name} on: ${page()}`); })();
+        globalThis.named = (name) => byId.app.querySelector(`[name="${name}"]`) ?? byId.app.querySelector(`[id="${name}"]`) ?? (() => { throw new Error(`no field ${name} on: ${page()}`); })();
         globalThis.type = (name, text) => { const input = named(name); input.value = text; input.dispatch('input'); };
         globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
         globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
@@ -231,6 +232,13 @@ public sealed class BrowserTab : IDisposable
     public BrowserTab Type(string name, string text)
     {
         Run($"type('{name}', {System.Text.Json.JsonSerializer.Serialize(text)});");
+        return this;
+    }
+
+    /// <summary>Clicks the checkbox with this name or id.</summary>
+    public BrowserTab Tick(string name)
+    {
+        Run($"const box = named('{name}'); box.checked = !box.checked; box.dispatch('click'); box.dispatch('change');");
         return this;
     }
 

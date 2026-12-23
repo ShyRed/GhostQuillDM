@@ -3,6 +3,7 @@
 // refuses the whole save when one is out of range, naming that one by its error code.
 import { api } from '../api.js';
 import { el, message } from '../dom.js';
+import { keepDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 /** The number settings: their field in the server's settings, their range, and the error code the server answers out of range with. */
@@ -37,13 +38,31 @@ export async function settingsView() {
     el('div', { class: 'setting' },
       el('label', { class: 'switch-row' }, registration, el('span', { class: 'field-label' }, t('settings.registrationOpen'))),
       el('small', { class: 'hint' }, t('settings.registrationOpenHint'))),
-    NUMBERS.map((s) => row(s.name, inputs[s.name])),
-    el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'))));
+    NUMBERS.map((s) => row(s.name, inputs[s.name])));
+
+  /** The settings as the form holds them: numbers as text, as its fields do. */
+  const values = (from) => ({ registrationOpen: from.registrationOpen, ...Object.fromEntries(NUMBERS.map((s) => [s.name, String(from[s.name])])) });
+  const draft = keepDraft(form, 'admin/server-settings', {
+    saved: values(settings),
+    separate: true,
+    read: () => ({ registrationOpen: registration.checked, ...Object.fromEntries(NUMBERS.map((s) => [s.name, inputs[s.name].value])) }),
+    write: (typed) => {
+      registration.checked = typed.registrationOpen;
+      for (const s of NUMBERS) {
+        inputs[s.name].value = typed[s.name];
+        inputs[s.name].setAttribute('aria-invalid', 'false');
+      }
+    },
+    latest: async () => {
+      settings = await api('GET', '/api/admin/settings');
+      return values(settings);
+    },
+  });
+  form.append(draft.note, el('div', { class: 'actions' }, el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'))));
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     status.replaceChildren();
-    const values = { registrationOpen: registration.checked };
     for (const s of NUMBERS) {
       const input = inputs[s.name];
       const value = Number(input.value);
@@ -55,19 +74,18 @@ export async function settingsView() {
         input.focus();
         return;
       }
-      values[s.name] = value;
-    }
-    const body = changedSettings(settings, values);
-    if (Object.keys(body).length === 0) {
-      status.replaceChildren(message('info', t('settings.unchanged')));
-      return;
     }
     try {
-      const saved = await api('PUT', '/api/admin/settings', body);
-      settings = saved;
-      registration.checked = saved.registrationOpen;
-      for (const s of NUMBERS) inputs[s.name].value = saved[s.name];
-      status.replaceChildren(message('success', t('users.settingsSaved')));
+      await draft.save(async (typed) => {
+        const body = changedSettings(settings, { ...typed, ...Object.fromEntries(NUMBERS.map((s) => [s.name, Number(typed[s.name])])) });
+        if (Object.keys(body).length === 0) {
+          status.replaceChildren(message('info', t('settings.unchanged')));
+        } else {
+          settings = await api('PUT', '/api/admin/settings', body);
+          status.replaceChildren(message('success', t('users.settingsSaved')));
+        }
+        return values(settings);
+      });
     } catch (error) {
       const refused = NUMBERS.find((s) => s.error === error.code);
       if (refused) inputs[refused.name].setAttribute('aria-invalid', 'true');

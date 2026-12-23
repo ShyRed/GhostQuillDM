@@ -67,7 +67,7 @@ const app = {
     } catch {
       this.me = null;
     }
-    if (this.me) startDrafts(this.me.id);
+    if (this.me) startDrafts(this.me);
     else dropEndedDrafts();
     if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
     await render();
@@ -75,7 +75,7 @@ const app = {
 
   async signedIn(me) {
     this.me = me;
-    startDrafts(me.id);
+    startDrafts(me);
     if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
     if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
     await render();
