@@ -48,7 +48,8 @@ function paramRoute(path) {
   const adventure = /^\/adventures\/(\d+)$/.exec(path);
   if (adventure) return (app) => adventureView(app, Number(adventure[1]));
   const setup = /^\/adventures\/(\d+)\/setup\/(\w+)$/.exec(path);
-  if (setup && STEPS.includes(setup[2])) return (app) => setupView(app, Number(setup[1]), setup[2]);
+  const step = STEPS.find((known) => known === setup?.[2]);
+  if (step) return (app) => setupView(app, Number(setup[1]), step);
   const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
   if (feed) return (app) => feedView(app, Number(feed[1]));
   const codex = /^\/adventures\/(\d+)\/codex$/.exec(path);

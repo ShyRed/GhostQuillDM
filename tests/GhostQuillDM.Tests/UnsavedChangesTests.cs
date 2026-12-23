@@ -507,7 +507,8 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         var tab = Open(Adventure);
         tab.Run($"hold = 'POST /api/adventures/{_table.Id}/start';");
         tab.Press("Start the adventure");
-        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { providerId = new { from = (long?)_table.ProviderId, to = (long?)null } })).EnsureSuccessStatusCode();
+        long? none = null;
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { providerId = new { from = _table.ProviderId, to = none } })).EnsureSuccessStatusCode();
 
         tab.Run("release();");
 
