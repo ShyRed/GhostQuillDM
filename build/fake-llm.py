@@ -355,6 +355,9 @@ def log_step(number, step):
 
 class Server(ThreadingHTTPServer):
     """The server, with its connections numbered and logged from accept to close."""
+    # On Windows, SO_REUSEADDR lets a second server listen on a port in use, and the other one may get its connections: not there, so it refuses to
+    # start instead (#108).
+    allow_reuse_address = os.name != "nt"
     accepted = 0
 
     def __init__(self, *args):
