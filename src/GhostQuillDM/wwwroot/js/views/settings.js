@@ -45,6 +45,8 @@ export async function settingsView() {
   const draft = keepDraft(form, 'admin/server-settings', {
     saved: values(settings),
     separate: true,
+    beside: (saved, typed) => el('section', {}, el('h3', {}, t('settings.savedNow')), el('ul', {}, Object.keys(typed).filter((name) => typed[name] !== saved[name])
+      .map((name) => el('li', {}, `${t(`settings.${name}`)}: ${typeof saved[name] === 'boolean' ? t(saved[name] ? 'common.yes' : 'common.no') : saved[name]}`)))),
     read: () => ({ registrationOpen: registration.checked, ...Object.fromEntries(NUMBERS.map((s) => [s.name, inputs[s.name].value])) }),
     write: (typed) => {
       registration.checked = typed.registrationOpen;

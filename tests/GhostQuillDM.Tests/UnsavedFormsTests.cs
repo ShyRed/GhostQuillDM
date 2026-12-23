@@ -217,6 +217,59 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Saving_one_provider_leaves_the_keyboard_in_the_form_opened_meanwhile()
+    {
+        var tab = Open(Providers).Press("Edit").Type("name", "first, renamed");
+        tab.Run($"hold = 'PUT /api/admin/providers/{_first}';");
+        tab.PressIn("name", "Save").Press("Edit", 1).Type("apiKey", "SECRET-KEY");
+        tab.Run("named('apiKey').focus(); release();");
+
+        Assert.Equal("first, renamed", (await ProviderAsync(_first)).Name);
+        Assert.Equal("apiKey", Focused(tab));
+        Assert.Equal(("second", "SECRET-KEY"), (tab.Value("name"), tab.Value("apiKey")));
+        Assert.DoesNotContain("Unsaved changes: ", tab.Page);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_save_that_failed_is_told_with_its_name_when_another_form_is_open(bool newer)
+    {
+        var tab = Open(Providers).Press("Edit").Type("name", newer ? "typed" : "");
+        if (newer)
+        {
+            (await _admin.PutAsJsonAsync($"/api/admin/providers/{_first}", Provider("elsewhere"))).EnsureSuccessStatusCode();
+        }
+        tab.Run(newer ? "hold = 'GET /api/admin/providers';" : $"hold = 'PUT /api/admin/providers/{_first}';");
+        tab.PressIn("name", "Save").Press("Edit", 1);
+        tab.Run("release();");
+
+        var told = tab.Run("return visible(document.getElementById('app').querySelector('.msg-error'));");
+        Assert.StartsWith("first: ", told, StringComparison.Ordinal);
+        Assert.Equal(newer, told.Contains("a newer version has been saved in the meantime", StringComparison.Ordinal));
+        Assert.Equal("second", tab.Value("name"));
+    }
+
+    [Fact]
+    public async Task A_new_provider_saved_while_the_user_was_away_is_neither_unsaved_nor_saved_twice()
+    {
+        var tab = Open(Providers).Press("Add provider").Type("name", "third").Type("baseUrl", "http://127.0.0.1:9/v1").Type("narrationModel", "fake-7b");
+        tab.Run("hold = 'POST /api/admin/providers';");
+        tab.PressIn("name", "Save");
+        tab.Hash = "#/account";
+        tab.Hash = Providers;
+        Assert.Equal("third", tab.Value("name"));
+        tab.PressIn("name", "Save");
+        tab.Run("release();");
+
+        Assert.Single((await _admin.GetFromJsonAsync<List<ProviderRow>>("/api/admin/providers"))!, p => p.Name == "third");
+        Assert.Contains("third", tab.Page);
+        Assert.Equal("null", tab.Run("return document.getElementById('app').querySelector('form');"));
+        Assert.False(tab.Offers(Continue));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
     public async Task A_refused_save_keeps_the_typed_key_in_its_field()
     {
         var tab = Open(Providers).Press("Edit").Type("name", "").Type("apiKey", "SECRET-KEY").PressIn("name", "Save");
@@ -299,6 +352,8 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
             tab.Press("Save");
         }
         Assert.Contains(Newer, tab.Page);
+        // Which setting, and what it is now; not the ones only this admin or only the other one changed.
+        Assert.Equal("Saved now for the settings you changed Keep call log entries for (days): 55", tab.Run("return visible(document.getElementById('app').querySelector('.draft-newer')).replace(/\\s+/g, ' ').trim();"));
         Assert.Equal(55, await SettingAsync("callLogRetentionDays"));
         tab.Press("Save");
         Assert.Equal(88, await SettingAsync("callLogRetentionDays"));
@@ -344,6 +399,23 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
         Assert.Empty(tab.SessionStorage);
         tab.Hash = NewAdventure;
         Assert.Equal(("", "en"), (tab.Value("title"), tab.Value("language")));
+    }
+
+    [Fact]
+    public async Task A_new_adventure_created_while_the_user_was_away_is_not_created_twice()
+    {
+        var tab = Open(NewAdventure).Type("title", "The Sunken Crown");
+        tab.Run("hold = 'POST /api/adventures';");
+        tab.Press("Create");
+        tab.Hash = "#/account";
+        tab.Hash = NewAdventure;
+        tab.Press("Create");
+        Assert.True(tab.Offers("Create"));
+        tab.Run("release();");
+
+        var created = Assert.Single((await _admin.GetFromJsonAsync<List<System.Text.Json.JsonElement>>("/api/adventures"))!);
+        Assert.Equal($"#/adventures/{created.GetProperty("id").GetInt64()}", tab.Hash);
+        Assert.Empty(tab.SessionStorage);
     }
 
     [Fact]

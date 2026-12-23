@@ -21,6 +21,8 @@ let drafts = {};
 let session = null;
 // The newest form of each key: a save that ends after its page was rebuilt is told to the form shown now.
 const forms = new Map();
+// The keys being saved: a second save of one, also from the form of a rebuilt page, would send the same text twice.
+const saving = new Set();
 
 // The notes about drafts that screen readers were told, by what they are about, each with the node that shows it.
 const told = new Map();
@@ -217,10 +219,12 @@ function fitted(values, like) {
  * they were saved: if another version was saved since the draft began, it only says so, and the next save replaces that one. A draft kept by
  * another version of the app may not fit the form: see {@link fitted}.
  * `separate`: the form's fields are saved one by one, so what was saved since in fields the user left alone just moves into the form.
- * `beside(version)` makes the node that shows a newer version next to the user's text. `returnTold`: the page itself tells that the changes are back.
+ * `beside(version, values)` makes the node that shows a newer version next to the user's text. `returnTold`: the page itself tells that the
+ * changes are back. `savedAway()` is called when something new was saved from the form of a page that was rebuilt since: this form had its text
+ * and is empty now, and to the other one `save` resolves as not saved.
  * `close()` remembers that the user closed the form without saving.
  */
-export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, separate = false, beside = null, returnTold = false }) {
+export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, separate = false, beside = null, returnTold = false, savedAway = null }) {
   const text = el('p');
   const newer = el('div', { class: 'draft-newer', hidden: true });
   const discard = confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
@@ -234,7 +238,7 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   let base;
   let clean;
   let state = '';
-  let saving = false;
+  let closed = false;
 
   /** Shows the saved version in the form, and remembers how the form reads it. */
   function setSaved(version) {
@@ -249,10 +253,10 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     state = next;
     const compare = beside && isNewer();
     note.hidden = next === '';
-    text.textContent = next === '' ? '' : t(`draft.${next}${compare ? 'Beside' : ''}`);
+    text.textContent = next === '' ? '' : t(`draft.${next}${compare && !separate ? 'Beside' : ''}`);
     discard.hidden = next === 'discarded';
     newer.hidden = !compare;
-    newer.replaceChildren(...(compare ? [beside(base)] : []));
+    newer.replaceChildren(...(compare ? [beside(base, readForm())] : []));
     tellNote(key, note, next === '' || (next === 'restored' && returnTold) ? null : text.textContent);
   }
 
@@ -271,7 +275,7 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   function keep(values) {
     // Signed out, here or (as localStorage already says) in another tab, while the page still stands.
     if (session === null || (read('localStorage', SESSION_KEY) ?? session) !== session) return;
-    drafts[key] = { base, values, newer: isNewer() };
+    drafts[key] = { base, values, newer: isNewer(), ...(closed ? { closed } : {}) };
     persist();
   }
 
@@ -287,8 +291,8 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   }
 
   async function save(send) {
-    if (saving) return false;
-    saving = true;
+    if (saving.has(key)) return false;
+    saving.add(key);
     try {
       const now = latest ? await latest() : base;
       let values = readForm();
@@ -306,19 +310,21 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
         }
       }
       const version = await send(values);
-      (forms.get(key) ?? saveEnded)(version, values);
-      return true;
+      const shown = forms.get(key);
+      shown.saveEnded(version, values);
+      if (version || shown.saveEnded === saveEnded) return true;
+      shown.savedAway?.();
+      return false;
     } finally {
-      saving = false;
+      saving.delete(key);
     }
   }
 
-  /** `values` were saved, as `version`: by this form, or by the one before the page was rebuilt. */
+  /** `values` were saved, as `version` (none for something new): by this form, or by the one before the page was rebuilt. */
   function saveEnded(version, values) {
     const typed = drafts[key]?.values;
     if (!version || !typed || same(typed, values)) {
-      if (version) setSaved(version);
-      else clean = values;
+      setSaved(version ?? saved);
       dropDrafts(key);
       show('');
     } else {
@@ -350,7 +356,7 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
 
   setSaved(saved);
   if (hasDraft(key)) bringBack(drafts[key]);
-  forms.set(key, saveEnded);
+  forms.set(key, { saveEnded, savedAway });
   // Clicks too: some values change with buttons (attribute values, rows of a list).
   for (const type of ['input', 'change', 'click']) form.addEventListener(type, update);
 
@@ -358,6 +364,7 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     note,
     save,
     close() {
+      closed = true;
       if (!hasDraft(key)) return;
       drafts[key].closed = true;
       persist();
@@ -366,19 +373,22 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
 }
 
 /**
- * Stands in for a form that is not open: says (`text`) that it has unsaved changes and opens it, or drops them and calls `discarded`, if given.
+ * Stands in for a form that is not open: says (`text`) that it has unsaved changes and opens it (`open`, null while it cannot be), or drops them
+ * and calls `discarded`, if given.
  * `update()` looks again, `hide()` is for when the form is open. `opening`: the page opens the form by itself, so screen readers are not told of
  * a note that is gone at once.
  */
 export function waitingDraft(key, open, { text = t('draft.waiting'), discarded = null, opening = false } = {}) {
+  const discard = discarded && confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
+    dropDrafts(key);
+    announce(t('draft.discarded'));
+    discarded();
+  });
+  discard?.setAttribute('aria-description', text);
   const node = el('div', { class: 'msg msg-info draft-note' },
     el('p', {}, text),
-    el('button', { type: 'button', class: 'btn btn-small', 'aria-description': text, onclick: open }, t('draft.continue')),
-    discarded && confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
-      dropDrafts(key);
-      announce(t('draft.discarded'));
-      discarded();
-    }));
+    open && el('button', { type: 'button', class: 'btn btn-small', 'aria-description': text, onclick: open }, t('draft.continue')),
+    discard);
   const show = (shown, told) => {
     node.hidden = !shown;
     tellNote(`${key} waiting`, node, told ? text : null);
@@ -389,11 +399,11 @@ export function waitingDraft(key, open, { text = t('draft.waiting'), discarded =
 }
 
 /**
- * The list of a page's forms under `prefix` that have unsaved changes and are not open: `text(key)` says which one it is, `open(key)` opens it,
- * and `discarded(key)` is called once its changes were dropped. `show(openKey)` looks again; a note that says the same stays the same node, so it
- * is announced once however often the page looks.
+ * The list of a page's forms under `prefix` that have unsaved changes and are not open: `text(key)` says which one it is, `open(key)` opens it
+ * unless `canOpen(key)` says that it cannot be for now, and `discarded(key)` is called once its changes were dropped. `show(openKey)` looks
+ * again; a note that says the same stays the same node, so it is announced once however often the page looks.
  */
-export function waitingDrafts(prefix, { text, open, discarded }) {
+export function waitingDrafts(prefix, { text, open, canOpen = () => true, discarded }) {
   const node = el('div', { class: 'draft-list' });
   let notes = new Map();
   function show(openKey) {
@@ -401,10 +411,12 @@ export function waitingDrafts(prefix, { text, open, discarded }) {
     notes = new Map(draftKeys(prefix).filter((key) => key !== openKey).map((key) => {
       const says = text(key);
       const known = before.get(key);
-      if (known?.says === says) return [key, known];
-      return [key, { says, node: waitingDraft(key, () => open(key), { text: says, discarded: () => discarded(key) }).node }];
+      if (known?.says === says && !known.node.hidden) return [key, known];
+      return [key, { says, ...waitingDraft(key, canOpen(key) ? () => open(key) : null, { text: says, discarded: () => discarded(key) }) }];
     }));
     node.replaceChildren(...[...notes.values()].map((note) => note.node));
   }
+  // Saved after all, by a save that was still under way: nothing waits any more.
+  whileShown(node, () => notes.forEach((note, key) => { if (!hasDraft(key)) note.hide(); }));
   return { node, show };
 }

@@ -160,10 +160,12 @@ export function newAdventureView() {
     submit.disabled = true;
     status.replaceChildren();
     try {
-      await draft.save(async (values) => {
+      const saved = await draft.save(async (values) => {
         const adventure = await api('POST', '/api/adventures', values);
         location.hash = `#/adventures/${adventure.id}`;
       });
+      // Still being created, from this page before it was rebuilt; if that fails, the user can try again.
+      if (!saved) submit.disabled = false;
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;

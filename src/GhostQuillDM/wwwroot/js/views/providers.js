@@ -1,6 +1,6 @@
 import { api, ApiError } from '../api.js';
 import { announce, confirmButton, el, field, message } from '../dom.js';
-import { draftKeys, draftOpen, dropDrafts, keepDraft, waitingDrafts } from '../drafts.js';
+import { draftKeys, draftNewer, draftOpen, dropDrafts, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -147,6 +147,20 @@ export async function providersView() {
       k.node.value = typedKeys[i];
       k.again.hidden = true;
     });
+    const isOpen = () => open?.draft === draft;
+    /** The provider was saved: its form closes, unless another one is open by now, and the page shows the providers as they are. */
+    const ended = async () => {
+      const mine = isOpen();
+      if (mine) closeForm();
+      await load();
+      showWaiting();
+      if (mine) focusOpener(draftKey(provider));
+    };
+    /** Why nothing was saved; with another form open, the page says what was not. */
+    const failed = (text) => {
+      if (isOpen()) formStatus.replaceChildren(message('error', text));
+      else status.replaceChildren(message('error', `${provider?.name ?? t('providers.add')}: ${text}`));
+    };
     const draft = keepDraft(form, draftKey(provider), {
       saved: formValues(provider),
       read: () => ({
@@ -170,6 +184,7 @@ export async function providersView() {
         takeKeys();
         return formValues(now);
       }),
+      savedAway: () => ended().catch((error) => failed(errorText(error.code))),
     });
     form.append(draft.note, el('div', { class: 'actions' },
       el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save')),
@@ -199,11 +214,11 @@ export async function providersView() {
           saved = provider ? await api('PUT', url, body(values)) : await api('POST', '/api/admin/providers', body(values));
           return provider ? formValues(saved) : undefined;
         });
-        if (!done) return;
-        if (open?.draft === draft) closeForm();
-        await load();
-        showWaiting();
-        focusOpener(draftKey(provider));
+        if (!done) {
+          if (!isOpen() && draftNewer(draftKey(provider))) failed(t('draft.notSaved'));
+          return;
+        }
+        await ended();
         // A key goes only to the server it was entered for (#90, #24): a save that moved the provider or its embeddings endpoint without a new key forgot it.
         const forgotten = [
           saved?.apiKeyForgotten ? t('providers.apiKeyForgotten', { name: saved.name }) : null,
@@ -212,7 +227,7 @@ export async function providersView() {
         status.replaceChildren(...forgotten.map((text) => message('info', text)));
         forgotten.forEach(announce);
       } catch (error) {
-        formStatus.replaceChildren(message('error', errorText(error.code)));
+        failed(errorText(error.code));
       } finally {
         if (!done) giveKeysBack();
       }

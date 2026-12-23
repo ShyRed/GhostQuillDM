@@ -40,7 +40,7 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         // One closed chapter and a synopsis, as if rounds had been played.
         _app.Scalar("DROP TRIGGER chapters_of_final_rounds; SELECT 1", _table.Id);
         CloseChapter(lastRound: 2, "Mira arrives.");
-        _app.Scalar("INSERT INTO synopses (adventure_id, through_round, chapters, text, created_at) VALUES ($id, 2, 1, 'So far, so good.', '2026-12-01T00:00:00Z') RETURNING id", _table.Id);
+        WriteSynopsis("So far, so good.");
     }
 
     public async Task DisposeAsync()
@@ -56,6 +56,14 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         _app.Scalar("DELETE FROM chapters WHERE adventure_id = $id; SELECT 1", _table.Id);
         _app.Scalar($"INSERT INTO chapters (adventure_id, first_round, last_round, closed_by, summary, rounds_summarized, closed_at) VALUES ($id, 0, {lastRound}, 'scene', '{summary}', 3, '2026-12-01T00:00:00Z') RETURNING id", _table.Id);
     }
+
+    private void WriteSynopsis(string text) =>
+        _app.Scalar($"INSERT INTO synopses (adventure_id, through_round, chapters, text, created_at) VALUES ($id, 2, 1, '{text}', '2026-12-01T00:00:00Z') RETURNING id", _table.Id);
+
+    /// <summary>A rebuild of the memory drops the chapters and the synopsis first; it writes them again in the background.</summary>
+    private void DropStory() => _app.Scalar("DELETE FROM synopses WHERE adventure_id = $id; DELETE FROM chapters WHERE adventure_id = $id; SELECT 1", _table.Id);
+
+    private static int Requests(BrowserTab tab, string part) => int.Parse(tab.Run($"return requests.filter((r) => r.includes('{part}')).length;"), System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>A rebuild drops the card.</summary>
     private void DropCard(long id) => _app.Scalar("DELETE FROM entity_cards WHERE id = $id; SELECT 1", id);
@@ -507,15 +515,11 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
     // ---- Drafts nobody can save any more
 
     [Fact]
-    public void Entries_a_rebuild_dropped_bring_no_text_back()
+    public void A_card_a_rebuild_dropped_brings_no_text_back()
     {
         var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed for Jörg.");
-        PressTool(tab, "chapter", 0).Type("text", "Typed for the chapter.");
-        PressTool(tab, "synopsis", "current").Type("text", "Typed as the synopsis.");
         tab.Hash = "#/account";
         DropCard(_jorg);
-        _app.Scalar("DELETE FROM chapters WHERE adventure_id = $id; SELECT 1", _table.Id);
-        _app.Scalar("DELETE FROM synopses WHERE adventure_id = $id; SELECT 1", _table.Id);
 
         tab.Hash = Codex;
 
@@ -526,20 +530,79 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         Assert.Contains("This entry is no longer in the Codex", tab.Page);
         Assert.False(tab.Offers(Continue));
         Assert.Empty(tab.SessionStorage);
+        // The button that was pressed is gone with the note.
+        Assert.Equal("New card", Focused(tab));
+    }
+
+    [Theory]
+    [InlineData("chapter", true)]
+    [InlineData("chapter", false)]
+    [InlineData("synopsis", true)]
+    [InlineData("synopsis", false)]
+    public async Task Text_of_a_chapter_or_the_synopsis_waits_until_a_rebuild_has_written_it_again(string kind, bool sameText)
+    {
+        var before = await SavedAsync(kind);
+        var tab = PressTool(Open(), kind, Entry(kind)).Type("text", "Typed here.");
+        DropStory();
+
+        // The open editor says so and keeps the text; closed, it is listed, with nothing to continue for now.
+        tab.PressIn("text", "Save");
+        Assert.Contains("This entry is not in the Codex at the moment, so nothing was saved.", tab.Page);
+        Assert.Equal("Typed here.", tab.Value("text"));
+        tab.PressIn("text", "Back");
+        var name = kind == "chapter" ? "Chapter from round 0" : "The story so far";
+        Assert.Contains($"Unsaved changes: {name}. It is not in the Codex at the moment.", tab.Page);
+        Assert.False(tab.Offers(Continue));
+        tab = Rebuild(tab, "reload");
+        Assert.Contains($"Unsaved changes: {name}. It is not in the Codex at the moment.", tab.Page);
+        Assert.False(tab.Offers(Continue));
+        Assert.True(tab.Offers(Discard));
+        // It is no DM-only entry, so none are loaded for it; and showing them does not drop it either.
+        Assert.Equal(0, Requests(tab, "secrets"));
+        tab.Press(ShowSecrets).Press(HideSecrets);
+        Assert.Contains($"Unsaved changes: {name}.", tab.Page);
+
+        CloseChapter(2, kind == "chapter" && !sameText ? "Written anew." : "Mira arrives.");
+        WriteSynopsis(kind == "synopsis" && !sameText ? "Written anew." : "So far, so good.");
+        tab = Rebuild(tab, "reload");
+        tab.Press(Continue);
+        Assert.Equal("Typed here.", tab.Value("text"));
+        if (sameText)
+        {
+            Assert.DoesNotContain(NewVersion, tab.Page);
+            Assert.Equal(before, await SavedAsync(kind));
+        }
+        else
+        {
+            Assert.Contains("Written anew.", tab.Run("return visible(document.getElementById('app').querySelector('.draft-newer'));"));
+        }
+        tab.PressIn("text", "Save");
+        Assert.Equal("Typed here.", await SavedAsync(kind));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public void Text_of_a_dropped_chapter_can_be_discarded_where_it_waits()
+    {
+        var tab = PressTool(Open(), "chapter", 0).Type("text", "Typed here.");
+        tab.Hash = "#/account";
+        DropStory();
+        tab.Hash = Codex;
+
+        tab.Press(Discard).Press("Really discard?");
+
+        Assert.DoesNotContain("Unsaved changes", tab.Page);
+        Assert.Empty(tab.SessionStorage);
+        Assert.Equal("New card", Focused(tab));
     }
 
     [Theory]
     [InlineData("card")]
     [InlineData("note")]
-    [InlineData("chapter")]
     public void Saving_to_an_entry_that_is_gone_says_so_and_leaves_the_text_on_the_page(string kind)
     {
         var tab = PressTool(Open().Press(ShowSecrets), kind, Entry(kind)).Type(Field(kind), "Typed here.");
-        _ = kind == "chapter" ? _app.Scalar("DELETE FROM chapters WHERE adventure_id = $id; SELECT 1", _table.Id) : 0;
-        if (kind != "chapter")
-        {
-            DropCard(_jorg);
-        }
+        DropCard(_jorg);
 
         tab.PressIn(Field(kind), kind == "note" ? "Add note" : "Save");
 
@@ -560,6 +623,160 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         Assert.DoesNotContain("Typed here.", tab.Page);
         Assert.False(tab.Offers(Discard));
         Assert.Empty(tab.SessionStorage);
+    }
+
+    [Theory]
+    [InlineData("card")]
+    [InlineData("note")]
+    public async Task Saving_after_the_adventure_was_deleted_says_that_the_adventure_is_gone(string kind)
+    {
+        var tab = PressTool(Open(), kind, _jorg).Type(Field(kind), "Typed here.");
+        (await _table.Alice.DeleteAsync($"/api/adventures/{_table.Id}")).EnsureSuccessStatusCode();
+
+        tab.PressIn(Field(kind), kind == "note" ? "Add note" : "Save");
+
+        Assert.Contains("You no longer have access to this adventure.", tab.Page);
+        Assert.DoesNotContain("no longer in the Codex", tab.Page);
+        Assert.Equal("Typed here.", tab.Value(Field(kind)));
+    }
+
+    // ---- A save that ends when the page looks different
+
+    [Theory]
+    [InlineData("card")]
+    [InlineData("note")]
+    public async Task Something_new_saved_while_the_user_was_away_is_neither_unsaved_nor_saved_twice(string kind)
+    {
+        var tab = Open();
+        _ = kind == "card" ? tab.Press("New card").Type("name", "Eldmoor").Type("description", "Foggy.") : PressTool(tab, "note", _jorg).Type("note", "Limps.");
+        var url = $"POST /api/adventures/{_table.Id}/codex/cards{(kind == "note" ? $"/{_jorg}/notes" : "")}";
+        var (field, press) = kind == "card" ? ("name", "Save") : ("note", "Add note");
+        tab.Run($"requests.length = 0; hold = '{url}';");
+        tab.PressIn(field, press);
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+
+        // Not answered yet: the text is there, and a second press sends nothing.
+        Assert.NotEqual("", tab.Value(field));
+        tab.PressIn(field, press);
+        Assert.Equal(1, Requests(tab, url));
+        tab.Heard();
+        tab.Run("release();");
+
+        Assert.Equal("null", tab.Run("return document.getElementById('app').querySelector('form');"));
+        Assert.DoesNotContain("nsaved changes", tab.Page);
+        Assert.Contains(kind == "card" ? "Eldmoor" : "Limps.", tab.Page);
+        Assert.Contains(kind == "card" ? "Saved and pinned." : "Note added.", tab.Page);
+        Assert.Equal(kind == "card" ? "Saved and pinned." : "Note added.", Once(tab));
+        Assert.Empty(tab.SessionStorage);
+        Assert.Equal(1, Requests(tab, url));
+        var cards = (await _table.Alice.CodexOk(_table.Id)).Cards;
+        Assert.Single(kind == "card" ? cards.Where(c => c.Name == "Eldmoor").Select(c => c.Name) : cards.Single(c => c.Id == _jorg).Notes.Select(n => n.Text));
+    }
+
+    [Fact]
+    public void A_note_that_waits_goes_when_its_text_was_saved_after_all()
+    {
+        var tab = PressTool(Open(), "note", _jorg).Type("note", "Limps.");
+        tab.Run($"hold = 'POST /api/adventures/{_table.Id}/codex/cards/{_jorg}/notes';");
+        tab.PressIn("note", "Add note").PressIn("note", "Back");
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+        Assert.Contains("Unsaved changes: A note on Jörg", tab.Page);
+
+        tab.Run("release();");
+
+        Assert.DoesNotContain("Unsaved changes", tab.Page);
+        Assert.False(tab.Offers(Continue));
+    }
+
+    [Fact]
+    public async Task A_save_a_newer_version_stopped_is_told_also_when_another_editor_is_open()
+    {
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.");
+        await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/codex';");
+        tab.PressIn("description", "Save");
+        PressTool(tab, "chapter", 0);
+
+        tab.Run("release();");
+
+        Assert.Contains("Jörg: Not saved, because a newer version has been saved in the meantime.", tab.Run("return visible(document.getElementById('app').querySelector('.msg-error'));"));
+        Assert.Equal("Mira arrives.", tab.Value("text"));
+        // The editor the host left stays closed on the next visit too.
+        tab = Rebuild(tab, "reload");
+        Assert.Equal("null", tab.Run("return document.getElementById('app').querySelector('form');"));
+        Assert.Contains("Changed elsewhere.", tab.Press(Continue).Page);
+    }
+
+    [Fact]
+    public async Task A_refused_save_is_told_with_its_name_when_another_editor_is_open_but_never_with_a_dm_only_one()
+    {
+        var tab = PressTool(Open().Press(ShowSecrets), "card", _cult).Type("name", "");
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/codex/cards/{_cult}?secrets=true';");
+        tab.PressIn("name", "Save");
+        PressTool(tab, "chapter", 0);
+        tab.Run("release();");
+        Assert.StartsWith("SECRET-CULT: ", tab.Run("return visible(document.getElementById('app').querySelector('.msg-error'));"), StringComparison.Ordinal);
+
+        PressTool(tab, "card", _cult);
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/codex/cards/{_cult}?secrets=true';");
+        tab.PressIn("name", "Save").Press(HideSecrets);
+        tab.Run("release();");
+        Assert.StartsWith("An entry: ", tab.Run("return visible(document.getElementById('app').querySelector('.msg-error'));"), StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET", tab.Page);
+        Assert.Equal("SECRET-PLANS", (await CardAsync(_cult)).Description);
+    }
+
+    [Fact]
+    public async Task Hiding_the_dm_only_entries_holds_though_a_save_was_loading_them()
+    {
+        var tab = PressTool(Open().Press(ShowSecrets), "card", _jorg).Type("description", "Typed here.");
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/codex?secrets=true';");
+        tab.PressIn("description", "Save").Press(HideSecrets);
+        Assert.DoesNotContain("SECRET", tab.Page);
+
+        tab.Run("release();");
+
+        Assert.DoesNotContain("SECRET", tab.Page);
+        Assert.True(tab.Offers(ShowSecrets));
+        Assert.Equal("Typed here.", (await CardAsync(_jorg)).Description);
+    }
+
+    // ---- Which editor comes back, and the keyboard
+
+    [Fact]
+    public void A_dm_only_editor_that_stays_hidden_does_not_keep_another_one_from_coming_back()
+    {
+        var tab = PressTool(Open().Press(ShowSecrets), "card", _cult).Type("description", "SECRET, typed.");
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+        PressTool(tab, "card", _jorg).Type("description", "Typed here.");
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+
+        Assert.Equal("Typed here.", tab.Value("description"));
+    }
+
+    [Fact]
+    public void The_keyboard_goes_on_at_the_entry_that_was_given_back()
+    {
+        var tab = PressTool(Open(), "chapter", 0).Type("text", "Pinned.").PressIn("text", "Save");
+        // As a browser does: the pressed button has the focus, and the page is drawn anew.
+        tab.Run("const give = pressable('Give back to the Archivist').at(-1); give.focus(); give.dispatch('click');");
+
+        Assert.Contains("Given back to the Archivist.", tab.Page);
+        Assert.NotEqual("nothing", Focused(tab));
+        Assert.StartsWith("codex-", Focused(tab), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Both_buttons_of_a_waiting_note_say_whose_they_are()
+    {
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.").PressIn("description", "Back");
+
+        Assert.Equal("Unsaved changes: Jörg | Unsaved changes: Jörg",
+            tab.Run("return [...pressable('Continue editing'), ...pressable('Discard changes')].map((b) => b.attributes['aria-description']).join(' | ');"));
     }
 
     [Fact]

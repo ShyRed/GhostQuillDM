@@ -4,7 +4,7 @@
 // so it is set as text, never as Markdown or HTML.
 import { api } from '../api.js';
 import { el, field, message } from '../dom.js';
-import { draftKeys, draftOpen, draftValues, dropDrafts, dropIfGone, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
+import { draftKeys, draftNewer, draftOpen, draftValues, dropDrafts, dropIfGone, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 const KINDS = ['npc', 'place', 'item', 'faction', 'quest'];
@@ -244,6 +244,8 @@ function cardVersion(card) {
 /** #/adventures/{id}/codex */
 export async function codexView(app, id) {
   let secrets = false;
+  // The view the host asked for last, which is not shown before it is loaded.
+  let wanted = false;
   let codex = await api('GET', `/api/adventures/${id}/codex`).catch(dropIfGone(`${id}/`));
   let filter = 'all';
   // The open editor: what it edits (its kind, and its entry's name among them, see refOf), its draft's key and its draft.
@@ -271,8 +273,20 @@ export async function codexView(app, id) {
   }
 
   /** Loads the Codex again, in the host's view of secrets when `withSecrets`; the view switches only once that load succeeded. */
-  async function load(note, withSecrets = secrets) {
-    codex = await api('GET', `/api/adventures/${id}/codex${withSecrets ? '?secrets=true' : ''}`);
+  async function load(note, withSecrets = wanted) {
+    wanted = withSecrets;
+    try {
+      let loaded;
+      do {
+        withSecrets = wanted;
+        loaded = await api('GET', `/api/adventures/${id}/codex${withSecrets ? '?secrets=true' : ''}`);
+        // Asked for the other view while this one was loading: what was hidden meanwhile must not come back with it.
+      } while (withSecrets !== wanted);
+      codex = loaded;
+    } catch (error) {
+      wanted = secrets;
+      throw error.status === 404 ? Object.assign(error, { text: t('ooc.gone') }) : error;
+    }
     const hiding = secrets && !withSecrets;
     // Hiding the DM-only entries hides an editor with one too, also one whose card has left the view with them.
     if (hiding && open) {
@@ -294,13 +308,15 @@ export async function codexView(app, id) {
   /** Whether the draft holds text of a DM-only entry: it is as secret as the entry. */
   const isSecret = (key, item) => item?.visibility === 'dm_only' || draftValues(key)?.visibility === 'dm_only';
 
+  /** Whether the entry is one a rebuild of the memory drops and writes again: its draft waits for it. Such an entry is never a DM-only one. */
+  const comesBack = (kind) => kind === 'chapter' || kind === 'synopsis';
+
   /** Drops the drafts nobody can save any more. A card that is not in the players' view may be a DM-only one, so its draft stays until that is known. */
   function settle() {
     settleDrafts({ id, state: codex.state });
     for (const key of draftKeys(drafts)) {
       const [kind, ref] = partsOf(key);
-      const known = secrets || kind === 'chapter' || kind === 'synopsis';
-      if (key !== open?.key && known && entryOf(codex, kind, ref) === undefined) dropDrafts(key);
+      if (key !== open?.key && secrets && !comesBack(kind) && entryOf(codex, kind, ref) === undefined) dropDrafts(key);
     }
   }
 
@@ -312,15 +328,29 @@ export async function codexView(app, id) {
     return item ? t('codex.editCard', { name: item.name }) : t('codex.newCard');
   }
 
+  const isAway = (key) => {
+    const [kind, ref] = partsOf(key);
+    return comesBack(kind) && entryOf(codex, kind, ref) === undefined;
+  };
+
+  /** What to call a draft's entry outside its editor: null for one that is not shown, or a DM-only one in the players' view. */
+  function nameOf(key) {
+    const [kind, ref] = partsOf(key);
+    const item = entryOf(codex, kind, ref);
+    if (isAway(key)) return kind === 'chapter' ? t('codex.chapterFrom', { first: ref }) : titleOf(kind);
+    if (item === undefined || (!secrets && isSecret(key, item))) return null;
+    return kind === 'card' && item ? item.name : titleOf(kind, item);
+  }
+
   /** The editors with unsaved changes that are not open. In the players' view a DM-only entry is not named, and nothing of its text is shown. */
   const waiting = waitingDrafts(drafts, {
     text: (key) => {
-      const [kind, ref] = partsOf(key);
-      const item = entryOf(codex, kind, ref);
-      if (item === undefined) return t('codex.waitingNotShown');
-      if (!secrets && isSecret(key, item)) return t('codex.waitingSecret');
-      return t('draft.waitingFor', { name: kind === 'card' && item ? item.name : titleOf(kind, item) });
+      const name = nameOf(key);
+      if (isAway(key)) return t('codex.waitingAway', { name });
+      if (name !== null) return t('draft.waitingFor', { name });
+      return t(entryOf(codex, ...partsOf(key)) === undefined ? 'codex.waitingNotShown' : 'codex.waitingSecret');
     },
+    canOpen: (key) => !isAway(key),
     open: (key) => {
       const [kind, ref] = partsOf(key);
       const item = entryOf(codex, kind, ref);
@@ -344,8 +374,9 @@ export async function codexView(app, id) {
     try {
       await load(null, true);
       const item = entryOf(codex, kind, ref);
-      if (item === undefined) showError({ text: t('codex.entryGone') });
-      else edit(kind, item);
+      if (item !== undefined) return edit(kind, item);
+      showError({ text: t('codex.entryGone') });
+      newCard.focus?.();
     } catch (error) {
       showError(error);
     }
@@ -424,16 +455,27 @@ export async function codexView(app, id) {
     const latest = async () => {
       await load();
       const found = entryOf(codex, kind, ref);
-      if (found === undefined) throw Object.assign(new Error('not shown'), { text: t(secrets || kind !== 'card' ? 'codex.entryGone' : 'codex.entryNotShown') });
+      if (found === undefined) throw Object.assign(new Error('not shown'), { text: t(comesBack(kind) ? 'codex.entryAway' : secrets ? 'codex.entryGone' : 'codex.entryNotShown') });
       now = found;
       return values(now);
     };
+    const isOpen = () => open?.draft === draft;
+    /** The entry was saved: its editor closes, unless another one is open by now, and the page shows the Codex as it is. */
+    const ended = async () => {
+      const mine = isOpen();
+      if (mine) closeEditor();
+      await load(t(done));
+      if (mine) focusOpener(kind, ref);
+    };
+    /** Why nothing was saved; with another editor open, it says what was not. */
+    const failed = (text) => showError({ text: isOpen() ? text : `${nameOf(key) ?? t('codex.entry')}: ${text}` });
     const draft = keepDraft(form, key, {
       saved: values ? values(item) : { text: '', visibility: 'public' },
       read,
       write,
       latest: values && item ? latest : undefined,
       beside,
+      savedAway: () => ended().catch(showError),
     });
     form.append(draft.note, el('div', { class: 'actions' },
       el('button', { type: 'submit', class: 'btn btn-primary' }, t(kind === 'note' ? 'codex.note.add' : 'common.save')),
@@ -452,16 +494,13 @@ export async function codexView(app, id) {
       try {
         // Changed between asking for its version and saving it: asked again, the new version is shown first.
         const saved = await save().catch((error) => (['card_changed', 'chapter_changed'].includes(error.code) ? save() : Promise.reject(error)));
-        if (!saved) {
-          draft.note.scrollIntoView?.({ block: 'nearest' });
-          return;
-        }
-        const mine = open?.draft === draft;
-        if (mine) closeEditor();
-        await load(t(done));
-        if (mine) focusOpener(kind, ref);
+        if (saved) await ended();
+        else if (isOpen()) draft.note.scrollIntoView?.({ block: 'nearest' });
+        else if (draftNewer(key)) failed(t('draft.notSaved'));
       } catch (error) {
-        showError(error.status === 404 ? { text: t('codex.entryGone') } : error);
+        // Not found: the entry is gone, or the whole adventure, which loading the Codex tells.
+        const why = error.status === 404 && !error.text ? await load().then(() => ({ text: t(comesBack(kind) ? 'codex.entryAway' : 'codex.entryGone') }), (e) => e) : error;
+        failed(why.text ?? errorText(why.code));
       }
     });
     open = { kind, ref, key, draft };
@@ -483,6 +522,8 @@ export async function codexView(app, id) {
       try {
         await api('POST', `${base}${path}`);
         await load(t('codex.unpinned'));
+        // The pressed button is gone; the keyboard stays where the host has taken it meanwhile.
+        if (!document.activeElement?.isConnected || document.activeElement === document.body) focusOpener(kind, refOf(kind, item));
       } catch (error) {
         if (button) button.disabled = false;
         showError(error);
@@ -511,11 +552,10 @@ export async function codexView(app, id) {
   });
   settle();
   // An editor that was open with unsaved changes when the page went away is open again, but not with text of a DM-only entry.
-  const left = codex.canEdit ? draftKeys(drafts).find(draftOpen) : undefined;
+  const left = codex.canEdit ? draftKeys(drafts).find((key) => draftOpen(key) && nameOf(key) !== null && !isAway(key)) : undefined;
   if (left) {
     const [kind, ref] = partsOf(left);
-    const item = entryOf(codex, kind, ref);
-    if (item !== undefined && !isSecret(left, item)) edit(kind, item, false);
+    edit(kind, entryOf(codex, kind, ref), false);
   }
   render();
   return el('div', { class: 'stack codex' },
