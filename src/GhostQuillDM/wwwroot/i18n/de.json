@@ -345,7 +345,7 @@
   "story.earlierShownRound": "Runde {round} steht jetzt darüber.",
   "story.earlierShownOpening": "Die Eröffnung steht jetzt darüber.",
   "story.startFailed": "Der DM konnte nicht beginnen: {reason}",
-  "story.startFailedHost": "Behebe die Ursache und starte das Abenteuer am Ende der Vorbereitung erneut.",
+  "story.startFailedHost": "Behebe die Ursache und starte das Abenteuer unter „Abenteuer-Details“ erneut.",
   "story.startFailedPlayer": "Der Host kann das Abenteuer erneut starten.",
   "story.state.setup": "Das Abenteuer ist wieder in der Vorbereitung.",
   "story.state.active": "Das Abenteuer läuft.",

@@ -111,8 +111,13 @@ function track(save) {
 
 export const savesDone = () => Promise.allSettled([...running]);
 
-// Why the step the host left was not saved, for the page they went to.
+// Why a step was not saved, for the page the host went to meanwhile.
 let failure = null;
+
+/** Keeps for the next page of the setup why `step` could not be saved; `code` as in {@link takeFailure}. */
+export function keepFailure(id, step, code) {
+  failure = { id, step, code };
+}
 
 /** The step left last that could not be saved, `{ id, step, code }` (`code` is null when somebody else changed the same), once. */
 export function takeFailure() {
@@ -123,15 +128,20 @@ export function takeFailure() {
 
 /**
  * Saves the unsaved steps one after the other, without their forms (from the checklist). Resolves to null, or to the first one that could not be
- * saved, `{ step, code }` as in {@link takeFailure}.
+ * saved, which is also kept for {@link takeFailure}: the host may be on another page by then.
  */
 export const saveSteps = (id) => track((async () => {
+  failure = null;
+  const failed = (step, code) => {
+    keepFailure(id, step, code);
+    return failure;
+  };
   for (const step of unsavedSteps(id)) {
     try {
       const now = merged(id, step, settingsOf(await api('GET', url(id)), step));
-      if (now.asked.length > 0 || !(await send(id, step, now.base, now.values)).saved) return { step, code: null };
+      if (now.asked.length > 0 || !(await send(id, step, now.base, now.values)).saved) return failed(step, null);
     } catch (error) {
-      return { step, code: error.code };
+      return failed(step, error.code);
     }
     dropDrafts(draftKey(id, step));
   }
@@ -259,9 +269,9 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
       try {
         // What is typed while a save is under way is sent after it; until the next step is there, the fields of this one are.
         for (let tries = 0; tries < 5 && isUnsaved(id, part) && asked.length === 0; tries++) await save();
-        if (asked.length > 0) failure = { id, step: part, code: null };
+        if (asked.length > 0) keepFailure(id, part, null);
       } catch (error) {
-        failure = { id, step: part, code: error.code };
+        keepFailure(id, part, error.code);
       }
     })()),
     drop() {
