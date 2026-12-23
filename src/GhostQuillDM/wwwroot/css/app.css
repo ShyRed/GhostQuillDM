@@ -214,7 +214,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 /* Text that can no longer be sent (#101): to be read and copied */
 .kept-text { display: grid; gap: 0.5rem; margin: 0.75rem 0; min-width: 0; }
 .kept-text textarea { font: 1rem/1.55 var(--font-story); background: var(--surface-2); }
-.kept-text .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0; }
+.kept-text .actions { align-items: center; margin-top: 0; }
 .action-form .draft-note, .ooc-form .draft-note { margin: 0; }
 .ooc-form .draft-note { grid-column: 1 / -1; }
 .draft-list > .draft-note { margin: 0; }

@@ -653,14 +653,16 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     [Fact]
     public async Task What_the_host_types_while_the_turn_is_being_saved_stays_and_the_saved_turn_is_no_news()
     {
-        var tab = await TypedAsync(Turn, "One.");
+        // The server writes the tag line in its own way.
+        const string tag = "\n\n[[hp: Mira|-1]]";
+        var tab = await TypedAsync(Turn, "One." + tag);
         tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/turn';");
-        tab.Press(SaveTurn).Type(Turn, "One. Two.");
+        tab.Press(SaveTurn).Type(Turn, "One. Two." + tag);
         tab.Run("release();");
         Hear(tab);
 
         Assert.Equal("One.", _table.TurnText(0));
-        Assert.Equal("One. Two.", tab.Value(Turn));
+        Assert.Equal("One. Two." + tag, tab.Value(Turn));
         Assert.Contains("You have unsaved changes.", tab.Page);
         Assert.DoesNotContain("new version", tab.Page);
         tab.Press(SaveTurn);
