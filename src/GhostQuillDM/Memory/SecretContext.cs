@@ -53,7 +53,7 @@ internal sealed class SecretContext
                                                                                               let secret = Weigh(text, item.Round)
                                                                                               select (item.Card, text, saying, secret, OutSince(saying, secret))];
         // One marked DM-only again once the older one was out is that secret, not a new one. Among the reply's own items it may be so in other words; a stored
-        // one must read the same, as the next secret about the same people shares their names and a word with it too.
+        // one must read the same or add no word to it, as the next secret about the same people shares their names and a word with it too.
         var known = stored.Where(s => s.Out is not null).OrderBy(s => s.Out).DistinctBy(s => s.Saying).ToDictionary(s => s.Saying);
         var fresh = from item in Fresh(reply).Where(f => !Withheld(f.Text))
                     let named = Named(item)
@@ -62,7 +62,7 @@ internal sealed class SecretContext
                     select (item.Card, named.Text, Secret: secret);
         // The stored ones whether the prompt shows them or not (#74): a text is compared by the names and words of each, so it is held to those it is about.
         // Those that read alike are compared once.
-        _guarded = [.. fresh.Concat(stored.Where(s => s.Out is null && !(known.TryGetValue(s.Saying, out var first) && first.Out <= s.Secret.Round)).Select(s => (s.Card, s.Text, s.Secret)))
+        _guarded = [.. fresh.Concat(stored.Where(s => s.Out is null && !known.Values.Any(k => k.Out <= s.Secret.Round && (k.Saying == s.Saying || (s.Secret.Repeats(k.Secret) && s.Secret.Items.All(i => i.Words.Exists(w => k.Secret.All.Any(o => SecretText.Holds(o, w)))))))).Select(s => (s.Card, s.Text, s.Secret)))
             .DistinctBy(s => (s.Card, s.Text, string.Join(' ', s.Secret.Telling.SelectMany(i => i.Words)))).Select(s => (s.Card, s.Secret))];
     }
 
