@@ -170,7 +170,7 @@ public static class AdventureRules
 
     /// <summary>
     /// The highest max players the host may save: the ceiling, or the adventure's current value if an admin has since
-    /// lowered the ceiling below it (keeping a value is never a reason to lock the host out of the setup form).
+    /// lowered the ceiling below it (keeping a value is never a reason to lock the host out of the setup).
     /// </summary>
     public static int MaxPlayersLimit(int ceiling, int currentMaxPlayers) => Math.Max(ceiling, currentMaxPlayers);
 

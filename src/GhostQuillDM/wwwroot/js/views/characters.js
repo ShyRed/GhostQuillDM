@@ -1,12 +1,15 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { draftOpen, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
+import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
+import { isHostsSetup, isUnsaved, setupUrl } from '../settings-draft.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
 export const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
 
 const sheetUrl = (adventureId, id) => `#/adventures/${adventureId}/characters/${id}`;
+/** The page the characters are listed on: a host in Setup has them in a step of its own. */
+const listUrl = (adventure) => (isHostsSetup(adventure) ? setupUrl(adventure.id, 'players') : `#/adventures/${adventure.id}`);
 // Unsaved changes (drafts.js): the builder's, and those of a sheet's forms, `…/details` and `…/attributes`.
 const newDraft = (adventureId) => `${adventureId}/characters/new`;
 const sheetDrafts = (adventureId, id) => `${adventureId}/characters/${id}/`;
@@ -140,11 +143,11 @@ function attributeSteppers(adventure) {
   };
 }
 
-/** In the builder: the settings have unsaved changes, which the new character does not use. */
+/** In the builder: the attributes and rules have unsaved changes, which the new character does not use. */
 function savedSettingsNote(adventureId) {
   const node = el('div', { class: 'msg msg-info draft-note' },
     el('p', {}, t('characters.savedSettings')),
-    el('a', { class: 'btn btn-small', href: `#/adventures/${adventureId}` }, t('draft.toSettings')));
+    el('a', { class: 'btn btn-small', href: setupUrl(adventureId, 'rules') }, t('draft.toSettings')));
   tellNote(`${adventureId}/settings builder`, node, t('characters.savedSettings'));
   return node;
 }
@@ -166,7 +169,7 @@ export async function characterBuilderView(app, adventureId) {
     // Attribute values can be re-set only in Setup; a character built later keeps them as built.
     el('p', { class: 'muted' }, t(adventure.state === 'setup' ? 'characters.builderIntro' : 'characters.builderIntroLater', { title: adventure.title })),
     // The attributes and HP come from the settings as they are saved.
-    adventure.state === 'setup' && hasDraft(`${adventureId}/settings`) ? savedSettingsNote(adventureId) : null,
+    adventure.state === 'setup' && ['rules', 'attributes'].some((part) => isUnsaved(adventureId, part)) ? savedSettingsNote(adventureId) : null,
     ...details.nodes,
     steppers.node,
     el('p', { class: 'muted' }, t('characters.startingHp', { hp: adventure.maxHp })),
@@ -180,7 +183,7 @@ export async function characterBuilderView(app, adventureId) {
       steppers.write(values.attributes);
     },
   });
-  form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('common.back'))));
+  form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: listUrl(adventure) }, t('common.back'))));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
@@ -188,7 +191,7 @@ export async function characterBuilderView(app, adventureId) {
     try {
       const saved = await draft.save(async (values) => {
         const sheet = await api('POST', `/api/adventures/${adventureId}/characters`, values);
-        location.hash = sheetUrl(adventureId, sheet.id);
+        location.hash = isHostsSetup(adventure) ? listUrl(adventure) : sheetUrl(adventureId, sheet.id);
       });
       // Still being built, from this page before it was rebuilt; if that fails, the user can try again.
       if (!saved) submit.disabled = false;
@@ -261,7 +264,7 @@ export async function characterSheetView(app, adventureId, characterId) {
           statusBadge(sheet),
           playerLabel(sheet, app.me),
           el('span', {}, adventure.title))),
-      el('div', { class: 'actions' }, edit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('characters.backToAdventure')))),
+      el('div', { class: 'actions' }, edit, el('a', { class: 'btn', href: listUrl(adventure) }, t('characters.backToAdventure')))),
     status,
     waiting[0].node,
     // The DOM's own append() writes null as text, so what is not there is an empty list.

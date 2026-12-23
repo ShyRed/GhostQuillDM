@@ -392,10 +392,10 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
 
         Assert.Equal(("The Sunken Crown", "de"), (tab.Value("title"), tab.Value("language")));
         Assert.Contains(Back, tab.Page);
-        tab.Press("Create");
+        tab.Press("Create and continue");
         var created = Assert.Single((await _admin.GetFromJsonAsync<List<System.Text.Json.JsonElement>>("/api/adventures"))!);
         Assert.Equal("The Sunken Crown", created.GetProperty("title").GetString());
-        Assert.Equal($"#/adventures/{created.GetProperty("id").GetInt64()}", tab.Hash);
+        Assert.Equal($"#/adventures/{created.GetProperty("id").GetInt64()}/setup/story", tab.Hash);
         Assert.Empty(tab.SessionStorage);
         tab.Hash = NewAdventure;
         Assert.Equal(("", "en"), (tab.Value("title"), tab.Value("language")));
@@ -406,16 +406,35 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
     {
         var tab = Open(NewAdventure).Type("title", "The Sunken Crown");
         tab.Run("hold = 'POST /api/adventures';");
-        tab.Press("Create");
+        tab.Press("Create and continue");
         tab.Hash = "#/account";
         tab.Hash = NewAdventure;
-        tab.Press("Create");
-        Assert.True(tab.Offers("Create"));
+        tab.Press("Create and continue");
+        Assert.True(tab.Offers("Create and continue"));
         tab.Run("release();");
 
         var created = Assert.Single((await _admin.GetFromJsonAsync<List<System.Text.Json.JsonElement>>("/api/adventures"))!);
-        Assert.Equal($"#/adventures/{created.GetProperty("id").GetInt64()}", tab.Hash);
+        Assert.Equal($"#/adventures/{created.GetProperty("id").GetInt64()}/setup/story", tab.Hash);
         Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task Going_back_from_a_new_adventure_skips_the_form_but_no_page_the_user_went_to_meanwhile()
+    {
+        var tab = Open("#/account");
+        tab.Hash = NewAdventure;
+        tab.Type("title", "The Sunken Crown").Press("Create and continue").Run("history.back();");
+        Assert.Equal("#/account", tab.Hash);
+
+        tab.Hash = NewAdventure;
+        tab.Type("title", "The Risen Crown").Run("hold = 'POST /api/adventures';");
+        tab.Press("Create and continue");
+        tab.Hash = "#/join";
+        tab.Run("release();");
+        Assert.EndsWith("/setup/story", tab.Hash, StringComparison.Ordinal);
+        tab.Run("history.back();");
+        Assert.Equal("#/join", tab.Hash);
+        Assert.Equal(2, (await _admin.GetFromJsonAsync<List<System.Text.Json.JsonElement>>("/api/adventures"))!.Count);
     }
 
     [Fact]

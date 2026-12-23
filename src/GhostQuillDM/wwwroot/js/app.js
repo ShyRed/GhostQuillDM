@@ -13,8 +13,10 @@ import { callDetailView, callLogView } from './views/calls.js';
 import { memoryView } from './views/memory.js';
 import { codexView } from './views/codex.js';
 import { settingsView } from './views/settings.js';
+import { setupView } from './views/setup.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
 import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, settleDrafts, startDrafts } from './drafts.js';
+import { STEPS } from './settings-draft.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -35,7 +37,7 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/settings', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
 
-/** Routes with a parameter, e.g. #/adventures/12, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
+/** Routes with a parameter, e.g. #/adventures/12, a step of its setup #/adventures/12/setup/story, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
 function paramRoute(path) {
   const calls = /^\/admin\/adventures\/(\d+)\/calls$/.exec(path);
   if (calls) return (app) => callLogView(app, Number(calls[1]));
@@ -45,6 +47,9 @@ function paramRoute(path) {
   if (call) return (app) => callDetailView(app, Number(call[1]));
   const adventure = /^\/adventures\/(\d+)$/.exec(path);
   if (adventure) return (app) => adventureView(app, Number(adventure[1]));
+  const setup = /^\/adventures\/(\d+)\/setup(?:\/(.*))?$/.exec(path);
+  // A step that does not exist leads to the checklist, which has the way to every step.
+  if (setup) return (app) => setupView(app, Number(setup[1]), STEPS.find((step) => step === setup[2]) ?? 'start');
   const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
   if (feed) return (app) => feedView(app, Number(feed[1]));
   const codex = /^\/adventures\/(\d+)\/codex$/.exec(path);
@@ -177,6 +182,7 @@ async function render(navigated = false, fromTop = false) {
   }
   app.current = view;
   main.replaceChildren(view);
+  view.shown?.();
   if (fromTop) window.scrollTo(0, 0);
   const heading = navigated === true ? main.querySelector('h1') : null;
   if (heading && !main.contains(document.activeElement)) {
