@@ -14,8 +14,8 @@
 # embedded in the background and a regenerated DM turn's retrieval lifted by the cosine (#24), the Codex read by a player without anything
 # DM-only and the host's pinned edit of a card that a later Archivist pass and the rebuild keep, and finishing closing the last chapter (#22),
 # the server settings and a
-# given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup), why a call to an unreachable provider failed (#65) and
-# Kestrel HTTPS from configuration. Needs bash, curl, python, openssl and GNU coreutils' timeout. Usage: build/smoke-test.sh <path-to-binary>
+# given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup), why a call to an unreachable provider failed (#65), the
+# fake LLM's connection log of a refused call (#78) and Kestrel HTTPS from configuration. Needs bash, curl, python, openssl and GNU coreutils' timeout. Usage: build/smoke-test.sh <path-to-binary>
 set -euo pipefail
 # fail() writes to the script's own stderr, kept here: a timeout ending the test inside a command run with 2>/dev/null still says why.
 exec 3>&2
@@ -35,12 +35,13 @@ export GhostQuill__TurnDeadlineMinimum="00:00:02"
 export GhostQuill__EmbeddingSweepInterval="00:00:01"
 export GhostQuill__EmbeddingBatchInterval="00:00:00.100"
 # A turn-final job may fail now and then (the Archivist's or a chapter close's call to the fake LLM failing for whatever reason; in #63, once
-# with connection_failed, cause unknown). It is tried again after a second, doubling, rather than after 30 s: the waits for the memory below
+# with connection_failed, probably for the reason found in #78, which is not proven). It is tried again after a second, doubling, rather than after 30 s: the waits for the memory below
 # then cover a retry or two.
 export GhostQuill__TurnFinalRetryDelay="00:00:01"
 PID=""
 LLM_PID=""
 LLM_PORT="${SMOKE_LLM_PORT:-5199}"
+LLM_LOG="$WORK/fake-llm.log"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # Waits for a process told to stop (await_exit <pid> <name>): one still there after EXIT_TIME seconds is killed, and the call returns 1, so
@@ -93,13 +94,15 @@ print(f"({failed} of {calls} calls" + (f", the last {LIMIT} shown)" if failed > 
 PY
 }
 
-# On failure, the server's last log lines and the failed LLM calls go along (the work folder is removed on exit), with the time, so a hang or a crash
-# can be told apart and a failed call explained.
+# On failure, the server's last log lines, the failed LLM calls and what the fake LLM saw of its connections (#78) go along (the work folder is removed
+# on exit), with the time, so a hang or a crash can be told apart and a failed call explained. A whole run logs about 300 lines of connections.
 fail() {
   echo "SMOKE FAIL ($(date -u +%H:%M:%S)): $*" >&3
   if [[ -f "$WORK/server.log" ]]; then echo "-- last lines of the server log:" >&3; tail -n 60 "$WORK/server.log" >&3; fi
   if [[ -n "$PID" ]] && ! kill -0 "$PID" 2>/dev/null; then echo "-- the server process is gone" >&3; fi
   failed_calls || true
+  if [[ -f "$LLM_LOG" ]]; then echo "-- last lines of the fake LLM's connection log:" >&3; tail -n 400 "$LLM_LOG" >&3; fi
+  if [[ -n "$LLM_PID" ]] && ! kill -0 "$LLM_PID" 2>/dev/null; then echo "-- the fake LLM's process is gone" >&3; fi
   exit 1
 }
 
@@ -197,7 +200,7 @@ STATUS="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST -H 'Sec-Fetch
 echo "== LLM stream relayed over SSE"
 PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || fail "python is needed for the fake LLM server"
-"$PYTHON" "$HERE/fake-llm.py" "$LLM_PORT" &
+FAKE_LLM_LOG="$LLM_LOG" "$PYTHON" "$HERE/fake-llm.py" "$LLM_PORT" &
 LLM_PID=$!
 wait_for curl -fsS --max-time "$PROBE_TIME" -X POST -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:${LLM_PORT}/v1/chat/completions" \
   || fail "fake LLM server did not start"
@@ -1068,6 +1071,15 @@ wait_for prints_failed_calls || { cat "$WORK/failed-calls.txt" >&2; fail "the fa
 cat "$WORK/failed-calls.txt"
 grep -q ' dm_turn, adventure 1, round 6: provider_error' "$WORK/failed-calls.txt" || fail "round 6's failed DM turn is not among the failed calls"
 if grep -q 'smoke-\|127\.0\.0\.1' "$WORK/failed-calls.txt"; then fail "the failed calls show a prompt, a key or an address"; fi
+# The fake LLM's side of a failed call, which fail() prints too (#78): the refused json_object of the JSON chat's fallback chain, step by step.
+"$PYTHON" - "$LLM_LOG" <<'PY' || fail "the fake LLM's connection log is wrong"
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+number = re.search(r"connection (\d+): read /v1/chat/completions, response_format json_object\n", text)[1]
+steps = re.findall(rf"^\d\d:\d\d:\d\d\.\d{{6}} connection {number}: (.*)$", text, re.M)
+assert steps == ["accepted", "headers /v1/chat/completions", "read /v1/chat/completions, response_format json_object", "answered 400", "closed"], steps
+assert "smoke-" not in text and "Drache" not in text, "the connection log shows a prompt or a key"
+PY
 
 echo "== Kestrel HTTPS from configuration"
 stop

@@ -150,10 +150,17 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
     /// <summary>How llama.cpp names a prompt too long for the loaded context; LM Studio nests it inside a string.</summary>
     private const string ContextOverflowMarker = "exceed_context_size_error";
 
+    /// <summary>
+    /// The app's HTTP client for LLM calls. Every call opens a connection of its own (#78): .NET would keep the connection of an HTTP/1.0 answer for the
+    /// next call, although the server closes it (dotnet/runtime#139164), and a call sent into it before the close arrives fails as
+    /// <c>connection_failed (ResponseEnded)</c>; .NET does not send a request with a body again. An HTTP/1.1 server closing an idle connection can hit
+    /// a call the same way. A <c>Connection: close</c> request header would not help, as .NET pools the connection all the same. Connecting costs little
+    /// next to a model's answer.
+    /// </summary>
     public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler
     {
         ConnectTimeout = TimeSpan.FromSeconds(15),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        PooledConnectionLifetime = TimeSpan.Zero,
         ConnectCallback = LoopbackFirst.ConnectAsync,
     })
     {
