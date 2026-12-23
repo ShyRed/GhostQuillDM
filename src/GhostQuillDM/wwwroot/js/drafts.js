@@ -274,6 +274,9 @@ export function draftNote(key, discard, { newer = () => null, words = (state) =>
  */
 export function keepDraft(form, key, { saved, read: readValues, write: writeForm, latest, separate = false, beside = null, savedAway = null, words = null }) {
   const isNewer = (state) => state === 'newer' || state === 'newerAgain';
+  /** What the note said before "still being saved", which it says again if that save changes nothing here. */
+  let before = '';
+  const standing = () => (state() === 'saving' ? before : state());
   const readForm = () => readValues(base);
   let refusal = null;
   const { node: note, show, state } = draftNote(key, () => {
@@ -309,7 +312,7 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
     : !same(now, from));
 
   const keep = (values) => setDraft(key, {
-    base, values, newer: isNewer(state()), ...(closed ? { closed } : {}), ...(state() === 'refused' ? { refused: refusal } : {}),
+    base, values, newer: isNewer(standing()), ...(closed ? { closed } : {}), ...(standing() === 'refused' ? { refused: refusal } : {}),
   });
 
   /** Whether this is the form of its draft that was made last. */
@@ -326,7 +329,7 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
     // A form that is gone must not say it, nor keep its older text, when another one is there.
     if (!isShown()) return true;
     // Each newer version changes the words, so the user sees that there is yet another one.
-    show(state() === 'newer' ? 'newerAgain' : 'newer');
+    show(standing() === 'newer' ? 'newerAgain' : 'newer');
     keep(readForm());
     return true;
   }
@@ -337,13 +340,15 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
       dropDrafts(key);
       if (state() !== 'discarded') show('');
     } else if (!same(values, drafts[key]?.values)) {
-      if (!isNewer(state()) && state() !== 'restored') show('unsaved');
+      if (isNewer(standing())) show(standing());
+      else if (state() !== 'restored') show('unsaved');
       keep(values);
     }
   }
 
   async function save(send) {
     if (saving.has(key)) {
+      before = standing();
       show('saving');
       return false;
     }
@@ -365,10 +370,10 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
     } catch (error) {
       // Who called says why, if their page is still there.
       if (!isShown() || !form.isConnected) forms.get(key)?.saveRefused(error);
-      else if (state() === 'saving') show('unsaved');
       throw error;
     } finally {
       saving.delete(key);
+      forms.get(key)?.saveOver();
     }
   }
 
@@ -424,7 +429,12 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
     keep(readForm());
   }
 
-  const me = { saveEnded, saveRefused, moveOnto, savedAway };
+  /** No save is under way any more. */
+  function saveOver() {
+    if (state() === 'saving') show(before);
+  }
+
+  const me = { saveEnded, saveRefused, saveOver, moveOnto, savedAway };
 
   function bringBack(draft) {
     const from = fitted(draft.base, saved);
@@ -469,7 +479,7 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
 /**
  * Stands in for a form that is not open: says (`text`) that it has unsaved changes and opens it (`open`, null while it cannot be), or drops them
  * and calls `discarded`, if given.
- * `update()` looks again, `hide()` is for when the form is open. `opening`: the page opens the form by itself, so screen readers are not told of
+ * `update(text)` looks again, and may say something else, `hide()` is for when the form is open. `opening`: the page opens the form by itself, so screen readers are not told of
  * a note that is gone at once.
  */
 export function waitingDraft(key, open, { text = t('draft.waiting'), discarded = null, opening = false } = {}) {
@@ -479,15 +489,20 @@ export function waitingDraft(key, open, { text = t('draft.waiting'), discarded =
     discarded();
   });
   discard?.setAttribute('aria-description', text);
+  const says = el('p', {}, text);
   const node = el('div', { class: 'msg msg-info draft-note' },
-    el('p', {}, text),
+    says,
     open && el('button', { type: 'button', class: 'btn btn-small', 'aria-description': text, onclick: open }, t('draft.continue')),
     discard);
   const show = (shown, told) => {
     node.hidden = !shown;
-    tellNote(`${key} waiting`, node, told ? text : null);
+    tellNote(`${key} waiting`, node, told ? says.textContent : null);
   };
-  const update = () => show(hasDraft(key), hasDraft(key));
+  const update = (next = text) => {
+    says.textContent = next;
+    discard?.setAttribute('aria-description', next);
+    show(hasDraft(key), hasDraft(key));
+  };
   show(hasDraft(key), hasDraft(key) && !opening);
   return { node, update, hide: () => show(false, false) };
 }

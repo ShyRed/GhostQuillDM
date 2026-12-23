@@ -300,6 +300,21 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Back_during_a_save_that_a_newer_version_stops_leaves_the_keyboard_at_the_provider()
+    {
+        var tab = Open(Providers).Press("Edit").Type("name", "typed");
+        (await _admin.PutAsJsonAsync($"/api/admin/providers/{_first}", Provider("elsewhere", "other-7b"))).EnsureSuccessStatusCode();
+        tab.Run("hold = 'GET /api/admin/providers';");
+        tab.PressIn("name", "Save").PressIn("name", "Back");
+        var opener = Focused(tab);
+        Assert.NotEqual("", opener);
+        tab.Run("release();");
+
+        Assert.Equal("elsewhere", (await ProviderAsync(_first)).Name);
+        Assert.Equal(opener, Focused(tab));
+    }
+
+    [Fact]
     public async Task A_refused_save_keeps_the_typed_key_in_its_field()
     {
         var tab = Open(Providers).Press("Edit").Type("name", "").Type("apiKey", "SECRET-KEY").PressIn("name", "Save");

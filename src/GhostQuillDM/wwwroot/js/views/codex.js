@@ -471,6 +471,10 @@ export async function codexView(app, id) {
       await load(t(done));
       if (closes || focusLost()) focusOpener(kind, ref);
     };
+    /** The Codex was drawn anew after the user had gone "Back": the button that had the keyboard is another one now. */
+    const keepKeyboard = () => {
+      if (focusLost()) focusOpener(kind, ref);
+    };
     /** Why nothing was saved; with another editor open, it says what was not. */
     const failed = (text) => showError({ text: isOpen() ? text : `${nameOf(key) ?? t('codex.entry')}: ${text}` });
     const draft = keepDraft(form, key, {
@@ -500,11 +504,15 @@ export async function codexView(app, id) {
         const saved = await save().catch((error) => (['card_changed', 'chapter_changed'].includes(error.code) ? save() : Promise.reject(error)));
         if (saved) await ended();
         else if (isOpen()) draft.note.scrollIntoView?.({ block: 'nearest' });
-        else if (draftNewer(key)) failed(t('draft.notSaved'));
+        else {
+          if (draftNewer(key)) failed(t('draft.notSaved'));
+          keepKeyboard();
+        }
       } catch (error) {
         // Not found: the entry is gone, or the whole adventure, which loading the Codex tells.
         const why = error.status === 404 && !error.text ? await load().then(() => ({ text: t(comesBack(kind) ? 'codex.entryAway' : 'codex.entryGone') }), (e) => e) : error;
         failed(why.text ?? errorText(why.code));
+        if (!isOpen()) keepKeyboard();
       }
     });
     open = { kind, ref, key, draft };

@@ -81,8 +81,8 @@ public sealed class BrowserTab : IDisposable
         elements.querySelectorAll = function (selector) { return all(this, (n) => matches(n, selector)); };
         elements.querySelector = function (selector) { return this.querySelectorAll(selector)[0] ?? null; };
         elements.removeEventListener = function (type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((l) => l !== listener); };
-        elements.dispatch = function (type) {
-          const event = { type, target: this, button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        elements.dispatch = function (type, details = {}) {
+          const event = { type, target: this, button: 0, ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
           const path = [];
           for (let n = this; n; n = n.parentNode) path.push(n);
           for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
@@ -146,7 +146,7 @@ public sealed class BrowserTab : IDisposable
         const minutes = new Map();
         let soon = [];
         const short = new Map();
-        globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else if (ms <= 1000) short.set(timers, callback); return timers; };
+        globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else if (ms <= 1500) short.set(timers, callback); return timers; };
         globalThis.passSecond = () => { const due = [...short.values()]; short.clear(); for (const callback of due) callback(); };
         globalThis.passMoment = () => { const due = soon; soon = []; for (const callback of due) callback(); };
         globalThis.clearTimeout = (id) => { short.delete(id); };
@@ -194,10 +194,10 @@ public sealed class BrowserTab : IDisposable
         globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
         globalThis.pressable = (label) => all(document.body, (n) => ['button', 'a'].includes(n.tag) && shown(n) && !n.disabled
           && (n.attributes['aria-label'] ?? n.textContent) === label);
-        globalThis.press = (label, index = 0) => {
+        globalThis.press = (label, index = 0, clicks = 1) => {
           const node = pressable(label)[index];
           if (!node) throw new Error(`nothing to press named ${label} on: ${page()}`);
-          const event = node.dispatch('click');
+          const event = node.dispatch('click', { detail: clicks });
           if (event.defaultPrevented) return;
           if (node.tag === 'a') location.hash = node.attributes.href;
           if (node.attributes.type === 'submit') formOf(node).dispatch('submit');
@@ -285,6 +285,13 @@ public sealed class BrowserTab : IDisposable
     public BrowserTab PressIn(string name, string label)
     {
         Run($"press({System.Text.Json.JsonSerializer.Serialize(label)}, pressable({System.Text.Json.JsonSerializer.Serialize(label)}).findIndex((n) => formOf(n) === formOf(named('{name}'))));");
+        return this;
+    }
+
+    /// <summary>A second or so passes: runs what the page does a moment later.</summary>
+    public BrowserTab PassSecond()
+    {
+        Run("passSecond();");
         return this;
     }
 

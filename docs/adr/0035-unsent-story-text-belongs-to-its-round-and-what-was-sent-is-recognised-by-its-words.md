@@ -4,10 +4,10 @@ The settings, the character sheets and the Codex keep what is typed into them un
 
 **The four forms keep their text as drafts in the browser tab, like every other form (#101), with rules of their own for the moment when the round moves on.**
 
-- **An action remembers the round and the character it was written for.** When either has moved on, the text stays in the action box, because most of it often still fits. The page says for which round it was written, and the first press on "Submit" only asks: "Really send for round 13?". The request names the round the page had checked, so the server refuses it if that round is over by then.
+- **An action remembers the round and the character it was written for.** When either has moved on, the text stays in the action box, because most of it often still fits. The page says for which round it was written, and the first press on "Submit" only asks: "Really send for round 13?". The request names the round the page had checked, so the server refuses it if that round is over by then. The press that raised the question does not answer it: a second click of a double click, a held key and a press within the next 0.6 seconds count for nothing.
 - **A shorter version and an edit of a DM turn belong to one round for good.** There is one draft per round. Once the round's DM turn has started, or the turn is final, the text can no longer be sent anywhere. It stays below, to be read and copied, until the user discards it.
 - **An action that was changed, or a DM turn that has a new version, is told like any newer version**: the text stays, the note says so, and the next save replaces the newer one. Until now the turn's editor had to load the new version first, which threw the host's text away.
-- **What was sent is recognised by its words.** An answer can be lost: by a reload, a broken connection, or because another tab sent the same text. So the page compares a draft with what the adventure has: the user's action in that round, their OOC messages since they began to write, the round's shorter versions, the turn's text. If the words are the same, it was sent, and the draft goes.
+- **What was sent is recognised by its words.** An answer can be lost: by a reload, a broken connection, or because another tab sent the same text. So the page compares a draft with what the adventure has: the user's action in that round, their OOC messages since they began to write, the round's shorter versions, the turn's text. If the words are the same, it was sent, and the draft goes. The stream that brings all this may be down together with the answer, so after a chat message without an answer the page asks the server for the newest messages before it posts again.
 
 ## Considered
 
@@ -18,6 +18,7 @@ The settings, the character sheets and the Codex keep what is typed into them un
 
 ## Consequences
 
+- A chat message can still arrive twice in one case: the request is still on its way when the page asks for the newest messages and finds nothing, and the user has pressed "Send" again. Only a key kept by the server would close that gap. An action, a shorter version or an edit sent twice is the same text in the same place.
 - Nothing about an unsent text goes to the server, so it cannot say that somebody is writing, and the text is only in the tab it was typed in.
 - The page can compare only with rounds it has loaded (the last three, and earlier ones the user asked for) and with the newest 50 messages. An answer lost longer ago is not recognised, and the text comes back as unsent, with its round named.
 - A text typed for an earlier round needs two presses, also when the player has looked at it.

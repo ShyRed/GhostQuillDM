@@ -744,6 +744,59 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData("newer")]
+    [InlineData("newer at the last moment")]
+    [InlineData("refused")]
+    public async Task Back_during_a_save_that_fails_leaves_the_keyboard_at_the_entry(string why)
+    {
+        async Task Elsewhere() => await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.");
+        if (why == "newer")
+        {
+            await Elsewhere();
+        }
+        else if (why == "refused")
+        {
+            tab.Type("name", "");
+        }
+        tab.Run($"hold = '{(why == "newer at the last moment" ? $"PUT /api/adventures/{_table.Id}/codex/cards/{_jorg}" : $"GET /api/adventures/{_table.Id}/codex")}';");
+        tab.PressIn("description", "Save").PressIn("description", "Back");
+        if (why == "newer at the last moment")
+        {
+            await Elsewhere();
+        }
+        tab.Run("release();");
+
+        Assert.NotEqual("Typed here.", (await CardAsync(_jorg)).Description);
+        Assert.Equal($"codex-card-{_jorg}", Focused(tab));
+    }
+
+    [Fact]
+    public async Task A_save_stopped_by_a_newer_version_does_not_leave_the_reopened_editor_saying_that_it_is_saving()
+    {
+        const string saving = "still being saved";
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.");
+        await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        // The check of the version is slow, and the page loads the Codex anew when the host comes back.
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/codex';");
+        tab.PressIn("description", "Save");
+        tab.Run("globalThis.first = release;");
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+        Assert.Contains(Newer, tab.Page);
+        tab.PressIn("description", "Save");
+        Assert.Contains(saving, tab.Page);
+        tab.Run("first();");
+
+        Assert.DoesNotContain(saving, tab.Page);
+        Assert.Contains(Newer, tab.Page);
+        Assert.True(tab.Offers("Discard changes"));
+        Assert.Equal("Changed elsewhere.", (await CardAsync(_jorg)).Description);
+        tab.PressIn("description", "Save");
+        Assert.Equal("Typed here.", (await CardAsync(_jorg)).Description);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_save_refused_while_the_user_was_away_says_why_when_they_are_back(bool backBefore)

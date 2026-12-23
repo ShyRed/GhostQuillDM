@@ -137,6 +137,7 @@ public sealed class PhasePanelTests : IDisposable
         Assert.Contains("You wrote this text for another character and did not send it.", text);
         Assert.Contains("Really send for round 2?", Run("find(panel.node, (n) => n.tag === 'form').dispatch('submit');"));
         Assert.Equal("0", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
+        Run("flushTimers();");
         Run("find(panel.node, (n) => n.tag === 'form').dispatch('submit');");
         Assert.Equal("1", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
     }
@@ -169,6 +170,7 @@ public sealed class PhasePanelTests : IDisposable
         const string press = "for (const listener of " + Box + ".listeners.keydown) listener({ key: 'Enter', ctrlKey: true, repeat: REPEAT, preventDefault() {} });";
 
         Run(press.Replace("REPEAT", "false", StringComparison.Ordinal));
+        Run("flushTimers();");
         Run(press.Replace("REPEAT", "true", StringComparison.Ordinal));
         Assert.Equal("0", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
         Run(press.Replace("REPEAT", "false", StringComparison.Ordinal));

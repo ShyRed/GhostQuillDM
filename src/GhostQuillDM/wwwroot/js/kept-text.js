@@ -20,7 +20,7 @@ async function copy(area) {
 
 /**
  * Text the user typed that can no longer be sent (#101): `says` why, and it stays to be read and copied until `discard`. `label` names the text.
- * Returns the `node`, and `focus()` for when the form that held the text goes away with the keyboard in it.
+ * Returns the `node`, `says` as it was given, and `focus()` for when the form that held the text goes away with the keyboard in it.
  */
 export function keptText(says, label, text, discard) {
   const area = el('textarea', { rows: 6, readonly: true, 'aria-label': label });
@@ -33,5 +33,5 @@ export function keptText(says, label, text, discard) {
   const node = el('div', { class: 'kept-text' },
     message('info', says), area,
     el('div', { class: 'actions' }, button, confirmButton(t('kept.discard'), t('draft.discardConfirm'), discard), status));
-  return { node, focus: () => area.focus({ preventScroll: true }) };
+  return { node, says, focus: () => area.focus({ preventScroll: true }) };
 }
