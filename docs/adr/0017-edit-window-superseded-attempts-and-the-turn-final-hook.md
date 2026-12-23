@@ -46,7 +46,7 @@ We chose an outbox over "run the hooks, then mark them handled" because that ver
 ## Consequences
 
 - Migration 0008 adds `dm_turns.kind`, `rounds.final_dm_turn_id`, `final_at`, `turn_final_jobs` and `dm_turn_reads`. Rounds already played are made final up to the one whose next round has an action or a DM turn, and a finished adventure's last written round too. They get no jobs, since nothing was attached to the hook before #10. The latest turn of an adventure under way (or paused) stays in its window.
-- Every version of a turn stays in the feed, edits included, each with its full text, so a host who edits often makes every browser's full replay longer. That is accepted: edits are rate-limited, and the feed is the record of what everyone saw.
+- Every version of a turn stays in the feed, edits included, each with its full text, so a host who edits often makes a full replay longer. That is accepted: edits are rate-limited, and the feed is the record of what everyone saw. A slice of the story has only the version that counts ([ADR-0032](0032-the-story-is-read-in-slices-cut-from-the-feed-by-round-and-a-stream-goes-on-where-the-slice-ends.md)), so a browser that reads slices is not sent the superseded ones.
 - A paused adventure's window can stay open indefinitely; the host may still edit then, not regenerate.
 - Only final turns may change game state or memory. #13 and #17 hook in here rather than at the DM turn being stored.
 - A regeneration's cost is an interactive LLM job like any DM turn; the host's regenerate and edit share the action rate limit.
