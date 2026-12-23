@@ -16,6 +16,7 @@
 # the server settings and a
 # given-up turn final job listed and skipped (#30), "Backup now" (SQLite online backup), why a call to an unreachable provider failed (#65), the
 # fake LLM's connection log of a refused call (#78) and Kestrel HTTPS from configuration. Needs bash, curl, python, openssl and GNU coreutils' timeout. Usage: build/smoke-test.sh <path-to-binary>
+# SMOKE_VERSION, if set, is the version the binary must have (without its commit), e.g. 0.1.0 for a release (#80).
 set -euo pipefail
 # fail() writes to the script's own stderr, kept here: a timeout ending the test inside a command run with 2>/dev/null still says why.
 exec 3>&2
@@ -170,6 +171,9 @@ echo "== self-check"
 timeout "$SLOW_TIME" "$BIN" --self-check | tee "$WORK/self-check.json" || fail_bounded $? "the self-check" "the self-check failed"
 grep -q '"nativeAot":true' "$WORK/self-check.json" || fail "binary is not native AOT"
 grep -q '"allPassed":true' "$WORK/self-check.json" || fail "platform checks failed"
+# Up to the commit: "0.1.0+<commit>", whose + is written as \u002B here.
+version="$(sed -nE 's/.*"version":"([^"\\+]+).*/\1/p' "$WORK/self-check.json")"
+if [[ -z "$version" || "$version" != "${SMOKE_VERSION:-$version}" ]]; then fail "the binary's version is '$version', expected ${SMOKE_VERSION:-any}"; fi
 
 echo "== start"
 start

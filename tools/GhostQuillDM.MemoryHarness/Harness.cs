@@ -1,5 +1,5 @@
 using System.Globalization;
-using System.Reflection;
+using GhostQuillDM.Diagnostics;
 
 namespace GhostQuillDM.MemoryHarness;
 
@@ -48,13 +48,11 @@ public static class Harness
     }
 
     /// <summary>
-    /// The server's version and the commit it was built from, as its assembly's informational version says (<c>1.0.0+&lt;commit&gt;</c>: the SDK
-    /// adds the commit when it builds from a git checkout); "unknown" without one.
+    /// The server's version and the commit it was built from (<see cref="SystemChecks.Version"/>); the commit is "unknown" without one.
     /// </summary>
     public static (string Version, string Commit) AppVersion()
     {
-        var informational = typeof(StoryNames).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-        return informational.Split('+', 2) is [var version, var commit] ? (version, commit) : (informational, "unknown");
+        return SystemChecks.Version.Split('+', 2) is [var version, var commit] ? (version, commit) : (SystemChecks.Version, "unknown");
     }
 
     /// <summary>A model id as part of a folder name: its letters and digits, every other run of characters one dash ("ibm/granite-4.1-8b": "ibm-granite-4-1-8b").</summary>

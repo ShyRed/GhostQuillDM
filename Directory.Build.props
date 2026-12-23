@@ -6,5 +6,7 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- A release gets its version from its tag (-p:Version=..., see .github/workflows/ci.yml); every other build is this one. -->
+    <Version>0.0.0-dev</Version>
   </PropertyGroup>
 </Project>

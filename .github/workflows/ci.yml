@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      tag:
+        description: The release's tag (v1.2.3), which gives the binaries their version. Empty for every other build.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -51,10 +56,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
       # TreatWarningsAsErrors (Directory.Build.props) turns every trim/AOT warning into a build failure.
       - name: Publish
-        run: dotnet publish src/GhostQuillDM -c Release -r ${{ matrix.rid }} -o artifacts/publish/${{ matrix.rid }}
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: dotnet publish src/GhostQuillDM -c Release -r ${{ matrix.rid }} -o artifacts/publish/${{ matrix.rid }} ${TAG:+"-p:Version=${TAG#v}"}
+      # The expected version comes from the run's own tag, not from the input above, so a release whose version got lost on the way fails here (#80).
       - name: Smoke test the native binary
         shell: bash
-        run: build/smoke-test.sh artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then export SMOKE_VERSION="${GITHUB_REF_NAME#v}"; else export SMOKE_VERSION=0.0.0-dev; fi
+          build/smoke-test.sh artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}
       - uses: actions/upload-artifact@v7
         with:
           name: ghostquilldm-${{ matrix.rid }}
@@ -62,4 +73,5 @@ jobs:
             artifacts/publish/${{ matrix.rid }}/${{ matrix.exe }}
             artifacts/publish/${{ matrix.rid }}/*e_sqlite3*
             artifacts/publish/${{ matrix.rid }}/appsettings.json
+            artifacts/publish/${{ matrix.rid }}/licenses/
           if-no-files-found: error
