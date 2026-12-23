@@ -43,12 +43,36 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     private readonly ConcurrentDictionary<(long ProviderId, string BaseUrl, string Model), string> _jsonModes = new();
 
     /// <summary>
+    /// The parameter that caps a reply per provider, base URL and model, once a server refused the other one and took this (#82); kept in memory
+    /// only, like <see cref="_jsonModes"/>. Streamed calls and JSON chats share it.
+    /// </summary>
+    private readonly ConcurrentDictionary<(long ProviderId, string BaseUrl, string Model), TokenCapParameter> _capParameters = new();
+
+    private static (long ProviderId, string BaseUrl, string Model) KeyOf(LlmTarget target) =>
+        (target.ProviderId, target.Endpoint.BaseUrl, target.Endpoint.Model);
+
+    /// <summary>The cap in the parameter known to work for the target, <c>max_tokens</c> until one is refused.</summary>
+    private TokenCap CapFor(LlmTarget target, int? maxTokens) =>
+        new(maxTokens, _capParameters.GetValueOrDefault(KeyOf(target), TokenCapParameter.MaxTokens));
+
+    /// <summary>After a call the server answered: if it had been refused the other parameter first, this one is the one to start with from now on.</summary>
+    private void RememberCap(LlmTarget target, TokenCap cap)
+    {
+        if (cap.Repeated)
+        {
+            _capParameters[KeyOf(target)] = cap.Parameter;
+        }
+    }
+
+    /// <summary>
     /// Queues a chat completion as an LLM job and streams the reply once it runs. The job holds its provider slot until the
     /// stream ends or is disposed, so consume it with <c>await foreach</c>.
     /// <list type="bullet">
     /// <item><paramref name="call"/> says what the call is for and which adventure it belongs to; the call log records it.</item>
-    /// <item><paramref name="maxTokens"/>, if given, caps the reply's length.</item>
-    /// <item><paramref name="callTimeout"/>, if given, caps how long the call may run once it has left the queue; past it, the call
+    /// <item><paramref name="maxTokens"/>, if given, caps the reply's length, reasoning included. A server that refuses the parameter it is sent
+    /// in gets the call once more with the other one (<see cref="TokenCap"/>, ADR-0020), as a call log entry of its own; the one that works is
+    /// remembered per provider and model.</item>
+    /// <item><paramref name="callTimeout"/>, if given, caps how long the call may run once it has left the queue, such a repeat included; past it, the call
     /// fails with the code <c>timeout</c>. The wait in the queue does not count: it depends on other callers, and only cancelling
     /// <paramref name="ct"/> ends it.</item>
     /// </list>
@@ -66,45 +90,70 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
     }
 
-    /// <summary>Streams the call and records it in the call log when it ends, however it ends.</summary>
+    /// <summary>
+    /// Streams the call and records it in the call log when it ends, however it ends; a call whose cap's parameter is refused is recorded as such and
+    /// repeated once with the other one, in the same job. The refusal is an HTTP error, so nothing of the first try has been passed on.
+    /// </summary>
     private async IAsyncEnumerable<LlmStreamEvent> RecordedAsync(LlmTarget target, LlmCallInfo call, IReadOnlyList<ChatMessage> messages,
         int? maxTokens, TimeSpan? callTimeout, TimeSpan queued, [EnumeratorCancellation] CancellationToken ct)
     {
-        var record = new CallRecorder(clock, target, call, messages, maxTokens, jsonMode: null, queued);
-        try
+        var started = clock.GetTimestamp();
+        var cap = CapFor(target, maxTokens);
+        while (true)
         {
-            var stream = callTimeout is { } limit
-                ? TimedAsync(target.Endpoint, messages, maxTokens, limit, ct)
-                : client.StreamChatAsync(target.Endpoint, messages, maxTokens, ct);
-            await using var events = stream.GetAsyncEnumerator(ct);
-            while (true)
+            var refused = false;
+            var record = new CallRecorder(clock, target, call, messages, maxTokens, jsonMode: null, queued);
+            try
             {
-                try
+                var stream = callTimeout is { } limit
+                    ? TimedAsync(target.Endpoint, messages, cap, limit, limit - clock.GetElapsedTime(started), ct)
+                    : client.StreamChatAsync(target.Endpoint, messages, cap, ct);
+                await using var events = stream.GetAsyncEnumerator(ct);
+                while (true)
                 {
-                    if (!await events.MoveNextAsync())
+                    try
                     {
+                        if (!await events.MoveNextAsync())
+                        {
+                            break;
+                        }
+                    }
+                    catch (LlmException ex) when (cap.IsRefusedBy(ex))
+                    {
+                        record.Fail(ex, CallOutcomes.TokenCapUnsupported);
+                        refused = true;
                         break;
                     }
+                    catch (LlmException ex)
+                    {
+                        record.Fail(ex);
+                        throw;
+                    }
+                    catch (HttpRequestException ex)
+                    {
+                        record.Fail(ex);
+                        throw;
+                    }
+                    record.Observe(events.Current);
+                    yield return events.Current;
                 }
-                catch (LlmException ex)
+                if (!refused)
                 {
-                    record.Fail(ex);
-                    throw;
+                    record.End(CallOutcomes.Ok);
+                    RememberCap(target, cap);
                 }
-                catch (HttpRequestException ex)
-                {
-                    record.Fail(ex);
-                    throw;
-                }
-                record.Observe(events.Current);
-                yield return events.Current;
             }
-            record.End(CallOutcomes.Ok);
-        }
-        finally
-        {
-            // A caller that stopped listening, or a cancellation, leaves the outcome "cancelled".
-            Record(record, call, target.ProviderId);
+            finally
+            {
+                // A caller that stopped listening, or a cancellation, leaves the outcome "cancelled".
+                Record(record, call, target.ProviderId);
+            }
+            if (!refused)
+            {
+                yield break;
+            }
+            cap = cap.InOtherParameter();
+            queued = TimeSpan.Zero;
         }
     }
 
@@ -124,13 +173,13 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
     }
 
-    /// <summary>Streams the call, starting its clock now (it has just left the queue).</summary>
-    private async IAsyncEnumerable<LlmStreamEvent> TimedAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, int? maxTokens,
-        TimeSpan limit, [EnumeratorCancellation] CancellationToken ct)
+    /// <summary>Streams the call, whose cap of <paramref name="limit"/> has <paramref name="left"/> to run (all of it, but for a repeated call).</summary>
+    private async IAsyncEnumerable<LlmStreamEvent> TimedAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, TokenCap cap,
+        TimeSpan limit, TimeSpan left, [EnumeratorCancellation] CancellationToken ct)
     {
-        using var timer = new CancellationTokenSource(limit, clock);
+        using var timer = new CancellationTokenSource(left > TimeSpan.Zero ? left : TimeSpan.Zero, clock);
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
-        await using var events = client.StreamChatAsync(endpoint, messages, maxTokens, call.Token).GetAsyncEnumerator(call.Token);
+        await using var events = client.StreamChatAsync(endpoint, messages, cap, call.Token).GetAsyncEnumerator(call.Token);
         while (true)
         {
             try
@@ -158,6 +207,8 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// <item>Every mode puts the schema into the system message (llama.cpp does not add it to the prompt), with an instruction in
     /// <paramref name="language"/> (the adventure language; prompt templates <c>json-instruction</c> and <c>json-retry</c>), and reads the
     /// reply tolerantly: a <c>```json</c> fence is stripped and the outermost <c>{…}</c> taken.</item>
+    /// <item>A server that refuses the parameter <paramref name="maxTokens"/> is sent in gets the same call once more with the other one, in the
+    /// same mode, as a streamed call does (<see cref="TokenCap"/>); neither refusal is taken for the other.</item>
     /// <item>A 400 or 422 about the schema itself (not the format's type) fails as <c>invalid_schema</c> and is not remembered.</item>
     /// <item>A reply that does not match the schema (checked by <see cref="JsonSchema.Validate"/>) gets one retry that tells the model what
     /// was wrong; if that fails too, <c>invalid_json_reply</c>.</item>
@@ -323,7 +374,8 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     private async Task<JsonChatResult<T>> JsonChainAsync<T>(LlmTarget target, LlmCallInfo call, string language, IReadOnlyList<ChatMessage> messages,
         JsonSchemas schema, JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, TimeSpan queued, CancellationToken ct)
     {
-        var key = (target.ProviderId, target.Endpoint.BaseUrl, target.Endpoint.Model);
+        var key = KeyOf(target);
+        var cap = CapFor(target, maxTokens);
         var mode = _jsonModes.GetValueOrDefault(key, JsonModes.JsonSchema);
         var prompt = WithSchema(messages, schema.Sent, language);
         JsonAttempt<T> first;
@@ -331,8 +383,13 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         {
             try
             {
-                first = await JsonCallAsync(target, call, prompt, schema, typeInfo, maxTokens, callTimeout, mode, queued, ct);
+                first = await JsonCallAsync(target, call, prompt, schema, typeInfo, cap, callTimeout, mode, queued, ct);
                 break;
+            }
+            catch (LlmException ex) when (cap.IsRefusedBy(ex))
+            {
+                cap = cap.InOtherParameter();
+                queued = TimeSpan.Zero;
             }
             catch (LlmException ex) when (RejectsMode(ex, mode))
             {
@@ -341,6 +398,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
                 queued = TimeSpan.Zero;
             }
         }
+        RememberCap(target, cap);
         if (first.Error is null)
         {
             return new JsonChatResult<T>(first.Value!, mode, Retried: false, first.Completion.Model);
@@ -353,7 +411,8 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             new("assistant", first.Completion.Content),
             new("user", PromptTemplates.Render(language, "json-retry", new Dictionary<string, string> { ["error"] = first.Error })),
         ];
-        var second = await JsonCallAsync(target, call with { Retry = true }, retry, schema, typeInfo, maxTokens, callTimeout, mode, TimeSpan.Zero, ct);
+        var second = await JsonCallAsync(target, call with { Retry = true }, retry, schema, typeInfo, cap with { Repeated = true }, callTimeout, mode, TimeSpan.Zero,
+            ct);
         if (second.Error is null)
         {
             return new JsonChatResult<T>(second.Value!, mode, Retried: true, second.Completion.Model);
@@ -364,15 +423,20 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
 
     /// <summary>One HTTP call of the JSON chat, its reply read and checked, recorded in the call log with the outcome of that check.</summary>
     private async Task<JsonAttempt<T>> JsonCallAsync<T>(LlmTarget target, LlmCallInfo call, IReadOnlyList<ChatMessage> messages, JsonSchemas schema,
-        JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, string mode, TimeSpan queued, CancellationToken ct)
+        JsonTypeInfo<T> typeInfo, TokenCap cap, TimeSpan callTimeout, string mode, TimeSpan queued, CancellationToken ct)
     {
-        var record = new CallRecorder(clock, target, call, messages, maxTokens, mode, queued);
+        var record = new CallRecorder(clock, target, call, messages, cap.Tokens, mode, queued);
         try
         {
             LlmCompletion completion;
             try
             {
-                completion = await TimedChatAsync(target.Endpoint, messages, maxTokens, FormatFor(mode, schema.Sent), callTimeout, ct);
+                completion = await TimedChatAsync(target.Endpoint, messages, cap, FormatFor(mode, schema.Sent), callTimeout, ct);
+            }
+            catch (LlmException ex) when (cap.IsRefusedBy(ex))
+            {
+                record.Fail(ex, CallOutcomes.TokenCapUnsupported);
+                throw;
             }
             catch (LlmException ex) when (RejectsMode(ex, mode))
             {
@@ -426,18 +490,18 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
     }
 
-    private async Task<LlmCompletion> TimedChatAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, int? maxTokens, ResponseFormat? format,
-        TimeSpan cap, CancellationToken ct)
+    private async Task<LlmCompletion> TimedChatAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, TokenCap cap, ResponseFormat? format,
+        TimeSpan limit, CancellationToken ct)
     {
-        using var timer = new CancellationTokenSource(cap, clock);
+        using var timer = new CancellationTokenSource(limit, clock);
         using var call = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
         try
         {
-            return await client.ChatAsync(endpoint, messages, maxTokens, format, call.Token);
+            return await client.ChatAsync(endpoint, messages, cap, format, call.Token);
         }
         catch (OperationCanceledException) when (timer.IsCancellationRequested && !ct.IsCancellationRequested)
         {
-            throw TimedOut(cap);
+            throw TimedOut(limit);
         }
     }
 

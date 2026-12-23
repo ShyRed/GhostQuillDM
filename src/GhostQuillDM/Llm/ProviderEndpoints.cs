@@ -180,7 +180,7 @@ public static class ProviderEndpoints
 
     /// <summary>Streams a completion from the provider's narration model to the browser, token by token.</summary>
     private static async Task<Results<ServerSentEventsResult<StreamEvent>, NotFound<ApiError>>> TestStream(
-        long id, string? prompt, ProviderStore store, LlmGateway llm, CancellationToken ct)
+        long id, string? prompt, ProviderStore store, LlmGateway llm, IOptions<GhostQuillOptions> options, CancellationToken ct)
     {
         if (prompt?.Length > MaxTestPromptChars)
         {
@@ -197,19 +197,22 @@ public static class ProviderEndpoints
             // The Data Protection keys that encrypted the API key are gone (e.g. the keys folder was not restored).
             return TypedResults.ServerSentEvents(Single(new StreamEvent(Error: "api_key_unreadable")));
         }
-        if (target is null)
+        if (target is null || await store.GetAsync(id, ct) is not { } provider)
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
+        // The cap of a DM call, no more: a model that refuses it, or thinks past it, fails here rather than when an adventure starts (#82).
+        var cap = DmPrompts.ReplyReserve(provider.ContextSize, options.Value.DmMaxTokens);
         ChatMessage[] messages = [new("user", string.IsNullOrWhiteSpace(prompt) ? DefaultTestPrompt : prompt)];
         // An admin is waiting for the answer, so the test runs with the priority of a DM turn.
         return TypedResults.ServerSentEvents(Relay(
-            llm.StreamChatAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), messages), target.Endpoint.Model, ct));
+            llm.StreamChatAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), messages, cap),
+            target.Endpoint.Model, ct));
     }
 
     /// <summary>
     /// Asks the provider's utility model for a small JSON object through the JSON chat's fallback chain (spec §7: the utility model must
-    /// answer in JSON), and says which mode worked. Errors come back as codes in the body, like the stream test's. The prompt is in the
+    /// answer in JSON), with the Archivist's token cap, and says which mode worked. Errors come back as codes in the body, like the stream test's. The prompt is in the
     /// admin's UI language, as there is no adventure.
     /// </summary>
     private static async Task<Results<Ok<JsonTestResponse>, NotFound<ApiError>>> TestJson(long id, HttpContext http, ProviderStore store,
@@ -226,7 +229,7 @@ public static class ProviderEndpoints
         {
             return TypedResults.Ok(new JsonTestResponse(string.Empty, Error: "api_key_unreadable"));
         }
-        if (target is null)
+        if (target is null || await store.GetAsync(id, ct) is not { } provider)
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
@@ -234,7 +237,8 @@ public static class ProviderEndpoints
         try
         {
             var result = await llm.ChatJsonAsync(target, LlmJobPriority.Interactive, new LlmCallInfo(LlmPurposes.ProviderTest), language,
-                JsonTestMessages(language), JsonTestSchema, AppJsonContext.Default.JsonTestReply, ct: ct);
+                JsonTestMessages(language), JsonTestSchema, AppJsonContext.Default.JsonTestReply,
+                ArchivistPrompts.MaxTokens(provider.UtilityContext), ct: ct);
             return TypedResults.Ok(new JsonTestResponse(requested, result.Mode, result.Retried, result.Model,
                 result.Model is { } answered && !LlmModels.Same(requested, answered), result.Value));
         }
@@ -295,12 +299,14 @@ public static class ProviderEndpoints
 
     /// <summary>
     /// Relays a streamed completion to the browser: its text, its usage, and a warning event when the model that answered is not
-    /// <paramref name="requestedModel"/>. A reasoning model's thinking is not relayed.
+    /// <paramref name="requestedModel"/>. A reasoning model's thinking is not relayed; one that spent the whole cap on it, so no text came, ends as
+    /// <c>empty_reply_cut_off</c>, as a DM turn would.
     /// </summary>
     internal static async IAsyncEnumerable<SseItem<StreamEvent>> Relay(
         IAsyncEnumerable<LlmStreamEvent> stream, string requestedModel, [EnumeratorCancellation] CancellationToken ct)
     {
         await using var events = stream.GetAsyncEnumerator(ct);
+        var (text, cutOff) = (false, false);
         while (true)
         {
             SseItem<StreamEvent> next;
@@ -310,6 +316,8 @@ public static class ProviderEndpoints
                 {
                     break;
                 }
+                text |= events.Current is LlmTextDelta { Text: var piece } && !string.IsNullOrWhiteSpace(piece);
+                cutOff |= events.Current is LlmFinish { Reason: "length" };
                 if (events.Current is LlmFinish or LlmReasoningDelta
                     || (events.Current is LlmModel same && LlmModels.Same(requestedModel, same.Model)))
                 {
@@ -338,6 +346,8 @@ public static class ProviderEndpoints
                 yield break;
             }
         }
-        yield return new SseItem<StreamEvent>(new StreamEvent(), "done");
+        yield return cutOff && !text
+            ? new SseItem<StreamEvent>(new StreamEvent(Error: LlmErrors.EmptyReplyCutOff), "error")
+            : new SseItem<StreamEvent>(new StreamEvent(), "done");
     }
 }

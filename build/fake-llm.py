@@ -36,6 +36,8 @@ to make it slow, for trying a DM turn that waits for it.
 Closing a chapter (#21): the chapter summary's JSON chat, recognised by "chapter_summary" in its schema, gets a summary in the adventure
 language that says "fake-chapter-summary" and names the chapter's number and rounds; the synopsis's, recognised by "story_synopsis", gets
 one that says "fake-synopsis" and how many chapters it read. A chapter whose record holds "chapter-fail" gets HTTP 500 (the outbox retries it).
+A model whose name contains "no-max-tokens" refuses max_tokens with HTTP 400, as OpenAI's o-series and GPT-5 are reported to (#82), and answers a
+request with max_completion_tokens.
 Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
 answers an unknown model with the one it has loaded (for trying the provider test's warning).
 POST /v1/embeddings (#24) answers as LM Studio does: a vector per input, in order, usage 0. A vector is the input's words (lower case, without
@@ -411,6 +413,11 @@ class Handler(BaseHTTPRequestHandler):
                 "model": answering_model(body),
                 "usage": {"prompt_tokens": 0, "total_tokens": 0},
             })
+            return
+        if "max_tokens" in body and "no-max-tokens" in body.get("model", ""):
+            self.answer(400, {"error": {
+                "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+                "type": "invalid_request_error", "param": "max_tokens", "code": "unsupported_parameter"}})
             return
         messages = body.get("messages", [{}])
         prompt = messages[-1].get("content", "")

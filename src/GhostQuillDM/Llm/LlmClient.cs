@@ -117,6 +117,9 @@ public sealed class LlmException(string code, string message, int? status = null
     /// <summary>The provider's own error code (or type) from an <c>http_error</c>'s body, e.g. <c>insufficient_quota</c>; never shown or logged.</summary>
     public string? ProviderCode { get; init; }
 
+    /// <summary>The request parameter an <c>http_error</c>'s body blames (<c>param</c>), e.g. <c>max_tokens</c>; never shown or logged.</summary>
+    public string? ProviderParameter { get; init; }
+
     /// <summary>What a <c>timeout</c> waited for in vain, or that the stream ended early; null for every other failure.</summary>
     public LlmFailureKind? Kind { get; init; }
 
@@ -171,11 +174,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
     public async IAsyncEnumerable<LlmStreamEvent> StreamChatAsync(
         LlmEndpoint endpoint,
         IReadOnlyList<ChatMessage> messages,
-        int? maxTokens = null,
+        TokenCap cap = default,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: true, StreamOptions: new StreamOptions(IncludeUsage: true),
-            MaxTokens: maxTokens);
+            MaxTokens: MaxTokens(cap), MaxCompletionTokens: MaxCompletionTokens(cap));
         using var request = Request(endpoint, body, "text/event-stream");
         using var response = await SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
@@ -257,10 +260,11 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
     /// One chat completion, not streamed (for JSON replies, which are of no use until complete). <paramref name="responseFormat"/>, if given,
     /// asks for JSON (<c>json_schema</c> or <c>json_object</c>). An HTTP 200 whose body is only an error is an error too.
     /// </summary>
-    public async Task<LlmCompletion> ChatAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, int? maxTokens = null,
+    public async Task<LlmCompletion> ChatAsync(LlmEndpoint endpoint, IReadOnlyList<ChatMessage> messages, TokenCap cap = default,
         ResponseFormat? responseFormat = null, CancellationToken ct = default)
     {
-        var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: false, MaxTokens: maxTokens, ResponseFormat: responseFormat);
+        var body = new ChatCompletionRequest(endpoint.Model, messages, Stream: false, MaxTokens: MaxTokens(cap), ResponseFormat: responseFormat,
+            MaxCompletionTokens: MaxCompletionTokens(cap));
         using var request = Request(endpoint, body, "application/json");
         using var response = await SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
@@ -330,6 +334,10 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         }
         return new LlmEmbeddings([.. ordered.Select(d => d.Embedding!)], reply.Model, reply.Usage);
     }
+
+    private static int? MaxTokens(TokenCap cap) => cap.Parameter == TokenCapParameter.MaxTokens ? cap.Tokens : null;
+
+    private static int? MaxCompletionTokens(TokenCap cap) => cap.Parameter == TokenCapParameter.MaxCompletionTokens ? cap.Tokens : null;
 
     /// <summary>Joins the admin-entered base URL (e.g. http://127.0.0.1:11434/v1) with the endpoint path.</summary>
     internal static Uri ChatCompletionsUrl(string baseUrl) => new(baseUrl.TrimEnd('/') + "/chat/completions");
@@ -478,6 +486,7 @@ public sealed class LlmClient(HttpClient http, TimeSpan idleTimeout, TimeProvide
         {
             RetryAfter = RetryAfterOf(response),
             ProviderCode = code ?? error?.Type,
+            ProviderParameter = error?.Param,
         };
     }
 

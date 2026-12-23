@@ -344,6 +344,10 @@ _Avoid_: Cost, consumption
 An LLM call whose reply is one JSON object matching a schema, used for structured background work (the Archivist). It steps down a **fallback chain** of **JSON modes** (`json_schema`, `json_object`, then none with the schema in the prompt) when the server rejects one, remembers the mode that works per provider and model, and tries once more when the reply does not match the schema.
 _Avoid_: Structured output call, function call
 
+**Token cap**:
+The most tokens an LLM call's reply may have, a reasoning model's thinking included. A server that refuses the parameter it is sent in gets the call once more with the other one, which is remembered per provider and model.
+_Avoid_: Token budget (that is the prompt's)
+
 **Embeddings**:
 A provider's optional endpoint that turns a memory, or a round's query, into a vector: its model, the vectors' dimension and a prefix scheme. With it, retrieval also scores how alike each memory and the round are (their **cosine**), less than a match of words; without it, or before the memories have vectors of the current model and scheme, retrieval is the search alone. Memories are embedded in the background after they are archived, and those from before the endpoint are **backfilled**; a change of model or scheme makes them be embedded again. A memory the endpoint refuses on its own is skipped for a while, and the others still get their vectors.
 _Avoid_: Semantic search, RAG, vector index

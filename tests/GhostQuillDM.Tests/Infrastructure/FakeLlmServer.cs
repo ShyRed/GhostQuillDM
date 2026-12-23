@@ -433,6 +433,48 @@ public sealed class FakeLlmServer : IAsyncDisposable
     public static Func<HttpContext, Task> RejectResponseFormat() =>
         HttpError(400, """{"error":"'response_format.type' must be 'json_schema' or 'text'"}""");
 
+    /// <summary>Which parameters cap a request's reply (<c>max_tokens</c>, <c>max_completion_tokens</c>), comma-separated; null without a cap.</summary>
+    public static string? TokenCapOf(JsonElement body) =>
+        string.Join(",", new[] { "max_tokens", "max_completion_tokens" }.Where(p => body.TryGetProperty(p, out _))) is { Length: > 0 } sent ? sent : null;
+
+    /// <summary>How OpenAI is reported to refuse a parameter its model does not take (#82); <paramref name="use"/> is the one it names instead.</summary>
+    public static Func<HttpContext, Task> RejectParameter(string parameter, string use) => HttpError(400,
+        $$$"""{"error":{"message":"Unsupported parameter: '{{{parameter}}}' is not supported with this model. Use '{{{use}}}' instead.","type":"invalid_request_error","param":"{{{parameter}}}","code":"unsupported_parameter"}}""");
+
+    /// <summary>A model that refuses <c>max_tokens</c>, as OpenAI's o-series and GPT-5 are reported to (#82), and answers every other request with <paramref name="script"/>.</summary>
+    public static Func<HttpContext, Task> RefusingMaxTokens(Func<HttpContext, Task> script) =>
+        Route(body => body.TryGetProperty("max_tokens", out _), RejectParameter("max_tokens", "max_completion_tokens"), script);
+
+    /// <summary>A model that refuses both parameters, whichever a request has.</summary>
+    public static Func<HttpContext, Task> RefusingEveryCap(Func<HttpContext, Task> script) =>
+        RefusingMaxTokens(Route(body => TokenCapOf(body) is not null, RejectParameter("max_completion_tokens", "max_tokens"), script));
+
+    /// <summary>
+    /// A model that thinks for <paramref name="tokens"/> tokens before it writes, hidden as OpenAI hides it (only the usage tells): a request whose
+    /// cap leaves nothing after that gets an empty reply that ends with <c>length</c>, every other one <paramref name="script"/>.
+    /// </summary>
+    public static Func<HttpContext, Task> Thinking(int tokens, Func<HttpContext, Task> script) => async context =>
+    {
+        var body = BodyOf(context);
+        if (TokenCapOf(body) is not { } parameter || (body.GetProperty(parameter).GetInt32() is var cap && cap > tokens))
+        {
+            await script(context);
+            return;
+        }
+        if (body.GetProperty("stream").GetBoolean())
+        {
+            await Stream(Finish("length"), UsageWithReasoning(100, cap, cap), "[DONE]")(context);
+            return;
+        }
+        context.Response.ContentType = "application/json";
+        await context.Response.WriteAsync(JsonSerializer.Serialize(new
+        {
+            model = "fake-7b",
+            choices = new[] { new { index = 0, message = new { role = "assistant", content = "" }, finish_reason = "length" } },
+            usage = new { prompt_tokens = 100, completion_tokens = cap, total_tokens = 100 + cap, completion_tokens_details = new { reasoning_tokens = cap } },
+        }));
+    };
+
     /// <summary>Drops the connection before any response (a provider that crashes as the request arrives): <c>connection_failed</c>.</summary>
     public static Func<HttpContext, Task> Refuse() => context =>
     {

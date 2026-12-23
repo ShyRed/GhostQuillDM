@@ -17,6 +17,12 @@ public static class CallOutcomes
     /// <summary>The server rejected the JSON chat's <c>response_format</c> (HTTP 400), so the chat stepped down a mode: not a failed call.</summary>
     public const string JsonModeUnsupported = "json_mode_unsupported";
 
+    /// <summary>
+    /// The server refused the parameter the call's token cap was sent in (<see cref="TokenCap"/>, #82), so the call was repeated with the other one:
+    /// not a failed call. The entry's error names the parameter.
+    /// </summary>
+    public const string TokenCapUnsupported = "token_cap_unsupported";
+
     /// <summary>The call ended in a way the server did not foresee.</summary>
     public const string ServerError = "server_error";
 }

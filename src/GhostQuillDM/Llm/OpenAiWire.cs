@@ -14,7 +14,8 @@ public sealed record ChatCompletionRequest(
     StreamOptions? StreamOptions = null,
     double? Temperature = null,
     int? MaxTokens = null,
-    ResponseFormat? ResponseFormat = null);
+    ResponseFormat? ResponseFormat = null,
+    int? MaxCompletionTokens = null);
 
 public sealed record StreamOptions(bool IncludeUsage);
 
@@ -59,11 +60,11 @@ public sealed record CompletionMessage(string? Role, string? Content, string? Re
 /// string (LM Studio), which becomes the <see cref="Message"/>.
 /// </summary>
 [JsonConverter(typeof(WireErrorConverter))]
-public sealed record WireError(string? Message, string? Type, JsonElement? Code);
+public sealed record WireError(string? Message, string? Type, JsonElement? Code, string? Param = null);
 
 public sealed record WireErrorEnvelope(WireError? Error);
 
-/// <summary>Reads <see cref="WireError"/> from an object (<c>message</c>, <c>type</c>, <c>code</c>) or from a bare string.</summary>
+/// <summary>Reads <see cref="WireError"/> from an object (<c>message</c>, <c>type</c>, <c>code</c>, <c>param</c>) or from a bare string.</summary>
 public sealed class WireErrorConverter : JsonConverter<WireError>
 {
     public override WireError? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
@@ -87,6 +88,7 @@ public sealed class WireErrorConverter : JsonConverter<WireError>
         string? message = null;
         string? type = null;
         JsonElement? code = null;
+        string? param = null;
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
             var name = reader.GetString();
@@ -102,12 +104,15 @@ public sealed class WireErrorConverter : JsonConverter<WireError>
                 case "code":
                     code = JsonElement.ParseValue(ref reader);
                     break;
+                case "param" when reader.TokenType == JsonTokenType.String:
+                    param = reader.GetString();
+                    break;
                 default:
                     reader.Skip();
                     break;
             }
         }
-        return new WireError(message, type, code);
+        return new WireError(message, type, code, param);
     }
 
     private static string RawText(ref Utf8JsonReader reader)
@@ -125,6 +130,10 @@ public sealed class WireErrorConverter : JsonConverter<WireError>
         {
             writer.WritePropertyName("code");
             code.WriteTo(writer);
+        }
+        if (value.Param is { } param)
+        {
+            writer.WriteString("param", param);
         }
         writer.WriteEndObject();
     }

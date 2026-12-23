@@ -1,6 +1,6 @@
 # GhostQuillDM
 
-A text role-playing game for you and your friends, in which an AI plays the Dungeon Master (DM). You run the server yourself and bring your own language model. It runs on your own computer, in a program with an OpenAI-compatible API such as LM Studio. Cloud services with such an API may work too, but [not all models do](#what-you-need).
+A text role-playing game for you and your friends, in which an AI plays the Dungeon Master (DM). You run the server yourself and bring your own language model. It runs on your own computer, in a program with an OpenAI-compatible API such as LM Studio. Cloud services with such an API may work too, but [none has been tried](#what-you-need).
 
 It is made for small groups who know each other, not for a public service. It works for playing live and for playing over days, where everyone writes when they have time.
 
@@ -21,7 +21,7 @@ The web UI is in German and English and works on phones. The server is one progr
   - **Size:** about 7 to 8 billion parameters or more.
   - **Context:** at least 8k tokens, better 16k (16,384). Load the model with that much, and enter the same number in GhostQuillDM. Far more context than needed can make a local model slow, and Ollama may load a model with only 4k unless you set more.
   - **JSON:** the memory needs replies in JSON. The server asks for a JSON schema and falls back to simpler ways if yours does not support it. The provider test shows which one works.
-  - **Reasoning models** spend part of each reply on thinking. If DM turns fail because the model "used up its token limit", raise `GhostQuill__DmMaxTokens` (see [Settings](#settings)). This needs a context of more than 8k, as a reply never gets more than a quarter of it.
+  - **Reasoning models** spend part of each reply on thinking. If DM turns fail because the model "used up its token limit", raise `GhostQuill__DmMaxTokens` (see [Settings](#settings)). This needs a context of more than 8k, as a reply never gets more than a quarter of it. The limits of the utility model (it shortens long actions and keeps the memory) cannot be set, and a small context makes some of them smaller still, so choose one that thinks little or not at all.
 
 **How well does the DM remember?** So far one small model has been measured: Granite 4.1 8B (Q4_K_M) with 16k of context and no embedding model. It played one scripted adventure of 40 rounds in each language and was asked about the story on the way. Its right answers:
 
@@ -35,8 +35,8 @@ A secret planted in the story did not reach the players in either language. That
 **Which servers and models work?** The project was tried with LM Studio only.
 
 - Ollama and llama.cpp should work by their documentation, but have not been tested.
-- No cloud service has been tried.
-- **OpenAI's o-series and GPT-5 models cannot run an adventure yet.** They refuse a setting the server sends, so the start fails, although the provider test passes ([#82](https://github.com/ShyRed/GhostQuillDM/issues/82)).
+- No cloud service has been tried, OpenAI included.
+- **OpenAI's o-series and GPT-5 models** are reported to refuse the usual setting for the longest reply. The server then uses the one they ask for. This was tested with a stand-in only, never with OpenAI itself. These models also think before they write, so see "Reasoning models" above.
 
 ## First start
 

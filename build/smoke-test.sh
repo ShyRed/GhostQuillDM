@@ -4,7 +4,7 @@
 # adventure stream with OOC chat and Last-Event-ID replay, starting an adventure (campaign bible and the streamed opening), the
 # player phase (an action, the DM turns of rounds 1 and 2), a condensed long action read by round 3's DM turn, the edit window (round 3's turn
 # regenerated, edited, then final with round 4's first action), DM failures (round 5's turn written on the automatic retry, round 6's
-# failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), mechanical tags
+# failing twice and written on the host's Retry), the call log read by the admin, the JSON chat's fallback chain (#16), a model that refuses max_tokens (#82), mechanical tags
 # (hidden on the stream, applied at final, a broken one extracted) and a check rolled by the server (#13), the token totals of host and
 # admin (#29), a turn deadline starting a DM turn and waiting for the first action when nobody acted (#12), the adventure list's "your turn" and
 # "needs you" badges for a player and the host (#28), the Archivist's memories,
@@ -81,7 +81,7 @@ failed_calls() {
   timeout -k 5 20 "$PYTHON" - "$db" >&3 2>/dev/null <<'PY' || echo "(the call log could not be read)" >&3
 import re, sqlite3, sys
 LIMIT = 40
-FAILED = "outcome NOT IN ('ok', 'cancelled', 'json_mode_unsupported')"
+FAILED = "outcome NOT IN ('ok', 'cancelled', 'json_mode_unsupported', 'token_cap_unsupported')"
 db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
 (calls, failed) = db.execute(f"SELECT COUNT(*), COALESCE(SUM({FAILED}), 0) FROM call_log").fetchone()
 rows = db.execute(f"SELECT at, purpose, adventure_id, round, outcome, http_status, error FROM call_log WHERE {FAILED} ORDER BY id DESC LIMIT {LIMIT}").fetchall()
@@ -450,6 +450,20 @@ grep -q '"model":"fake-loaded-model","requestedModel":"wrong-model"' "$WORK/subs
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"outcome":"json_mode_unsupported"' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_object".*"outcome":"json_mode_unsupported"' \
   || fail "the refused JSON mode is not in the call log"
+
+echo "== token cap: a model that refuses max_tokens gets max_completion_tokens, streamed and in the JSON chat (#82, the error's new field under AOT)"
+curl -fsS -b "$JAR" "${JSON[@]}" \
+  -d "{\"name\":\"fake-cap\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-no-max-tokens\",\"utilityModel\":\"fake-no-max-tokens-2\"}" \
+  "$URL/api/admin/providers" >"$WORK/provider3.json"
+PROVIDER3_ID="$(sed -E 's/.*"id":([0-9]+).*/\1/' "$WORK/provider3.json")"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -N -b "$JAR" "$URL/api/admin/providers/${PROVIDER3_ID}/test-stream?prompt=hello" >"$WORK/cap-stream.txt"
+grep -q '^event: done' "$WORK/cap-stream.txt" || fail "the streamed call was not repeated with max_completion_tokens"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER3_ID}/test-json" | tee "$WORK/cap-json.json"
+echo
+grep -q '"mode":"json_schema"' "$WORK/cap-json.json" || fail "the JSON chat was not repeated with max_completion_tokens in its mode"
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_schema".*"outcome":"token_cap_unsupported"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_schema".*"outcome":"token_cap_unsupported"' \
+  || fail "the refused max_tokens is not in the call log"
 
 echo "== condensed actions: a long action is condensed by the utility model and the DM turn reads it (#23, new JSON paths under AOT)"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$ROUNDS" | tail -n 1 | tr -d '\r')"
