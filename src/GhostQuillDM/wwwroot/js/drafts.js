@@ -12,6 +12,8 @@ const SESSION_KEY = 'gq.session';
 // Attribute values and settings can be changed only until the adventure has started.
 const SETUP_ONLY = /^\d+\/(?:settings\/\w+|characters\/\d+\/attributes)$/;
 const OF_ADVENTURE = /^\d+\//;
+// What was typed on the playing page stays to be read and copied when the adventure is finished.
+const STORY = /^\d+\/(?:action|ooc|(?:condensed|turn)\/\d+)$/;
 const ADMIN = 'admin/';
 // The settings had one draft before the setup had steps (#99); no form shows it any more.
 const OLD_SETTINGS = /^\d+\/settings$/;
@@ -181,11 +183,11 @@ function dropWhere(test) {
 export const dropDrafts = (prefix) => dropWhere((key) => key === prefix || (prefix.endsWith('/') && key.startsWith(prefix)));
 
 /**
- * Drops the drafts the adventure no longer lets anyone save. `turn` is its newest written DM turn, if there is one: until the opening is written
+ * Drops the drafts the adventure no longer lets anyone save, except what was typed on its playing page, which that page still shows. `turn` is its newest written DM turn, if there is one: until the opening is written
  * the start can still fail and bring the adventure back to Setup (ADR-0014), so what can be saved only there is kept until then.
  */
 export function settleDrafts({ id, state, turn }) {
-  if (state === 'finished') dropDrafts(`${id}/`);
+  if (state === 'finished') dropWhere((key) => key.startsWith(`${id}/`) && !STORY.test(key));
   else if (state !== 'setup' && turn != null) dropWhere((key) => key.startsWith(`${id}/`) && SETUP_ONLY.test(key));
 }
 
@@ -479,7 +481,7 @@ export function keepDraft(form, key, { saved, read: readValues, write: writeForm
 /**
  * Stands in for a form that is not open: says (`text`) that it has unsaved changes and opens it (`open`, null while it cannot be), or drops them
  * and calls `discarded`, if given.
- * `update(text)` looks again, and may say something else, `hide()` is for when the form is open. `opening`: the page opens the form by itself, so screen readers are not told of
+ * `update()` looks again, `hide()` is for when the form is open. `opening`: the page opens the form by itself, so screen readers are not told of
  * a note that is gone at once.
  */
 export function waitingDraft(key, open, { text = t('draft.waiting'), discarded = null, opening = false } = {}) {
@@ -489,20 +491,15 @@ export function waitingDraft(key, open, { text = t('draft.waiting'), discarded =
     discarded();
   });
   discard?.setAttribute('aria-description', text);
-  const says = el('p', {}, text);
   const node = el('div', { class: 'msg msg-info draft-note' },
-    says,
+    el('p', {}, text),
     open && el('button', { type: 'button', class: 'btn btn-small', 'aria-description': text, onclick: open }, t('draft.continue')),
     discard);
   const show = (shown, told) => {
     node.hidden = !shown;
-    tellNote(`${key} waiting`, node, told ? says.textContent : null);
+    tellNote(`${key} waiting`, node, told ? text : null);
   };
-  const update = (next = text) => {
-    says.textContent = next;
-    discard?.setAttribute('aria-description', next);
-    show(hasDraft(key), hasDraft(key));
-  };
+  const update = () => show(hasDraft(key), hasDraft(key));
   show(hasDraft(key), hasDraft(key) && !opening);
   return { node, update, hide: () => show(false, false) };
 }

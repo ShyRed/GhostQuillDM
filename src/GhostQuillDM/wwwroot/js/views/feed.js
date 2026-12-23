@@ -1,7 +1,7 @@
 import { api, ApiError } from '../api.js';
 import { deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, focusLost, holdStill, holdWriting, message } from '../dom.js';
-import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDraft } from '../drafts.js';
+import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
@@ -1263,6 +1263,13 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const condensedForm = el('div', { class: 'condensed-editor' });
   const condensedWaits = el('p', { class: 'msg msg-info', hidden: true }, t('phase.condensed.kept'));
   const condensedKept = el('div', { class: 'phase-kept' });
+  // The unsent action, once it cannot be sent: the adventure is finished, or the character is dead.
+  const actionOver = el('div', { class: 'phase-kept' });
+  let overShown = null;
+  /** The form the user was in when the adventure was finished: the keyboard goes to the text kept from it. */
+  let leftAt = null;
+  /** The server could not be asked how the finished round ended. */
+  let unanswered = false;
   const condensedBox = el('section', { class: 'condensed', hidden: true, 'aria-labelledby': 'condensed-title' },
     el('h3', { id: 'condensed-title', class: 'condensed-title' }, t('phase.condensed.title')),
     condensedStatus, condensedErrors, condensedForm, condensedWaits);
@@ -1280,7 +1287,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const forceHint = el('small', { class: 'hint' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, actionKept.node, condensedBox, condensedKept,
+    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, actionKept.node, actionOver, condensedBox, condensedKept,
     hostBox);
 
   /** The action's draft, once the user can act; `written`: the round and the character the text in the box is for; `asked`: for which round
@@ -1349,18 +1356,83 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     return draft;
   }
 
+  function dropAction() {
+    if (actionDraft) actionDraft.clear();
+    else dropDrafts(actionKey);
+  }
+
+  /** What was sent is no draft, however its answer fared: it is the action of the round it was written for. */
+  function dropSentAction() {
+    const values = draftOf(actionKey)?.values;
+    if (!values) return;
+    const now = values.round === round.round && values.character === round.myCharacterId;
+    const sent = now ? round.myAction?.text : actionIn(values.round, values.character);
+    if (sent !== undefined && cleaned(sent) === cleaned(values.text)) dropAction();
+  }
+
+  /** Shows the unsent action to be read and copied, with `why` it cannot be sent; null when it can, or may still be on its way. */
+  function renderActionOver(why) {
+    const values = why === null ? null : draftOf(actionKey)?.values ?? null;
+    const says = values && `${t('phase.keptLabel', { round: values.round })}: ${why}`;
+    const shown = values && `${says}\n${values.text}`;
+    if (shown === overShown) return;
+    overShown = shown;
+    const kept = values && keptText(says, t('phase.keptLabel', { round: values.round }), values.text, () => {
+      dropAction();
+      discarded();
+    });
+    actionOver.replaceChildren(...(kept ? [kept.node] : []));
+    tellNote(`${actionKey} over`, actionOver, says);
+    if (kept) goOnIn(form, kept);
+  }
+
+  /** The keyboard goes on in the text kept from `box`, if it was there when the adventure was finished and has not gone elsewhere. */
+  function goOnIn(box, kept) {
+    if (leftAt !== box) return;
+    leftAt = null;
+    if (focusLost() || node.contains(document.activeElement)) kept.focus();
+  }
+
+  /** A kept text was discarded; once the adventure is finished, the panel stays to say so. */
+  function discarded() {
+    render();
+    if (state === 'finished') {
+      statusLine.textContent = t('kept.discarded');
+      statusLine.hidden = false;
+    }
+    title.focus({ preventScroll: true });
+  }
+
+  /** The adventure is finished: of the round's panel only the texts stay that were typed and not sent, without them nothing. */
+  function renderFinished() {
+    deadline.update(null);
+    clearTimeout(pollTimer);
+    // Only the round as it ended says what arrived in the last moment; without an answer, what the page knows must do.
+    if (!round || (round.phase !== 'finished' && !unanswered)) {
+      node.hidden = true;
+      return;
+    }
+    dropSentAction();
+    renderActionOver(submit.disabled ? null : t('kept.finished'));
+    if (shorter && !shorter.busy()) {
+      condensedForm.replaceChildren();
+      shorter = null;
+    }
+    renderShorterKept();
+    const parts = [title, actionOver, condensedKept];
+    if (actionOver.childNodes.length + condensedKept.childNodes.length > 0) {
+      title.textContent = t('phase.notSent');
+      statusLine.hidden = true;
+      for (const part of node.childNodes) if (part !== statusLine) part.hidden = !parts.includes(part);
+      node.hidden = false;
+    } else if (title.textContent !== t('phase.notSent')) {
+      node.hidden = true;
+    }
+  }
+
   /** The action box follows the round, and what is typed in it stays; while the user cannot act, the page says that their text is kept. */
   function renderAction(canAct) {
-    const values = draftOf(actionKey)?.values;
-    if (values) {
-      // What was sent is no draft, however its answer fared: it is the action of the round it was written for.
-      const now = values.round === round.round && values.character === round.myCharacterId;
-      const sent = now ? round.myAction?.text : actionIn(values.round, values.character);
-      if (sent !== undefined && cleaned(sent) === cleaned(values.text)) {
-        if (actionDraft) actionDraft.clear();
-        else dropDrafts(actionKey);
-      }
-    }
+    dropSentAction();
     if (canAct) {
       if (actionDraft) actionDraft.follow(actionOf(round));
       else actionDraft = keepAction();
@@ -1368,7 +1440,9 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       // No maxLength: it would cut a long paste silently; the counter and the server's action_too_long say so instead.
       updateCounter();
     }
-    if (!canAct && !submit.disabled) actionKept.update(t(round.myCharacterDead === true ? 'phase.keptDead' : 'phase.kept'));
+    const dead = !canAct && !submit.disabled && round.myCharacterDead === true;
+    renderActionOver(dead ? t('phase.keptDead') : null);
+    if (!canAct && !submit.disabled && !dead) actionKept.update();
     else actionKept.hide();
   }
 
@@ -1456,6 +1530,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       if (of !== round.round) return true;
       // Still to be saved, or being saved.
       if (shorter?.busy() || (shorter && !condensedForm.hidden)) return false;
+      if (state === 'finished') return true;
       const waits = round.phase === 'regenerating' || (round.phase === 'players' && (!playing() || round.myAction?.condensed));
       return !waits;
     });
@@ -1473,25 +1548,34 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
 
   async function showShorter(key) {
     const of = Number(key.slice(condensedDrafts.length));
-    const tell = tellShorter;
+    const over = of === round.round && state === 'finished';
+    const tell = tellShorter || (over && adventure.state !== 'finished');
     const { text: typed } = draftOf(key).values;
     const isOver = of !== round.round || round.phase !== 'players';
     // It may have been saved, and only the answer was lost.
     const answer = isOver ? await api('GET', `/api/adventures/${id}/rounds/${of}/condensed`).catch(() => null) : null;
     if (stopped || !shorterKept.has(key) || !hasDraft(key)) return;
-    if (answer?.actions.some((a) => a.characterId === round.myCharacterId && cleaned(a.text ?? '') === cleaned(typed))) {
+    const saved = over ? round.myAction?.condensed?.text : undefined;
+    if ((saved !== undefined && cleaned(saved) === cleaned(typed))
+      || answer?.actions.some((a) => a.characterId === round.myCharacterId && cleaned(a.text ?? '') === cleaned(typed))) {
       dropDrafts(key);
     } else {
       const label = t('phase.condensed.keptLabel', { round: of });
-      const says = t(isOver ? 'phase.condensed.over' : 'phase.condensed.unneeded', { round: of });
+      const says = over ? `${label}: ${t('kept.finishedSave')}` : t(isOver ? 'phase.condensed.over' : 'phase.condensed.unneeded', { round: of });
       if (tell) announce(says);
-      shorterKept.set(key, keptText(says, label, typed, () => {
+      const kept = keptText(says, label, typed, () => {
         dropDrafts(key);
-        render();
-        title.focus({ preventScroll: true });
-      }).node);
+        discarded();
+      });
+      shorterKept.set(key, kept.node);
+      if (state === 'finished') {
+        renderFinished();
+        goOnIn(condensedBox, kept);
+        return;
+      }
     }
-    renderShorterKept();
+    if (state === 'finished') renderFinished();
+    else renderShorterKept();
   }
 
   /** Before an edit of the full text replaces the author's own shorter version, say so (saving still replaces it). */
@@ -1622,7 +1706,11 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     const shown = round ? `${round.roundId}:${round.phase}` : '';
     if (shown !== lastShown) errors.replaceChildren();
     lastShown = shown;
-    const visible = round && round.phase !== 'none' && state !== 'finished' && state !== 'setup';
+    if (state === 'finished') {
+      renderFinished();
+      return;
+    }
+    const visible = round && round.phase !== 'none' && state !== 'setup';
     node.hidden = !visible;
     deadline.update(visible ? round.deadline ?? null : null);
     if (!visible) return;
@@ -1670,7 +1758,12 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       round = await api('GET', `/api/adventures/${id}/round`);
       if (!stopped) holdWriting(node, render);
     } catch (error) {
-      if (!stopped) errors.replaceChildren(message('error', errorText(error.code)));
+      if (stopped) return;
+      errors.replaceChildren(message('error', errorText(error.code)));
+      if (state === 'finished') {
+        unanswered = true;
+        render();
+      }
     }
   }
 
@@ -1768,8 +1861,10 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       text.focus({ preventScroll: true });
     },
     setState(next) {
+      if (next === 'finished' && state !== next) leftAt = [form, condensedBox].find((box) => box.contains(document.activeElement)) ?? null;
       state = next;
       render();
+      if (state === 'finished' && round && round.phase !== 'finished') refreshSoon();
     },
     stop() {
       stopped = true;
@@ -1893,6 +1988,7 @@ function oocPanel(app, adventure) {
     words: (state) => (state === 'unsaved' ? null : unsentWords()(state)),
   });
   form.append(draft.note);
+  const keptBox = el('div');
 
   function came(ooc, eventId) {
     newestId = Math.max(newestId, eventId ?? 0);
@@ -1907,11 +2003,42 @@ function oocPanel(app, adventure) {
     if (send.disabled || input.value.trim() === '' || !mine.some((m) => m.id > began && m.text === cleaned(input.value))) return false;
     draft.clear();
     errors.replaceChildren();
+    showOver();
     return true;
   }
 
+  let finished = false;
+  /** The message kept from the form once the adventure is finished, and whether the user was writing it then. */
+  let over = null;
+  let writing = false;
+
   function setState(state) {
-    if (state === 'finished') form.replaceChildren(el('p', { class: 'muted' }, t('ooc.finished')));
+    if (state !== 'finished' || finished) return;
+    finished = true;
+    writing = input === document.activeElement;
+    form.replaceChildren(el('p', { class: 'muted' }, t('ooc.finished')));
+    showOver();
+  }
+
+  /** The adventure is finished: a message that was typed and not sent stays to be read and copied, unless it may still be on its way. */
+  function showOver() {
+    if (!finished) return;
+    const text = send.disabled ? null : draftOf(`${id}/ooc`)?.values.text ?? null;
+    if (text === over) return;
+    over = text;
+    const says = `${t('ooc.kept')}: ${t('kept.finished')}`;
+    const kept = text !== null && keptText(says, t('ooc.kept'), text, () => {
+      draft.clear();
+      showOver();
+      announce(t('kept.discarded'));
+      list.focus({ preventScroll: true });
+    });
+    keptBox.replaceChildren(...(kept ? [kept.node] : []));
+    tellNote(`${id}/ooc over`, keptBox, kept ? says : null);
+    if (!kept) return;
+    errors.replaceChildren();
+    if (writing && (focusLost() || document.activeElement === input)) kept.focus();
+    writing = false;
   }
 
   const entry = (ooc) => el('li', { class: ooc.authorId === app.me.id ? 'ooc-message own' : 'ooc-message' },
@@ -2028,7 +2155,8 @@ function oocPanel(app, adventure) {
     } finally {
       send.disabled = input.disabled;
       // Not away from where the user went on meanwhile.
-      if (focusLost() || form.contains(document.activeElement)) input.focus();
+      if (!finished && (focusLost() || form.contains(document.activeElement))) input.focus();
+      showOver();
     }
   }
 
@@ -2049,6 +2177,7 @@ function oocPanel(app, adventure) {
     el('p', { class: 'hint' }, t('ooc.hint')),
     log,
     errors,
-    form);
+    form,
+    keptBox);
   return { node, append, show, setState, setLive, disable };
 }
