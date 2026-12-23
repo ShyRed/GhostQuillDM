@@ -573,6 +573,23 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     }
 
     [Fact]
+    public void The_start_drops_the_drafts_of_the_settings_and_attribute_values_and_no_other()
+    {
+        var tab = Open("#/account");
+        Assert.Equal("true | 7/bible, 7/characters/3/details, 7/characters/new, 7/codex/attributes, 70/settings/story, admin/settings/story, new-adventure | false",
+            tab.Run("""
+                const { draftKeys, dropDrafts, hasSetupDraft, setDraft, settleDrafts } = await import('./js/drafts.js');
+                for (const key of ['7/settings/story', '7/settings/attributes', '7/characters/3/attributes', '7/bible', '7/characters/3/details',
+                  '7/characters/new', '7/codex/attributes', '70/settings/story', 'admin/settings/story', 'new-adventure']) setDraft(key, { base: {}, values: {} });
+                const before = hasSetupDraft();
+                settleDrafts({ id: 7, state: 'active', turn: { round: 0, attempt: 1 } });
+                const left = draftKeys().sort().join(', ');
+                dropDrafts('70/settings/story');
+                return [before, left, hasSetupDraft()].join(' | ');
+                """));
+    }
+
+    [Fact]
     public void Nothing_is_kept_for_a_page_that_has_gone_even_when_no_draft_changed_while_it_was_shown()
     {
         var tab = Open(Story);

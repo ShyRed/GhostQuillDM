@@ -47,9 +47,9 @@ function paramRoute(path) {
   if (call) return (app) => callDetailView(app, Number(call[1]));
   const adventure = /^\/adventures\/(\d+)$/.exec(path);
   if (adventure) return (app) => adventureView(app, Number(adventure[1]));
-  const setup = /^\/adventures\/(\d+)\/setup\/(\w+)$/.exec(path);
-  const step = STEPS.find((known) => known === setup?.[2]);
-  if (step) return (app) => setupView(app, Number(setup[1]), step);
+  const setup = /^\/adventures\/(\d+)\/setup(?:\/(.*))?$/.exec(path);
+  // A step that does not exist leads to the checklist, which has the way to every step.
+  if (setup) return (app) => setupView(app, Number(setup[1]), STEPS.find((step) => step === setup[2]) ?? 'start');
   const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
   if (feed) return (app) => feedView(app, Number(feed[1]));
   const codex = /^\/adventures\/(\d+)\/codex$/.exec(path);

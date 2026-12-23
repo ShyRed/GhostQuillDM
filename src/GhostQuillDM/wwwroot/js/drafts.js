@@ -10,7 +10,7 @@ import { t } from './i18n.js';
 const DRAFTS_KEY = 'gq.drafts';
 const SESSION_KEY = 'gq.session';
 // Attribute values and settings can be changed only until the adventure has started.
-const SETUP_ONLY = /\/(settings\/\w+|attributes)$/;
+const SETUP_ONLY = /^\d+\/(?:settings\/\w+|characters\/\d+\/attributes)$/;
 const OF_ADVENTURE = /^\d+\//;
 const ADMIN = 'admin/';
 

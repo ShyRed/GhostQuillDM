@@ -96,7 +96,7 @@ export async function setupView(app, id, step, loaded = null) {
   };
   page.show = () => {
     title.textContent = t('setup.of', { title: page.adventure.title });
-    const shown = VIEWS[step](page);
+    const shown = VIEWS.get(step)(page);
     form = shown.form ?? null;
     content.replaceChildren(...shown.nodes);
     page.changed();
@@ -588,4 +588,6 @@ function startStep(page) {
   ] };
 }
 
-const VIEWS = { basics: basicsStep, story: storyStep, boundaries: boundariesStep, rules: rulesStep, players: playersStep, start: startStep };
+const VIEWS = new Map([
+  ['basics', basicsStep], ['story', storyStep], ['boundaries', boundariesStep], ['rules', rulesStep], ['players', playersStep], ['start', startStep],
+]);

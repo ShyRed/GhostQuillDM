@@ -153,6 +153,21 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Contains("Characters: Mira", Lines(tab, "ok"));
     }
 
+    [Theory]
+    [InlineData("/dragons")]
+    [InlineData("/Story")]
+    [InlineData("/constructor")]
+    [InlineData("/story/2")]
+    [InlineData("/")]
+    [InlineData("")]
+    public void An_address_with_an_unknown_step_opens_the_checklist(string step)
+    {
+        var tab = Open($"{Adventure}/setup{step}");
+
+        Assert.Contains("Ready to start?", tab.Page);
+        Assert.StartsWith("Step 6 of 6: Start", tab.Run("return document.title;"), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_player_and_a_started_adventure_have_no_steps()
     {
