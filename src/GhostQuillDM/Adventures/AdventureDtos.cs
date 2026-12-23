@@ -30,6 +30,9 @@ public static class AdventureErrors
     public const string NotHost = "not_host";
     public const string InvalidCharacters = "invalid_characters";
     public const string NotInSetup = "not_in_setup";
+
+    /// <summary>Somebody else changed the settings named in <see cref="ApiError.Fields"/> since the host saw them (ADR-0033); nothing was saved.</summary>
+    public const string SettingsChanged = "settings_changed";
     public const string AdventureFinished = "adventure_finished";
 
     /// <summary>The host cannot leave their own adventure (#14): they finish or delete it instead.</summary>
