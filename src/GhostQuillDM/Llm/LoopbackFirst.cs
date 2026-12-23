@@ -9,8 +9,8 @@ namespace GhostQuillDM.Llm;
 /// <see cref="SocketsHttpHandler"/> does by default.
 /// <para>
 /// On Windows, <c>localhost</c> resolves to ::1 first, and a refused connect there takes about 2 s before <see cref="SocketsHttpHandler"/>
-/// tries IPv4, because it does not race the address families (dotnet/runtime#26177). LM Studio listens on 127.0.0.1 only and closes idle
-/// connections after 5 s, so every DM turn would pay those 2 s again (docs/research/local-llm-servers.md §6). Trying IPv4 first would
+/// tries IPv4, because it does not race the address families (dotnet/runtime#26177). LM Studio listens on 127.0.0.1 only, and
+/// every LLM call opens a connection of its own (#78), so every call would pay those 2 s (docs/research/local-llm-servers.md §6). Trying IPv4 first would
 /// only move the delay to servers that listen on ::1 alone, so both are tried in parallel ("Happy Eyeballs" in small), each for at most
 /// <see cref="AttemptTimeout"/>, and the loser is cancelled. The UI hint and the README suggest 127.0.0.1 anyway.
 /// </para>
