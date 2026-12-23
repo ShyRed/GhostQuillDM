@@ -27,6 +27,8 @@
   "draft.newerBeside": "This entry has changed since you began. Your text is still here, and the new version is shown below. Saving replaces the new version, discarding keeps it.",
   "draft.newerAgainBeside": "This entry has changed once more. Your text is still here, and the newest version is shown below. Saving replaces it, discarding keeps it.",
   "draft.notSaved": "Not saved, because a newer version has been saved in the meantime. Your changes are kept.",
+  "draft.saving": "Your changes are still being saved…",
+  "draft.refused": "Not saved: {reason} Your changes are still here.",
   "draft.discard": "Discard changes",
   "draft.discardConfirm": "Really discard?",
   "draft.discarded": "Changes discarded.",

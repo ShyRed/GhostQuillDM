@@ -5,7 +5,7 @@
 // never go into a draft. They belong to one signed-in session of the browser: `gq.session` in localStorage changes whenever someone
 // signs out or another user signs in, and drafts of an older session are dropped, in every tab. A session that only expired leaves them.
 import { announce, confirmButton, el } from './dom.js';
-import { t } from './i18n.js';
+import { errorText, t } from './i18n.js';
 
 const DRAFTS_KEY = 'gq.drafts';
 const SESSION_KEY = 'gq.session';
@@ -17,7 +17,7 @@ const ADMIN = 'admin/';
 const OLD_SETTINGS = /^\d+\/settings$/;
 
 // Per key: `base`, the saved version the draft started from; `values`, what the form holds; `newer`, whether another version was saved since;
-// `closed`, whether the user closed the form without saving.
+// `closed`, whether the user closed the form without saving; `refused`, why a save failed that ended when its form was gone.
 let drafts = {};
 // Null while nobody is signed in in this tab, or while it is not known who: nothing is kept then.
 let session = null;
@@ -227,7 +227,7 @@ export function fitted(values, like) {
  * A form's note about its draft `key`: hidden without changes, else it says that there are unsaved changes and offers to discard them (a second
  * click confirms), which calls `discard`. `show(state)` changes it (a `draft.*` text, or '' for none), `state()` is the one it shows. The note
  * changes only with the state, never with each key press, and each state is announced. `newer(state)` makes the node that shows a newer version
- * below it, or null; `words(state)` names the text, if it is another one than the state's.
+ * below it, or null; `words(state)` names the text, if it is another one than the state's, alone or as `[name, values]`; null shows no note.
  */
 export function draftNote(key, discard, { newer = () => null, words = (state) => state } = {}) {
   const text = el('p');
@@ -242,13 +242,14 @@ export function draftNote(key, discard, { newer = () => null, words = (state) =>
   function show(next) {
     if (next === state) return;
     state = next;
-    node.hidden = next === '';
-    text.textContent = next === '' ? '' : t(`draft.${words(next)}`);
-    button.hidden = next === 'discarded';
+    const says = next === '' ? null : words(next);
+    node.hidden = says === null;
+    text.textContent = says === null ? '' : t(`draft.${[says].flat()[0]}`, [says].flat()[1]);
+    button.hidden = next === 'discarded' || next === 'saving';
     const below = newer(next);
     version.hidden = below === null;
     version.replaceChildren(...(below === null ? [] : [below]));
-    tellNote(key, node, next === '' ? null : text.textContent);
+    tellNote(key, node, says === null ? null : text.textContent);
   }
   return { node, show, state: () => state };
 }
@@ -261,22 +262,27 @@ export function draftNote(key, discard, { newer = () => null, words = (state) =>
  *
  * `save(send)` saves: `send(values)` sends them and returns the version saved (nothing when the form is done with). It resolves to whether
  * they were saved: if another version was saved since the draft began, it only says so, and the next save replaces that one. A draft kept by
- * another version of the app may not fit the form: see {@link fitted}.
+ * another version of the app may not fit the form: see {@link fitted}. While the draft is being saved, `save` sends nothing and says so in the
+ * note. What was typed on meanwhile stays as unsaved changes, and a save refused after its form was gone says why in the form that comes next.
  * `separate`: the form's fields are saved one by one, so what was saved since in fields the user left alone just moves into the form.
  * `beside(version, values)` makes the node that shows a newer version next to the user's text. `savedAway()` is called when something new was
- * saved from the form of a page that was rebuilt since: this form had its text and is empty now, and to the other one `save` resolves as not
- * saved.
+ * saved from the form of a page that was rebuilt since, and to the other one `save` resolves as not saved: this form had its text and is empty
+ * now, unless the user has typed on (then there is a draft).
  * `close()` remembers that the user closed the form without saving.
  */
 export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, separate = false, beside = null, savedAway = null }) {
   const isNewer = (state) => state === 'newer' || state === 'newerAgain';
+  let refusal = null;
   const { node: note, show, state } = draftNote(key, () => {
     setSaved(base);
     // The button that had the focus goes away.
     form.querySelector('button[type="submit"]')?.focus();
   }, {
     newer: (next) => (beside && isNewer(next) ? beside(base, readForm()) : null),
-    words: (next) => (beside && isNewer(next) && !separate ? `${next}Beside` : next),
+    words: (next) => {
+      if (next === 'refused') return ['refused', { reason: refusal.text ?? errorText(refusal.code) }];
+      return beside && isNewer(next) && !separate ? `${next}Beside` : next;
+    },
   });
   let base;
   let clean;
@@ -299,7 +305,28 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     ? Object.keys(values).some((field) => !same(values[field], from[field]) && !same(now[field], from[field]) && !same(values[field], now[field]))
     : !same(now, from));
 
-  const keep = (values) => setDraft(key, { base, values, newer: isNewer(state()), ...(closed ? { closed } : {}) });
+  const keep = (values) => setDraft(key, {
+    base, values, newer: isNewer(state()), ...(closed ? { closed } : {}), ...(state() === 'refused' ? { refused: refusal } : {}),
+  });
+
+  /** Whether this is the form of its draft that was made last. */
+  const isShown = () => forms.get(key) === me;
+
+  /** Another version was saved meanwhile: it moves in under what the user typed. Whether saving that would replace something they have not seen. */
+  function moveOnto(now) {
+    const values = readForm();
+    const stop = replaces(values, base, now);
+    const mine = onto(values, base, now);
+    setSaved(now);
+    writeForm(mine);
+    if (!stop || same(readForm(), clean)) return false;
+    // A form that is gone must not say it, nor keep its older text, when another one is there.
+    if (!isShown()) return true;
+    // Each newer version changes the words, so the user sees that there is yet another one.
+    show(state() === 'newer' ? 'newerAgain' : 'newer');
+    keep(readForm());
+    return true;
+  }
 
   function update() {
     const values = readForm();
@@ -307,36 +334,36 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
       dropDrafts(key);
       if (state() !== 'discarded') show('');
     } else if (!same(values, drafts[key]?.values)) {
-      if (state() === '' || state() === 'discarded') show('unsaved');
+      if (!isNewer(state()) && state() !== 'restored') show('unsaved');
       keep(values);
     }
   }
 
   async function save(send) {
-    if (saving.has(key)) return false;
+    if (saving.has(key)) {
+      show('saving');
+      return false;
+    }
     saving.add(key);
     try {
       const now = latest ? await latest() : base;
-      let values = readForm();
       if (!same(now, base)) {
-        const stop = replaces(values, base, now);
-        const mine = onto(values, base, now);
-        setSaved(now);
-        writeForm(mine);
-        values = readForm();
-        if (stop && !same(values, clean)) {
-          // Each newer version changes the words, so the user sees that there is yet another one.
-          show(state() === 'newer' ? 'newerAgain' : 'newer');
-          keep(values);
-          return false;
-        }
+        const stopped = moveOnto(now);
+        if (!isShown()) forms.get(key)?.moveOnto(now);
+        if (stopped) return false;
       }
+      const values = readForm();
       const version = await send(values);
       const shown = forms.get(key);
-      shown.saveEnded(version, values);
-      if (version || shown.saveEnded === saveEnded) return true;
+      shown?.saveEnded(version, values);
+      if (version || !shown || shown === me) return true;
       shown.savedAway?.();
       return false;
+    } catch (error) {
+      // Who called says why, if their page is still there.
+      if (!isShown() || !form.isConnected) forms.get(key)?.saveRefused(error);
+      else if (state() === 'saving') show('unsaved');
+      throw error;
     } finally {
       saving.delete(key);
     }
@@ -345,18 +372,30 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   /** `values` were saved, as `version` (none for something new): by this form, or by the one before the page was rebuilt. */
   function saveEnded(version, values) {
     const typed = drafts[key]?.values;
-    if (!version || !typed || same(typed, values)) {
+    if (!typed || same(typed, values)) {
       setSaved(version ?? saved);
       dropDrafts(key);
       show('');
-    } else {
+      return;
+    }
+    // Typed on while the request was under way: that is a draft of the version just saved, or of something else that is new.
+    if (version) {
       base = version;
       clean = values;
-      // Typed on while the request was under way: that is a draft of the version just saved.
-      show('unsaved');
-      keep(typed);
     }
+    show('unsaved');
+    keep(typed);
   }
+
+  /** A save failed whose form is gone: this one says why, or, if it is gone too, the one that comes next. */
+  function saveRefused({ code, text }) {
+    if (!hasDraft(key)) return;
+    refusal = { code, text };
+    show('refused');
+    keep(readForm());
+  }
+
+  const me = { saveEnded, saveRefused, moveOnto, savedAway };
 
   function bringBack(draft) {
     const from = fitted(draft.base, saved);
@@ -372,13 +411,15 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
       return;
     }
     // Something new has no saved version, only what its form starts with.
-    show(draft.newer || (latest && replaces(values, from, saved)) ? 'newer' : 'restored');
+    const newer = draft.newer || (latest && replaces(values, from, saved));
+    refusal = isObject(draft.refused) ? draft.refused : null;
+    show(newer ? 'newer' : refusal ? 'refused' : 'restored');
     keep(readForm());
   }
 
   setSaved(saved);
   if (hasDraft(key)) bringBack(drafts[key]);
-  forms.set(key, { saveEnded, savedAway });
+  forms.set(key, me);
   // Clicks too: some values change with buttons (attribute values, rows of a list).
   for (const type of ['input', 'change', 'click']) form.addEventListener(type, update);
 

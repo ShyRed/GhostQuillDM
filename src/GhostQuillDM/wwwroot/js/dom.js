@@ -66,6 +66,9 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
   return button;
 }
 
+/** Whether the keyboard has no place on the page any more: what had the focus is gone. */
+export const focusLost = () => !document.activeElement?.isConnected || document.activeElement === document.body;
+
 /** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
 export function holdStill(anchor, change) {
   const { style } = document.documentElement;

@@ -27,6 +27,8 @@
   "draft.newerBeside": "Dieser Eintrag hat sich geändert, seit du angefangen hast. Dein Text ist noch hier, und die neue Fassung steht darunter. Speichern ersetzt die neue Fassung, Verwerfen behält sie.",
   "draft.newerAgainBeside": "Dieser Eintrag hat sich noch einmal geändert. Dein Text ist noch hier, und die neueste Fassung steht darunter. Speichern ersetzt sie, Verwerfen behält sie.",
   "draft.notSaved": "Nicht gespeichert, weil inzwischen eine neuere Fassung gespeichert wurde. Deine Änderungen bleiben erhalten.",
+  "draft.saving": "Deine Änderungen werden noch gespeichert …",
+  "draft.refused": "Nicht gespeichert: {reason} Deine Änderungen sind noch hier.",
   "draft.discard": "Änderungen verwerfen",
   "draft.discardConfirm": "Wirklich verwerfen?",
   "draft.discarded": "Änderungen verworfen.",
