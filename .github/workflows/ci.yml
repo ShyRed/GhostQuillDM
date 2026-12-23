@@ -75,3 +75,36 @@ jobs:
             artifacts/publish/${{ matrix.rid }}/appsettings.json
             artifacts/publish/${{ matrix.rid }}/licenses/
           if-no-files-found: error
+
+  # What a release publishes, packed by the same script and tried before it: a release needs this whole workflow, so a failure here stops it (#84).
+  packages:
+    name: Docker image and archive ${{ matrix.rid }}
+    needs: aot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    # A normal run takes about half a minute; the tests bound their own waits too.
+    timeout-minutes: 15
+    env:
+      # From the run's own tag, as for the smoke test above.
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-dev' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+      - name: Package as a release does
+        run: build/package.sh dist "$TAG"
+      - name: Start the program from the archive
+        run: build/archive-test.sh "release/GhostQuillDM-$TAG-${{ matrix.rid }}.tar.gz" "${TAG#v}"
+      # The release builds the same context and Dockerfile for both platforms at once.
+      - name: Build the image
+        run: docker build -f Dockerfile -t ghostquilldm-test docker
+      - name: Run the README's Docker commands
+        run: build/docker-test.sh ghostquilldm-test "${TAG#v}"
