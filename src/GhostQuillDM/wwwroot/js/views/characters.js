@@ -211,9 +211,10 @@ export async function characterSheetView(app, adventureId, characterId) {
           el('span', {}, adventure.title))),
       el('div', { class: 'actions' }, edit, el('a', { class: 'btn', href: `#/adventures/${adventureId}` }, t('characters.backToAdventure')))),
     status,
-    departed ? message('info', t(departed, { name: sheet.name })) : null,
-    letDie || buildNew ? el('div', { class: 'out-actions' },
-      letDie ? el('small', { class: 'hint' }, t('characters.letDieHint')) : null, letDie, buildNew) : null,
+    // The DOM's own append() writes null as text, so what is not there is an empty list.
+    ...(departed ? [message('info', t(departed, { name: sheet.name }))] : []),
+    ...(letDie || buildNew ? [el('div', { class: 'out-actions' },
+      letDie ? el('small', { class: 'hint' }, t('characters.letDieHint')) : null, letDie, buildNew)] : []),
     el('div', { class: 'sheet-grid' },
       el('section', { class: 'card' },
         el('div', { class: 'hp-row' },
