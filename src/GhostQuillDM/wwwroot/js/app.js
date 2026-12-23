@@ -60,28 +60,29 @@ const app = {
   me: null,
   current: null,
 
-  async refresh() {
+  /** Asks who is signed in and shows the screen for them; `navigated`: see {@link render}. */
+  async refresh(navigated = true) {
     try {
       this.me = await api('GET', '/api/auth/me');
     } catch {
       this.me = null;
     }
     if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
-    await render();
+    await render(navigated);
   },
 
   async signedIn(me) {
     this.me = me;
     if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
     if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
-    await render();
+    await render(true);
   },
 
   async logout() {
     await api('POST', '/api/auth/logout').catch(() => {});
     this.me = null;
     location.hash = '#/login';
-    await render();
+    await render(true);
   },
 };
 
@@ -112,8 +113,22 @@ function renderNav() {
 
 let renderSeq = 0;
 
-/** Shows the current route's screen; `navigated`: the user went there, so the keyboard and screen readers start at its heading. */
-async function render(navigated = false) {
+/**
+ * Whether the page's address is one the user has just gone to, not one they came back to: each visited entry of the browser's history gets a
+ * mark. A new page starts at its top; the browser itself keeps the scroll position when only the part behind the # changes.
+ */
+function newlyVisited() {
+  const { history } = window;
+  if (!history || history.state?.visited) return false;
+  history.replaceState({ visited: true }, '');
+  return true;
+}
+
+/**
+ * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its heading;
+ * `fromTop`: it was not visited before, so it starts at its top.
+ */
+async function render(navigated = false, fromTop = false) {
   const seq = ++renderSeq;
   if (app.current?.cleanup) app.current.cleanup();
   app.current = null;
@@ -131,7 +146,7 @@ async function render(navigated = false) {
     else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
   } catch (error) {
     if (seq !== renderSeq) return;
-    if (error.status === 401) { app.me = null; return render(navigated); }
+    if (error.status === 401) { app.me = null; return render(true); }
     view = message('error', errorText(error.code));
   }
   // A newer render started while this one was loading: drop this view (and stop anything it started).
@@ -141,6 +156,7 @@ async function render(navigated = false) {
   }
   app.current = view;
   main.replaceChildren(view);
+  if (fromTop) window.scrollTo(0, 0);
   const heading = navigated === true ? main.querySelector('h1') : null;
   if (heading && !main.contains(document.activeElement)) {
     heading.tabIndex = -1;
@@ -176,8 +192,9 @@ function updateThemeButton() {
 
 themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
-window.addEventListener('hashchange', () => render(true));
+window.addEventListener('hashchange', () => render(true, newlyVisited()));
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);
-await app.refresh();
+newlyVisited();
+await app.refresh(false);

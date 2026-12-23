@@ -1,6 +1,6 @@
 import { api, ApiError } from '../api.js';
 import { deadlineLine, formatDuration } from '../deadline.js';
-import { confirmButton, el, message } from '../dom.js';
+import { announce, confirmButton, el, message } from '../dom.js';
 import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
@@ -288,7 +288,7 @@ export function storyPanel(adventure) {
 
   /**
    * The newest round in the story, whether or not its DM turn is written: `state` is 'here' (written), 'writing', or 'started' (its actions
-   * are there, but its DM turn failed).
+   * are there, but its DM turn failed, or the adventure was finished before it was written).
    */
   function newest() {
     let latest = null;
@@ -296,7 +296,7 @@ export function storyPanel(adventure) {
       if (!latest || turn.round > latest.round) latest = turn;
     }
     if (!latest) return null;
-    const failed = latest.text === '' && !latest.retrying && (latest.failed ?? 0) > 0;
+    const failed = state === 'finished' || (latest.text === '' && !latest.retrying && (latest.failed ?? 0) > 0);
     return { round: latest.round, article: latest.article, heading: latest.heading, state: latest.good ? 'here' : failed ? 'started' : 'writing' };
   }
 
@@ -974,8 +974,7 @@ export function phasePanel(adventure, onRound) {
       if (check.roll) {
         return el('li', { class: `phase-check rolled ${check.roll.success ? 'success' : 'failure'}` },
           el('span', {}, asked),
-          el('strong', { class: 'phase-check-result', role: 'status' }, t(check.roll.success ? 'phase.checks.success' : 'phase.checks.failure', {
-            die: check.roll.die, modifier: modifier(check.roll.modifier), total: check.roll.total, difficulty: check.difficulty })));
+          el('strong', { class: 'phase-check-result' }, rollText(check)));
       }
       const roll = el('button', { type: 'button', class: 'btn btn-primary' }, t('phase.checks.roll'));
       roll.addEventListener('click', () => sendRoll(check, roll));
@@ -983,12 +982,17 @@ export function phasePanel(adventure, onRound) {
     }));
   }
 
+  const rollText = ({ roll, difficulty }) => t(roll.success ? 'phase.checks.success' : 'phase.checks.failure',
+    { die: roll.die, modifier: modifier(roll.modifier), total: roll.total, difficulty });
+
   async function sendRoll(check, button) {
     button.disabled = true;
     checksErrors.replaceChildren();
     try {
       round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.id });
       render();
+      const rolled = round.myChecks?.find((c) => c.id === check.id && c.roll);
+      if (rolled) announce(rollText(rolled));
     } catch (error) {
       checksErrors.replaceChildren(message('error', errorText(error.code)));
       button.disabled = false;
@@ -1291,7 +1295,8 @@ export function partyPanel(app, adventure) {
 function oocPanel(app, adventure) {
   const id = adventure.id;
   const empty = el('li', { class: 'ooc-empty muted' }, t('ooc.none'));
-  const list = el('ol', { class: 'ooc-list', 'aria-live': 'off', 'aria-label': t('ooc.title') }, empty);
+  const list = el('ol', { class: 'ooc-list' }, empty);
+  const log = el('div', { role: 'log', 'aria-live': 'off', 'aria-label': t('ooc.title') }, list);
   let live = false;
   const errors = el('div');
   const input = el('textarea', { name: 'text', rows: 2, maxlength: MAX_OOC_LENGTH, placeholder: t('ooc.placeholder'),
@@ -1326,7 +1331,7 @@ function oocPanel(app, adventure) {
    */
   function setLive(next) {
     live = next;
-    list.setAttribute('aria-live', live ? 'polite' : 'off');
+    log.setAttribute('aria-live', live ? 'polite' : 'off');
     if (live) list.scrollTop = list.scrollHeight;
   }
 
@@ -1367,7 +1372,7 @@ function oocPanel(app, adventure) {
   const node = el('section', { class: 'card ooc', 'aria-labelledby': 'ooc-title' },
     el('div', { class: 'ooc-head' }, el('h2', { id: 'ooc-title' }, t('ooc.title'))),
     el('p', { class: 'hint' }, t('ooc.hint')),
-    list,
+    log,
     errors,
     form);
   return { node, append, reset, setState, setLive, disable };

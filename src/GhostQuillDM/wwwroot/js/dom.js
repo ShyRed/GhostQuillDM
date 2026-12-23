@@ -19,16 +19,23 @@ export function field(label, input, hint) {
   return el('label', { class: 'field' }, el('span', { class: 'field-label' }, label), input, hint ? el('small', { class: 'hint' }, hint) : null);
 }
 
+// Long enough for a screen reader to notice the line; then it goes, so nobody finds it later on another page.
+const ANNOUNCED_MS = 5000;
+
 /**
- * Says something to screen readers without showing it: the page itself is no live region, so only what is said here, alerts and status
- * lines are read out. The region stays on the page, since many screen readers miss one that appears together with its text.
+ * Says something to screen readers without showing it. The page itself is no live region, so what changes in place (an answer, a button that
+ * asks again) is read out only when it is said here, stands in an alert, or changes in a status line that was there before: many screen
+ * readers miss a status line that appears together with its text. Each announcement is a line of its own, so the same text can be said twice.
  */
 export function announce(text) {
   const announcer = document.getElementById?.('announcer');
-  if (announcer) announcer.textContent = text;
+  if (!announcer) return;
+  const line = el('p', {}, text);
+  announcer.append(line);
+  setTimeout(() => line.remove(), ANNOUNCED_MS);
 }
 
-/** A message for the user. A success is the answer to something they just did, so it is announced as well. */
+/** A message for the user. A success is the answer to something they just did, so it is announced; announce() an info that is one too. */
 export function message(kind, text) {
   if (kind === 'success') {
     announce(text);
@@ -46,6 +53,7 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
     if (!armed) {
       armed = true;
       button.textContent = confirmLabel;
+      announce(confirmLabel);
       timer = setTimeout(() => { armed = false; button.textContent = label; }, 4000);
       return;
     }

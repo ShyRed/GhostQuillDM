@@ -1,6 +1,6 @@
 import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
-import { confirmButton, el, field, message } from '../dom.js';
+import { announce, confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
@@ -604,6 +604,7 @@ function invitePanel(adventure, run) {
       try {
         await navigator.clipboard.writeText(adventure.inviteCode);
         copy.textContent = t('adventures.copied');
+        announce(t('adventures.copied'));
       } catch { /* clipboard refused; the code is still visible */ }
     } }, t('adventures.copy'))
     : null;

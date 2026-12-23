@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { confirmButton, el, field, message } from '../dom.js';
+import { announce, confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -104,7 +104,9 @@ export async function providersView() {
         formHost.replaceChildren();
         await load();
         // The embeddings key goes only to the server it was entered for (#24): a save that moved the endpoint without a new key forgot it.
-        status.replaceChildren(...(saved?.embeddingKeyForgotten ? [message('info', t('providers.embeddingKeyForgotten', { name: saved.name }))] : []));
+        const forgotten = saved?.embeddingKeyForgotten ? t('providers.embeddingKeyForgotten', { name: saved.name }) : null;
+        status.replaceChildren(forgotten ? message('info', forgotten) : '');
+        if (forgotten) announce(forgotten);
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
       }
@@ -171,7 +173,7 @@ export async function providersView() {
 
   /** The embeddings test (#24): the endpoint embeds a short text; the result says its dimension, the model that answered and the latency. */
   function embeddingTest(provider) {
-    const result = el('div', { 'aria-live': 'polite' });
+    const result = el('div');
     const run = el('button', { type: 'button', class: 'btn', disabled: !provider.embeddingModel }, t('providers.embeddingTestStart'));
     run.addEventListener('click', async () => {
       run.disabled = true;

@@ -10,10 +10,11 @@ namespace GhostQuillDM.Tests;
 /// </summary>
 public sealed class ReadingPositionTests : IDisposable
 {
-    private const string Harness =
+    internal const string Harness =
         """
         globalThis.timers = new Map();
-        globalThis.setTimeout = (callback, ms) => { const id = timers.size + 1; timers.set(id, { callback, ms }); return id; };
+        let timerIds = 0;
+        globalThis.setTimeout = (callback, ms) => { timerIds += 1; timers.set(timerIds, { callback, ms }); return timerIds; };
         globalThis.clearTimeout = (id) => { timers.delete(id); };
         // Runs the timers due within `ms`.
         globalThis.pass = (ms) => { for (const [id, timer] of [...timers]) if (timer.ms <= ms) { timers.delete(id); timer.callback(); } };
@@ -34,17 +35,17 @@ public sealed class ReadingPositionTests : IDisposable
         globalThis.readerScrollsTo = (y) => { fire('wheel'); window.scrollY = y; fire('scroll'); };
         const boxAt = (top, height) => ({ top: top - window.scrollY, bottom: top - window.scrollY + height, height });
         const topbar = { getBoundingClientRect: () => ({ top: 0, bottom: 100, height: 100 }) };
-        const announcer = { textContent: '' };
+        const announcer = document.createElement('div');
         document.querySelector = () => topbar;
         document.getElementById = (id) => (id === 'announcer' ? announcer : null);
-        globalThis.said = () => announcer.textContent;
+        globalThis.said = () => announcer.childNodes.map((line) => line.textContent).join(' | ');
         // Rounds stand below each other from 500 px on.
         Element.prototype.getBoundingClientRect = function () {
           const index = this.classes.has('turn') ? this.parentNode.childNodes.filter((n) => n.classes?.has('turn')).indexOf(this) : -1;
           return index < 0 ? { top: 740, bottom: 800, height: this.hidden ? 0 : 60 } : boxAt(500 + 1000 * index, 1000);
         };
         globalThis.focused = null;
-        Element.prototype.focus = function () { globalThis.focused = this; };
+        Element.prototype.focus = function () { globalThis.focused = this; document.activeElement = this; };
 
         // The feed screen's parts: the real story, and a stand-in for the round's panel whose action box is below the whole story.
         globalThis.open = (state, round) => {
@@ -55,16 +56,19 @@ public sealed class ReadingPositionTests : IDisposable
           globalThis.story = storyPanel({ id: 1, role: 'player', state });
           const phase = {
             round: () => globalThis.round,
+            // The panel shows the adventure's state as soon as the replay names it, before the round has been fetched.
+            setState: () => position.roundChanged(),
             awaitsAction: () => waiting,
             actionBox: { getBoundingClientRect: () => boxAt(600 + 1000 * story.rounds(), 200) },
             write: () => { globalThis.wrote = true; },
           };
           globalThis.position = readingPosition({ story, phase, state, onOpened: () => { openings += 1; } });
+          globalThis.phase = phase;
           position.connected();
           if (round) roundIs(round, 'players');
         };
         globalThis.roundIs = (number, phase) => { globalThis.round = { round: number, phase }; position.roundChanged(); };
-        globalThis.event = (type, data, live = false) => { story.handle(type, data); position.event(type, data, live); };
+        globalThis.event = (type, data, live = false) => { story.handle(type, data); if (type === 'adventure_state') phase.setState(); position.event(type, data, live); };
         globalThis.at = '2026-12-20T10:00:00Z';
         globalThis.starts = (n) => event('dm_turn_started', { roundId: n + 1, round: n, actions: [], at });
         globalThis.streams = (n) => event('dm_turn_delta', { roundId: n + 1, round: n, attempt: 1, text: 'The door opens.' }, true);
@@ -87,6 +91,9 @@ public sealed class ReadingPositionTests : IDisposable
             import { storyPanel } from './js/views/feed.js';
             import { readingPosition } from './js/reading-position.js';
             import { setLanguage } from './js/i18n.js';
+            import { announce, confirmButton } from './js/dom.js';
+            globalThis.announce = announce;
+            globalThis.confirmButton = confirmButton;
             globalThis.storyPanel = storyPanel;
             globalThis.readingPosition = readingPosition;
             await setLanguage('en');
@@ -118,6 +125,31 @@ public sealed class ReadingPositionTests : IDisposable
         Assert.Equal(1, Number("openings"));
         Assert.Equal("", Text("bar()"));
         Assert.Equal("", Text("said()"));
+        // The keyboard and a screen reader start there too.
+        Assert.Equal("Round 5", Text("focused.textContent"));
+    }
+
+    [Theory]
+    [InlineData("h1", "Round 5")]
+    [InlineData("textarea", "elsewhere")]
+    public void The_focus_goes_to_the_newest_round_from_the_pages_heading_but_not_from_where_the_user_put_it(string tag, string expected)
+    {
+        Run($"open('active', 6); const at = document.createElement('{tag}'); at.tagName = '{tag}'.toUpperCase(); at.append('elsewhere'); at.focus();");
+
+        Run("replay(0, 5); pass(250);");
+
+        Assert.Equal(expected, Text("focused.textContent"));
+    }
+
+    [Fact]
+    public void A_replayed_state_change_does_not_stand_in_for_the_rounds_view()
+    {
+        Run("open('active'); event('adventure_state', { state: 'active', at }); replay(0, 2); pass(250);");
+        Assert.Equal(0, Number("openings"));
+
+        Run("roundIs(6, 'players'); replay(3, 5); pass(250);");
+
+        Assert.Equal(TopOf(5), Number("window.scrollY"));
     }
 
     [Fact]
@@ -172,7 +204,7 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void Without_the_rounds_view_the_page_still_opens_after_a_longer_silence()
     {
-        Run("open('active'); replay(0, 5); pass(250);");
+        Run("open('active'); event('adventure_state', { state: 'active', at }); replay(0, 5); pass(250);");
         Assert.Equal(0, Number("openings"));
 
         Run("pass(10000);");
@@ -203,6 +235,60 @@ public sealed class ReadingPositionTests : IDisposable
         // Read once, it does not come back when the reader scrolls up again.
         Run("readerScrollsTo(1000);");
         Assert.Equal("", Text("bar()"));
+    }
+
+    [Theory]
+    [InlineData("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); streams(6);")]
+    [InlineData("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); starts(6); press();")]
+    public void A_round_reached_while_it_was_written_is_announced_by_the_bar_once_it_is_finished_unless_the_reader_is_at_it(string reached)
+    {
+        Run(reached + "readerScrollsTo(1000);");
+        Assert.Equal("", Text("bar()"));
+
+        Run("ends(6);");
+        Assert.Equal("Round 6 is here Read it ↓", Text("bar()"));
+
+        Run("press();");
+        Assert.Equal("", Text("bar()"));
+        Run("readerScrollsTo(1000);");
+        Assert.Equal("", Text("bar()"));
+    }
+
+    [Fact]
+    public void A_reader_who_stays_at_the_round_while_it_is_written_gets_no_bar_when_it_is_finished()
+    {
+        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); streams(6); readerScrollsTo(6600); ends(6); readerScrollsTo(1000);");
+
+        Assert.Equal("", Text("bar()"));
+    }
+
+    [Fact]
+    public void A_round_cut_short_by_the_end_of_the_adventure_is_not_being_written()
+    {
+        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000);");
+        Run("event('dm_turn_started', { roundId: 7, round: 6, actions: [{ characterName: 'Mira', text: 'I wait.' }], at }); streams(6);");
+
+        Run("event('adventure_state', { state: 'finished', at });");
+
+        Assert.Equal("Round 6 has started Read it ↓", Text("bar()"));
+    }
+
+    [Fact]
+    public void An_announcement_is_a_new_line_each_time_and_goes_away()
+    {
+        Run("announce('Saved.'); announce('Saved.');");
+        Assert.Equal("Saved. | Saved.", Text("said()"));
+
+        Run("pass(10000);");
+        Assert.Equal("", Text("said()"));
+    }
+
+    [Fact]
+    public void A_button_that_asks_again_says_so()
+    {
+        Run("globalThis.pressed = 0; const ask = confirmButton('Delete', 'Really delete?', () => { pressed += 1; }); ask.dispatch('click');");
+        Assert.Equal("Really delete?", Text("said()"));
+        Assert.Equal(0, Number("pressed"));
     }
 
     [Fact]
@@ -254,16 +340,29 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void A_restored_database_opens_the_page_anew()
     {
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); story.reset(); position.reset(); replay(0, 5); pass(250);");
+        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); story.reset(); position.reset(); replay(0, 5); roundIs(6, 'players'); pass(250);");
 
         Assert.Equal(TopOf(5), Number("window.scrollY"));
         Assert.Equal(2, Number("openings"));
     }
 
     [Fact]
+    public void An_older_restored_database_is_not_held_to_the_round_known_before()
+    {
+        Run("open('active', 9); replay(0, 8); pass(250); story.reset(); position.reset(); event('adventure_state', { state: 'active', at }); replay(0, 3); pass(250);");
+        Assert.Equal(1, Number("openings"));
+
+        Run("roundIs(4, 'players'); pass(250);");
+
+        Assert.Equal(2, Number("openings"));
+        Assert.Equal(TopOf(3), Number("window.scrollY"));
+    }
+
+    [Fact]
     public void Leaving_the_screen_removes_every_listener_and_gives_the_scroll_position_back_to_the_browser()
     {
-        Run("open('active', 6);");
+        // The browser keeps the setting per page visited, so a second visit finds the one of the first.
+        Run("window.history.scrollRestoration = 'manual'; open('active', 6);");
         Assert.Equal("manual", Text("window.history.scrollRestoration"));
 
         Run("position.stop();");
