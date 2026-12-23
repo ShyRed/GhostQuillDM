@@ -5,7 +5,7 @@ import { deadlineChoice, formatDuration } from '../deadline.js';
 import { announce, el, message } from '../dom.js';
 import { hasDraft, whileShown } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
-import { isHostsSetup, isUnsaved, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
+import { isHostsSetup, isUnsaved, keepFailure, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
 import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
 } from './adventures.js';
@@ -83,8 +83,14 @@ export async function setupView(app, id, step, loaded = null) {
       status, content));
   let form = null;
   let saves = 0;
+  let left = false;
 
   page.status = status;
+  /** Whether the host is still on this page. While the next one loads this one stands, but what an answer brings is no longer for here. */
+  page.isHere = () => {
+    const at = stepAt(location.hash);
+    return !left && at?.id === id && at.step === step;
+  };
   /** What changes with each draft and each answer of the server, around the step itself. */
   page.changed = () => {
     list.update();
@@ -106,9 +112,10 @@ export async function setupView(app, id, step, loaded = null) {
   };
   /** The server sent a newer version while a step was saved. */
   page.fresh = (adventure) => { page.adventure = adventure; };
-  /** Asks the server again; false when this is no longer the host's setup, and the adventure's page stands here instead. */
+  /** Asks the server again; false when the host has left, or this is no longer their setup and the adventure's page stands here instead. */
   page.load = async () => {
     const fresh = await loadAdventure(app, id);
+    if (!page.isHere()) return false;
     Object.assign(page, fresh);
     if (isHostsSetup(fresh.adventure)) return true;
     form = null;
@@ -123,12 +130,16 @@ export async function setupView(app, id, step, loaded = null) {
     content.replaceChildren(...shown.nodes);
     page.changed();
   };
-  /** Shows the step again as it is now, and says what was done. The button that did it may be gone, so the focus goes to the heading. */
+  /**
+   * Shows the step again as it is now, and says what was done; false as `page.load`. The button that did it may be gone, so the focus goes to the
+   * heading.
+   */
   page.reload = async (note = null) => {
-    if (!(await page.load())) return;
+    if (!(await page.load())) return false;
     page.show();
     if (note) status.replaceChildren(note);
     focusHeading(content);
+    return true;
   };
   /** Runs a host action of the panels shared with the adventure's page. */
   page.run = async (action, note) => {
@@ -152,6 +163,7 @@ export async function setupView(app, id, step, loaded = null) {
     document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
   };
   view.cleanup = () => {
+    left = true;
     if (!onScreen) return;
     document.title = 'GhostQuillDM';
     // Going to another step saves this one, however the host went there; leaving the setup does not.
@@ -234,6 +246,8 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
   }
   // Once for one press: Enter in a field is a change first and then sends the form.
   let told = false;
+  // What the server refused: only it can tell whether that is right by now.
+  let refusedValue = null;
   const tell = () => {
     if (told) return;
     told = true;
@@ -241,6 +255,7 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
     announce(error.textContent);
   };
   const say = (code) => {
+    refusedValue = null;
     error.textContent = code ? errorText(code) : '';
     if (code) input.setAttribute('aria-invalid', 'true');
     else input.removeAttribute('aria-invalid');
@@ -256,6 +271,11 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
     },
     focus: () => input.focus(),
     say,
+    /** Says what the server found wrong, until the value is another one. */
+    refuse(code) {
+      say(code);
+      refusedValue = JSON.stringify(own.value());
+    },
     /** Puts the focus on the field, whose message is read out with it; if it is there already, nothing would be, so the message is told. */
     point() {
       if (node.contains(document.activeElement)) tell();
@@ -285,7 +305,11 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
     },
   };
   // Wrong only once the host is done with the field, right again at once.
-  node.addEventListener('change', () => { if (!own.check()) tell(); });
+  node.addEventListener('change', () => {
+    // Enter that sends a value need not be a change; leaving the field afterwards is one.
+    if (refusedValue === JSON.stringify(own.value())) return;
+    if (!own.check()) tell();
+  });
   node.addEventListener('input', () => { if (error.textContent) own.check(); });
   return own;
 }
@@ -306,7 +330,7 @@ const askAbout = (fields) => (name, other, answer) => fields.find((f) => f.name 
 /** Says what the server refused at the field it is about; false when it is about none of them. */
 function refused(fields, { code }) {
   const at = fields.find((f) => f.name === ERROR_AT[code]);
-  at?.say(code);
+  at?.refuse(code);
   at?.point();
   return at !== undefined;
 }
@@ -330,8 +354,6 @@ function stepForm(page, title, intro, fields, body, hold = () => false) {
   const next = nextStep(step);
   const goOn = t('setup.saveNext', { name: stepName(next) });
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, goOn);
-  // While a save is under way the host may go somewhere else; then what it brings is no longer said here.
-  const isHere = () => form.isConnected && location.hash === setupUrl(id, step);
   const formStatus = el('div');
   const form = el('form', { class: 'card setup-step', novalidate: true }, el('h1', {}, title), el('p', { class: 'muted' }, intro), body);
   const draft = keepSettings(form, id, step, page.adventure, {
@@ -356,11 +378,11 @@ function stepForm(page, title, intro, fields, body, hold = () => false) {
     submit.textContent = t('setup.saving');
     try {
       const saved = await page.saving(draft.save());
-      if (!isHere()) return;
+      if (!page.isHere()) return;
       if (saved) location.hash = setupUrl(id, next);
       else focusQuestion(form);
     } catch (error) {
-      if (!isHere() || refused(fields, error)) return;
+      if (!page.isHere() || refused(fields, error)) return;
       formStatus.replaceChildren(message('error', errorText(error.code)),
         error.code === 'not_in_setup' ? el('p', {}, el('a', { class: 'btn', href: `#/adventures/${id}/feed` }, t('feed.open'))) : '');
     } finally {
@@ -471,7 +493,7 @@ function rulesStep(page) {
  * decision ("Apply") and never a side effect of going on. No form of its own, as it stands within the step's.
  */
 function attributesBlock(page) {
-  const { id } = page;
+  const { id, step } = page;
   const box = el('div');
   const node = el('fieldset', { class: 'fieldset' }, el('legend', { class: 'field-label' }, t('adventures.field.attributes')), box);
   let holdHere = () => false;
@@ -534,22 +556,30 @@ function attributesBlock(page) {
       save();
     });
 
+    /** Whether the host has left the editor; one who went to another page is told there why the attributes are not saved. */
+    function isLeft(notSaved, code) {
+      if (page.isHere()) return !editor.isConnected;
+      if (notSaved && isUnsaved(id, 'attributes')) keepFailure(id, step, code);
+      return true;
+    }
+
     async function save() {
       status.replaceChildren();
       fields.forEach((f) => f.say(null));
       try {
         const saved = await page.saving(draft.save());
-        if (!editor.isConnected) return;
+        if (isLeft(!saved && editor.querySelector('.conflict') !== null, null)) return;
         if (!saved) {
           focusQuestion(editor);
           return;
         }
         page.characters = await api('GET', `/api/adventures/${id}/characters`);
+        if (isLeft(false)) return;
         const old = outdated(page.characters);
         show(message('success', old.length > 0 ? t('setup.attributesOutdated', { names: names(old) }) : t('setup.attributesApplied'))).focus();
         page.changed();
       } catch (error) {
-        if (!editor.isConnected || refused(fields, error)) return;
+        if (isLeft(true, error.code) || refused(fields, error)) return;
         status.replaceChildren(message('error', errorText(error.code)));
       }
     }
@@ -606,7 +636,8 @@ function startStep(page) {
     page.status.replaceChildren();
     const failed = await page.saving(saveSteps(id));
     try {
-      await page.reload(failed ? notSaved(failed) : message('success', t('setup.allSaved')));
+      // Said here, so not on the next page.
+      if (await page.reload(failed ? notSaved(failed) : message('success', t('setup.allSaved')))) takeFailure();
     } catch (error) {
       save.disabled = false;
       page.status.replaceChildren(message('error', errorText(error.code)));
@@ -625,7 +656,8 @@ function startStep(page) {
       const missing = checks(page).filter((c) => c.kind === 'miss');
       if (missing.length === 0) {
         await api('POST', `/api/adventures/${id}/start`);
-        location.hash = `#/adventures/${id}/feed`;
+        // Its setup is over, so whoever is still in it goes on to the story.
+        if (stepAt(location.hash)?.id === id) location.hash = `#/adventures/${id}/feed`;
         return;
       }
       warning.replaceChildren(el('div', { class: 'msg msg-error missing', role: 'alert' }, el('p', {}, t('setup.missing')),
@@ -633,7 +665,7 @@ function startStep(page) {
     } catch (error) {
       warning.replaceChildren(message('error', errorText(error.code)));
       // The list may show by now what the server missed.
-      if (!(await page.load().catch(() => true))) return;
+      if (!(await page.load().catch(page.isHere))) return;
       showList();
       page.changed();
     }
