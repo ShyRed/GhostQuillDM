@@ -153,7 +153,7 @@ run "$COPY_BACKUPS"
 mkdir "$HOST/other"
 run "cd other && ${COPY_BACKUPS//\/data\/backups/\/data\/keys}"
 ls -lR "$HOST"
-# "Put the backup file into the current folder", and the keys folder, as the user who runs this.
+# "Put the backup file into the current folder", as the user who runs this.
 cp "$HOST/backups/$BACKUP" "$HOST/" || fail "the copied backup cannot be read"
 RESTORE="$(readme "$DOCKER_HEADING" 'cp /host/backup.db')"
 
@@ -182,10 +182,10 @@ expect_key connection_failed
 echo "== restore on a new computer, with the keys"
 cp "$WORK/old-cookies.txt" "$JAR"
 new_computer
-cp -r "$HOST/other/keys" "$HOST/" || fail "the copied keys cannot be read"
 # "Run this before the start."
 run "$(grep -v '^docker start' <<< "$RESTORE")"
-run "$RESTORE_KEYS"
+# From the folder they were copied to: they belong to root, so moving them would take sudo, as the README says.
+run "cd other && $RESTORE_KEYS"
 run "$(grep '^docker start' <<< "$RESTORE")"
 await_server
 expect_status 200 "the old session is not valid with the keys"
