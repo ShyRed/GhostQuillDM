@@ -2,7 +2,7 @@
 // sends only the settings changed on this screen, so it never overwrites what another admin saved meanwhile; the server checks each and
 // refuses the whole save when one is out of range, naming that one by its error code.
 import { api } from '../api.js';
-import { el, message } from '../dom.js';
+import { announce, el, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 
 /** The number settings: their field in the server's settings, their range, and the error code the server answers out of range with. */
@@ -60,6 +60,7 @@ export async function settingsView() {
     const body = changedSettings(settings, values);
     if (Object.keys(body).length === 0) {
       status.replaceChildren(message('info', t('settings.unchanged')));
+      announce(t('settings.unchanged'));
       return;
     }
     try {

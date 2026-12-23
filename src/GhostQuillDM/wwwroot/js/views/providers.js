@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { confirmButton, el, field, message } from '../dom.js';
+import { announce, confirmButton, el, field, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -104,10 +104,12 @@ export async function providersView() {
         formHost.replaceChildren();
         await load();
         // A key goes only to the server it was entered for (#90, #24): a save that moved the provider or its embeddings endpoint without a new key forgot it.
-        status.replaceChildren(...[
-          saved?.apiKeyForgotten ? message('info', t('providers.apiKeyForgotten', { name: saved.name })) : null,
-          saved?.embeddingKeyForgotten ? message('info', t('providers.embeddingKeyForgotten', { name: saved.name })) : null,
-        ].filter(Boolean));
+        const forgotten = [
+          saved?.apiKeyForgotten ? t('providers.apiKeyForgotten', { name: saved.name }) : null,
+          saved?.embeddingKeyForgotten ? t('providers.embeddingKeyForgotten', { name: saved.name }) : null,
+        ].filter(Boolean);
+        status.replaceChildren(...forgotten.map((text) => message('info', text)));
+        forgotten.forEach(announce);
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
       }
@@ -174,7 +176,7 @@ export async function providersView() {
 
   /** The embeddings test (#24): the endpoint embeds a short text; the result says its dimension, the model that answered and the latency. */
   function embeddingTest(provider) {
-    const result = el('div', { 'aria-live': 'polite' });
+    const result = el('div');
     const run = el('button', { type: 'button', class: 'btn', disabled: !provider.embeddingModel }, t('providers.embeddingTestStart'));
     run.addEventListener('click', async () => {
       run.disabled = true;

@@ -109,6 +109,111 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         attributes = new[] { "Strength", "Agility", "Wits", "Charm" }, attributeMin = -2, attributeMax = 3, maxPlayers = 4, maxHp = 10,
     });
 
+    // ---- Read out (the page is no live region)
+
+    [Fact]
+    public async Task Each_note_of_a_form_is_read_out_once_when_it_changes()
+    {
+        var tab = Open(Adventure);
+        Assert.Equal("", tab.Heard());
+
+        tab.Type("premise", "A city");
+        Assert.Equal(Unsaved, tab.Heard());
+        tab.Type("premise", "A city under the ice.");
+        Assert.Equal("", tab.Heard());
+
+        // Save does not save over a version from elsewhere, and only the note says why.
+        (await SaveSettings("Saved on the phone.")).EnsureSuccessStatusCode();
+        tab.PressIn("premise", "Save");
+        Assert.Contains(Newer, tab.Heard());
+
+        tab.Press(Discard);
+        Assert.Equal(ReallyDiscard, tab.Heard());
+        tab.Press(ReallyDiscard);
+        Assert.Equal("Changes discarded.", tab.Heard());
+    }
+
+    [Fact]
+    public async Task Settings_that_come_back_are_read_out_where_the_page_begins_and_not_again_when_it_is_rebuilt()
+    {
+        var tab = Open(Adventure).Type("premise", "A city under the ice.");
+        tab.Heard();
+        tab.Hash = "#/account";
+        Assert.Equal("", tab.Heard());
+
+        tab.Hash = Adventure;
+        Assert.Equal("The settings further down have unsaved changes.", tab.Heard());
+
+        tab.Press("New code");
+        Assert.Equal((await _table.Alice.GetAdventure(_table.Id)).InviteCode, tab.Run("return document.getElementById('app').querySelector('.invite-code').textContent;"));
+        Assert.DoesNotContain("unsaved", tab.Heard());
+
+        // Coming back once more is another visit.
+        tab.Hash = "#/account";
+        tab.Hash = Adventure;
+        Assert.Equal("The settings further down have unsaved changes.", tab.Heard());
+    }
+
+    [Fact]
+    public async Task A_sheet_reads_out_only_the_note_that_is_on_the_page()
+    {
+        var mira = Assert.Single(await _table.Bob.Characters(_table.Id));
+        var sheet = $"{Adventure}/characters/{mira.Id}";
+        var tab = Open(sheet, new SimulatedBrowser(_table.Bob)).Press("Edit character").Type("appearance", "Grey coat");
+        Assert.Equal(Unsaved, tab.Heard());
+
+        tab.Press("Back");
+        Assert.Equal(Waiting, tab.Heard());
+
+        tab.Hash = "#/account";
+        tab.Hash = sheet;
+        Assert.Equal(Waiting, tab.Heard());
+
+        tab.Press(Continue);
+        Assert.Equal(Back, tab.Heard());
+
+        // Left open: the form is there again, and the sheet's note is not.
+        tab.Type("appearance", "Grey coat, patched");
+        tab.Hash = "#/account";
+        tab.Heard();
+        tab.Hash = sheet;
+        Assert.Equal(Back, tab.Heard());
+    }
+
+    [Fact]
+    public async Task The_bibles_note_is_read_out_only_while_its_editor_is_closed()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
+        Assert.Equal(Unsaved, tab.Heard());
+
+        // The page is rebuilt under the open editor, which is there again once the server has sent the bible.
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/bible';");
+        tab.Press("Pause");
+        Assert.DoesNotContain(Waiting, tab.Heard());
+        tab.Run("release();");
+        Assert.Equal("The king drowned twice.", tab.Value("bible"));
+        Assert.Equal(Back, tab.Heard());
+
+        tab.PressIn("bible", "Back");
+        Assert.Equal(Waiting, tab.Heard());
+        tab.Press(Continue);
+        Assert.Equal(Back, tab.Heard());
+        tab.PressIn("bible", "Back");
+        Assert.Equal(Waiting, tab.Heard());
+    }
+
+    [Fact]
+    public void The_character_builder_reads_out_that_it_uses_the_saved_settings()
+    {
+        var tab = Open(Adventure).Type("maxHp", "14");
+        tab.Heard();
+
+        tab.Hash = Builder;
+
+        Assert.StartsWith("The adventure's settings have unsaved changes.", tab.Heard(), StringComparison.Ordinal);
+    }
+
     // ---- Kept until saved or discarded
 
     [Theory]
