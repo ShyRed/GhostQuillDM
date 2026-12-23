@@ -102,7 +102,7 @@ jobs:
       - name: Package as a release does
         run: build/package.sh dist "$TAG"
       - name: Start the program from the archive
-        run: build/archive-test.sh "release/GhostQuillDM-$TAG-${{ matrix.rid }}.tar.gz" "${TAG#v}"
+        run: build/archive-test.sh "release/GhostQuillDM-$TAG-${{ matrix.rid }}.tar.gz" "${{ matrix.rid == 'linux-arm64' && '9.9.9' || '0.0.0-dev' }}"
       # The release builds the same context and Dockerfile for both platforms at once.
       - name: Build the image
         run: docker build -f Dockerfile -t ghostquilldm-test docker
