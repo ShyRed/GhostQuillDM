@@ -28,9 +28,10 @@ public sealed record ThreadView(long Id, string Title, int Round, string Status,
 
 /// <summary>
 /// The Archivist's job of one final round in the turn-final outbox: its state, tries, last error code, and when a pending job is tried next
-/// (null: as soon as the rounds before it are done).
+/// (null: as soon as the rounds before it are done, or once the host chooses a provider while it waits for one, <see cref="WaitingForProvider"/>, #90).
 /// </summary>
-public sealed record ArchivistJobView(int Round, string State, int Attempts, string? Error, DateTimeOffset? NextAttemptAt = null);
+public sealed record ArchivistJobView(int Round, string State, int Attempts, string? Error, DateTimeOffset? NextAttemptAt = null,
+    bool WaitingForProvider = false);
 
 /// <summary>
 /// An adventure's memory as admins see it (<c>GET /api/admin/adventures/{id}/memory</c>), DM-only facts and cards included.

@@ -32,12 +32,13 @@ public sealed record JsonTestResponse(string RequestedModel, string? Mode = null
 /// languages), so the page warns before an adventure fails with <c>context_too_small</c>, and its models' calibrations (ADR-0025); and its optional
 /// embeddings endpoint (#24, ADR-0029) with the newest failure of its background embedding since its last success or save
 /// (<see cref="EmbeddingError"/>, <see cref="EmbeddingErrorAt"/>), kept while the server runs; in a save's answer, whether the save forgot the
-/// endpoint's key because it moved to another server (<see cref="EmbeddingKeyForgotten"/>).
+/// provider's key (<see cref="ApiKeyForgotten"/>, #90) or the endpoint's (<see cref="EmbeddingKeyForgotten"/>) because its server changed.
 /// </summary>
 public sealed record ProviderView(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize,
     int MaxParallel, int? UtilityContextSize, int DmContextMinimum, int DmMaxTokens, List<CalibrationView> Calibrations, string? EmbeddingBaseUrl = null,
     bool HasEmbeddingApiKey = false, string? EmbeddingModel = null, int? EmbeddingDimension = null, string EmbeddingPrefix = EmbeddingPrefixes.None,
-    string? EmbeddingError = null, DateTimeOffset? EmbeddingErrorAt = null, bool EmbeddingKeyForgotten = false);
+    string? EmbeddingError = null, DateTimeOffset? EmbeddingErrorAt = null, bool EmbeddingKeyForgotten = false,
+    bool ApiKeyForgotten = false);
 
 /// <summary>
 /// The result of the embeddings test (#24): the model asked for and the dimension configured; the dimension of the vector that came back, the model
@@ -138,7 +139,6 @@ public static class ProviderEndpoints
             return TypedResults.BadRequest(invalid);
         }
         var provider = await store.CreateAsync(input, ct);
-        // The queue may already have met this id (SQLite reuses the ids of deleted rows), so tell it the limit now.
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         embedder.Kick(provider.Id);
         return TypedResults.Created($"/api/admin/providers/{provider.Id}", await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct));
@@ -152,14 +152,18 @@ public static class ProviderEndpoints
         {
             return TypedResults.BadRequest(invalid);
         }
-        if (await store.UpdateAsync(id, input, ct) is not ({ } provider, var keyForgotten))
+        if (await store.UpdateAsync(id, input, ct) is not ({ } provider, var keyForgotten, var embeddingKeyForgotten))
         {
             return TypedResults.NotFound(new ApiError(ErrorCodes.NotFound));
         }
         queue.SetMaxParallel(provider.Id, provider.MaxParallel);
         // Its memories may now be embedded (an endpoint added or fixed, a model or scheme changed): at once, without waiting out a back-off.
         embedder.Kick(provider.Id);
-        return TypedResults.Ok(await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct) with { EmbeddingKeyForgotten = keyForgotten });
+        return TypedResults.Ok(await ViewAsync(provider, calibration, embedder, options.Value.DmMaxTokens, ct) with
+        {
+            ApiKeyForgotten = keyForgotten,
+            EmbeddingKeyForgotten = embeddingKeyForgotten,
+        });
     }
 
     /// <summary>Why a provider cannot be saved: <c>invalid_provider</c>, or <c>invalid_embeddings</c> for its embeddings endpoint (#24); null if it can.</summary>
@@ -168,6 +172,7 @@ public static class ProviderEndpoints
         : !ProviderStore.IsValidEmbeddings(input) ? new ApiError(ErrorCodes.InvalidEmbeddings)
         : null;
 
+    /// <summary>Deletes a provider and ends the calls still waiting for it (#90); a running one finishes.</summary>
     private static async Task<Results<NoContent, NotFound<ApiError>>> Delete(long id, ProviderStore store, LlmJobQueue queue, CancellationToken ct)
     {
         if (!await store.DeleteAsync(id, ct))

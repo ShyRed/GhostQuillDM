@@ -152,6 +152,14 @@ public sealed class TurnFinality(
     IHostApplicationLifetime lifetime,
     ILogger<TurnFinality> logger)
 {
+    /// <summary>
+    /// Whether the job <c>j</c> of the adventure <c>a</c> waits for the host to choose a provider (#90): its last run ended with
+    /// <see cref="TurnErrors.NoProvider"/>, the adventure still has none, and it is not finished (the host can no longer choose one then). Derived from
+    /// the database each time, so it holds across a restart and ends by itself once a provider is chosen or the adventure is finished.
+    /// </summary>
+    internal const string WaitsForProvider =
+        $"(j.state = 'pending' AND COALESCE(j.last_error, '') = '{TurnErrors.NoProvider}' AND a.provider_id IS NULL AND a.state <> 'finished')";
+
     /// <summary>The shortest wait before a scheduled pass, so a pass never follows the one before it at once.</summary>
     private static readonly TimeSpan MinimumWait = TimeSpan.FromMilliseconds(10);
 
@@ -232,9 +240,15 @@ public sealed class TurnFinality(
     }
 
     /// <summary>
+    /// The host chose a provider for the adventure: its jobs that waited for one (<see cref="WaitsForProvider"/>) run now, in a pass of their own, so
+    /// the host's request never waits for a hook. Call it after the choice has committed.
+    /// </summary>
+    public void ProviderChosen(long adventureId) => Schedule(adventureId, clock.GetUtcNow());
+
+    /// <summary>
     /// Records that the background work of a run failed with <paramref name="error"/> (an error code): the job is tried again with
-    /// backoff, or given up after the last attempt. Ignored when the run no longer holds the job. Call it from that background work,
-    /// never from a command.
+    /// backoff, or given up after the last attempt; without a provider it waits for one instead
+    /// (<see cref="WaitsForProvider"/>). Ignored when the run no longer holds the job. Call it from that background work, never from a command.
     /// </summary>
     public async Task FailAsync(TurnFinalRun run, string error, CancellationToken ct = default)
     {
@@ -265,13 +279,8 @@ public sealed class TurnFinality(
         await queue.RunAsync(adventureId, async () =>
         {
             await using (var connection = await db.OpenAsync(ct))
-            await using (var update = connection.Command(
-                """
-                UPDATE turn_final_jobs SET state = 'pending', attempts = $attempt - 1, last_error = $reason, next_attempt_at = NULL, running_since = NULL
-                WHERE id = $id AND state = 'running' AND attempts = $attempt
-                """).With("$id", run.JobId).With("$attempt", run.Attempt).With("$reason", reason))
             {
-                if (await update.ExecuteNonQueryAsync(ct) > 0)
+                if (await SetAsideAsync(connection, run, "running", reason, ct))
                 {
                     logger.LogInformation("Turn final job {Job} of adventure {Adventure} was set aside ({Reason}); its try does not count.", run.JobId,
                         adventureId, reason);
@@ -484,7 +493,8 @@ public sealed class TurnFinality(
     /// <summary>
     /// The adventure's pending jobs that may run once due: of a registered hook, with every earlier round of the same hook done or skipped by
     /// an admin (round order per hook), and, for a hook that runs after another (<see cref="ITurnFinalHook.After"/>), with that hook's jobs up to
-    /// the same round done or skipped; in round order. Jobs of hooks no longer registered, and jobs held back, are not candidates.
+    /// the same round done or skipped; in round order. Jobs of hooks no longer registered, jobs held back, and jobs that wait for a provider
+    /// (<see cref="WaitsForProvider"/>) are not candidates.
     /// </summary>
     private async Task<List<Candidate>> CandidatesAsync(long adventureId, CancellationToken ct)
     {
@@ -502,9 +512,9 @@ public sealed class TurnFinality(
             }
         }
         await using var find = connection.Command(
-            """
-            SELECT j.id, j.attempts, j.round_id, j.hook, j.next_attempt_at, j.round FROM turn_final_jobs j
-            WHERE j.adventure_id = $id AND j.state = 'pending'
+            $"""
+            SELECT j.id, j.attempts, j.round_id, j.hook, j.next_attempt_at, j.round FROM turn_final_jobs j JOIN adventures a ON a.id = j.adventure_id
+            WHERE j.adventure_id = $id AND j.state = 'pending' AND NOT {WaitsForProvider}
               AND NOT EXISTS (SELECT 1 FROM turn_final_jobs e
                               WHERE e.adventure_id = j.adventure_id AND e.hook = j.hook AND e.round < j.round
                                 AND e.state NOT IN ('done', 'skipped'))
@@ -706,17 +716,24 @@ public sealed class TurnFinality(
     /// failed or its lease ran out), only if that run still holds the job: retried after the backoff (doubling with each try), or failed
     /// for good after <c>GhostQuill:TurnFinalMaxAttempts</c> tries since the admin's latest retry (<c>retry_base</c>, 0 without one), which is
     /// logged as an error with the code. False if the run no longer held it.
+    /// A run that found no provider in an adventure that is not finished did not fail (#90): its try does not count and it gets no backoff. The job waits
+    /// for the host to choose one (<see cref="WaitsForProvider"/>), or runs again at once if they have meanwhile. Part of a command of the adventure, so
+    /// it cannot finish in between.
     /// </summary>
     private async Task<bool> RecordFailureAsync(TurnFinalRun run, string from, string error, CancellationToken ct)
     {
         await using var connection = await db.OpenAsync(ct);
         await using var find = connection.Command(
-            "SELECT hook, round, adventure_id, retry_base FROM turn_final_jobs WHERE id = $id AND state = $from AND attempts = $held")
+            """
+            SELECT j.hook, j.round, j.adventure_id, j.retry_base, a.state = 'finished' FROM turn_final_jobs j JOIN adventures a ON a.id = j.adventure_id
+            WHERE j.id = $id AND j.state = $from AND j.attempts = $held
+            """)
             .With("$id", run.JobId).With("$from", from).With("$held", from == "pending" ? run.Attempt - 1 : run.Attempt);
         string hook;
         int round;
         long adventureId;
         int retryBase;
+        bool finished;
         await using (var reader = await find.ExecuteReaderAsync(ct))
         {
             if (!await reader.ReadAsync(ct))
@@ -727,6 +744,17 @@ public sealed class TurnFinality(
             round = reader.GetInt32(1);
             adventureId = reader.GetInt64(2);
             retryBase = reader.GetInt32(3);
+            finished = reader.GetBoolean(4);
+        }
+        if (error == TurnErrors.NoProvider && !finished)
+        {
+            if (!await SetAsideAsync(connection, run, from, error, ct))
+            {
+                return false;
+            }
+            logger.LogInformation("Turn final hook {Hook} has no provider for round {Round} of adventure {Adventure}: it waits until the host chooses one.",
+                hook, round, adventureId);
+            return true;
         }
         var now = clock.GetUtcNow();
         var attempts = run.Attempt;
@@ -758,6 +786,22 @@ public sealed class TurnFinality(
                 adventureId, attempts, error);
         }
         return true;
+    }
+
+    /// <summary>
+    /// Puts a job in state <paramref name="from"/> back to pending as it was before <paramref name="run"/>, its try not counted and without backoff,
+    /// <paramref name="reason"/> kept as its last error; false if the run no longer held it.
+    /// </summary>
+    private static async Task<bool> SetAsideAsync(SqliteConnection connection, TurnFinalRun run, string from, string reason, CancellationToken ct)
+    {
+        await using var update = connection.Command(
+            """
+            UPDATE turn_final_jobs SET state = 'pending', attempts = $attempt - 1, last_error = $reason, next_attempt_at = NULL, running_since = NULL
+            WHERE id = $id AND state = $from AND attempts = $held
+            """)
+            .With("$id", run.JobId).With("$from", from).With("$attempt", run.Attempt).With("$held", from == "pending" ? run.Attempt - 1 : run.Attempt)
+            .With("$reason", reason);
+        return await update.ExecuteNonQueryAsync(ct) > 0;
     }
 
     private async Task<long?> AdventureOfAsync(long jobId, CancellationToken ct)

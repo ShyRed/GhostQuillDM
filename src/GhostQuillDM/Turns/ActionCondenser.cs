@@ -151,9 +151,9 @@ public sealed class ActionCondenser(
                 {
                     await barrier;
                 }
-                catch (OperationCanceledException)
+                catch (Exception ex) when (ex is OperationCanceledException or LlmException { Code: LlmErrors.NoProvider })
                 {
-                    // It was still queued.
+                    // It was still queued, or its provider was deleted (which ends the jobs it was to lift too).
                 }
             }
         }

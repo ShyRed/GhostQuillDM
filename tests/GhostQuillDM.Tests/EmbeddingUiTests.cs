@@ -208,7 +208,40 @@ public sealed class ProviderFormUiTests
              body.GetProperty("embeddingBaseUrl").GetString(), body.GetProperty("clearEmbeddingApiKey").GetBoolean()));
         // No key typed: none is sent, and the stored one is kept.
         Assert.Equal(JsonValueKind.Null, body.GetProperty("embeddingApiKey").ValueKind);
-        // A save that forgot the key (the endpoint moved to another server) says so.
+        // A save that forgot the key (the endpoint moved to another server) says so, and nothing about the provider's own key.
         Assert.Contains("fake: the embeddings API key was removed, because the embeddings now go to another server.", root.GetProperty("after").GetString());
+        Assert.DoesNotContain("fake: the stored API key was removed", root.GetProperty("after").GetString());
+    }
+
+    [Theory]
+    [InlineData("en", "Stored encrypted, and sent only to the server it was entered for: a base URL on another server removes the stored key unless you enter a new one.",
+        "fake: the stored API key was removed, because the base URL is now on another server.", "fake: the embeddings API key was removed")]
+    [InlineData("de", "Wird verschlüsselt gespeichert und nur an den Server geschickt, für den er eingegeben wurde: Eine Basis-URL auf einem anderen Server entfernt den gespeicherten Schlüssel, wenn du keinen neuen eingibst.",
+        "fake: Der gespeicherte API-Schlüssel wurde entfernt, weil die Basis-URL jetzt auf einem anderen Server liegt.",
+        "fake: Der API-Schlüssel für Embeddings wurde entfernt")]
+    public void The_form_says_before_and_after_a_save_that_the_key_does_not_go_to_another_server(string language, string hint, string removed,
+        string embeddingRemoved)
+    {
+        var shown = Run(language, """
+            const view = await providersView();
+            await button(view, t('common.edit')).handlers.click();
+            const form = findNode(view, (n) => n.tag === 'form');
+            const before = form.html();
+            byName(form, 'baseUrl').value = 'https://api.example.com/v1';
+            await form.handlers.submit({ preventDefault() {} });
+            return JSON.stringify({ before, after: view.html() });
+            """, new()
+        {
+            ["/api/admin/providers"] = """200 [{"id":7,"name":"fake","baseUrl":"http://127.0.0.1:1234/v1","hasApiKey":true,"narrationModel":"fake-7b","contextSize":8192,"maxParallel":1,"dmContextMinimum":3000,"dmMaxTokens":2048,"calibrations":[]}]""",
+            ["/api/admin/usage"] = Usage,
+            ["/api/admin/providers/7"] = """200 {"id":7,"name":"fake","apiKeyForgotten":true,"embeddingKeyForgotten":true}""",
+        });
+
+        using var document = JsonDocument.Parse(shown);
+        Assert.Contains(hint, document.RootElement.GetProperty("before").GetString());
+        var after = document.RootElement.GetProperty("after").GetString();
+        // Both keys can go in one save: the embeddings endpoint without a URL of its own moves with the base URL.
+        Assert.Contains(removed, after);
+        Assert.Contains(embeddingRemoved, after);
     }
 }

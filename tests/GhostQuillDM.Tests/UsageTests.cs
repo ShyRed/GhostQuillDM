@@ -21,7 +21,10 @@ public sealed record ProviderUsageReportRow(int RetentionDays, DateTimeOffset Si
 public sealed class UsageTests : IAsyncDisposable
 {
     private readonly List<Table> _tables = [];
-    private readonly TestApp _app = new();
+    private readonly string _directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+    private TestApp _app;
+
+    public UsageTests() => _app = new TestApp(dataDirectory: _directory);
 
     public async ValueTask DisposeAsync()
     {
@@ -30,6 +33,14 @@ public sealed class UsageTests : IAsyncDisposable
             await table.DisposeAsync();
         }
         _app.Dispose();
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort; the OS temp folder is cleaned eventually.
+        }
     }
 
     private async Task<Table> Started(Func<HttpContext, Task> script)
@@ -209,6 +220,11 @@ public sealed class UsageTests : IAsyncDisposable
         await TestProvider(admin, old);
         await admin.WaitForCallsAsync(null, 2);
         Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/admin/providers/{old}")).StatusCode);
+        // After a restart: a running server never hands out the id of a provider deleted since it started (#90).
+        _app.Dispose();
+        _app = new TestApp(dataDirectory: _directory);
+        admin = _app.Browser();
+        (await admin.Login("admin")).EnsureSuccessStatusCode();
         var reused = await CreateProvider(admin, llm.BaseUrl, "New box");
         await TestProvider(admin, reused);
         // Deleted after the new provider took the highest id, so no provider gets this one again.

@@ -5,7 +5,8 @@ namespace GhostQuillDM.Turns;
 /// <summary>Error codes of starting and running an adventure; the browser translates them (ADR-0009).</summary>
 public static class TurnErrors
 {
-    public const string NoProvider = "no_provider";
+    /// <summary>The adventure has no provider, or it was deleted before the call was made (the job queue's own code, #90).</summary>
+    public const string NoProvider = LlmErrors.NoProvider;
     public const string NoCharacters = "no_characters";
     public const string AttributesNeedUpdating = "attributes_need_updating";
     public const string NotActive = "not_active";

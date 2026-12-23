@@ -304,20 +304,48 @@ public sealed class LlmJobQueueTests
     }
 
     [Fact]
-    public async Task A_removed_provider_starts_afresh_with_the_stored_limit()
+    public async Task Removing_a_provider_ends_its_waiting_jobs_in_both_lanes_lets_the_running_ones_finish_and_refuses_later_ones()
     {
-        _queue.SetMaxParallel(Provider, 1);
-        _queue.RemoveProvider(Provider);
-        _storedMaxParallel = 2;
         var log = new EventLog();
+        var embedding = new LlmJob(Provider, LlmJobPriority.Background, Embeddings: true);
+        var running = TestJob.Start(_queue, Job(adventure: 1), "running", log);
+        var runningEmbedding = TestJob.Start(_queue, embedding, "running embedding", log);
+        await Task.WhenAll(running.Started, runningEmbedding.Started);
+        var other = TestJob.Start(_queue, Job(provider: OtherProvider), "other provider", log);
+        await other.Started;
+        TestJob[] waiting =
+        [
+            TestJob.Start(_queue, Job(adventure: 1), "same adventure", log, autoFinish: true),
+            TestJob.Start(_queue, Job(LlmJobPriority.Interactive), "dm turn", log, autoFinish: true),
+            TestJob.Start(_queue, embedding, "embedding", log, autoFinish: true),
+        ];
+        var otherWaiting = TestJob.Start(_queue, Job(provider: OtherProvider), "other provider's waiting job", log, autoFinish: true);
 
-        var first = TestJob.Start(_queue, Job(), "first", log);
-        var second = TestJob.Start(_queue, Job(), "second", log);
+        _queue.RemoveProvider(Provider);
 
-        await Task.WhenAll(first.Started, second.Started);
-        first.Finish();
-        second.Finish();
-        await TestJob.All(first, second);
+        foreach (var job in waiting)
+        {
+            Assert.Equal("no_provider", (await Assert.ThrowsAsync<LlmException>(() => job.Completion.WaitAsync(Patience))).Code);
+        }
+        // A job that read its target before the delete reaches the queue only now, whatever a late save says about the limit.
+        _queue.SetMaxParallel(Provider, 5);
+        var late = TestJob.Start(_queue, Job(), "late", log, autoFinish: true);
+        Assert.Equal("no_provider", (await Assert.ThrowsAsync<LlmException>(() => late.Completion.WaitAsync(Patience))).Code);
+
+        running.Finish();
+        runningEmbedding.Finish();
+        other.Finish();
+        await TestJob.All(running, runningEmbedding, other, otherWaiting);
+        Assert.Equal(["running", "running embedding", "other provider", "other provider's waiting job"], log.Starts);
+    }
+
+    [Fact]
+    public async Task A_provider_removed_before_the_queue_met_it_takes_no_job_either()
+    {
+        _queue.RemoveProvider(Provider);
+
+        var failure = await Assert.ThrowsAsync<LlmException>(() => _queue.RunAsync(Job(), _ => Task.FromResult(0)));
+        Assert.Equal("no_provider", failure.Code);
     }
 
     private static async Task<string> Text(IAsyncEnumerable<LlmStreamEvent> events)

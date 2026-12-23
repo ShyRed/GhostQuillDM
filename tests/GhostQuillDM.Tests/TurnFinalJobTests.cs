@@ -110,6 +110,37 @@ public sealed class TurnFinalJobTests : IDisposable
     }
 
     [Fact]
+    public async Task A_job_without_a_provider_runs_once_and_is_left_alone_until_the_host_chooses_one()
+    {
+        var hook = new RecordingFinalHook
+        {
+            Script = (_, _, call) => Task.FromResult(call == 0 ? TurnFinalResult.Failed(TurnErrors.NoProvider) : TurnFinalResult.Done),
+        };
+        using var app = App(hook, maxAttempts: 1);
+        await using var table = await Playing(app, Reply("Round one."));
+        Assert.Equal(HttpStatusCode.NoContent, (await table.Admin.DeleteAsync($"/api/admin/providers/{table.ProviderId}")).StatusCode);
+        await table.ActOk(table.Bob, 1, "Mira climbs the tower.");
+        await table.WaitForPhaseAsync(1, "failed");
+
+        // Any number of passes later it has not run again, and none is due.
+        var finality = app.Services.GetRequiredService<TurnFinality>();
+        var commands = app.Services.GetRequiredService<GhostQuillDM.Adventures.AdventureCommandQueue>();
+        for (var i = 0; i < 3; i++)
+        {
+            await commands.RunAsync(table.Id, () => finality.RunDueAsync(table.Id));
+        }
+        Assert.Single(hook.Calls);
+        Assert.Equal(1, app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE state = 'pending' AND attempts = 0 AND next_attempt_at IS NULL"));
+
+        var created = await table.Admin.PostAsJsonAsync("/api/admin/providers", new { name = "other", baseUrl = table.Llm.BaseUrl, narrationModel = "fake-7b" });
+        var other = (await created.Content.ReadFromJsonAsync<ProviderRow>())!;
+        Assert.Equal(HttpStatusCode.OK,
+            (await table.Alice.PutAsJsonAsync($"/api/adventures/{table.Id}/provider", new { providerId = other.Id })).StatusCode);
+        await WaitForJob(app, 0, "done");
+        Assert.Equal(2, hook.Calls.Count);
+    }
+
+    [Fact]
     public async Task Database_work_of_a_hook_commits_with_its_job_exactly_once_even_after_a_failed_try_and_a_restart()
     {
         // Like #13's mechanics: the hook takes a hit point off Mira in the job's transaction. Its first try throws after the change.
