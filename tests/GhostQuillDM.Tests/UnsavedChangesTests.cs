@@ -181,6 +181,29 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task The_bibles_note_is_read_out_only_while_its_editor_is_closed()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
+        Assert.Equal(Unsaved, tab.Heard());
+
+        // The page is rebuilt under the open editor, which is there again once the server has sent the bible.
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/bible';");
+        tab.Press("Pause");
+        Assert.DoesNotContain(Waiting, tab.Heard());
+        tab.Run("release();");
+        Assert.Equal("The king drowned twice.", tab.Value("bible"));
+        Assert.Equal(Back, tab.Heard());
+
+        tab.PressIn("bible", "Back");
+        Assert.Equal(Waiting, tab.Heard());
+        tab.Press(Continue);
+        Assert.Equal(Back, tab.Heard());
+        tab.PressIn("bible", "Back");
+        Assert.Equal(Waiting, tab.Heard());
+    }
+
+    [Fact]
     public void The_character_builder_reads_out_that_it_uses_the_saved_settings()
     {
         var tab = Open(Adventure).Type("maxHp", "14");

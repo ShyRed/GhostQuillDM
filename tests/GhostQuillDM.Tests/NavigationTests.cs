@@ -12,7 +12,14 @@ public sealed class NavigationTests : IAsyncLifetime
     private readonly TestApp _app = new();
     private Table _table = null!;
 
-    public async Task InitializeAsync() => _table = await Table.CreateAsync(_app, FakeLlmServer.Reply("The tide turns."));
+    public async Task InitializeAsync()
+    {
+        _table = await Table.CreateAsync(_app, FakeLlmServer.Reply("The tide turns."));
+        foreach (var user in new[] { _table.Admin, _table.Alice })
+        {
+            (await user.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
+        }
+    }
 
     public async Task DisposeAsync()
     {
@@ -58,10 +65,9 @@ public sealed class NavigationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_sign_out_in_another_tab_moves_the_focus_like_any_other_change_of_the_screen()
+    public void A_sign_out_in_another_tab_moves_the_focus_like_any_other_change_of_the_screen()
     {
         var browser = new SimulatedBrowser(_table.Alice);
-        (await _table.Alice.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
         using var tab = new BrowserTab(browser, Adventure);
         using var other = new BrowserTab(browser, "#/account");
 
@@ -80,5 +86,57 @@ public sealed class NavigationTests : IAsyncLifetime
         tab.Type("username", "alice").Type("password", Api.Password).Press("Sign in");
 
         Assert.Equal("h1: The Sunken Crown", tab.Focused);
+    }
+
+    [Fact]
+    public async Task Signing_in_with_a_temporary_password_puts_the_focus_on_the_form_for_a_new_one()
+    {
+        var reset = await _table.Admin.PostAsync($"/api/admin/users/{_table.AliceMe.Id}/reset-password", null);
+        var temporary = (await reset.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<TempPassword>())!.TemporaryPassword;
+        using var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()), Adventure);
+
+        tab.Type("username", "alice").Type("password", temporary).Press("Sign in");
+
+        Assert.Equal("h1: Change password", tab.Focused);
+    }
+
+    // ---- Announced: what answers a click without being a success message
+
+    [Fact]
+    public void Copying_the_invite_code_is_announced()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), "#/account");
+        tab.Run("navigator.clipboard = { writeText: async () => {} };");
+        tab.Hash = Adventure;
+        tab.Heard();
+
+        tab.Press("Copy");
+
+        Assert.Equal("Copied", tab.Heard());
+    }
+
+    [Fact]
+    public void Saving_unchanged_server_settings_is_announced()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Admin), "#/admin/settings");
+        tab.Heard();
+
+        tab.Press("Save");
+
+        Assert.Equal("Nothing changed.", tab.Heard());
+    }
+
+    [Fact]
+    public async Task A_forgotten_api_key_is_announced_once()
+    {
+        (await _table.Admin.PostAsJsonAsync("/api/admin/providers", new { name = "Moving", baseUrl = "http://127.0.0.1:9/v1", apiKey = "sk-test", narrationModel = "m" })).EnsureSuccessStatusCode();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Admin), "#/admin/providers");
+        tab.Press("Edit");
+        Assert.Equal("Moving", tab.Value("name"));
+        tab.Heard();
+
+        tab.Type("baseUrl", "http://127.0.0.1:10/v1").Press("Save");
+
+        Assert.Equal("Moving: the stored API key was removed, because the base URL is now on another server. Enter the key for the new server if it needs one.", tab.Heard());
     }
 }

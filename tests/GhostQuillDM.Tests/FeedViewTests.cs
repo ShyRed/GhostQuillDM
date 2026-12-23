@@ -12,6 +12,7 @@ public sealed class FeedViewTests : IDisposable
     private const string Harness =
         """
         globalThis.stream = null;
+        Intl.NumberFormat ??= class { format(value) { return String(value); } };
         // The action box stands far below the story.
         const measured = Element.prototype.getBoundingClientRect;
         Element.prototype.getBoundingClientRect = function () {
@@ -55,6 +56,8 @@ public sealed class FeedViewTests : IDisposable
           for (let n = from; n <= to; n++) { if (n > 0) feedStarts(n); stored('ooc', { author: 'ben', authorId: 9, text: 'Hello' }); feedEnds(n); }
         };
         globalThis.viewBar = () => { const bar = find(view, (n) => n.classes.has('turn-bar')); return visible(bar).replace(/\s+/g, ' ').trim(); };
+        // What was announced since the last call.
+        globalThis.heard = () => { const lines = said(); announcer.replaceChildren(); return lines; };
         globalThis.chat = () => find(view, (n) => n.attributes.role === 'log');
         """;
 
@@ -131,6 +134,61 @@ public sealed class FeedViewTests : IDisposable
         Run("find(view, (n) => n.tag === 'button' && n.textContent === 'Roll').dispatch('click');");
 
         Assert.Equal("You rolled 12 +0 = 12 against 13: failure.", Text("said()"));
+    }
+
+    private const string FailedStart = "stored('adventure_state', { state: 'setup', failure: { stage: 'opening', error: 'timeout' } });";
+    private const string FailedRewrite = "stored('dm_turn_failed', { roundId: 6, round: 5, attempt: 2, error: 'timeout', regeneration: true });";
+    private const string Finished = "stored('adventure_state', { state: 'finished' });";
+    private const string Died = "stored('character_died', { name: 'Mira' });";
+    private const string DeadlinePassed = "stored('turn_deadline_passed', { roundId: 7, round: 6 });";
+
+    /// <summary>What the reader must learn although nothing asks for it: failures, the end, a death, and a deadline nobody met.</summary>
+    [Theory]
+    [InlineData("player", FailedStart, "The DM could not begin: The provider did not answer in time. The host can start the adventure again.")]
+    [InlineData("host", FailedStart, "The DM could not begin: The provider did not answer in time. Fix the cause and start the adventure again on its details page.")]
+    [InlineData("player", FailedRewrite, "The DM is lost in thought, so this version stays.")]
+    [InlineData("host", FailedRewrite, "Rewriting this turn failed: The provider did not answer in time. The previous version stays; you can try again.")]
+    [InlineData("player", Finished, "The adventure is finished.")]
+    [InlineData("player", Died, "Mira has died.")]
+    [InlineData("player", DeadlinePassed, "The turn deadline of round 6 has passed with no action yet: the DM turn starts with the first action.")]
+    [InlineData("host", DeadlinePassed, "The turn deadline of round 6 has passed with no action yet: the DM turn starts with the first action, or when you start it.")]
+    public void What_the_reader_must_not_miss_is_announced_when_it_happens_and_never_from_the_replay(string role, string happens, string line)
+    {
+        Run($"adventure.role = '{role}'; answerRound(6); openFeed();");
+        Run("feedReplays(0, 5);" + happens);
+        Run("pass(250);");
+        Assert.Equal(1, Number("scrolls"));
+        Assert.Equal("", Text("heard()"));
+
+        Run(happens);
+        Assert.Equal(line, Text("heard()"));
+
+        // The server's database was restored: the whole feed comes again.
+        Run("stream.send('reset'); eventId = 0; feedReplays(0, 5);" + happens);
+        Assert.Equal("", Text("heard()"));
+    }
+
+    [Fact]
+    public void Ordinary_story_lines_are_not_announced()
+    {
+        Run("answerRound(6); openFeed();");
+        Run("feedReplays(0, 5);");
+        Run("pass(250); heard();");
+
+        Run("""
+            stored('player_joined', { username: 'cleo' });
+            stored('character_joined', { name: 'Ash', player: 'cleo' });
+            stored('character_status', { name: 'Ash', status: 'npc' });
+            stored('player_left', { username: 'cleo' });
+            stored('codex_changed', { entry: 'synopsis' });
+            stored('turn_deadline', { seconds: 3600 });
+            stored('adventure_state', { state: 'paused' });
+            stored('adventure_state', { state: 'active' });
+            stored('dm_turn_regenerating', { roundId: 6, round: 5, attempt: 2 });
+            stored('dm_turn_failed', { roundId: 6, round: 5, attempt: 2, error: 'adventure_finished', regeneration: true });
+            """);
+
+        Assert.Equal("", Text("heard()"));
     }
 
     [Fact]

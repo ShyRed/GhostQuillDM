@@ -335,15 +335,19 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   };
 }
 
-/** Stands in for a form that is not open: says that it has unsaved changes and opens it. `update()` looks again. */
-export function waitingDraft(key, open) {
+/**
+ * Stands in for a form that is not open: says that it has unsaved changes and opens it. `update()` looks again, `hide()` is for when the form
+ * is open. `opening`: the page opens the form by itself, so screen readers are not told of a note that is gone at once.
+ */
+export function waitingDraft(key, open, { opening = false } = {}) {
   const node = el('div', { class: 'msg msg-info draft-note' },
     el('p', {}, t('draft.waiting')),
     el('button', { type: 'button', class: 'btn btn-small', onclick: open }, t('draft.continue')));
-  const update = () => {
-    node.hidden = !hasDraft(key);
-    tellNote(`${key} waiting`, node, node.hidden ? null : t('draft.waiting'));
+  const show = (shown, told) => {
+    node.hidden = !shown;
+    tellNote(`${key} waiting`, node, told ? t('draft.waiting') : null);
   };
-  update();
-  return { node, update };
+  const update = () => show(hasDraft(key), hasDraft(key));
+  show(hasDraft(key), hasDraft(key) && !opening);
+  return { node, update, hide: () => show(false, false) };
 }

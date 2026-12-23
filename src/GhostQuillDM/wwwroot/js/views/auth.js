@@ -75,7 +75,8 @@ export function passwordForm(app, { forced = false } = {}) {
   const repeat = el('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: 8 });
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('common.save'));
   const form = el('form', { class: 'card narrow', novalidate: true },
-    el('h2', {}, t('password.title')),
+    // On its own it is the whole page, and a page's heading is where the focus goes.
+    el(forced ? 'h1' : 'h2', {}, t('password.title')),
     forced ? message('info', t('password.forced')) : null,
     field(t('password.current'), current),
     field(t('password.new'), next),

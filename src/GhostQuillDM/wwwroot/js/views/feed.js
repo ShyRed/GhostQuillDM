@@ -42,7 +42,7 @@ export async function feedView(app, id) {
   const stateBadge = el('span', { class: 'badge badge-state' }, t(`adventures.state.${adventure.state}`));
   const status = el('span', { class: 'conn', role: 'status' });
   const errors = el('div');
-  const story = storyPanel(adventure);
+  const story = storyPanel(adventure, (text) => position.tell(text));
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
   const phase = phasePanel(adventure, (round) => {
     story.setEditWindow(round?.editWindow ?? null);
@@ -228,8 +228,11 @@ function feedConnection(app, id, on) {
  * its text disappears and the retry streams in its place; a turn that still fails leaves the DM "lost in thought". The latest DM turn
  * says whether it is still in its edit window or final; while it is open, the host can regenerate it (the new version streams in place of
  * the shown one, which comes back if regenerating fails, and the host may retry) or edit its text (#10).
+ *
+ * `tell(text)` has screen readers told what nobody may miss and nothing else on the page says: a start or a regeneration that failed, the
+ * adventure's end, a death, and a turn deadline that passed with nobody acting. The other lines of the story are only shown.
  */
-export function storyPanel(adventure) {
+export function storyPanel(adventure, tell = () => {}) {
   const isHost = adventure.role === 'host';
   let state = adventure.state;
   /** The latest DM turn while it is in its edit window ({ round, attempt, kind }), as the round's view last said; null once final. */
@@ -675,8 +678,10 @@ export function storyPanel(adventure) {
       turn.note.replaceChildren();
       return;
     }
+    const text = isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer');
+    tell(text);
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
-      el('span', {}, isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer')),
+      el('span', {}, text),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
     // The note was replaced: renderWindow adds the host's Retry to it while the turn can be regenerated.
     turn.retryButton = null;
@@ -722,6 +727,8 @@ export function storyPanel(adventure) {
     const reason = data.failure ? errorText(data.failure.error) : '';
     const text = t(key, { reason });
     const hint = data.failure ? t(isHost ? 'story.startFailedHost' : 'story.startFailedPlayer') : null;
+    if (data.failure) tell(`${text} ${hint}`);
+    else if (data.state === 'finished') tell(text);
     list.append(el('p', { class: data.failure ? 'story-event story-event-error' : 'story-event' },
       el('span', {}, text), hint ? el('span', { class: 'muted' }, ` ${hint}`) : null,
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
@@ -764,7 +771,9 @@ export function storyPanel(adventure) {
 
   function handle(type, data) {
     if (CAST_CHANGES.has(type)) {
-      storyEvent(castText(type, data), data.at);
+      const text = castText(type, data);
+      storyEvent(text, data.at);
+      if (type === 'character_died') tell(text);
       return;
     }
     if (type === 'codex_changed') {
@@ -776,7 +785,9 @@ export function storyPanel(adventure) {
       return;
     }
     if (type === 'turn_deadline_passed') {
-      storyEvent(t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round }), data.at);
+      const text = t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round });
+      storyEvent(text, data.at);
+      tell(text);
       return;
     }
     if (type === 'adventure_state') {

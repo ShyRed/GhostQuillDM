@@ -79,6 +79,7 @@ export function notificationToggle() {
       state = notificationState();
     }
     show(state);
+    if (NOTES[state]) announce(t(NOTES[state]));
   });
   return el('div', { class: 'notify-toggle' },
     el('label', { class: 'check' }, box, el('span', {}, t('notify.toggle'))),
@@ -584,7 +585,7 @@ function biblePanel(adventure, reopen) {
   const body = el('div', { class: 'bible-body' });
   const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
-  const waiting = waitingDraft(key, () => load(editNow));
+  const waiting = waitingDraft(key, () => load(editNow), { opening: reopen });
   // The open editor's save, if it is open.
   let saveOpen = null;
   const section = el('section', { class: 'card bible' },
@@ -673,7 +674,7 @@ function biblePanel(adventure, reopen) {
       status.replaceChildren(message('success', t('bible.saved')));
     });
     body.replaceChildren(form);
-    waiting.node.hidden = true;
+    waiting.hide();
   }
 
   reveal.onclick = () => load();

@@ -68,6 +68,7 @@ public sealed class BrowserTab : IDisposable
           set(value) { this.typed = String(value); },
         });
         Object.defineProperty(elements, 'selectedIndex', { get() { return all(this, (o) => o.tag === 'option').findIndex((o) => optionValue(o) === this.value); } });
+        Object.defineProperty(elements, 'checked', { get() { return this.ticked ?? this.attributes.checked !== undefined; }, set(value) { this.ticked = Boolean(value); } });
         // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined.
         const matches = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
           if (part[0] === '.') return node.classes.has(part.slice(1));

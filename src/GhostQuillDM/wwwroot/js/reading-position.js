@@ -175,6 +175,10 @@ export function readingPosition({ story, phase, state, onOpened }) {
       }
       updateSoon();
     },
+    /** Announces a line of the story, unless it is the replay's: old news is not read out at every visit. */
+    tell(text) {
+      if (!opening) announce(text);
+    },
     /** The round's panel shows something new: the round's view once it was fetched, but before that only the adventure's state. */
     roundChanged() {
       const round = phase.round();
