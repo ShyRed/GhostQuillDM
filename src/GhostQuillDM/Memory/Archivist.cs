@@ -451,7 +451,7 @@ public sealed class Archivist(
             return (null, TurnErrors.NoProvider);
         }
         await giveWay(cancel);
-        // The strict schema goes to the server (grammar mode enforces its bounds); the reply is checked against its shape only, so one
+        // The strict schema goes to the server (whose grammar enforces its bounds, if it takes them); the reply is checked against its shape only, so one
         // operation out of bounds is dropped by ArchivistRules instead of costing the whole reply.
         var reply = await llm.ChatJsonAsync(target, LlmJobPriority.Background, new LlmCallInfo(LlmPurposes.Archivist, turn.AdventureId, turn.Round),
             input.Language, ArchivistPrompts.Messages(input), ArchivistSchema.Schema, MemoryJsonContext.Default.ArchivistReply,

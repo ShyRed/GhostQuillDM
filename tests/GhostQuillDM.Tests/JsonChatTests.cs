@@ -257,8 +257,10 @@ public sealed class JsonChatTests : IAsyncDisposable
         await Assert.ThrowsAsync<LlmException>(() => Chat());
 
         Assert.Equal((LlmErrors.InvalidSchema, 400), (first.Code, first.Status));
-        Assert.Equal(["json_schema", "json_schema"], llm.Requests.Select(r => ResponseFormatOf(r.Body)));
-        Assert.All(await _admin!.WaitForCallsAsync(null, 2), c => Assert.Equal("invalid_schema", c.Outcome));
+        // Each chat tries once more without the schema's bounds (#86, SchemaBoundsTests), and no mode is stepped down.
+        Assert.Equal(["json_schema", "json_schema", "json_schema", "json_schema"], llm.Requests.Select(r => ResponseFormatOf(r.Body)));
+        Assert.Equal(["schema_bounds_unsupported", "invalid_schema", "schema_bounds_unsupported", "invalid_schema"],
+            (await _admin!.WaitForCallsAsync(null, 4)).Select(c => c.Outcome));
     }
 
     [Theory]

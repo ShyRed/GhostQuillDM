@@ -514,6 +514,7 @@
   "calls.outcome.cancelled": "abgebrochen",
   "calls.outcome.json_mode_unsupported": "JSON-Modus nicht unterstützt",
   "calls.outcome.token_cap_unsupported": "Parameter der Token-Grenze nicht unterstützt",
+  "calls.outcome.schema_bounds_unsupported": "Grenzen im JSON-Schema nicht unterstützt",
   "calls.detailTitle": "Aufruf #{id}",
   "calls.purposeLabel": "Zweck",
   "calls.outcomeLabel": "Ergebnis",

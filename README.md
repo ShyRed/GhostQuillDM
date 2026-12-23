@@ -1,6 +1,6 @@
 # GhostQuillDM
 
-A text role-playing game for you and your friends, in which an AI plays the Dungeon Master (DM). You run the server yourself and bring your own language model. It runs on your own computer, in a program with an OpenAI-compatible API such as LM Studio. Cloud services with such an API may work too, but [none has been tried](#what-you-need).
+A text role-playing game for you and your friends, in which an AI plays the Dungeon Master (DM). You run the server yourself and bring your own language model. It runs on your own computer, in a program with an OpenAI-compatible API such as LM Studio. Cloud services with such an API may work too; [one has been tried](#what-you-need).
 
 It is made for small groups who know each other, not for a public service. It works for playing live and for playing over days, where everyone writes when they have time.
 
@@ -32,10 +32,14 @@ The web UI is in German and English and works on phones. The server is one progr
 
 A secret planted in the story did not reach the players in either language. That is one model and one run per language, so your results may differ. It still forgets and mixes things up; the host can correct the DM's turns and the Codex. You can measure your own model with the [memory test harness](https://github.com/ShyRed/GhostQuillDM/blob/main/docs/memory-harness.md).
 
-**Which servers and models work?** The project was tried with LM Studio only.
+**Which servers and models work?** The project was tried with LM Studio and with one cloud service, Anthropic's.
 
 - Ollama and llama.cpp should work by their documentation, but have not been tested.
-- No cloud service has been tried, OpenAI included.
+- **Anthropic's OpenAI-compatible API** (`https://api.anthropic.com/v1`) was tried with Claude Haiku 5.5 on 2026-12-23: the provider tests and a short adventure.
+  - It offers no embeddings. Leave the embedding model empty, or use another server for it.
+  - This model thinks before it writes, and Anthropic does not report how much. That counts toward the longest reply, so see "Reasoning models" above.
+  - Anthropic says [this interface](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) is meant mainly for testing and comparing models. For most uses it is not a long-term solution.
+- OpenAI has not been tried.
 - **OpenAI's o-series and GPT-5 models** are reported to refuse the usual setting for the longest reply. The server then uses the one they ask for. This was tested with a stand-in only, never with OpenAI itself. These models also think before they write, so see "Reasoning models" above.
 
 ## First start

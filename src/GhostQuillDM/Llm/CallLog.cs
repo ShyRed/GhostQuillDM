@@ -23,6 +23,12 @@ public static class CallOutcomes
     /// </summary>
     public const string TokenCapUnsupported = "token_cap_unsupported";
 
+    /// <summary>
+    /// The server refused the JSON chat's schema, which had number bounds (<c>minimum</c>, <c>maximum</c>, <c>maxItems</c>; #86), so the call was
+    /// repeated without them in the same mode: not a failed call. The entry's error holds the server's words.
+    /// </summary>
+    public const string SchemaBoundsUnsupported = "schema_bounds_unsupported";
+
     /// <summary>The call ended in a way the server did not foresee.</summary>
     public const string ServerError = "server_error";
 }

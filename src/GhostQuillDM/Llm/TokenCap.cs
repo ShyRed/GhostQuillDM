@@ -5,7 +5,7 @@ namespace GhostQuillDM.Llm;
 /// <summary>The request parameter that caps a reply.</summary>
 public enum TokenCapParameter
 {
-    /// <summary><c>max_tokens</c>, the long-standing name, which LM Studio (the one server tried) takes: sent first.</summary>
+    /// <summary><c>max_tokens</c>, the long-standing name, which the servers tried so far (LM Studio, Anthropic) take: sent first.</summary>
     MaxTokens,
 
     /// <summary><c>max_completion_tokens</c>, for models that refuse <c>max_tokens</c> (reported of OpenAI's o-series and GPT-5, #82).</summary>
