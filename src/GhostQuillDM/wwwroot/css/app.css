@@ -195,6 +195,10 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .msg-success { border-color: var(--success); }
 .msg-info { border-color: var(--info); }
 
+/* A form's unsaved changes (docs/spec.md §8, #91): what there is to say, with what to do about it beside or below it */
+.draft-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-top: 0.75rem; }
+.draft-note p { margin: 0; }
+
 .switch { margin: 1rem 0 0; font-size: 0.95rem; }
 .switch-row { display: flex; gap: 0.5rem; align-items: center; cursor: pointer; }
 

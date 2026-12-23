@@ -14,6 +14,7 @@ import { memoryView } from './views/memory.js';
 import { codexView } from './views/codex.js';
 import { settingsView } from './views/settings.js';
 import { startNotifications, stopNotifications } from './notify.js';
+import { endDrafts, onSessionChange, startDrafts } from './drafts.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -66,12 +67,14 @@ const app = {
     } catch {
       this.me = null;
     }
+    if (this.me) startDrafts(this.me.id);
     if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
     await render();
   },
 
   async signedIn(me) {
     this.me = me;
+    startDrafts(me.id);
     if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
     if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
     await render();
@@ -79,6 +82,7 @@ const app = {
 
   async logout() {
     await api('POST', '/api/auth/logout').catch(() => {});
+    endDrafts();
     this.me = null;
     location.hash = '#/login';
     await render();
@@ -171,6 +175,7 @@ function updateThemeButton() {
 themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
 window.addEventListener('hashchange', () => render());
+onSessionChange(() => app.refresh());
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);

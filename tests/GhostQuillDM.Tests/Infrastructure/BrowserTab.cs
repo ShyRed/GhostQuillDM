@@ -1,0 +1,292 @@
+using System.Net.Http.Headers;
+using System.Text;
+using Jint;
+
+namespace GhostQuillDM.Tests.Infrastructure;
+
+/// <summary>What the tabs of one simulated browser share: its cookies and its site data (<c>localStorage</c>).</summary>
+public sealed class SimulatedBrowser(HttpClient client)
+{
+    public HttpClient Client { get; } = client;
+    public Dictionary<string, string> LocalStorage { get; } = [];
+
+    /// <summary>A browser that keeps no site data: every access to its storage throws.</summary>
+    public bool KeepsNoSiteData { get; init; }
+
+    internal List<BrowserTab> Tabs { get; } = [];
+}
+
+/// <summary>
+/// The whole web UI in one browser tab: the real <c>app.js</c> and its modules in Jint against the real test server, on a small DOM with
+/// bubbling events, form values as a browser keeps them, hash navigation and the tab's own <c>sessionStorage</c>. Timers never run by
+/// themselves. A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
+/// </summary>
+public sealed class BrowserTab : IDisposable
+{
+    private const string Harness =
+        """
+        const elements = Element.prototype;
+        // How often the page's text or elements changed: what a live region would read out.
+        globalThis.domChanges = 0;
+        const attach = Node.prototype.append;
+        Node.prototype.append = function (...children) {
+          domChanges++;
+          for (const c of children) if (c instanceof Node) c.remove();
+          attach.apply(this, children.map((c) => (c instanceof Node ? c : String(c))));
+        };
+        Node.prototype.replaceChildren = function (...children) {
+          for (const c of this.childNodes) c.parentNode = null;
+          this.childNodes = [];
+          this.append(...children);
+        };
+        elements.replaceWith = function (node) {
+          const parent = this.parentNode;
+          if (!parent || node === this) return;
+          domChanges++;
+          node.remove();
+          parent.childNodes[parent.childNodes.indexOf(this)] = node;
+          node.parentNode = parent;
+          this.parentNode = null;
+        };
+        Object.defineProperty(Node.prototype, 'isConnected', { get() { let n = this; while (n.parentNode) n = n.parentNode; return n === document.body; } });
+        // Form values: what was typed or set, else what the markup says.
+        const all = (node, test, found = []) => { for (const c of node.childNodes) { if (c instanceof Element) { if (test(c)) found.push(c); all(c, test, found); } } return found; };
+        const optionValue = (o) => o.attributes.value ?? o.textContent;
+        Object.defineProperty(elements, 'value', {
+          get() {
+            if (this.tag === 'select') {
+              if (this.typed !== undefined) return all(this, (o) => o.tag === 'option').some((o) => optionValue(o) === this.typed) ? this.typed : '';
+              const options = all(this, (o) => o.tag === 'option');
+              const chosen = options.find((o) => o.attributes.selected !== undefined) ?? options[0];
+              return chosen ? optionValue(chosen) : '';
+            }
+            return this.typed ?? (this.tag === 'textarea' ? this.textContent : this.attributes.value ?? '');
+          },
+          set(value) { this.typed = String(value); },
+        });
+        Object.defineProperty(elements, 'selectedIndex', { get() { return all(this, (o) => o.tag === 'option').findIndex((o) => optionValue(o) === this.value); } });
+        // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined.
+        const matches = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
+          if (part[0] === '.') return node.classes.has(part.slice(1));
+          if (part[0] !== '[') return node.tag === part;
+          const [, name, value] = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+          const own = name.startsWith('data-') ? node.dataset[name.slice(5)] : node.attributes[name];
+          return own !== undefined && (value === undefined || own === value);
+        });
+        elements.querySelectorAll = function (selector) { return all(this, (n) => matches(n, selector)); };
+        elements.querySelector = function (selector) { return this.querySelectorAll(selector)[0] ?? null; };
+        elements.removeEventListener = function (type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((l) => l !== listener); };
+        elements.dispatch = function (type) {
+          const event = { type, target: this, button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+          const path = [];
+          for (let n = this; n; n = n.parentNode) path.push(n);
+          for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
+          return event;
+        };
+        elements.focus = function () { document.activeElement = this; };
+        const create = document.createElement;
+        document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
+
+        document.body = document.createElement('body');
+        document.documentElement = document.createElement('html');
+        document.visibilityState = 'visible';
+        document.hasFocus = () => true;
+        document.addEventListener = () => {};
+        document.removeEventListener = () => {};
+        const byId = {};
+        for (const [tag, id] of [['main', 'app'], ['nav', 'nav'], ['select', 'lang'], ['button', 'theme']]) {
+          byId[id] = document.createElement(tag);
+          document.body.append(byId[id]);
+        }
+        for (const lang of ['en', 'de']) { const option = document.createElement('option'); option.setAttribute('value', lang); byId.lang.append(option); }
+        document.getElementById = (id) => byId[id];
+
+        globalThis.window = globalThis;
+        const windowListeners = {};
+        globalThis.addEventListener = (type, fn) => { const known = (windowListeners[type] ??= []); if (!known.includes(fn)) known.push(fn); };
+        globalThis.removeEventListener = (type, fn) => { windowListeners[type] = (windowListeners[type] ?? []).filter((l) => l !== fn); };
+        globalThis.fire = (type, event = {}) => { for (const fn of [...(windowListeners[type] ?? [])]) fn(event); return event; };
+        let hash = '';
+        globalThis.location = {
+          get hash() { return hash; },
+          set hash(value) { const next = value.startsWith('#') ? value : `#${value}`; if (next === hash) return; hash = next; Promise.resolve().then(() => fire('hashchange')); },
+        };
+        globalThis.navigator = { language: 'en' };
+        const area = (name) => ({
+          getItem: (key) => storageGet(name, key), setItem: (key, value) => storageSet(name, key, String(value)), removeItem: (key) => storageRemove(name, key),
+        });
+        for (const name of ['localStorage', 'sessionStorage']) {
+          Object.defineProperty(globalThis, name, { get() { if (keepsNoSiteData) throw new Error('SecurityError'); return area(name); } });
+        }
+        // Timers never run by themselves; the tests need none.
+        let timers = 0;
+        for (const name of ['setTimeout', 'setInterval']) globalThis[name] = () => ++timers;
+        for (const name of ['clearTimeout', 'clearInterval']) globalThis[name] = () => {};
+        globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
+        globalThis.EventSource = class { addEventListener() {} close() {} };
+        globalThis.Intl = {
+          DateTimeFormat: class { format() { return 'now'; } },
+          NumberFormat: class { format(value) { return String(value); } },
+          RelativeTimeFormat: class { format(value) { return String(value); } },
+        };
+        // Requests go to the test server at once; with hold set to "METHOD url", that request's answer waits until release().
+        globalThis.requests = [];
+        globalThis.hold = null;
+        globalThis.release = null;
+        globalThis.fetch = (url, init = {}) => {
+          const method = init.method ?? 'GET';
+          requests.push(`${method} ${url}`);
+          const reply = () => {
+            const [status, type, ...body] = send(method, url, init.body ?? null).split('\n');
+            const text = body.join('\n');
+            return { status: Number(status), ok: status < 400, headers: { get: () => type }, json: async () => JSON.parse(text) };
+          };
+          const answer = reply();
+          if (hold !== `${method} ${url}`) return Promise.resolve(answer);
+          hold = null;
+          return new Promise((resolve) => { release = () => resolve(answer); });
+        };
+
+        // The user: what they see, type and press on the page.
+        globalThis.page = () => visible(byId.app).replace(/\s+/g, ' ');
+        globalThis.named = (name) => byId.app.querySelector(`[name="${name}"]`) ?? (() => { throw new Error(`no field ${name} on: ${page()}`); })();
+        globalThis.type = (name, text) => { const input = named(name); input.value = text; input.dispatch('input'); };
+        globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
+        globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
+        globalThis.pressable = (label) => all(document.body, (n) => ['button', 'a'].includes(n.tag) && shown(n) && !n.disabled
+          && (n.attributes['aria-label'] ?? n.textContent) === label);
+        globalThis.press = (label, index = 0) => {
+          const node = pressable(label)[index];
+          if (!node) throw new Error(`nothing to press named ${label} on: ${page()}`);
+          const event = node.dispatch('click');
+          if (event.defaultPrevented) return;
+          if (node.tag === 'a') location.hash = node.attributes.href;
+          if (node.attributes.type === 'submit') formOf(node).dispatch('submit');
+        };
+        globalThis.closing = () => fire('beforeunload', { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }).defaultPrevented;
+        """;
+
+    private readonly SimulatedBrowser _browser;
+    private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()));
+
+    /// <summary>Opens the app at <paramref name="hash"/> in a new tab, or reloads one given its <paramref name="sessionStorage"/>.</summary>
+    public BrowserTab(SimulatedBrowser browser, string hash = "#/", Dictionary<string, string>? sessionStorage = null)
+    {
+        _browser = browser;
+        SessionStorage = sessionStorage ?? [];
+        _engine.Execute(StoryPanelTests.FakeDom);
+        _engine.SetValue("keepsNoSiteData", browser.KeepsNoSiteData);
+        _engine.SetValue("storageGet", new Func<string, string, string?>((area, key) => Area(area).GetValueOrDefault(key)));
+        _engine.SetValue("storageSet", new Action<string, string, string>(Set));
+        _engine.SetValue("storageRemove", new Action<string, string>((area, key) => Area(area).Remove(key)));
+        _engine.SetValue("send", new Func<string, string, string?, string>(Send));
+        _engine.Execute(Harness);
+        Hash = hash;
+        browser.Tabs.Add(this);
+        _engine.Modules.Import("./js/app.js");
+        _engine.Advanced.ProcessTasks();
+    }
+
+    public Dictionary<string, string> SessionStorage { get; }
+
+    /// <summary>The address: setting it is what following a link does.</summary>
+    public string Hash
+    {
+        get => _engine.Evaluate("location.hash").AsString();
+        set => Run($"location.hash = '{value}';");
+    }
+
+    /// <summary>The text the page shows.</summary>
+    public string Page => Run("return page();");
+
+    /// <summary>Whether closing the tab now would show the browser's own warning.</summary>
+    public bool WarnsOnClosing => Run("return closing();") == "true";
+
+    /// <summary>Closes this tab and opens the same page again with its <see cref="SessionStorage"/>, as a reload does.</summary>
+    public BrowserTab Reload()
+    {
+        var hash = Hash;
+        Dispose();
+        return new BrowserTab(_browser, hash, SessionStorage);
+    }
+
+    /// <summary>Runs <paramref name="script"/> (it may await), lets the page finish its work, and returns <c>result</c> as a string.</summary>
+    public string Run(string script)
+    {
+        _engine.Execute($"globalThis.result = undefined; (async () => {{ {script} }})().then((r) => {{ globalThis.result = r; }}, (e) => {{ globalThis.result = 'error: ' + e; }});");
+        _engine.Advanced.ProcessTasks();
+        var result = _engine.Evaluate("String(result)").AsString();
+        Assert.False(result.StartsWith("error: ", StringComparison.Ordinal), result);
+        return result;
+    }
+
+    public string Value(string name) => Run($"return named('{name}').value;");
+
+    public BrowserTab Type(string name, string text)
+    {
+        Run($"type('{name}', {System.Text.Json.JsonSerializer.Serialize(text)});");
+        return this;
+    }
+
+    /// <summary>Clicks the (n-th) visible button or link with this label.</summary>
+    public BrowserTab Press(string label, int index = 0)
+    {
+        Run($"press({System.Text.Json.JsonSerializer.Serialize(label)}, {index});");
+        return this;
+    }
+
+    /// <summary>Clicks the button with this label in the form that holds the field <paramref name="name"/>.</summary>
+    public BrowserTab PressIn(string name, string label)
+    {
+        Run($"press({System.Text.Json.JsonSerializer.Serialize(label)}, pressable({System.Text.Json.JsonSerializer.Serialize(label)}).findIndex((n) => formOf(n) === formOf(named('{name}'))));");
+        return this;
+    }
+
+    public bool Offers(string label) => Run($"return pressable({System.Text.Json.JsonSerializer.Serialize(label)}).length > 0;") == "true";
+
+    public void Dispose()
+    {
+        _browser.Tabs.Remove(this);
+        _engine.Dispose();
+    }
+
+    private Dictionary<string, string> Area(string name) => name == "localStorage" ? _browser.LocalStorage : SessionStorage;
+
+    /// <summary>Stores a value; one in <c>localStorage</c> that changed is told to the browser's other tabs once this tab's work is done.</summary>
+    private void Set(string area, string key, string value)
+    {
+        var values = Area(area);
+        var changed = values.GetValueOrDefault(key) != value;
+        values[key] = value;
+        if (area == "localStorage" && changed)
+        {
+            _untold.Add((key, value));
+        }
+    }
+
+    private readonly List<(string Key, string Value)> _untold = [];
+
+    /// <summary>Delivers the storage events this tab's writes caused to the browser's other tabs.</summary>
+    public void TellOtherTabs()
+    {
+        foreach (var (key, value) in _untold)
+        {
+            foreach (var tab in _browser.Tabs.Where(t => t != this).ToList())
+            {
+                tab.Run($"fire('storage', {{ key: '{key}', newValue: {System.Text.Json.JsonSerializer.Serialize(value)} }});");
+            }
+        }
+        _untold.Clear();
+    }
+
+    private string Send(string method, string url, string? body) => Task.Run(async () =>
+    {
+        using var request = new HttpRequestMessage(new HttpMethod(method), url.StartsWith('/') ? url : "/" + url);
+        if (body is not null)
+        {
+            request.Content = new StringContent(body, Encoding.UTF8, new MediaTypeHeaderValue("application/json"));
+        }
+        using var response = await _browser.Client.SendAsync(request);
+        return $"{(int)response.StatusCode}\n{response.Content.Headers.ContentType}\n{await response.Content.ReadAsStringAsync()}";
+    }).GetAwaiter().GetResult();
+}
