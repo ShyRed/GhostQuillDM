@@ -744,6 +744,101 @@ public sealed class ArchivistSecretTests : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// A secret that is out stays out when its text is withheld because of another secret (review of #76): that is no new secret, and the rounds after may tell it.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "opened card")]
+    [InlineData("de", "opened card")]
+    [InlineData("en", "public note")]
+    [InlineData("de", "public note")]
+    [InlineData("en", "marked again")]
+    [InlineData("de", "marked again")]
+    public async Task A_secret_that_is_out_is_not_guarded_again_after_a_withheld_repeat(string language, string form)
+    {
+        var german = language == "de";
+        var lantern = german ? "Laterne von Vell" : "Lantern of Vell";
+        var cellar = german ? "Alter Keller" : "Hidden Cellar";
+        var secret = german ? "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne." : "Marta Venn stole the Lantern of Vell and hides it in the cistern.";
+        var other = german ? "Marta Venn trifft Corvin Hale in der Zisterne." : "Marta Venn meets Corvin Hale in the cistern.";
+        var told = german ? "Marta Venn stahl die Laterne von Vell." : "Marta Venn stole the Lantern of Vell.";
+        var opened = form == "opened card";
+        // The round that repeats the secret: the one that discovers it, or a later one.
+        var repeat = form switch { "opened card" => 2, "public note" => 3, _ => 4 };
+        var card = opened ? cellar : lantern;
+        var table = await Playing(language, ["...", "...", $"{told} {cellar}.", $"{card}, Marta Venn", $"{card}, Marta Venn", card, card], n => n switch
+        {
+            0 => Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard("Corvin Hale", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result("...", newCards: opened ? [NewCard(cellar, "place", secret, "dm_only")] : [],
+                notes: [Note("Marta Venn", other, "dm_only"), .. opened ? Array.Empty<object>() : [Note(lantern, secret, "dm_only")]]),
+            2 => Result(told, updates: opened ? [Update(cellar, "visibility", "public", "public")] : []),
+            _ when n == repeat => Result("...", notes: [Note(lantern, secret, "public")]),
+            // The Archivist marks it again, though it is out.
+            3 when form == "marked again" => Result("...", notes: [Note(lantern, secret, "dm_only")]),
+            _ => Result(told),
+        }, fallback: 10);
+        for (var round = 1; round <= 7; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        await CheckAsync();
+        foreach (var from in new[] { repeat, 0 })
+        {
+            Assert.True((await table.Admin.Rebuild(table.Id, from)).IsSuccessStatusCode);
+            await CheckAsync();
+        }
+
+        async Task CheckAsync()
+        {
+            var memory = await SettledAsync(table, 6);
+            Assert.Equal(told, SummaryOf(memory, 2));
+            Assert.Contains(CardOf(await table.Alice.CodexOk(table.Id, secrets: true), card).Notes, n => n.Round == repeat && n.Text == secret && n.Visibility == "dm_only");
+            Assert.All(Enumerable.Range(repeat + 1, 6 - repeat), n => Assert.Contains(memory.Memories, m => m.Round == n && m.Kind == "round_summary" && m.Text == told));
+        }
+    }
+
+    /// <summary>
+    /// A new card the guard makes DM-only for its name has a harmless description. A rebuild keeps the card once the host touched it, and still takes the
+    /// description for no secret (review of #76): the card is of the round itself, not of an earlier one.
+    /// </summary>
+    [Theory]
+    [InlineData("en", "Marta's Stolen Lantern", "The ferryman mends a hemp net at the pier.", "At the pier the ferryman mends a net.")]
+    [InlineData("de", "Martas gestohlene Laterne", "Der Fährmann flickt ein Netz aus Hanf am Kai.", "Am Kai flickt der Fährmann ein Netz.")]
+    public async Task The_description_of_a_hidden_new_card_is_no_secret_after_a_rebuild_either(string language, string name, string description, string ordinary)
+    {
+        var german = language == "de";
+        var lantern = german ? "Laterne von Vell" : "Lantern of Vell";
+        var secret = german ? "Marta Venn stahl die Laterne von Vell und verbirgt sie in der Zisterne." : "Marta Venn stole the Lantern of Vell and hides it in the cistern.";
+        var table = await Playing(language, ["...", "...", "Marta Venn", name], n => n switch
+        {
+            0 => Result("...", newCards: [NewCard("Marta Venn", "npc", ""), NewCard(lantern, "item", "")]),
+            1 => Result("...", notes: [Note("Marta Venn", secret, "dm_only")]),
+            2 => Result("...", newCards: [NewCard(name, "item", description)]),
+            _ => Result(ordinary),
+        }, fallback: 10);
+        for (var round = 1; round <= 4; round++)
+        {
+            await ActAsync(table, round, "...");
+        }
+        await CheckAsync();
+        var card = CardOf(await table.Alice.CodexOk(table.Id, secrets: true), name);
+        Assert.True((await table.Alice.AddNote(table.Id, card.Id ?? 0, "...")).IsSuccessStatusCode);
+        foreach (var from in new[] { 2, 0 })
+        {
+            Assert.True((await table.Admin.Rebuild(table.Id, from)).IsSuccessStatusCode);
+            await CheckAsync();
+            Assert.Equal(card.Id, CardOf(await table.Alice.CodexOk(table.Id, secrets: true), name).Id);
+        }
+
+        async Task CheckAsync()
+        {
+            var memory = await SettledAsync(table, 3);
+            var hidden = CardOf(await table.Alice.CodexOk(table.Id, secrets: true), name);
+            Assert.Equal(("dm_only", description), (hidden.Visibility, hidden.Description));
+            Assert.Contains(memory.Memories, m => m.Round == 3 && m.Kind == "round_summary" && m.Text == ordinary);
+        }
+    }
+
     [Theory]
     [InlineData("en", "Keep public and secret apart.", "it is no longer secret")]
     [InlineData("de", "Halte Öffentliches und Geheimes auseinander.", "ist es keines mehr")]
