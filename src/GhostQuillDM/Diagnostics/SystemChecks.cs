@@ -31,6 +31,13 @@ public static class SystemChecks
 {
     private const string GermanSentence = "Die Drachenhöhle liegt nördlich von Eldmoor, sagt Jörg.";
 
+    /// <summary>
+    /// The release's version and the commit it was built from (<c>0.1.0+&lt;commit&gt;</c>: the SDK adds the commit when it builds from a git
+    /// checkout), or <c>0.0.0-dev</c> for any other build (Directory.Build.props).
+    /// </summary>
+    public static string Version { get; } =
+        typeof(SystemChecks).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+
     public static SystemReport Run()
     {
         // A private in-memory database: same native SQLite build, no effect on the real data.
@@ -47,8 +54,7 @@ public static class SystemChecks
         checks.AddRange(GermanCasing());
 
         return new SystemReport(
-            // The release's version and the commit it was built from ("0.1.0+<commit>"), or 0.0.0-dev for any other build (Directory.Build.props).
-            Version: typeof(SystemChecks).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown",
+            Version: Version,
             Runtime: RuntimeInformation.FrameworkDescription,
             // PublishAot also turns IsDynamicCodeSupported off for JIT runs, so ask the JIT instead:
             // a native AOT binary has never compiled a method at runtime.

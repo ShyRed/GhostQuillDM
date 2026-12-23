@@ -24,6 +24,16 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+      # Running a finished release again would replace its image, but not its archives. A run that failed before the release may be repeated.
+      - name: Stop if the release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          released="$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')"
+          if grep -qxF -- "$GITHUB_REF_NAME" <<< "$released"; then
+            echo "::error::$GITHUB_REF_NAME is released already. Release a new version instead."
+            exit 1
+          fi
       - uses: actions/download-artifact@v8
         with:
           path: dist

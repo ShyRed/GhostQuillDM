@@ -1,6 +1,6 @@
 # GhostQuillDM
 
-A text role-playing game for you and your friends, in which an AI plays the Dungeon Master (DM). You run the server yourself and bring your own language model: one on your own computer (LM Studio, Ollama, llama.cpp) or a cloud service, as long as it has an OpenAI-compatible API.
+A text role-playing game for you and your friends, in which an AI plays the Dungeon Master (DM). You run the server yourself and bring your own language model. It runs on your own computer, in a program with an OpenAI-compatible API such as LM Studio. Cloud services with such an API may work too, but [not all models do](#what-you-need).
 
 It is made for small groups who know each other, not for a public service. It works for playing live and for playing over days, where everyone writes when they have time.
 
@@ -9,8 +9,8 @@ It is made for small groups who know each other, not for a public service. It wo
 - **Players** join an adventure with an invite code and build a character. In each round everyone writes what their character does, then the DM tells what happens. Nobody sees the others' actions before that. When the DM asks for a check, the player rolls and the server throws the dice.
 - **The DM** writes in German or English, chosen per adventure. It changes hit points, conditions and inventory as the story goes, and voices everyone the players meet.
 - **Memory:** after each round the server has the model note down what happened, who and what appeared, and which threads are open. Later turns are written with the notes that fit. Players read the public part in the **Codex**; secrets are meant to stay with the DM.
-- **The host** of an adventure sets it up (premise, tone, limits on content, attributes, how deadly it is), invites and removes players, can rewrite the DM's latest turn, pause, set a turn deadline, edit the Codex, and export the story as Markdown or all data as JSON.
-- **Admins** unlock new users, set up the models, read the log of every model call, and make backups.
+- **The host** of an adventure sets it up (premise, tone, limits on content, attributes, how deadly it is), invites and kicks players, can rewrite the DM's latest turn, pause, set a turn deadline, edit the Codex, and export the story as Markdown or all data as JSON.
+- **Admins** unlock new users, set up the models, read the call log (every prompt and reply of the model), and make backups.
 
 The web UI is in German and English and works on phones. The server is one program with an SQLite database; there is nothing else to install.
 
@@ -21,11 +21,22 @@ The web UI is in German and English and works on phones. The server is one progr
   - **Size:** about 7 to 8 billion parameters or more.
   - **Context:** at least 8k tokens, better 16k (16,384). Load the model with that much, and enter the same number in GhostQuillDM. Far more context than needed can make a local model slow, and Ollama may load a model with only 4k unless you set more.
   - **JSON:** the memory needs replies in JSON. The server asks for a JSON schema and falls back to simpler ways if yours does not support it. The provider test shows which one works.
-  - **Reasoning models** spend part of each reply on thinking. If DM turns fail because the model "used up its token limit", raise `GhostQuill__DmMaxTokens` (see [Settings](#settings)).
+  - **Reasoning models** spend part of each reply on thinking. If DM turns fail because the model "used up its token limit", raise `GhostQuill__DmMaxTokens` (see [Settings](#settings)). This needs a context of more than 8k, as a reply never gets more than a quarter of it.
 
-**How well does the DM remember?** So far one small model has been measured, Granite 4.1 8B with 16k of context. In a scripted English adventure of 40 rounds, its answers to questions about the story scored 100% after round 10 but 56% after round 30 ([#69](https://github.com/ShyRed/GhostQuillDM/issues/69)). It also told the players a secret in the Codex ([#68](https://github.com/ShyRed/GhostQuillDM/issues/68)). Both have been worked on since, but there are no results of a full run with the changes yet. So expect a small model to forget and to mix things up in long adventures. The host can correct the DM's turns and the Codex. You can measure your own model with the [memory test harness](https://github.com/ShyRed/GhostQuillDM/blob/main/docs/memory-harness.md).
+**How well does the DM remember?** So far one small model has been measured: Granite 4.1 8B (Q4_K_M) with 16k of context and no embedding model. It played one scripted adventure of 40 rounds in each language and was asked about the story on the way. Its right answers:
 
-LM Studio is the server the project was tried with. Ollama and llama.cpp should work by their documentation, but have not been tested.
+| After round | 10 | 20 | 30 | 40 | All |
+|---|---|---|---|---|---|
+| English | 100% | 71% | 75% | 90% | 84% |
+| German | 83% | 79% | 56% | 85% | 76% |
+
+A secret planted in the story did not reach the players in either language. That is one model and one run per language, so your results may differ. It still forgets and mixes things up; the host can correct the DM's turns and the Codex. You can measure your own model with the [memory test harness](https://github.com/ShyRed/GhostQuillDM/blob/main/docs/memory-harness.md).
+
+**Which servers and models work?** The project was tried with LM Studio only.
+
+- Ollama and llama.cpp should work by their documentation, but have not been tested.
+- No cloud service has been tried.
+- **OpenAI's o-series and GPT-5 models cannot run an adventure yet.** They refuse a setting the server sends, so the start fails, although the provider test passes ([#82](https://github.com/ShyRed/GhostQuillDM/issues/82)).
 
 ## First start
 
@@ -49,7 +60,7 @@ Inside a container, `127.0.0.1` is the container itself. A model on the same com
 ## Add a model
 
 1. Open **Providers** and press **Add provider**.
-2. **Base URL:** the API's address with its version path, e.g. `http://127.0.0.1:1234/v1` for LM Studio, `http://127.0.0.1:11434/v1` for Ollama, or `https://api.openai.com/v1`. For a server on the same computer, write `127.0.0.1` and not `localhost`, which can cost two seconds per call on Windows.
+2. **Base URL:** the API's address with its version path, e.g. `http://127.0.0.1:1234/v1` for LM Studio or `http://127.0.0.1:11434/v1` for Ollama.
 3. **Narration model:** the model's id, exactly as its server lists it. The **utility model** does the background work; leave it empty to use the same one.
 4. **Context size:** as the model is loaded. The form starts with 8,192; enter 16,384 if your model has it.
 5. **API key**, if the server wants one. Save.
@@ -67,13 +78,18 @@ An **embedding model** is optional. It helps the DM find memories that say the s
 3. **Invite players:** the adventure's page shows an invite code. Your friends enter it under **Join with a code**, and you approve them on the same page.
 4. **Build characters.** Each player builds one. If you want to play too, build your own; you can also play alone.
 5. **Start the adventure.** The DM first writes a secret plan, the campaign bible, then the opening. This can take a few minutes on a local model. If it fails, the page says why, and you can start again.
-6. **Play in rounds.** The DM writes once everyone has acted, when the turn deadline passes, or when the host starts the turn. Until someone acts in the next round, the host can have the DM write the turn again, or edit it.
+6. **Play in rounds.** The DM writes once everyone has acted, when the turn deadline passes, or when the host starts the turn. If nobody has acted by the deadline, the DM waits for the first action or the host. Until someone acts or rolls in the next round, the host can have the DM write the turn again, or edit it.
 
 If the DM is "lost in thought", its turn failed. The host sees the reason and a **Retry** button.
 
 Players cannot reset a forgotten password themselves, as there is no email. An admin gives them a temporary one under **Users**.
 
-**What admins can see:** the log of model calls holds every prompt and reply in full, so it holds the whole story and its secrets. Entries are deleted after 30 days; change that under **Settings**. With a cloud model, its provider gets the story too.
+**What admins can see:** everything in every adventure, the secrets included.
+
+- **For as long as the adventure exists:** its memory with what only the DM knows, and all its data as a download, with the campaign bible and the group's chat.
+- **For 30 days:** the call log, with every prompt and reply in full. Change the time under **Settings**. Backups keep older entries.
+
+With a cloud model, its provider gets the story too.
 
 ## Run it for others
 
@@ -91,14 +107,16 @@ Do not put the server on the internet without HTTPS. There are two ways.
 **A certificate** for the server itself, as PEM files. The server then listens on this address only and ignores `Urls`:
 
 ```
-Kestrel__Endpoints__Https__Url=https://0.0.0.0:443
+Kestrel__Endpoints__Https__Url=https://0.0.0.0:8443
 Kestrel__Endpoints__Https__Certificate__Path=/path/to/cert.pem
 Kestrel__Endpoints__Https__Certificate__KeyPath=/path/to/key.pem
 ```
 
+For addresses without a port number, use port 443. On Linux, a normal user usually may not listen on it, and the server then does not start.
+
 ### Settings
 
-Under **Settings** in the UI: registration, the most players a host may allow, the longest action, how long calls stay in the log, and the length of a chapter.
+Under **Settings** in the UI: registration, the most players a host may allow, the longest action, how long calls stay in the call log, and the length of a chapter.
 
 The others are environment variables, or entries in `appsettings.json` next to the program (`GhostQuill__DataDirectory` is `DataDirectory` in the section `GhostQuill` there). Restart the server after a change. The ones you may need:
 
@@ -108,8 +126,8 @@ The others are environment variables, or entries in `appsettings.json` next to t
 | `GhostQuill__DataDirectory` | `data` | The folder of the database and the keys; a relative path starts at the program's folder. In the Docker image: `/data`. |
 | `GhostQuill__TrustedProxies` | none | See [HTTPS](#https). |
 | `GhostQuill__AlwaysSecureCookies` | `false` | Mark the session cookie as secure even if the server cannot tell that users come by HTTPS. |
-| `GhostQuill__DmMaxTokens` | `2048` | The longest DM reply in tokens, thinking included; never more than a quarter of the context. |
-| `GhostQuill__LlmCallTimeout` | `00:10:00` | The longest a model call may take. |
+| `GhostQuill__DmMaxTokens` | `2048` | The longest DM reply in tokens, thinking included; never more than a quarter of the context, so a higher value has no effect at 8,192. |
+| `GhostQuill__LlmCallTimeout` | `00:10:00` | The longest a model call may take. More than 10 minutes helps only the DM's turns: the calls for the memory and the chapters end after 10 minutes anyway. |
 | `GhostQuill__LlmIdleTimeout` | `00:05:00` | How long a reply may stand still before it counts as failed. |
 
 ### Backup
@@ -118,7 +136,9 @@ Open **System** and press **Backup now**. It writes a complete copy of the datab
 
 You can also copy `data/ghostquill.db` after stopping the server with Ctrl+C. If it crashed instead, copy `ghostquill.db-wal` and `ghostquill.db-shm` too.
 
-The `data/keys` folder is not part of a backup. It decrypts the stored API keys, so keep it out of backups that others might see. Keep a separate copy, or enter the API keys again after a restore.
+The `data/keys` folder is not part of a backup. It decrypts the stored API keys and protects the sign-ins. If the server starts without the old keys, everyone is signed out and the API keys must be entered again. To avoid that, keep a copy of the folder too, but in another place than the backups.
+
+**Keep every backup private, with or without the keys.** It holds all stories with their secrets, the call log and the password hashes. Whoever has a backup and the keys can sign in as anyone.
 
 ### Restore
 
@@ -128,17 +148,50 @@ The `data/keys` folder is not part of a backup. It decrypts the stored API keys,
 4. Put back the `keys` folder from the same time, or enter the API keys again later.
 5. Start the same or a newer version of GhostQuillDM.
 
-With Docker, the files must belong to the image's user, id 1654.
-
 ### Update
 
 Make a backup and stop the server. Then unpack the new version over the old one, but keep your `appsettings.json` if you changed it. The new version updates the database when it starts. There is no way back to the older version except by restoring the backup. **System** shows which version is running.
 
+### Backup, restore and update with Docker
+
+The data is in the volume `ghostquill-data`, not in the container. The image has no shell, so a small helper container (`busybox`) copies the files. The commands work in a Linux shell and in PowerShell.
+
+**Backup:** press **Backup now**, then copy the backups into the current folder:
+
+```
+docker run --rm -v ghostquill-data:/data -v "${PWD}:/host" busybox cp -r /data/backups /host/
+```
+
+Copy `/data/keys` the same way, into another folder.
+
+**Restore:** put the backup file into the current folder. Write its name in place of `backup.db`. The files must belong to user 1654, as which the server runs.
+
+```
+docker stop ghostquill
+docker run --rm -v ghostquill-data:/data -v "${PWD}:/host" busybox sh -c "rm -f /data/ghostquill.db-wal /data/ghostquill.db-shm && cp /host/backup.db /data/ghostquill.db && chown 1654:1654 /data/ghostquill.db"
+docker start ghostquill
+```
+
+To put back the keys too, have the `keys` folder in the current folder, and run this before the start:
+
+```
+docker run --rm -v ghostquill-data:/data -v "${PWD}:/host" busybox sh -c "cp -r /host/keys /data/ && chown -R 1654:1654 /data/keys"
+```
+
+**Update:** make a backup, then replace the container. The volume stays. Use the same options as at the first start:
+
+```
+docker pull ghcr.io/shyred/ghostquilldm
+docker stop ghostquill
+docker rm ghostquill
+docker run -d --name ghostquill -p 8080:8080 -v ghostquill-data:/data ghcr.io/shyred/ghostquilldm
+```
+
 ### When something is stuck
 
-- **System** checks the server, and links to the log of the provider tests.
-- **All adventures** has each adventure's log of model calls, which shows what the model was asked and what it answered.
-- After each round there is work in the background: the changes to the characters, the memory, the chapters. If it fails eight times, the server gives up, and the same work of the later rounds waits. **All adventures** lists it with **Retry** and **Skip**. After a skip the later rounds go on, but that round's changes to the characters are never made, or it has no memory until you rebuild the adventure's memory from it.
+- **System** checks the server, and links to the call log of the provider tests.
+- **All adventures** has each adventure's call log, which shows what the model was asked and what it answered.
+- After each round there is work in the background: the changes to the characters, the memory, the chapters. If it fails eight times, the server gives up, and the same work of the later rounds waits. **All adventures** lists it with **Retry** and **Skip**. After a skip the later rounds go on, but that round's changes to the characters are never made, or it has no memory until you rebuild the adventure's memory.
 
 ## Develop
 

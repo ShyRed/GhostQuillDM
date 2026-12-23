@@ -65,7 +65,7 @@
   "providers.add": "Anbieter hinzufügen",
   "providers.name": "Name",
   "providers.baseUrl": "Basis-URL",
-  "providers.baseUrlHint": "Mit dem Versionspfad, z. B. http://127.0.0.1:11434/v1 oder https://api.openai.com/v1. Für einen Server auf diesem Rechner besser 127.0.0.1 als localhost: Unter Windows kann localhost zwei Sekunden pro Verbindung kosten.",
+  "providers.baseUrlHint": "Mit dem Versionspfad, z. B. http://127.0.0.1:11434/v1 oder https://api.openai.com/v1.",
   "providers.apiKey": "API-Schlüssel",
   "providers.apiKeyKeep": "Leer lassen, um den gespeicherten Schlüssel zu behalten",
   "providers.clearApiKey": "Gespeicherten Schlüssel entfernen",
