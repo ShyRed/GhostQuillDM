@@ -450,6 +450,45 @@ public sealed class FakeLlmServer : IAsyncDisposable
         RefusingMaxTokens(Route(body => TokenCapOf(body) is not null, RejectParameter("max_completion_tokens", "max_tokens"), script));
 
     /// <summary>
+    /// Anthropic's OpenAI-compatible API as measured on 2026-12-23 (#86): it enforces a <c>json_schema</c>, but refuses one with an integer's
+    /// <c>minimum</c> or <c>maximum</c> or an array's <c>maxItems</c>, naming only the first kind it meets, and takes no <c>json_object</c>. Every other
+    /// request gets <paramref name="script"/>.
+    /// </summary>
+    public static Func<HttpContext, Task> LikeAnthropic(Func<HttpContext, Task> script) => context =>
+        (ResponseFormatOf(BodyOf(context)) == "json_object" ? "response_format.type: Input should be 'json_schema'" : BoundsRefusalOf(BodyOf(context))) is { } refusal
+            ? HttpError(400, AnthropicError(refusal))(context)
+            : script(context);
+
+    /// <summary>Anthropic's error body around <paramref name="message"/>.</summary>
+    public static string AnthropicError(string message) =>
+        $$$"""{"error":{"code":"invalid_request_error","message":"{{{message}}}","type":"invalid_request_error","param":null}}""";
+
+    /// <summary>What Anthropic says to the bounds of a request's <c>response_format</c> schema; null when it has none (or there is no schema).</summary>
+    public static string? BoundsRefusalOf(JsonElement body)
+    {
+        if (ResponseFormatOf(body) != "json_schema")
+        {
+            return null;
+        }
+        var schemas = SchemasIn(SentSchemaOf(body)).ToList();
+        var integer = schemas.Where(s => s.GetProperty("type").GetString() == "integer")
+            .Select(s => new[] { "maximum", "minimum" }.Where(k => s.TryGetProperty(k, out _)).ToList()).FirstOrDefault(k => k.Count > 0);
+        return integer is { Count: 2 } ? "response_format.json_schema.schema: For 'integer' type, properties maximum, minimum are not supported"
+            : integer is { Count: 1 } ? $"response_format.json_schema.schema: For 'integer' type, property '{integer[0]}' is not supported"
+            : schemas.Exists(s => s.TryGetProperty("maxItems", out _)) ? "response_format.json_schema.schema: For 'array' type, property 'maxItems' is not supported"
+            : null;
+    }
+
+    /// <summary>The schema in a request's <c>response_format</c>.</summary>
+    public static JsonElement SentSchemaOf(JsonElement body) => body.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema");
+
+    /// <summary>A schema and every schema in it: its properties' and its items'.</summary>
+    private static IEnumerable<JsonElement> SchemasIn(JsonElement schema) =>
+        new[] { schema }
+            .Concat(schema.TryGetProperty("properties", out var properties) ? properties.EnumerateObject().SelectMany(p => SchemasIn(p.Value)) : [])
+            .Concat(schema.TryGetProperty("items", out var items) ? SchemasIn(items) : []);
+
+    /// <summary>
     /// A model that thinks for <paramref name="tokens"/> tokens before it writes, hidden as OpenAI hides it (only the usage tells): a request whose
     /// cap leaves nothing after that gets an empty reply that ends with <c>length</c>, every other one <paramref name="script"/>.
     /// </summary>

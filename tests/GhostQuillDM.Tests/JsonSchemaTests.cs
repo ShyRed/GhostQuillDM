@@ -58,4 +58,19 @@ public sealed class JsonSchemaTests
         Assert.Equal(["public", "dm_only"], items.GetProperty("properties").GetProperty("visibility").GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
         Assert.False(items.GetProperty("properties").GetProperty("weight").TryGetProperty("minimum", out _));
     }
+
+    [Fact]
+    public void Without_its_number_bounds_a_schema_keeps_everything_else_at_every_depth()
+    {
+        var sent = Round.WithoutNumberBounds();
+
+        Assert.Equal((true, false), (Round.HasNumberBounds, sent.HasNumberBounds));
+        Assert.Equal(Round.ToJson().Replace(",\"minimum\":1,\"maximum\":10", "").Replace(",\"maxItems\":2", "").Replace(",\"maxItems\":3", ""), sent.ToJson());
+        Assert.Contains("\"enum\":[\"public\",\"dm_only\"]", sent.ToJson());
+        // Any of the three counts, alone and nested.
+        Assert.True(JsonSchema.Object(("a", JsonSchema.Integer(minimum: 0))).HasNumberBounds);
+        Assert.True(JsonSchema.Array(JsonSchema.Integer(maximum: 5)).HasNumberBounds);
+        Assert.True(JsonSchema.Array(JsonSchema.String(), maxItems: 0).HasNumberBounds);
+        Assert.False(JsonSchema.Object(("a", JsonSchema.Enum(null, "x")), ("b", JsonSchema.Array(JsonSchema.Integer()))).HasNumberBounds);
+    }
 }

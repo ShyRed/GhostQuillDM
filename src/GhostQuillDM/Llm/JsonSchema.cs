@@ -7,8 +7,9 @@ namespace GhostQuillDM.Llm;
 /// <summary>
 /// A JSON schema for the JSON chat (ADR-0020), limited to what local servers enforce by grammar and what we validate ourselves: types,
 /// <c>required</c> (every property of an object is required), <c>enum</c> (of strings), integer <c>minimum</c>/<c>maximum</c>,
-/// <c>maxItems</c>, and <c>additionalProperties: false</c> on every object. Built in code, so no schema can use a keyword the server would
-/// skip silently or our validator would not check (docs/research/local-llm-servers.md §2). Immutable.
+/// <c>maxItems</c>, and <c>additionalProperties: false</c> on every object. Built in code, so no schema can use a keyword a local server would
+/// skip silently or our validator would not check (docs/research/local-llm-servers.md §2). Not every server takes them all: Anthropic's API refuses
+/// the number bounds, so it gets the schema without them (<see cref="WithoutNumberBounds"/>). Immutable.
 /// </summary>
 public sealed class JsonSchema
 {
@@ -83,11 +84,22 @@ public sealed class JsonSchema
 
     /// <summary>
     /// The same shape (types, properties, required, no extra properties) without its value bounds: no integer minimum or maximum, no enum, no
-    /// <c>maxItems</c>. For checking a reply whose out-of-bounds values the caller drops one by one, while the server's grammar still gets the
-    /// strict schema (<see cref="LlmGateway.ChatJsonAsync"/>).
+    /// <c>maxItems</c>. For checking a reply whose out-of-bounds values the caller drops one by one, while the server still gets the strict schema
+    /// (<see cref="LlmGateway.ChatJsonAsync"/>). Not for sending: that is <see cref="WithoutNumberBounds"/>, which keeps the enums.
     /// </summary>
     public JsonSchema WithoutBounds() => new(_kind, Description, [.. _properties.Select(p => (p.Name, p.Schema.WithoutBounds()))],
         items: _items?.WithoutBounds(), mayBeMissing: _mayBeMissing);
+
+    /// <summary>Whether the schema, or one inside it, has a <c>minimum</c>, a <c>maximum</c> or a <c>maxItems</c>.</summary>
+    public bool HasNumberBounds => _minimum is not null || _maximum is not null || _maxItems is not null
+        || _items is { HasNumberBounds: true } || _properties.Any(p => p.Schema.HasNumberBounds);
+
+    /// <summary>
+    /// The same schema without <c>minimum</c>, <c>maximum</c> and <c>maxItems</c>; everything else stays, <c>enum</c> too. What a server gets in
+    /// <c>response_format</c> that refuses these three (ADR-0020, #86).
+    /// </summary>
+    public JsonSchema WithoutNumberBounds() => new(_kind, Description, [.. _properties.Select(p => (p.Name, p.Schema.WithoutNumberBounds()))],
+        _enum, items: _items?.WithoutNumberBounds(), mayBeMissing: _mayBeMissing);
 
     /// <summary>The schema document, compact.</summary>
     public string ToJson()

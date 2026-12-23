@@ -680,7 +680,7 @@ public sealed class ArchivistTests : IAsyncDisposable
         {
             Assert.Contains(code, logged);
         }
-        // One call, no retry: the reply's shape was fine. The schema sent still carries the bounds for the server's grammar.
+        // One call, no retry: the reply's shape was fine. The schema sent still carries the bounds, for a server whose grammar takes them.
         var request = Assert.Single(RequestsFor(table, 0));
         var schema = request.Body.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema").GetRawText();
         Assert.Contains("\"maximum\":10", schema);

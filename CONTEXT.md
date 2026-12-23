@@ -341,7 +341,7 @@ The tokens LLM calls used, per call, per adventure and per provider, as the serv
 _Avoid_: Cost, consumption
 
 **JSON chat**:
-An LLM call whose reply is one JSON object matching a schema, used for structured background work (the Archivist). It steps down a **fallback chain** of **JSON modes** (`json_schema`, `json_object`, then none with the schema in the prompt) when the server rejects one, remembers the mode that works per provider and model, and tries once more when the reply does not match the schema.
+An LLM call whose reply is one JSON object matching a schema, used for structured background work (the Archivist). It steps down a **fallback chain** of **JSON modes** (`json_schema`, `json_object`, then none with the schema in the prompt) when the server rejects one, remembers the mode that works per provider and model, and tries once more when the reply does not match the schema. A server that refuses the schema itself gets it once more without its **number bounds** (`minimum`, `maximum`, `maxItems`), in the same mode, which is remembered too; the prompt keeps them, and the check of the reply stays as it was.
 _Avoid_: Structured output call, function call
 
 **Token cap**:
