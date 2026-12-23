@@ -222,6 +222,13 @@ _Avoid_: Message, notification
 The stored feed events of a run of rounds, without the OOC chat and without attempts a later one overtook: what a browser loads instead of the whole adventure feed. A round can be in one once it is **told**, that is, once its DM turn has started.
 _Avoid_: Page, chunk, excerpt
 
+**Playing page**:
+The page of an adventure where the host and players play: the newest rounds, the current round's panel with the action box, and the OOC chat. Earlier rounds are added to it on request.
+_Avoid_: Feed page, chat
+
+**The story so far**:
+The folded card on the playing page with the synopsis and the list of chapters, from which a reader gets to every earlier round.
+
 **Command**:
 One change to an adventure, handled strictly one after another with the adventure's other commands. Changes to a user (locking, deleting) are not commands of the adventures they play in.
 _Avoid_: Job (that is LLM work), request
