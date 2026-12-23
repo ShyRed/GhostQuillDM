@@ -145,13 +145,16 @@ public sealed class BrowserTab : IDisposable
         let timers = 0;
         const minutes = new Map();
         let soon = [];
-        globalThis.setTimeout = (callback, ms) => { if (!ms) soon.push(callback); return ++timers; };
+        const short = new Map();
+        globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else if (ms <= 1000) short.set(timers, callback); return timers; };
+        globalThis.passSecond = () => { const due = [...short.values()]; short.clear(); for (const callback of due) callback(); };
         globalThis.passMoment = () => { const due = soon; soon = []; for (const callback of due) callback(); };
-        globalThis.clearTimeout = () => {};
+        globalThis.clearTimeout = (id) => { short.delete(id); };
         globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); return timers; };
         globalThis.clearInterval = (id) => { minutes.delete(id); };
         globalThis.passMinute = () => { for (const callback of [...minutes.values()]) callback(); };
         globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
+        globalThis.AbortController ??= class { abort() {} };
         // The streams the page opened, by their address; what they bring, the tests send themselves.
         globalThis.streams = [];
         globalThis.EventSource = class {
@@ -287,6 +290,19 @@ public sealed class BrowserTab : IDisposable
 
     /// <summary>A minute passes: runs what the page repeats every minute, such as asking for the adventure list.</summary>
     public void PassMinute() => Run("passMinute();");
+
+    /// <summary>
+    /// The page's stream brings these events (type, data, id), and a second passes: the page asks for the round again. Events it has already are
+    /// passed over, as after a reconnect.
+    /// </summary>
+    public void Receive(IEnumerable<(string Type, string Data, long Id)> events)
+    {
+        foreach (var (type, data, id) in events)
+        {
+            Run($"streams.at(-1).handlers['{type}']?.({{ data: {System.Text.Json.JsonSerializer.Serialize(data)}, lastEventId: '{id}' }});");
+        }
+        Run("passSecond();");
+    }
 
     /// <summary>
     /// What screen readers were told since the last call: runs what the page does right after it was shown, and empties the line for announcements.

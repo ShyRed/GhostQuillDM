@@ -78,3 +78,10 @@ export function holdStill(anchor, change) {
   window.scrollBy(0, anchor.getBoundingClientRect().top - before);
   requestAnimationFrame(() => { style.overflowAnchor = ''; });
 }
+
+/** Changes `part` of the page; the box the user is writing in, if it is another part, stays where it is on the screen. */
+export function holdWriting(part, change) {
+  const box = document.activeElement;
+  if (box?.tagName === 'TEXTAREA' && box.isConnected && !part.contains(box)) holdStill(box, change);
+  else change();
+}

@@ -1,0 +1,776 @@
+using System.Net.Http.Json;
+using GhostQuillDM.Tests.Infrastructure;
+using Microsoft.Data.Sqlite;
+using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
+
+namespace GhostQuillDM.Tests;
+
+/// <summary>
+/// What a user types on the playing page and has not sent (#101, spec §8 "Unsaved changes"): the action, the shorter version of a long one, an OOC
+/// message, and the host's edit of a DM turn. The real web UI in a <see cref="BrowserTab"/> against the real server.
+/// </summary>
+public sealed class UnsentStoryTextTests : IAsyncLifetime
+{
+    private const string Action = "action-text";
+    private const string Shorter = "condensed-text";
+    private const string Ooc = "text";
+    private const string Turn = "turn";
+    private const string Unsent = "This text has not been sent yet.";
+    private const string Back = "Your unsent text is back.";
+    private const string Discard = "Discard changes";
+    private const string Continue = "Continue editing";
+    private const string Submit = "Submit action";
+    private const string SaveTurn = "Save turn";
+    private const string SaveShorter = "Save shorter version";
+    private const string Copy = "Copy text";
+    private const string DiscardText = "Discard text";
+    private const string Sure = "Really discard?";
+
+    private readonly TestApp _app = new();
+    private readonly List<BrowserTab> _tabs = [];
+    private Table _table = null!;
+    /// <summary>While it is not done, the DM is writing.</summary>
+    private Task _writing = Task.CompletedTask;
+
+    public async Task InitializeAsync()
+    {
+        _table = await Table.CreateAsync(_app, Route(Table.IsCondensing, Reply("MADE-SHORTER"), async context =>
+        {
+            await _writing;
+            await Reply("The tide turns.")(context);
+        }), utilityModel: "fake-utility");
+        await _table.HostPlaysAsync();
+        foreach (var user in new[] { _table.Alice, _table.Bob })
+        {
+            (await user.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
+        }
+        await _table.StartOk();
+        await _table.WaitForPhaseAsync(1, "players");
+    }
+
+    public async Task DisposeAsync()
+    {
+        _tabs.ForEach(t => t.Dispose());
+        await _table.DisposeAsync();
+        _app.Dispose();
+    }
+
+    private string Feed => $"#/adventures/{_table.Id}/feed";
+    private string ActionUrl => $"PUT /api/adventures/{_table.Id}/action";
+    private string OocUrl => $"POST /api/adventures/{_table.Id}/ooc";
+
+    private BrowserTab Open(HttpClient who, Dictionary<string, string>? sessionStorage = null, SimulatedBrowser? browser = null)
+    {
+        var tab = new BrowserTab(browser ?? new SimulatedBrowser(who), Feed, sessionStorage);
+        _tabs.Add(tab);
+        return tab;
+    }
+
+    private BrowserTab Rebuild(BrowserTab tab, string how)
+    {
+        switch (how)
+        {
+            case "another page":
+                tab.Hash = "#/account";
+                tab.Hash = Feed;
+                return tab;
+            case "language":
+                tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+                tab.Run("const lang = document.getElementById('lang'); lang.value = 'en'; lang.dispatch('change');");
+                return tab;
+            default:
+                _tabs.Remove(tab);
+                tab = tab.Reload();
+                _tabs.Add(tab);
+                return tab;
+        }
+    }
+
+    /// <summary>The stream brings the tab everything the feed has.</summary>
+    private BrowserTab Hear(BrowserTab tab)
+    {
+        var events = new List<(string, string, long)>();
+        using var connection = new SqliteConnection($"Data Source={_app.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT type, data, id FROM feed_events WHERE adventure_id = $id ORDER BY id";
+        command.Parameters.AddWithValue("$id", _table.Id);
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                events.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2)));
+            }
+        }
+        tab.Receive(events);
+        return tab;
+    }
+
+    /// <summary>The round moves on without the ones who have not acted, as at a deadline.</summary>
+    private async Task MoveOnAsync(int from)
+    {
+        (await _table.ForceTurn(round: from)).EnsureSuccessStatusCode();
+        await _table.WaitForPhaseAsync(from + 1, "players");
+    }
+
+    private static int Requests(BrowserTab tab, string request) =>
+        int.Parse(tab.Run($"return requests.filter((r) => r === '{request}').length;"), System.Globalization.CultureInfo.InvariantCulture);
+
+    private static bool Shows(BrowserTab tab, string name) =>
+        tab.Run($"const n = document.getElementById('app').querySelector('[name=\"{name}\"]') ?? document.getElementById('app').querySelector('[id=\"{name}\"]'); return Boolean(n && shown(n));") == "true";
+
+    private List<string> Messages() => [.. (_app.Text("SELECT COALESCE(GROUP_CONCAT(data, ' | '), '') FROM feed_events WHERE adventure_id = $id AND type = 'ooc'", _table.Id) ?? "")
+        .Split(" | ", StringSplitOptions.RemoveEmptyEntries).Select(d => System.Text.Json.JsonDocument.Parse(d).RootElement.GetProperty("text").GetString()!)];
+
+    /// <summary>The text of a kept form that can no longer be sent.</summary>
+    private static string Kept(BrowserTab tab) =>
+        tab.Run("return document.getElementById('app').querySelectorAll('.kept-text').map((n) => n.querySelector('textarea').value).join(' | ');");
+
+    private static string LongAction(string start) => start + new string('x', 16_000);
+
+    /// <summary>The user's page with <paramref name="text"/> typed into one of the four forms.</summary>
+    private async Task<BrowserTab> TypedAsync(string form, string text)
+    {
+        if (form == Shorter)
+        {
+            await _table.ActOk(_table.Bob, 1, LongAction("I sail."));
+            await _table.WaitForCondensedAsync(_table.Bob);
+        }
+        var tab = Open(form == Turn ? _table.Alice : _table.Bob);
+        if (form == Turn)
+        {
+            tab.Press("Edit");
+        }
+        return tab.Type(form, text);
+    }
+
+    private static string SendOf(string form) => form switch { Action => Submit, Shorter => SaveShorter, Turn => SaveTurn, _ => "Send" };
+
+    private async Task<string> SentAsync(string form)
+    {
+        var round = await _table.Round(_table.Bob);
+        return form switch
+        {
+            Action => round.MyAction?.Text ?? "",
+            Shorter => round.MyAction!.Condensed!.Text!,
+            Turn => _table.TurnText(0)!,
+            _ => string.Join('|', Messages()),
+        };
+    }
+
+    // ---- Kept until sent or discarded
+
+    public static TheoryData<string, string> FormsAndRebuilds()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var form in new[] { Action, Shorter, Ooc, Turn })
+        {
+            foreach (var how in new[] { "another page", "language", "reload" })
+            {
+                data.Add(form, how);
+            }
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(FormsAndRebuilds))]
+    public async Task Unsent_text_is_back_after_the_page_was_rebuilt_and_gone_once_it_is_sent(string form, string how)
+    {
+        var tab = await TypedAsync(form, "Typed here.");
+        var before = await SentAsync(form);
+        Assert.True(tab.WarnsOnClosing);
+        tab.Heard();
+
+        tab = Rebuild(tab, how);
+        Assert.Equal(before, await SentAsync(form));
+        if (form == Turn)
+        {
+            // The turn is there to be read, and the editor opens again when the host asks for it.
+            Assert.Contains("You have unsaved changes to this turn.", tab.Page);
+            Assert.False(Shows(tab, Turn));
+            tab.Press(Continue);
+        }
+        else
+        {
+            Assert.Contains(Back, tab.Page);
+            Assert.Contains(Back, tab.Heard());
+        }
+        Assert.Equal("Typed here.", tab.Value(form));
+        tab.Press(SendOf(form));
+        Hear(tab);
+
+        Assert.Equal("Typed here.", await SentAsync(form));
+        Assert.Empty(tab.SessionStorage);
+        Assert.False(tab.WarnsOnClosing);
+        tab = Rebuild(tab, how);
+        Assert.Empty(tab.SessionStorage);
+        Assert.DoesNotContain(Back, tab.Page);
+        Assert.DoesNotContain("nsaved changes", tab.Page);
+        Assert.Equal("", Kept(tab));
+    }
+
+    [Theory]
+    [InlineData(Action, "")]
+    [InlineData(Shorter, "MADE-SHORTER")]
+    [InlineData(Ooc, "")]
+    [InlineData(Turn, "The tide turns.")]
+    public async Task Discarding_brings_back_what_is_saved(string form, string saved)
+    {
+        var tab = await TypedAsync(form, "Typed here.");
+        if (form == Ooc)
+        {
+            // A chat message says nothing of itself while it is typed.
+            Assert.False(tab.Offers(Discard));
+            tab = Rebuild(tab, "reload");
+        }
+        tab.Press(Discard).Press(Sure);
+
+        Assert.Equal(saved, tab.Value(form));
+        Assert.Empty(tab.SessionStorage);
+        Assert.False(tab.Offers(Discard));
+    }
+
+    [Fact]
+    public async Task Text_that_comes_back_neither_takes_the_focus_nor_moves_the_page()
+    {
+        await _table.ActOk(_table.Alice, 1, "Corin waits.");
+        await MoveOnAsync(1);
+        var plain = Open(_table.Bob);
+        plain.Heard();
+        var (focus, scrolled) = (plain.Focused, plain.Run("return scrollY;"));
+
+        var tab = Open(_table.Bob).Type(Action, "Typed here.").Type(Ooc, "Typed there.");
+        tab = Rebuild(tab, "reload");
+        tab.Heard();
+
+        Assert.Equal(("Typed here.", "Typed there."), (tab.Value(Action), tab.Value(Ooc)));
+        Assert.Equal((focus, scrolled), (tab.Focused, tab.Run("return scrollY;")));
+        Assert.Equal("h3: Round 1", tab.Focused);
+    }
+
+    [Fact]
+    public async Task Nothing_typed_reaches_anybody_else()
+    {
+        var tab = Open(_table.Bob).Type(Action, "BOBS-SECRET-ACTION").Type(Ooc, "BOBS-SECRET-MESSAGE");
+        tab = Rebuild(tab, "reload");
+        Hear(tab);
+        await MoveOnAsync(1);
+        Hear(tab);
+
+        Assert.DoesNotContain("SECRET", Hear(Open(_table.Alice)).Page);
+        Assert.Equal(0, Requests(tab, ActionUrl) + Requests(tab, OocUrl));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM feed_events WHERE adventure_id = $id AND data LIKE '%SECRET%'", _table.Id));
+        Assert.Equal(0, _app.Scalar("SELECT COUNT(*) FROM actions WHERE text LIKE '%SECRET%'"));
+    }
+
+    // ---- An action belongs to a round
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_action_typed_for_a_round_that_has_moved_on_says_so_and_is_sent_only_after_asking(bool away)
+    {
+        var tab = Open(_table.Bob).Type(Action, "I bar the door.");
+        if (away)
+        {
+            tab.Hash = "#/account";
+        }
+        await MoveOnAsync(1);
+        if (away)
+        {
+            tab = Rebuild(tab, "reload");
+            tab.Hash = Feed;
+        }
+        else
+        {
+            tab.Heard();
+            Hear(tab);
+        }
+
+        const string says = "You wrote this text for round 1 and did not send it. Now it is round 2.";
+        Assert.Equal("I bar the door.", tab.Value(Action));
+        Assert.Contains(says, tab.Page);
+        Assert.Contains(says, tab.Heard());
+
+        tab.Press(Submit);
+        Assert.Null((await _table.Round(_table.Bob)).MyAction);
+        Assert.Contains("Really send for round 2?", tab.Heard());
+        tab.Press("Really send for round 2?");
+        Assert.Equal("I bar the door.", (await _table.Round(_table.Bob)).MyAction!.Text);
+        Assert.DoesNotContain(says, tab.Page);
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task A_page_that_has_not_heard_of_the_new_round_sends_nothing_for_it()
+    {
+        var tab = Open(_table.Bob).Type(Action, "I bar the door.");
+        await MoveOnAsync(1);
+
+        tab.Press(Submit);
+
+        Assert.Equal(0, Requests(tab, ActionUrl));
+        Assert.Contains("You wrote this text for round 1", tab.Page);
+        tab.Press(Submit).Press("Really send for round 2?");
+        Assert.Equal("I bar the door.", (await _table.Round(_table.Bob)).MyAction!.Text);
+    }
+
+    [Fact]
+    public async Task Text_written_anew_for_the_new_round_is_sent_at_once()
+    {
+        var tab = Open(_table.Bob).Type(Action, "I bar the door.");
+        await MoveOnAsync(1);
+        Hear(tab);
+
+        tab.Type(Action, "").Type(Action, "I run.");
+        Assert.DoesNotContain("You wrote this text for round 1", tab.Page);
+        tab.Press(Submit);
+
+        Assert.Equal("I run.", (await _table.Round(_table.Bob)).MyAction!.Text);
+    }
+
+    [Fact]
+    public async Task While_the_player_cannot_act_the_page_says_that_the_text_is_kept()
+    {
+        const string kept = "Your unsent text is kept.";
+        var written = new TaskCompletionSource();
+        var tab = Open(_table.Bob).Type(Action, "I bar the door.");
+        Assert.DoesNotContain(kept, tab.Page);
+        _writing = written.Task;
+        (await _table.ForceTurn()).EnsureSuccessStatusCode();
+        await _table.WaitForPhaseAsync(1, "writing");
+        tab.Heard();
+        Hear(tab);
+
+        Assert.False(Shows(tab, Action));
+        Assert.Contains(kept, tab.Page);
+        Assert.Contains(kept, tab.Heard());
+        tab = Rebuild(tab, "reload");
+        Assert.Contains(kept, tab.Page);
+        written.SetResult();
+        await _table.WaitForPhaseAsync(2, "players");
+        Hear(tab);
+        Assert.DoesNotContain(kept, tab.Page);
+        Assert.Equal("I bar the door.", tab.Value(Action));
+
+        (await _table.Lifecycle("pause")).EnsureSuccessStatusCode();
+        Hear(tab);
+        Assert.Contains(kept, tab.Page);
+        tab.Press(Discard).Press(Sure);
+        Assert.Empty(tab.SessionStorage);
+        Assert.DoesNotContain(kept, tab.Page);
+        (await _table.Lifecycle("resume")).EnsureSuccessStatusCode();
+        Hear(tab);
+        Assert.Equal("", tab.Value(Action));
+    }
+
+    [Fact]
+    public async Task An_action_changed_on_another_device_is_only_replaced_knowingly()
+    {
+        var tab = Open(_table.Bob).Type(Action, "Typed here.");
+        await _table.ActOk(_table.Bob, 1, "Sent from the phone.");
+        Hear(tab);
+
+        Assert.Equal("Typed here.", tab.Value(Action));
+        Assert.Contains("Another text for this round has been sent in the meantime", tab.Page);
+        tab.Press(Discard).Press(Sure);
+        Assert.Equal("Sent from the phone.", tab.Value(Action));
+        tab.Type(Action, "Typed again.").Press("Save changes");
+        Assert.Equal("Typed again.", (await _table.Round(_table.Bob)).MyAction!.Text);
+    }
+
+    // ---- Sent once, and never back
+
+    [Theory]
+    [InlineData(Action)]
+    [InlineData(Ooc)]
+    public async Task Text_whose_answer_was_lost_does_not_come_back_once_it_arrived(string form)
+    {
+        // As the server cleans it.
+        var tab = Open(_table.Bob).Type(form, "  I bar the door.\n");
+        if (form == Action)
+        {
+            await _table.ActOk(_table.Bob, 1, "  I bar the door.\n");
+        }
+        else
+        {
+            (await _table.Bob.PostAsJsonAsync($"/api/adventures/{_table.Id}/ooc", new { text = "  I bar the door.\n" })).EnsureSuccessStatusCode();
+        }
+
+        var copy = new Dictionary<string, string>(tab.SessionStorage);
+        Hear(tab);
+        Assert.Empty(tab.SessionStorage);
+        Assert.False(tab.Offers(Discard));
+        Assert.Equal(form == Action ? "I bar the door." : "", tab.Value(form).Trim());
+
+        // Reloaded in the middle.
+        tab = Open(_table.Bob, copy);
+        Assert.Empty(tab.SessionStorage);
+        Assert.DoesNotContain(Back, tab.Page);
+
+        // Reloaded when the round had moved on.
+        await MoveOnAsync(1);
+        tab = Open(_table.Bob, copy);
+        Assert.Empty(tab.SessionStorage);
+        Assert.Equal("", tab.Value(form));
+        Assert.DoesNotContain("You wrote this text for round 1", tab.Page);
+    }
+
+    [Theory]
+    [InlineData(Action)]
+    [InlineData(Ooc)]
+    public async Task Text_sent_from_one_tab_is_no_draft_in_the_other(string form)
+    {
+        var browser = new SimulatedBrowser(_table.Bob);
+        var first = Open(_table.Bob, browser: browser).Type(form, "I bar the door.");
+        // Duplicating a tab copies its storage.
+        var second = Open(_table.Bob, new Dictionary<string, string>(first.SessionStorage), browser);
+        Assert.Equal("I bar the door.", second.Value(form));
+
+        first.Press(SendOf(form));
+        Hear(second);
+
+        Assert.Empty(first.SessionStorage);
+        Assert.Empty(second.SessionStorage);
+        Assert.False(second.Offers(Discard));
+        Assert.Equal("I bar the door.", await SentAsync(form));
+    }
+
+    [Theory]
+    [InlineData(Action)]
+    [InlineData(Ooc)]
+    public async Task A_slow_answer_sends_nothing_twice_and_brings_nothing_back(string form)
+    {
+        var url = form == Action ? ActionUrl : OocUrl;
+        var tab = Open(_table.Bob).Type(form, "I bar the door.");
+        tab.Run($"requests.length = 0; hold = '{url}';");
+        tab.Press(SendOf(form));
+        tab = Rebuild(tab, "another page");
+        Assert.Equal("I bar the door.", tab.Value(form));
+        tab.Press(SendOf(form));
+        Assert.Contains("still being sent", tab.Page);
+        tab.Run("release();");
+        Hear(tab);
+
+        Assert.Equal(1, Requests(tab, url));
+        Assert.Equal("I bar the door.", await SentAsync(form));
+        Assert.Empty(tab.SessionStorage);
+        Assert.DoesNotContain("still being sent", tab.Page);
+        Assert.Equal(form == Action ? "I bar the door." : "", tab.Value(form));
+    }
+
+    [Fact]
+    public async Task What_is_typed_while_a_text_is_being_sent_stays()
+    {
+        var tab = Open(_table.Bob).Type(Ooc, "One.");
+        tab.Run($"hold = '{OocUrl}';");
+        tab.Press("Send").Type(Ooc, "Two.");
+        tab.Run("release();");
+        Hear(tab);
+        Assert.Equal("Two.", tab.Value(Ooc));
+
+        tab.Type(Action, "I bar");
+        tab.Run($"hold = '{ActionUrl}';");
+        tab.Press(Submit).Type(Action, "I bar the door.");
+        tab.Run("release();");
+        Hear(tab);
+
+        Assert.Equal("I bar the door.", tab.Value(Action));
+        Assert.Contains(Unsent, tab.Page);
+        Assert.DoesNotContain("Another text for this round", tab.Page);
+        tab.Press("Save changes").Press("Send");
+        Assert.Equal("I bar the door.", (await _table.Round(_table.Bob)).MyAction!.Text);
+        Assert.Equal(["One.", "Two."], Messages());
+    }
+
+    [Fact]
+    public void The_same_message_can_be_sent_again()
+    {
+        var tab = Open(_table.Bob).Type(Ooc, "ok").Press("Send");
+        Hear(tab);
+        tab.Type(Ooc, "ok");
+        Hear(tab);
+        tab = Rebuild(tab, "reload");
+        Assert.Equal("ok", tab.Value(Ooc));
+        tab.Press("Send");
+
+        Assert.Equal(["ok", "ok"], Messages());
+    }
+
+    [Fact]
+    public void The_same_message_written_before_the_first_one_came_back_stays()
+    {
+        var tab = Open(_table.Bob).Type(Ooc, "ok").Press("Send").Type(Ooc, "ok");
+        Hear(tab);
+        Assert.Equal("ok", tab.Value(Ooc));
+
+        // Sent, and typed on while the message comes before the answer.
+        tab.Press("Send").Type(Ooc, "one");
+        tab.Run($"const post = fetch; globalThis.fetch = (url, init) => {{ const answer = post(url, init); return init?.method === 'POST' ? new Promise((resolve) => {{ globalThis.answered = () => resolve(answer); }}) : answer; }};");
+        tab.Press("Send").Type(Ooc, "two");
+        Hear(tab);
+        tab.Run("answered();");
+        Assert.Equal("two", tab.Value(Ooc));
+
+        Assert.Equal(["ok", "ok", "one"], Messages());
+    }
+
+    [Fact]
+    public void A_message_that_arrived_though_the_answer_was_lost_leaves_no_error()
+    {
+        var tab = Open(_table.Bob).Type(Ooc, "I am late.");
+        tab.Run("const post = fetch; globalThis.fetch = async (url, init) => { const answer = await post(url, init); if (init?.method !== 'POST') return answer; await new Promise((resolve) => { globalThis.lost = resolve; }); throw new TypeError('connection lost'); };");
+        tab.Press("Send");
+        Hear(tab);
+        Assert.Equal("I am late.", tab.Value(Ooc));
+        tab.Run("lost();");
+
+        Assert.Equal("", tab.Value(Ooc));
+        Assert.Equal("0", tab.Run("return document.getElementById('app').querySelectorAll('.msg-error').length;"));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public void A_text_refused_while_the_user_was_away_says_why()
+    {
+        var tab = Open(_table.Bob).Type(Action, "\u200b");
+        tab.Run($"hold = '{ActionUrl}';");
+        tab.Press(Submit);
+        tab.Hash = "#/account";
+        tab.Run("release();");
+        tab.Hash = Feed;
+
+        Assert.Contains("Not sent: ", tab.Page);
+    }
+
+    // ---- The host's edit of a DM turn
+
+    [Theory]
+    [InlineData("editing")]
+    [InlineData("closed")]
+    [InlineData("away")]
+    public async Task When_the_edit_window_closes_the_hosts_text_can_still_be_read_and_copied(string how)
+    {
+        var tab = await TypedAsync(Turn, "The host's own words.");
+        if (how == "closed")
+        {
+            tab.PressIn(Turn, "Back");
+            Assert.Contains("The tide turns.", tab.Page);
+        }
+        else if (how == "away")
+        {
+            tab.Hash = "#/account";
+        }
+        else
+        {
+            tab.Run("named('turn').focus();");
+        }
+        await _table.ActOk(_table.Bob, 1, "I sail.");
+        if (how == "away")
+        {
+            tab.Hash = Feed;
+        }
+        else
+        {
+            Hear(tab);
+        }
+
+        Assert.Equal("The host's own words.", Kept(tab));
+        Assert.Contains("The edit window closed before you saved: the turn is final.", tab.Page);
+        Assert.Contains("The tide turns.", tab.Page);
+        Assert.False(Shows(tab, Turn));
+        Assert.False(tab.Offers(Continue));
+        if (how == "editing")
+        {
+            Assert.Equal("true", tab.Run("return document.activeElement.isConnected && document.activeElement.value === \"The host's own words.\";"));
+        }
+        tab.Run("navigator.clipboard = { writeText: async (text) => { globalThis.copied = text; } };");
+        tab.Press(Copy);
+        Assert.Equal("The host's own words.", tab.Run("return copied;"));
+
+        // Also rounds later, when the turn is no longer among those shown.
+        for (var round = 1; round <= 3; round++)
+        {
+            await MoveOnAsync(round);
+        }
+        tab = Rebuild(tab, "reload");
+        Assert.Equal("The host's own words.", Kept(tab));
+        Assert.Contains("Your text for the opening: The edit window closed", tab.Page);
+        tab.Press("Show the opening");
+        Assert.Equal("The host's own words.", Kept(tab));
+        tab.Press(DiscardText).Press(Sure);
+        Assert.Equal("", Kept(tab));
+        Assert.Empty(tab.SessionStorage);
+        Assert.Equal("The tide turns.", _table.TurnText(0));
+    }
+
+    [Fact]
+    public async Task An_edit_that_was_saved_is_not_offered_when_the_window_closes()
+    {
+        var tab = await TypedAsync(Turn, "The host's own words.\n\n[[hp: Mira | -1]]");
+        var copy = new Dictionary<string, string>(tab.SessionStorage);
+        tab.Press(SaveTurn);
+        // Reloaded before the answer came.
+        var reloaded = Open(_table.Alice, new(copy));
+        Assert.Empty(reloaded.SessionStorage);
+        Assert.False(reloaded.Offers(Continue));
+        await _table.ActOk(_table.Bob, 1, "I sail.");
+        Hear(tab);
+        reloaded = Open(_table.Alice, new(copy));
+
+        Assert.Equal(("", ""), (Kept(tab), Kept(reloaded)));
+        Assert.Empty(reloaded.SessionStorage);
+        Assert.Equal("The host's own words.", _table.TurnText(0));
+    }
+
+    [Fact]
+    public async Task A_new_version_of_the_turn_is_shown_beside_the_hosts_text_and_only_the_next_save_replaces_it()
+    {
+        var tab = await TypedAsync(Turn, "The host's own words.");
+        (await _table.EditTurn(0, "Edited elsewhere.")).EnsureSuccessStatusCode();
+
+        // Not heard yet: the server refuses it.
+        tab.Press(SaveTurn);
+        Assert.Equal("Edited elsewhere.", _table.TurnText(0));
+        Hear(tab);
+        Assert.Contains("there is a new version of this turn", tab.Page);
+        Assert.Contains("Edited elsewhere.", tab.Page);
+        Assert.Equal("The host's own words.", tab.Value(Turn));
+
+        tab.Press(SaveTurn);
+        Hear(tab);
+        Assert.Equal("The host's own words.", _table.TurnText(0));
+        Assert.False(Shows(tab, Turn));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    // ---- The shorter version
+
+    [Fact]
+    public async Task A_shorter_version_not_saved_in_time_can_still_be_read_and_is_never_sent_for_the_next_round()
+    {
+        var tab = await TypedAsync(Shorter, "I sail, in short.");
+        await MoveOnAsync(1);
+        Hear(tab);
+
+        Assert.Equal("I sail, in short.", Kept(tab));
+        Assert.Contains("The DM turn of round 1 started before you saved your shorter version.", tab.Page);
+        await _table.ActOk(_table.Bob, 2, LongAction("I land."));
+        await _table.WaitForCondensedAsync(_table.Bob);
+        tab = Rebuild(tab, "reload");
+        Assert.Equal("MADE-SHORTER", tab.Value(Shorter));
+        Assert.Equal("I sail, in short.", Kept(tab));
+        tab.Press(DiscardText).Press(Sure);
+        Assert.Equal("", Kept(tab));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task A_shorter_version_that_was_saved_is_not_offered_when_the_round_has_moved_on()
+    {
+        var tab = await TypedAsync(Shorter, "I sail, in short.");
+        var copy = new Dictionary<string, string>(tab.SessionStorage);
+        (await _table.Condense(_table.Bob, 1, "I sail, in short.")).EnsureSuccessStatusCode();
+        await MoveOnAsync(1);
+
+        Assert.Equal("", Kept(Hear(tab)));
+        Assert.Empty(tab.SessionStorage);
+        tab = Open(_table.Bob, copy);
+        Assert.Equal("", Kept(tab));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task A_shorter_version_typed_for_an_earlier_text_of_the_action_is_only_saved_knowingly()
+    {
+        var tab = await TypedAsync(Shorter, "I sail, in short.");
+        await _table.ActOk(_table.Bob, 1, LongAction("I stay."));
+        await _table.WaitForCondensedAsync(_table.Bob);
+
+        // Nothing tells the page of an action that was changed on another device; the save finds out.
+        tab.Press(SaveShorter);
+        Assert.Equal("MADE-SHORTER", await SentAsync(Shorter));
+        Assert.Equal("I sail, in short.", tab.Value(Shorter));
+        Assert.Contains("What the DM will read has changed since you began", tab.Page);
+
+        // Short enough to be read whole.
+        await _table.ActOk(_table.Bob, 1, "I stay.");
+        tab.Press(SaveShorter);
+        Hear(tab);
+        Assert.Equal("I sail, in short.", Kept(tab));
+        Assert.Contains("needs no shorter version", tab.Page);
+    }
+
+    // ---- Dropped
+
+    [Theory]
+    [InlineData("finished")]
+    [InlineData("deleted")]
+    [InlineData("removed")]
+    public async Task Nothing_is_left_once_the_adventure_is_finished_or_gone(string how)
+    {
+        var tab = Open(_table.Bob).Type(Action, "Typed here.").Type(Ooc, "Typed there.");
+        var away = Open(_table.Bob).Type(Action, "Typed here.").Type(Ooc, "Typed there.");
+        away.Hash = "#/account";
+        var response = how switch
+        {
+            "finished" => await _table.Lifecycle("finish"),
+            "deleted" => await _table.Alice.DeleteAsync($"/api/adventures/{_table.Id}"),
+            _ => await _table.Alice.PostAsJsonAsync($"/api/adventures/{_table.Id}/players/{_table.BobMe.Id}/kick", new { }),
+        };
+        response.EnsureSuccessStatusCode();
+        if (how == "finished")
+        {
+            Hear(tab);
+        }
+        else
+        {
+            tab.Run("const s = streams.at(-1); s.readyState = 2; s.handlers.error({});");
+        }
+        away.Hash = Feed;
+
+        Assert.Empty(tab.SessionStorage);
+        Assert.Empty(away.SessionStorage);
+        Assert.False(tab.WarnsOnClosing);
+    }
+
+    [Fact]
+    public async Task Finishing_leaves_the_hosts_text_on_the_open_page_only()
+    {
+        var tab = await TypedAsync(Turn, "The host's own words.");
+        (await _table.Lifecycle("finish")).EnsureSuccessStatusCode();
+        Hear(tab);
+
+        Assert.Equal("The host's own words.", Kept(tab));
+        Assert.Empty(tab.SessionStorage);
+        Assert.Equal("", Kept(Rebuild(tab, "reload")));
+    }
+
+    [Fact]
+    public void Signing_out_drops_everything_in_every_tab()
+    {
+        var browser = new SimulatedBrowser(_table.Bob);
+        var first = Open(_table.Bob, browser: browser).Type(Action, "Typed here.");
+        var second = Open(_table.Bob, browser: browser).Type(Ooc, "Typed there.");
+
+        first.Press("Sign out");
+        first.TellOtherTabs();
+
+        Assert.Empty(first.SessionStorage);
+        Assert.Empty(second.SessionStorage);
+    }
+
+    [Fact]
+    public async Task The_words_are_german_in_the_german_ui()
+    {
+        (await _table.Bob.PutAsJsonAsync("/api/auth/me/language", new { language = "de" })).EnsureSuccessStatusCode();
+        var tab = Open(_table.Bob).Type(Action, "Ich verriegle die Tür.");
+        Assert.Contains("Dieser Text ist noch nicht abgeschickt.", tab.Page);
+        await MoveOnAsync(1);
+        Hear(tab);
+
+        Assert.Contains("Du hast diesen Text für Runde 1 geschrieben und nicht abgeschickt. Jetzt läuft Runde 2.", tab.Page);
+        Assert.True(tab.Press("Handlung abschicken").Offers("Wirklich für Runde 2 abschicken?"));
+    }
+}

@@ -260,7 +260,7 @@ export function draftNote(key, discard, { newer = () => null, words = (state) =>
  * out for something new). Returns the form's `note`, to be placed where the user saves: hidden without changes, else it says that there are
  * unsaved changes and offers to discard them.
  *
- * `save(send)` saves: `send(values)` sends them and returns the version saved (nothing when the form is done with). It resolves to whether
+ * `save(send)` saves: `send(values, now)` sends them, over the version `now`, and returns the version saved (nothing when the form is done with). It resolves to whether
  * they were saved: if another version was saved since the draft began, it only says so, and the next save replaces that one. A draft kept by
  * another version of the app may not fit the form: see {@link fitted}. While the draft is being saved, `save` sends nothing and says so in the
  * note. What was typed on meanwhile stays as unsaved changes, and a save refused after its form was gone says why in the form that comes next.
@@ -268,10 +268,13 @@ export function draftNote(key, discard, { newer = () => null, words = (state) =>
  * `beside(version, values)` makes the node that shows a newer version next to the user's text. `savedAway()` is called when something new was
  * saved from the form of a page that was rebuilt since, and to the other one `save` resolves as not saved: this form had its text and is empty
  * now, unless the user has typed on (then there is a draft).
- * `close()` remembers that the user closed the form without saving.
+ * `close()` remembers that the user closed the form without saving. For a form whose saved version the page keeps up with by itself: `read(base)`
+ * gives `base`, the version the form stands on, when the form holds the same as that; `follow(version)` tells it of the version now, and typed
+ * text stays as it is; `clear()` drops the draft because its text was saved after all. `words` is {@link draftNote}'s, if the usual ones do not fit.
  */
-export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, separate = false, beside = null, savedAway = null }) {
+export function keepDraft(form, key, { saved, read: readValues, write: writeForm, latest, separate = false, beside = null, savedAway = null, words = null }) {
   const isNewer = (state) => state === 'newer' || state === 'newerAgain';
+  const readForm = () => readValues(base);
   let refusal = null;
   const { node: note, show, state } = draftNote(key, () => {
     setSaved(base);
@@ -280,8 +283,8 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   }, {
     newer: (next) => (beside && isNewer(next) ? beside(base, readForm()) : null),
     words: (next) => {
-      if (next === 'refused') return ['refused', { reason: refusal.text ?? errorText(refusal.code) }];
-      return beside && isNewer(next) && !separate ? `${next}Beside` : next;
+      const says = words ? words(next) : beside && isNewer(next) && !separate ? `${next}Beside` : next;
+      return next === 'refused' ? [says, { reason: refusal.text ?? errorText(refusal.code) }] : says;
     },
   });
   let base;
@@ -353,7 +356,7 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
         if (stopped) return false;
       }
       const values = readForm();
-      const version = await send(values);
+      const version = await send(values, now);
       const shown = forms.get(key);
       shown?.saveEnded(version, values);
       if (version || !shown || shown === me) return true;
@@ -367,6 +370,32 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     } finally {
       saving.delete(key);
     }
+  }
+
+  function follow(version) {
+    // What a save under way finds or brings is told at its end.
+    if (saving.has(key) || same(version, base)) return;
+    if (same(readForm(), clean)) {
+      setSaved(version);
+      if (state() === 'discarded') show('');
+      return;
+    }
+    base = version;
+    clean = version;
+    const values = readForm();
+    if (same(values, clean)) {
+      dropDrafts(key);
+      show('');
+    } else {
+      show(state() === 'newer' ? 'newerAgain' : 'newer');
+      keep(values);
+    }
+  }
+
+  function clear() {
+    setSaved(base);
+    dropDrafts(key);
+    show('');
   }
 
   /** `values` were saved, as `version` (none for something new): by this form, or by the one before the page was rebuilt. */
@@ -426,6 +455,8 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
   return {
     note,
     save,
+    follow,
+    clear,
     close() {
       closed = true;
       if (!hasDraft(key)) return;

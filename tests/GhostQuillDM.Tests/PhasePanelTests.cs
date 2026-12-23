@@ -125,6 +125,56 @@ public sealed class PhasePanelTests : IDisposable
         Assert.True(_engine.Evaluate("find(panel.node, (n) => n.tag === 'form').hidden").AsBoolean());
     }
 
+    private const string Box = "find(panel.node, (n) => n.tag === 'textarea')";
+
+    [Fact]
+    public void Text_written_for_another_character_says_so_and_is_sent_only_after_asking()
+    {
+        Open(Round("players"));
+        Run($"{Box}.value = 'Mira waits.';");
+        var text = Run($"answers['GET /api/adventures/1/round'] = {Round("players").Replace("myCharacterId: 3", "myCharacterId: 9", StringComparison.Ordinal)}; panel.refreshSoon(); flushTimers();");
+
+        Assert.Contains("You wrote this text for another character and did not send it.", text);
+        Assert.Contains("Really send for round 2?", Run("find(panel.node, (n) => n.tag === 'form').dispatch('submit');"));
+        Assert.Equal("0", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
+        Run("find(panel.node, (n) => n.tag === 'form').dispatch('submit');");
+        Assert.Equal("1", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
+    }
+
+    [Fact]
+    public void An_action_goes_to_the_round_it_was_checked_for_though_the_page_hears_of_the_next_one_at_that_moment()
+    {
+        Open(Round("players"));
+        // Both questions about the round are answered at the same time: the one of the save with round 2, the page's own with round 3.
+        Run($$"""
+            {{Box}}.value = 'Mira waits.';
+            const usual = fetch;
+            const waiting = [];
+            globalThis.fetch = (url, options) => (options?.method ?? 'GET') === 'GET' ? new Promise((resolve) => { waiting.push((answer) => { answers['GET /api/adventures/1/round'] = answer; resolve(usual(url, options)); }); }) : usual(url, options);
+            find(panel.node, (n) => n.tag === 'form').dispatch('submit');
+            panel.refreshSoon();
+            flushTimers();
+            globalThis.answer = () => { waiting[0]({{Round("players")}}); waiting[1]({{Round("players").Replace("round: 2", "round: 3", StringComparison.Ordinal)}}); };
+            """);
+        Run("answer();");
+
+        Assert.Equal("2", _engine.Evaluate("String(requests.find((r) => r.method === 'PUT').body.round)").AsString());
+    }
+
+    [Fact]
+    public void A_held_key_does_not_answer_the_question_it_asked()
+    {
+        Open(Round("players"));
+        Run($"{Box}.value = 'Mira waits.'; answers['GET /api/adventures/1/round'] = {Round("players").Replace("round: 2", "round: 3", StringComparison.Ordinal)}; panel.refreshSoon(); flushTimers();");
+        const string press = "for (const listener of " + Box + ".listeners.keydown) listener({ key: 'Enter', ctrlKey: true, repeat: REPEAT, preventDefault() {} });";
+
+        Run(press.Replace("REPEAT", "false", StringComparison.Ordinal));
+        Run(press.Replace("REPEAT", "true", StringComparison.Ordinal));
+        Assert.Equal("0", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
+        Run(press.Replace("REPEAT", "false", StringComparison.Ordinal));
+        Assert.Equal("1", _engine.Evaluate("String(requests.filter((r) => r.method === 'PUT').length)").AsString());
+    }
+
     [Fact]
     public void The_characters_card_shows_each_sheet_and_updates_when_mechanics_apply()
     {

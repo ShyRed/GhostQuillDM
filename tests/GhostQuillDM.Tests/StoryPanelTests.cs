@@ -187,32 +187,29 @@ public sealed class StoryPanelTests : IDisposable
     }
 
     [Fact]
-    public void An_open_editor_warns_when_a_new_version_arrives_and_can_load_it()
+    public void An_open_editor_says_when_a_new_version_arrives_and_follows_it_while_nothing_is_typed()
     {
         Story("host", "[['dm_turn', { roundId: 7, round: 1, attempt: 1, text: 'OLD-TEXT', kind: 'generated' }]]",
             "story.setEditWindow({ round: 1, attempt: 1, kind: 'generated' }); button(story, 'story.edit').dispatch('click');");
         var editing = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
 
-        var warned = _engine.Evaluate("""
-            story.handle('dm_turn', { roundId: 7, round: 1, attempt: 2, text: 'NEW-TEXT', kind: 'regenerated' });
+        string Arrives(int attempt, string text) => _engine.Evaluate($$"""
+            story.handle('dm_turn', { roundId: 7, round: 1, attempt: {{attempt}}, text: '{{text}}', kind: 'regenerated' });
+            story.setEditWindow({ round: 1, attempt: {{attempt}}, kind: 'regenerated', mechanics: '[[hp: Mira | -{{attempt}}]]' });
             visible(story.node)
             """).AsString();
-        var draft = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
-        // Loading asks the server again for the new version's own tags (the window last fetched may still describe the old version).
-        _engine.Execute("""
-            globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => 'application/json' },
-              json: async () => ({ editWindow: { round: 1, attempt: 2, kind: 'regenerated', mechanics: '[[hp: Mira | -1]]' } }) });
-            button(story, 'story.editLoadNew').dispatch('click');
-            """);
-        _engine.Advanced.ProcessTasks();
-        var loaded = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
-        var after = _engine.Evaluate("visible(story.node)").AsString();
+        var untouched = Arrives(2, "NEW-TEXT");
+        var followed = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
+        _engine.Execute("globalThis.setTimeout = () => 0; const box = find(story.node, (n) => n.tag === 'textarea'); box.value = 'TYPED';");
+        var told = Arrives(3, "NEWER-TEXT");
+        var typed = _engine.Evaluate("find(story.node, (n) => n.tag === 'textarea').value").AsString();
 
         Assert.Equal("OLD-TEXT", editing);
-        Assert.Contains("story.editChanged", warned);
-        Assert.Equal("OLD-TEXT", draft);
-        Assert.Equal("NEW-TEXT\n\n[[hp: Mira | -1]]", loaded);
-        Assert.DoesNotContain("story.editChanged", after);
+        Assert.DoesNotContain("draft.turnNewer", untouched);
+        Assert.Equal("NEW-TEXT\n\n[[hp: Mira | -2]]", followed);
+        Assert.Contains("draft.turnNewer", told);
+        Assert.Contains("NEWER-TEXT", told);
+        Assert.Equal("TYPED", typed);
     }
 
     private const string Started =
