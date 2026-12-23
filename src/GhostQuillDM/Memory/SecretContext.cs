@@ -65,6 +65,13 @@ internal sealed class SecretContext
 
     public bool HasSecrets => _guarded.Count > 0;
 
+    /// <summary>
+    /// Whether a text is a DM-only item already, word for word, that is not out: a memory, a card's note, or the description of a DM-only card of an earlier
+    /// round (a rebuild may have kept one this round made). The oldest one decides, as the later ones only repeat it.
+    /// </summary>
+    public bool Stores(string text) => DmOnlyItems(c => c.Round < _input.Round).Where(i => i.Text == text).OrderBy(i => i.Round).Take(1)
+        .Any(i => !Discovered(Weigh(Named((i.Card, i.Text)).Text, i.Round)));
+
     /// <summary>Whether an update makes a card public.</summary>
     public static bool MakesPublic(ArchivistCardUpdate update) =>
         update.Field == EntityCards.Visibility && update.Value == ArchivistSchema.Public && update.Visibility is null or ArchivistSchema.Public;
@@ -203,11 +210,14 @@ internal sealed class SecretContext
                 .Select(u => (u.Card, u.Value)))
             .Concat(reply.CardNotes.Concat(reply.RetiredCards).Where(n => n.Visibility == ArchivistSchema.DmOnly).Select(n => (n.Card, n.Note)));
 
-    /// <summary>Every DM-only item of the earlier rounds.</summary>
+    /// <summary>Every DM-only item of the earlier rounds, as a secret is read; those the guard withheld aside.</summary>
     private IEnumerable<(string Text, int Round)> Stored() =>
-        _input.Earlier.Where(m => m.Secret && !Withheld(m.Text)).Select(m => (m.Text, m.Round))
-            .Concat(_input.Cards.SelectMany(c => c.Visibility == ArchivistSchema.DmOnly ? [Described(c), .. Noted(c, c.Notes)] : Noted(c, c.Notes))
-                .Where(i => !Withheld(i.Text)).Select(i => (Named((i.Card, i.Text)).Text, i.Round)));
+        DmOnlyItems(_ => true).Where(i => !Withheld(i.Text)).Select(i => (Named((i.Card, i.Text)).Text, i.Round));
+
+    /// <summary>The DM-only memories, the DM-only notes of the cards, and the descriptions of those DM-only cards that are <paramref name="described"/>.</summary>
+    private IEnumerable<(string Card, string Text, int Round)> DmOnlyItems(Func<EntityCard, bool> described) =>
+        _input.Earlier.Where(m => m.Secret).Select(m => ("", m.Text, m.Round))
+            .Concat(_input.Cards.SelectMany(c => c.Visibility == ArchivistSchema.DmOnly && described(c) ? [Described(c), .. Noted(c, c.Notes)] : Noted(c, c.Notes)));
 
     /// <summary>
     /// The DM-only items of earlier rounds the prompt shows, each with its card: DM-only cards, and the DM-only ones of the notes shown; and the DM-only
