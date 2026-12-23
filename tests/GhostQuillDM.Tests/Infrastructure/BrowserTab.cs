@@ -209,7 +209,8 @@ public sealed class BrowserTab : IDisposable
         """;
 
     private readonly SimulatedBrowser _browser;
-    private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()));
+    // A page that never comes to rest fails its test instead of hanging the run.
+    private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()).TimeoutInterval(TimeSpan.FromMinutes(1)));
 
     /// <summary>Opens the app at <paramref name="hash"/> in a new tab, or reloads one given its <paramref name="sessionStorage"/>.</summary>
     public BrowserTab(SimulatedBrowser browser, string hash = "#/", Dictionary<string, string>? sessionStorage = null)

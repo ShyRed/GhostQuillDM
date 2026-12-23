@@ -31,9 +31,9 @@ const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_
   'character_joined', 'character_status', 'character_died', 'codex_changed'];
 // Changes to the players and the cast (#14): a line in the story each.
 const CAST_CHANGES = new Set(['player_joined', 'player_left', 'character_joined', 'character_status', 'character_died']);
-// Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 /** How long "Really send for round N?" stands before a press answers it: longer than the second click of a double click takes to come. */
 const ASKED_MS = 600;
+// Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
   'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed', 'player_left', 'character_joined',
   'character_died']);
@@ -446,7 +446,10 @@ export function storyPanel(adventure, tell = () => {}) {
       turn.badge.title = t(open ? 'story.window.openHint' : 'story.window.finalHint');
       const known = windowKnown || !isLatest || adventure.past || state === 'finished';
       if (isHost && !open && known) renderKept(turn);
-      if (open && turn.editing) turn.editor.follow();
+      if (open && turn.editing) {
+        turn.editor.rewritten();
+        turn.editor.follow();
+      }
       renderRetry(turn, open);
       renderControls(turn, open);
       renderMechanics(turn, open);
@@ -489,6 +492,7 @@ export function storyPanel(adventure, tell = () => {}) {
   function renderKept(turn) {
     const typed = turn.editing ? turn.editor.unsaved() : null;
     const focused = turn.editing && turn.editor.focused();
+    const top = turn.editing ? turn.editor.top() : 0;
     const open = turn.editing || turn.waits;
     turn.waits = false;
     if (turn.editing) {
@@ -510,7 +514,8 @@ export function storyPanel(adventure, tell = () => {}) {
     turn.kept.replaceChildren(kept.node);
     // It changes in place, wherever the host is on the page.
     if (open) say(kept.says);
-    if (focused) kept.focus();
+    // The turn's whole text stands above it now.
+    if (focused) kept.focus(top);
   }
 
   /**
@@ -665,14 +670,12 @@ export function storyPanel(adventure, tell = () => {}) {
       const lost = save.disabled && focusLost();
       save.disabled = false;
       if (lost && turn.editing) save.focus({ preventScroll: true });
+      // What the stream brought during the save; it may be this very text.
+      if (turn.editing) turn.editor.follow();
     });
     turn.editor = {
       /** Another version became the turn: told once the window describes that one too, with its tag lines. */
       follow() {
-        if (rewriting && turn.regenerating === null) {
-          rewriting = false;
-          errors.replaceChildren();
-        }
         if (!turn.good || turn.good.attempt <= ownAttempt || editWindow?.attempt !== turn.good.attempt) return;
         const typed = turn.editor.unsaved();
         if (!save.disabled && typed && wasSaved(turn, typed)) {
@@ -683,8 +686,16 @@ export function storyPanel(adventure, tell = () => {}) {
           draft.follow(versionOf(turn));
         }
       },
+      /** The refusal of a save goes once the DM has ended rewriting the turn. */
+      rewritten() {
+        if (!rewriting || turn.regenerating !== null) return;
+        rewriting = false;
+        errors.replaceChildren();
+      },
       /** Whether the keyboard is in the editor; while it saves, its button is off and has lost the focus. */
       focused: () => form.contains(document.activeElement) || (save.disabled && focusLost()),
+      /** Where the box is on the screen. */
+      top: () => text.getBoundingClientRect().top,
       /** What the host typed and has not saved, as a draft, or null. */
       unsaved: () => (text.value === base.text ? null : { base, values: { text: text.value } }),
     };
@@ -1263,6 +1274,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const condensedForm = el('div', { class: 'condensed-editor' });
   const condensedWaits = el('p', { class: 'msg msg-info', hidden: true }, t('phase.condensed.kept'));
   const condensedKept = el('div', { class: 'phase-kept' });
+  const gone = el('p', { class: 'muted', hidden: true }, t('kept.discarded'));
   // The unsent action, once it cannot be sent: the adventure is finished, or the character is dead.
   const actionOver = el('div', { class: 'phase-kept' });
   let overShown = null;
@@ -1288,14 +1300,15 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const forceHint = el('small', { class: 'hint' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, actionKept.node, actionOver, condensedBox, condensedKept,
+    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, actionKept.node, gone, actionOver, condensedBox, condensedKept,
     hostBox);
 
   /** The action's draft, once the user can act; `written`: the round and the character the text in the box is for; `asked`: for which round
-   * the player has been asked whether to send a text written for something else. */
+   * and character the player has been asked whether to send a text written for something else. */
   let actionDraft = null;
   let written = null;
   let asked = null;
+  const askingFor = () => `${round.roundId}:${round.myCharacterId}`;
   /** Runs while the question has only just been asked. */
   let justAsked = null;
   /** The form of the round's shorter version: { round, form, draft, known }, `known` being the version it stands on. */
@@ -1327,7 +1340,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   }
 
   function updateSubmit() {
-    submit.textContent = carried() && asked === round.roundId ? t('phase.sendCarried', { round: round.round })
+    submit.textContent = carried() && asked === askingFor() ? t('phase.sendCarried', { round: round.round })
       : round.myAction ? t('phase.saveEdit') : t('phase.submit');
   }
 
@@ -1366,7 +1379,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   function dropSentAction() {
     const values = draftOf(actionKey)?.values;
     if (!values) return;
-    const now = values.round === round.round && values.character === round.myCharacterId;
+    const now = round && values.round === round.round && values.character === round.myCharacterId;
     const sent = now ? round.myAction?.text : actionIn(values.round, values.character);
     if (sent !== undefined && cleaned(sent) === cleaned(values.text)) dropAction();
   }
@@ -1401,8 +1414,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   function discarded() {
     render();
     if (state === 'finished') {
-      statusLine.textContent = t('kept.discarded');
-      statusLine.hidden = false;
+      gone.hidden = false;
+      announce(gone.textContent);
     }
     title.focus({ preventScroll: true });
   }
@@ -1413,7 +1426,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     clearTimeout(pollTimer);
     // Only the round as it ended says what arrived in the last moment; without an answer, what the page knows must do.
     // Until then the panel stays as it is.
-    if (!round || (round.phase !== 'finished' && !unanswered)) return;
+    if (round?.phase !== 'finished' && !unanswered) return;
     const box = document.activeElement;
     const writing = [form, condensedBox].find((part) => part.contains(box));
     if (writing) {
@@ -1430,8 +1443,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     const parts = [title, actionOver, condensedKept];
     if (actionOver.childNodes.length + condensedKept.childNodes.length > 0) {
       title.textContent = t('phase.notSent');
-      statusLine.hidden = true;
-      for (const part of node.childNodes) if (part !== statusLine) part.hidden = !parts.includes(part);
+      for (const part of node.childNodes) if (part !== gone) part.hidden = !parts.includes(part);
       node.hidden = false;
       if (kept) goOnIn(form, kept);
     } else if (title.textContent !== t('phase.notSent')) {
@@ -1536,7 +1548,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   function renderShorterKept() {
     const over = draftKeys(condensedDrafts).filter((key) => {
       const of = Number(key.slice(condensedDrafts.length));
-      if (of !== round.round) return true;
+      if (of !== round?.round) return true;
       // Still to be saved, or being saved.
       if (shorter?.busy() || (shorter && !condensedForm.hidden)) return false;
       if (state === 'finished') return true;
@@ -1557,16 +1569,16 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
 
   async function showShorter(key) {
     const of = Number(key.slice(condensedDrafts.length));
-    const over = of === round.round && state === 'finished';
+    const over = state === 'finished' && (!round || of === round.round);
     const tell = tellShorter || over;
     const { text: typed } = draftOf(key).values;
-    const isOver = of !== round.round || round.phase !== 'players';
+    const isOver = of !== round?.round || round.phase !== 'players';
     // It may have been saved, and only the answer was lost.
     const answer = isOver ? await api('GET', `/api/adventures/${id}/rounds/${of}/condensed`).catch(() => null) : null;
     if (stopped || !shorterKept.has(key) || !hasDraft(key)) return;
-    const saved = over ? round.myAction?.condensed?.text : undefined;
+    const saved = over ? round?.myAction?.condensed?.text : undefined;
     if ((saved !== undefined && cleaned(saved) === cleaned(typed))
-      || answer?.actions.some((a) => a.characterId === round.myCharacterId && cleaned(a.text ?? '') === cleaned(typed))) {
+      || answer?.actions.some((a) => a.characterId === round?.myCharacterId && cleaned(a.text ?? '') === cleaned(typed))) {
       dropDrafts(key);
     } else {
       const label = t('phase.condensed.keptLabel', { round: of });
@@ -1578,13 +1590,12 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       });
       shorterKept.set(key, kept.node);
       if (state === 'finished') {
-        renderFinished();
+        holdWriting(node, renderFinished);
         goOnIn(condensedBox, kept);
         return;
       }
     }
-    if (state === 'finished') renderFinished();
-    else renderShorterKept();
+    holdWriting(node, state === 'finished' ? renderFinished : renderShorterKept);
   }
 
   /** Before an edit of the full text replaces the author's own shorter version, say so (saving still replaces it). */
@@ -1719,6 +1730,9 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       renderFinished();
       return;
     }
+    // An adventure can go on after its end only when a backup from before was restored.
+    for (const part of [statusLine, people, errors]) part.hidden = false;
+    gone.hidden = true;
     const visible = round && round.phase !== 'none' && state !== 'setup';
     node.hidden = !visible;
     deadline.update(visible ? round.deadline ?? null : null);
@@ -1771,7 +1785,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       errors.replaceChildren(message('error', errorText(error.code)));
       if (state === 'finished') {
         unanswered = true;
-        render();
+        holdWriting(node, render);
       }
     }
   }
@@ -1783,8 +1797,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
 
   async function send() {
     if (submit.disabled || !round || !actionDraft) return;
-    if (carried() && asked !== round.roundId) {
-      asked = round.roundId;
+    if (carried() && asked !== askingFor()) {
+      asked = askingFor();
       clearTimeout(justAsked);
       justAsked = setTimeout(() => { justAsked = null; }, ASKED_MS);
       updateSubmit();
@@ -1870,9 +1884,10 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       text.focus({ preventScroll: true });
     },
     setState(next) {
+      const changed = state !== next;
       state = next;
-      render();
-      if (state === 'finished' && round && round.phase !== 'finished') refreshSoon();
+      holdWriting(node, render);
+      if (state === 'finished' && changed && round?.phase !== 'finished') refreshSoon();
     },
     stop() {
       stopped = true;

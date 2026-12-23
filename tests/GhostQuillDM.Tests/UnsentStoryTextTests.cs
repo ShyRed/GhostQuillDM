@@ -34,16 +34,18 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     private Task _writing = Task.CompletedTask;
     /// <summary>While it is not done, a shorter version is being made.</summary>
     private Task _condensing = Task.CompletedTask;
+    /// <summary>The test has ended, perhaps before it let the DM go on.</summary>
+    private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async Task InitializeAsync()
     {
         _table = await Table.CreateAsync(_app, Route(Table.IsCondensing, async context =>
         {
-            await _condensing;
+            await Task.WhenAny(_condensing, _over.Task);
             await Reply("MADE-SHORTER")(context);
         }, async context =>
         {
-            await _writing;
+            await Task.WhenAny(_writing, _over.Task);
             await Reply("The tide turns.")(context);
         }), utilityModel: "fake-utility");
         await _table.HostPlaysAsync();
@@ -57,6 +59,7 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        _over.TrySetResult();
         _tabs.ForEach(t => t.Dispose());
         await _table.DisposeAsync();
         _app.Dispose();
@@ -367,6 +370,37 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         tab.PassSecond().Press("Really send for round 3?");
         Assert.Equal("I bar the door.", (await _table.Round(_table.Bob)).MyAction!.Text);
     }
+
+    [Fact]
+    public async Task The_question_for_a_round_does_not_count_for_the_next_character()
+    {
+        var tab = Open(_table.Bob).Type(Action, "I bar the door.");
+        await MoveOnAsync(1);
+        Hear(tab).Press(Submit).PassSecond();
+        Assert.True(tab.Offers("Really send for round 2?"));
+        // The character died, and its player built a new one in another tab.
+        tab.Run(ChangedRound("{ myCharacterId: 999 }"));
+        await _table.ActOk(_table.Alice, 2, "Corin waits.");
+        Hear(tab).PassSecond();
+
+        Assert.False(tab.Offers("Really send for round 2?"));
+        tab.Press(Submit);
+        Assert.Equal(0, Requests(tab, ActionUrl));
+        Assert.True(tab.Offers("Really send for round 2?"));
+    }
+
+    /// <summary>From now on the round the page gets is changed like this; <c>changed</c> changes it otherwise later.</summary>
+    private static string ChangedRound(string changes) =>
+        $$"""
+        const now = fetch;
+        globalThis.changed = {{changes}};
+        globalThis.fetch = async (url, init) => {
+          const answer = await now(url, init);
+          if (!url.endsWith('/round')) return answer;
+          const round = await answer.json();
+          return { ...answer, json: async () => ({ ...round, ...changed }) };
+        };
+        """;
 
     [Fact]
     public async Task An_answer_about_the_round_before_does_not_bring_that_round_back()
@@ -768,15 +802,26 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         Assert.Empty(tab.SessionStorage);
     }
 
-    [Fact]
-    public async Task An_edit_that_was_saved_though_the_answer_was_lost_closes_the_editor()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_edit_that_was_saved_though_the_answer_was_lost_closes_the_editor(bool streamFirst)
     {
         // The server writes the tag line in its own way.
         var tab = await TypedAsync(Turn, "The host's own words.\n\n[[hp: Mira|-1]]");
         tab.Run(LateAnswer("PUT"));
-        tab.Press(SaveTurn).Run("lost();");
+        tab.Press(SaveTurn);
+        if (streamFirst)
+        {
+            Hear(tab);
+        }
         Assert.True(Shows(tab, Turn));
-        Hear(tab);
+        tab.Run("lost();");
+        if (!streamFirst)
+        {
+            Assert.True(Shows(tab, Turn));
+            Hear(tab);
+        }
 
         Assert.False(Shows(tab, Turn));
         Assert.Contains("The host's own words.", tab.Page);
@@ -935,7 +980,7 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         await MoveOnAsync(1);
         Hear(tab);
         // Putting the same nodes in again takes the focus and the selection from them.
-        tab.Run("const kept = document.getElementById('app').querySelector('.phase-kept'); globalThis.redrawn = 0; const put = kept.replaceChildren; kept.replaceChildren = function (...c) { redrawn += 1; put.apply(this, c); };");
+        tab.Run("const kept = document.getElementById('app').querySelector('.kept-text').parentNode; globalThis.redrawn = 0; const put = kept.replaceChildren; kept.replaceChildren = function (...c) { redrawn += 1; put.apply(this, c); };");
         await _table.ActOk(_table.Alice, 2, "Corin waits.");
         Hear(tab);
 
@@ -1041,12 +1086,102 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         }
         tab.Press(DiscardText).Press(Sure);
         Assert.Equal("", Kept(tab));
+        if (form != Turn)
+        {
+            Assert.Contains("Text discarded.", tab.Heard());
+        }
         Assert.Empty(tab.SessionStorage);
         Assert.False(tab.WarnsOnClosing);
         Assert.NotEqual("", tab.Focused);
         Hear(tab);
         Assert.Equal("", Kept(tab));
         Assert.Equal("", Kept(Rebuild(tab, "reload")));
+    }
+
+    /// <summary>Where things stand on the page: a box to write in at 340, the text kept from it far below, on a screen of 800.</summary>
+    private const string Positions =
+        """
+        Object.getPrototypeOf(document.body).getBoundingClientRect = function () {
+          const top = (this.tag === 'textarea' ? this.attributes.readonly === undefined ? 340 : 1732 : 0) - scrollY;
+          return { top, bottom: top + 100, height: 100 };
+        };
+        """;
+
+    [Theory]
+    [InlineData(Turn, false)]
+    [InlineData(Turn, true)]
+    [InlineData(Action, true)]
+    [InlineData(Shorter, true)]
+    [InlineData(Ooc, true)]
+    public async Task The_kept_text_stands_where_the_user_was_typing_it(string form, bool finish)
+    {
+        var tab = await TypedAsync(form, "Typed here.");
+        tab.Run(Positions + $"named('{(form == Action ? "action" : form == Shorter ? "condensed" : form)}').focus();");
+        if (finish)
+        {
+            (await _table.Lifecycle("finish")).EnsureSuccessStatusCode();
+        }
+        else
+        {
+            await _table.ActOk(_table.Bob, 1, "I sail.");
+        }
+        Hear(tab);
+
+        Assert.Equal("Typed here.", Kept(tab));
+        Assert.Equal("340", tab.Run("return document.activeElement.attributes.readonly === undefined ? 'not there' : document.activeElement.getBoundingClientRect().top;"));
+    }
+
+    [Fact]
+    public async Task The_chat_stays_where_it_is_when_a_shorter_version_is_kept_above_it()
+    {
+        var tab = (await TypedAsync(Shorter, "I sail, in short.")).Type(Ooc, "Back soon.");
+        // Each text kept in the round's panel moves the chat down.
+        tab.Run("""
+            const above = () => document.getElementById('app').querySelector('.phase').querySelectorAll('.kept-text').length;
+            Object.getPrototypeOf(document.body).getBoundingClientRect = function () {
+              const top = (this.tag === 'textarea' ? 599 + 449 * above() : 0) - scrollY;
+              return { top, bottom: top + 100, height: 100 };
+            };
+            named('text').focus();
+            """);
+        (await _table.Lifecycle("finish")).EnsureSuccessStatusCode();
+        Hear(tab);
+
+        Assert.Equal("I sail, in short. | Back soon.", Kept(tab));
+        Assert.Equal("Back soon.: 599", tab.Run("return `${document.activeElement.value}: ${document.activeElement.getBoundingClientRect().top}`;"));
+    }
+
+    [Fact]
+    public async Task What_was_typed_is_shown_though_the_round_cannot_be_loaded_when_the_page_opens()
+    {
+        var tab = (await TypedAsync(Shorter, "I sail, in short.")).Type(Action, "I bar the door.");
+        var copy = new Dictionary<string, string>(tab.SessionStorage);
+        (await _table.Lifecycle("finish")).EnsureSuccessStatusCode();
+        tab = Open(_table.Bob, copy);
+        tab.Hash = "#/account";
+        tab.Run("const now = fetch; globalThis.fetch = (url, init) => (url.endsWith('/round') ? Promise.reject(new TypeError('Failed to fetch')) : now(url, init));");
+        tab.Hash = Feed;
+
+        Assert.Equal("I bar the door. | I sail, in short.", Kept(tab));
+        Assert.True(tab.Offers(Copy));
+    }
+
+    [Fact]
+    public async Task The_rounds_panel_is_whole_again_should_the_adventure_go_on_after_all()
+    {
+        var tab = Open(_table.Bob).Type(Action, "I bar the door.");
+        (await _table.Lifecycle("finish")).EnsureSuccessStatusCode();
+        Hear(tab);
+        Assert.False(tab.Page.Contains("Player phase", StringComparison.Ordinal));
+
+        // As after a backup from before the end was restored.
+        tab.Run(ChangedRound("{ phase: 'players' }"));
+        tab.Receive([("adventure_state", """{"state":"active","at":"2026-12-23T20:00:00Z"}""", 999_999)]);
+
+        Assert.Contains("Player phase", tab.Page);
+        Assert.Contains("Not acted yet", tab.Page);
+        Assert.Equal("I bar the door.", tab.Value(Action));
+        Assert.Equal("", Kept(tab));
     }
 
     [Theory]
@@ -1072,6 +1207,22 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         Assert.Equal("", Kept(Open(other)));
         Assert.DoesNotContain("Not sent", Open(other).Page);
         Assert.Empty(Messages());
+    }
+
+    [Fact]
+    public async Task What_was_typed_elsewhere_in_the_adventure_goes_at_its_end()
+    {
+        var tab = Open(_table.Alice);
+        tab.Hash = $"#/adventures/{_table.Id}/codex";
+        tab.Press("New card").Type("description", "Foggy.");
+        tab.Hash = Feed;
+        tab.Type(Action, "I bar the door.");
+        Assert.Contains("Foggy.", tab.SessionStorage["gq.drafts"]);
+        (await _table.Lifecycle("finish")).EnsureSuccessStatusCode();
+        Hear(tab);
+
+        Assert.DoesNotContain("Foggy.", tab.SessionStorage["gq.drafts"]);
+        Assert.Equal("I bar the door.", Kept(tab));
     }
 
     [Fact]
@@ -1133,16 +1284,7 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     public async Task Text_of_a_character_that_died_can_be_read_and_copied_and_is_back_in_the_box_for_the_next_one()
     {
         var tab = Open(_table.Bob).Type(Action, "I bar the door.");
-        tab.Run("""
-            const now = fetch;
-            globalThis.changed = { myCharacterDead: true };
-            globalThis.fetch = async (url, init) => {
-              const answer = await now(url, init);
-              if (!url.endsWith('/round')) return answer;
-              const round = await answer.json();
-              return { ...answer, json: async () => ({ ...round, ...changed }) };
-            };
-            """);
+        tab.Run(ChangedRound("{ myCharacterDead: true }"));
         tab.Heard();
         await _table.ActOk(_table.Alice, 1, "Corin waits.");
         Hear(tab);

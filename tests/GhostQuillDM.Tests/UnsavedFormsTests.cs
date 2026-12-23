@@ -413,6 +413,7 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
         var tab = new BrowserTab(new SimulatedBrowser(carol), Settings);
         _tabs.Add(tab);
         tab.Type("setting-callLogRetentionDays", "77");
+        Assert.Contains("callLogRetentionDays", tab.SessionStorage["gq.drafts"]);
         tab.Hash = NewAdventure;
         tab.Type("title", "Kept");
         (await _admin.PostAsJsonAsync($"/api/admin/users/{me.Id}/admin", new { isAdmin = false })).EnsureSuccessStatusCode();
@@ -420,7 +421,8 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
         tab = Rebuild(tab, "reload");
 
         Assert.Equal("Kept", tab.Value("title"));
-        Assert.DoesNotContain("77", string.Concat(tab.SessionStorage.Values));
+        // Not the value: the session's random id may hold the same digits.
+        Assert.DoesNotContain("callLogRetentionDays", tab.SessionStorage["gq.drafts"]);
     }
 
     // ---- A new adventure
