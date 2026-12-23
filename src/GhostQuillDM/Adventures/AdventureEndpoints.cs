@@ -58,7 +58,7 @@ public static class AdventureEndpoints
             : Problem(outcome);
     }
 
-    /// <summary>The providers a host can pick in the setup form (names only; configuring them is the admin's job).</summary>
+    /// <summary>The providers a host can pick in the setup (names only; configuring them is the admin's job).</summary>
     private static async Task<Ok<List<ProviderChoice>>> Providers(ProviderStore providers, CancellationToken ct) =>
         TypedResults.Ok((await providers.ListAsync(ct)).Select(p => new ProviderChoice(p.Id, p.Name)).ToList());
 

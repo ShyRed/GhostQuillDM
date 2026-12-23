@@ -145,7 +145,7 @@ public sealed class FeedViewTests : IDisposable
     /// <summary>What the reader must learn although nothing asks for it: failures, the end, a death, and a deadline nobody met.</summary>
     [Theory]
     [InlineData("player", FailedStart, "The DM could not begin: The provider did not answer in time. The host can start the adventure again.")]
-    [InlineData("host", FailedStart, "The DM could not begin: The provider did not answer in time. Fix the cause and start the adventure again on its details page.")]
+    [InlineData("host", FailedStart, "The DM could not begin: The provider did not answer in time. Fix the cause and start the adventure again at the end of its setup.")]
     [InlineData("player", FailedRewrite, "The DM is lost in thought, so this version stays.")]
     [InlineData("host", FailedRewrite, "Rewriting this turn failed: The provider did not answer in time. The previous version stays; you can try again.")]
     [InlineData("player", Finished, "The adventure is finished.")]

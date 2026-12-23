@@ -498,7 +498,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         tab.Press("Start the adventure");
 
         Assert.Equal("setup", (await _table.Adventure()).State);
-        Assert.Contains("Not yet: one thing is missing.", tab.Page);
+        Assert.Contains("Not yet. This is still open:", tab.Page);
     }
 
     [Fact]
@@ -587,6 +587,20 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
                 dropDrafts('70/settings/story');
                 return [before, left, hasSetupDraft()].join(' | ');
                 """));
+    }
+
+    [Fact]
+    public void Text_of_the_old_settings_form_which_no_step_could_show_is_dropped()
+    {
+        var tab = Open(Story).Type("premise", "Typed here.");
+        var kept = tab.SessionStorage["gq.drafts"];
+        tab.SessionStorage["gq.drafts"] = kept.Replace($"\"{_table.Id}/settings/story\"", $"\"{_table.Id}/settings\"", StringComparison.Ordinal);
+        Assert.NotEqual(kept, tab.SessionStorage["gq.drafts"]);
+
+        tab = Reload(tab);
+
+        Assert.Empty(tab.SessionStorage);
+        Assert.False(tab.WarnsOnClosing);
     }
 
     [Fact]

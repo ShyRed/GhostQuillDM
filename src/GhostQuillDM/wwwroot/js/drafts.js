@@ -13,6 +13,8 @@ const SESSION_KEY = 'gq.session';
 const SETUP_ONLY = /^\d+\/(?:settings\/\w+|characters\/\d+\/attributes)$/;
 const OF_ADVENTURE = /^\d+\//;
 const ADMIN = 'admin/';
+// The settings had one draft before the setup had steps (#99); no form shows it any more.
+const OLD_SETTINGS = /^\d+\/settings$/;
 
 // Per key: `base`, the saved version the draft started from; `values`, what the form holds; `newer`, whether another version was saved since;
 // `closed`, whether the user closed the form without saving.
@@ -110,7 +112,8 @@ function startSession(userId) {
   if (current === session) return;
   session = current;
   const kept = keptCopy();
-  drafts = kept?.session === session && isObject(kept.drafts) ? Object.fromEntries(Object.entries(kept.drafts).filter(([, d]) => isObject(d))) : {};
+  drafts = kept?.session === session && isObject(kept.drafts)
+    ? Object.fromEntries(Object.entries(kept.drafts).filter(([key, d]) => isObject(d) && !OLD_SETTINGS.test(key))) : {};
   persist();
 }
 

@@ -78,9 +78,9 @@ function merged(id, part, now) {
 
 /**
  * Saves what differs between `base` and `values`. Resolves to the adventure as it is now and whether they were saved: not when somebody else
- * changed one of the settings (`refused`: which ones).
+ * changed one of the settings (`refused`: which ones). `stored(adventure)` is told when the settings are saved but the deadline is still to come.
  */
-async function send(id, part, base, values) {
+async function send(id, part, base, values, stored = () => {}) {
   const changed = PARTS[part].filter((name) => !same(values[name], base[name]));
   const changes = changed.filter((name) => name !== DEADLINE).map((name) => [name, { from: sent(name, base[name]), to: sent(name, values[name]) }]);
   let adventure;
@@ -91,6 +91,7 @@ async function send(id, part, base, values) {
     return { adventure: await api('GET', url(id)), saved: false, refused: error.fields };
   }
   if (!changed.includes(DEADLINE)) return { adventure, saved: true };
+  stored(adventure);
   // Its request knows no replaced value, so it is compared here, with the answer just received.
   const now = settingsOf(adventure, part)[DEADLINE];
   if (same(now, values[DEADLINE])) return { adventure, saved: true };
@@ -140,22 +141,29 @@ export const saveSteps = (id) => track((async () => {
 /**
  * Keeps what is typed into the fields of `part` as its draft, and brings back what was kept. `root` holds the fields; `read()` gives their values and
  * `write(values)` sets some of them; `ask(name, other, answer)` shows the question about a setting somebody else changed to `other` (null: no
- * question), which calls `answer(mine)`.
+ * question), which calls `answer(mine)`. `fresh(adventure)` is told of each newer version the server sent, `refocus()` puts the focus somewhere when
+ * "Discard changes" goes away with it, and `words` is {@link draftNote}'s.
  *
  * Returns the `note` about unsaved changes; `save()`, which resolves to the saved adventure, or to null when a question is open or something was
  * typed meanwhile, and rejects when the server refuses; `leave()`, which saves for a host who goes on to another step; and `drop()`.
  */
-export function keepSettings(root, id, part, adventure, { read, write, ask }) {
+export function keepSettings(root, id, part, adventure, { read, write, ask, fresh, refocus, words }) {
   const key = draftKey(id, part);
   // The version on the server, and the one each unsaved value began from: the same but for the settings that are asked about.
   let now = settingsOf(adventure, part);
   let base = now;
   let asked = [];
-  let saving = false;
+  // The other version each question shows.
+  let others = {};
+  // The save under way, if there is one.
+  let saving = null;
 
-  const { node, show, state } = draftNote(key, discard);
+  const { node, show, state } = draftNote(key, () => {
+    reset();
+    refocus();
+  }, { words });
 
-  function discard() {
+  function reset() {
     base = now;
     write(now);
     question([]);
@@ -164,8 +172,11 @@ export function keepSettings(root, id, part, adventure, { read, write, ask }) {
   /** Asks about the settings `names`, and no longer about others. A question that stands is asked anew only when the other version changed. */
   function question(names) {
     for (const name of asked.filter((n) => !names.includes(n))) ask(name, null);
+    const standing = names.filter((name) => asked.includes(name) && same(others[name], now[name]));
     asked = names;
+    others = Object.fromEntries(names.map((name) => [name, now[name]]));
     for (const name of names) {
+      if (standing.includes(name)) continue;
       ask(name, now[name], (mine) => {
         base = { ...base, [name]: now[name] };
         if (!mine) write({ [name]: now[name] });
@@ -196,8 +207,10 @@ export function keepSettings(root, id, part, adventure, { read, write, ask }) {
   }
 
   /** Another version is on the server: `from` is what the fields' values began from. */
-  function take(fresh, from, refused) {
-    now = settingsOf(fresh, part);
+  function take(version, from, refused) {
+    adventure = version;
+    fresh(version);
+    now = settingsOf(version, part);
     const values = read();
     const next = merge(from, values, now, refused);
     base = next.base;
@@ -207,26 +220,23 @@ export function keepSettings(root, id, part, adventure, { read, write, ask }) {
     update();
   }
 
-  async function save() {
-    if (saving || asked.length > 0) return null;
+  function save() {
+    if (saving || asked.length > 0) return Promise.resolve(null);
+    saving = sendAll().finally(() => { saving = null; });
+    return saving;
+  }
+
+  async function sendAll() {
     if (!isUnsaved(id, part)) return adventure;
-    saving = true;
-    try {
-      // A refused request saves nothing. Nothing may be left to ask, as when somebody else typed the same: then the rest is sent again.
-      for (let tries = 0; tries < 3; tries++) {
-        const values = read();
-        const answer = await send(id, part, base, values);
-        take(answer.adventure, answer.saved ? values : base, answer.refused);
-        if (answer.saved) {
-          adventure = answer.adventure;
-          return isUnsaved(id, part) ? null : adventure;
-        }
-        if (asked.length > 0) return null;
-      }
-      return null;
-    } finally {
-      saving = false;
+    // A refused request saves nothing. Nothing may be left to ask, as when somebody else typed the same: then the rest is sent again.
+    for (let tries = 0; tries < 3; tries++) {
+      const values = read();
+      const answer = await send(id, part, base, values, (version) => take(version, { ...values, [DEADLINE]: base[DEADLINE] }));
+      take(answer.adventure, answer.saved ? values : base, answer.refused);
+      if (answer.saved) return isUnsaved(id, part) ? null : adventure;
+      if (asked.length > 0) return null;
     }
+    return null;
   }
 
   write(now);
@@ -244,16 +254,19 @@ export function keepSettings(root, id, part, adventure, { read, write, ask }) {
     note: node,
     save: () => track(save()),
     leave: () => track((async () => {
+      // "Save and continue" may be saving already. If that fails, so does this, and it is said then.
+      await saving?.catch(() => {});
       try {
-        await save();
-        if (isUnsaved(id, part)) failure = { id, step: part, code: null };
+        // What is typed while a save is under way is sent after it; until the next step is there, the fields of this one are.
+        for (let tries = 0; tries < 5 && isUnsaved(id, part) && asked.length === 0; tries++) await save();
+        if (asked.length > 0) failure = { id, step: part, code: null };
       } catch (error) {
         failure = { id, step: part, code: error.code };
       }
     })()),
     drop() {
       dropDrafts(key);
-      discard();
+      reset();
     },
   };
 }

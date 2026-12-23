@@ -72,6 +72,21 @@ public sealed class SetupStepsTests : IAsyncLifetime
     private static string StepLink(BrowserTab tab, string step) =>
         tab.Run($"return document.getElementById('app').querySelector('.steps').querySelectorAll('a').find((a) => a.attributes.href.endsWith('/{step}')).textContent;");
 
+    /// <summary>Enter in a field: the browser first tells the change, then submits its form.</summary>
+    private static void PressEnter(BrowserTab tab, string name) =>
+        tab.Run($"const f = named('{name}'); f.focus(); f.dispatch('change'); formOf(f).dispatch('submit');");
+
+    /// <summary>What the page says is wrong with a setting, at its field.</summary>
+    private static string ErrorAt(BrowserTab tab, string setting) =>
+        tab.Run($"return document.getElementById('app').querySelector('[id=\"setting-{setting}-error\"]').textContent;");
+
+    private static string AttributeNames(BrowserTab tab) =>
+        tab.Run("return document.getElementById('app').querySelectorAll('[name=\"attribute\"]').map((i) => i.value).join(',');");
+
+    /// <summary>The next request with this method fails as without a connection.</summary>
+    private static void FailNext(BrowserTab tab, string method) =>
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method === '{method}') {{ globalThis.fetch = real; return Promise.reject(new TypeError('x')); }} return real(url, init); }};");
+
     /// <summary>The checklist's lines of one kind: ok, miss or note.</summary>
     private static string Lines(BrowserTab tab, string kind) =>
         tab.Run($"return document.getElementById('app').querySelectorAll('li').filter((li) => li.classes.has('check-{kind}')).map((li) => li.textContent).join(' | ');");
@@ -261,7 +276,9 @@ public sealed class SetupStepsTests : IAsyncLifetime
     {
         var tab = Open(Step("story")).Type("premise", "First.");
         tab.Run($"requests.length = 0; hold = 'PATCH /api/adventures/{_table.Id}';");
-        tab.Press(SaveNext("boundaries")).Press(SaveNext("boundaries")).Type("premise", "First. Second.");
+        tab.Press(SaveNext("boundaries")).Press("Saving…");
+        Assert.True(tab.Offers("Saving…"));
+        tab.Type("premise", "First. Second.");
 
         tab.Run("release();");
 
@@ -273,7 +290,192 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Equal((Step("boundaries"), "First. Second."), (tab.Hash, (await Saved()).Premise));
     }
 
+    [Theory]
+    [InlineData("save", false)]
+    [InlineData("save", true)]
+    [InlineData("list", true)]
+    public async Task Going_on_while_a_step_is_being_saved_ends_where_the_host_went_with_all_of_the_text(string how, bool typesOn)
+    {
+        var tab = Open(Step("story")).Type("premise", "First.");
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+        if (how == "save")
+        {
+            tab.Press(SaveNext("boundaries"));
+        }
+        else
+        {
+            GoTo(tab, "players");
+        }
+        if (typesOn)
+        {
+            tab.Type("premise", "First. Second.");
+        }
+        GoTo(tab, "players");
+
+        tab.Run("release();");
+
+        Assert.Equal(Step("players"), tab.Hash);
+        Assert.Contains("Who plays?", tab.Page);
+        Assert.DoesNotContain("was not saved", tab.Page);
+        Assert.Equal(typesOn ? "First. Second." : "First.", (await Saved()).Premise);
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public void A_step_says_that_it_is_being_saved()
+    {
+        var tab = Open(Step("story")).Type("premise", "First.");
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+        tab.Press(SaveNext("boundaries"));
+        Assert.Equal("Saving…", tab.Run("return document.getElementById('app').querySelector('.setup-saved').textContent;"));
+        Assert.True(tab.Offers("Saving…"));
+        tab.Run("release();");
+
+        tab.Type("lines", "No spiders");
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+        GoTo(tab, "rules");
+        Assert.Equal("Saving…", tab.Run("return document.getElementById('app').querySelector('.setup-saved').textContent;"));
+        tab.Run("release();");
+        Assert.Contains("All changes saved", tab.Page);
+    }
+
+    [Theory]
+    [InlineData("/setup")]
+    [InlineData("/setup/dragons")]
+    [InlineData("/setup/story/2")]
+    public async Task Every_address_of_the_checklist_is_another_step(string address)
+    {
+        var tab = Open(Step("story")).Type("premise", "A city under the ice.");
+
+        tab.Hash = Adventure + address;
+
+        Assert.Equal("A city under the ice.", (await Saved()).Premise);
+        Assert.Equal("", Lines(tab, "miss"));
+    }
+
+    [Fact]
+    public void A_host_action_shows_the_step_again_with_the_focus_on_its_heading()
+    {
+        var tab = Open(Step("players")).Press("New code");
+
+        Assert.Equal("h1: Who plays?", tab.Focused);
+    }
+
     // ---- Problems
+
+    [Fact]
+    public void A_wrong_value_is_read_out_when_the_focus_is_already_there()
+    {
+        const string wrong = "Max HP must be between 1 and 100.";
+        var tab = Open(Step("rules")).Type("maxHp", "500");
+        tab.Heard();
+
+        PressEnter(tab, "maxHp");
+        Assert.Equal(wrong, tab.Heard());
+        PressEnter(tab, "maxHp");
+        Assert.Equal(wrong, tab.Heard());
+        // Leaving the field, with the focus on its way to the next one.
+        tab.Run("named('maxPlayers').focus(); named('maxHp').dispatch('change');");
+        Assert.Equal(wrong, tab.Heard());
+        // Not with each key.
+        tab.Type("maxHp", "50000");
+        Assert.Equal("", tab.Heard());
+        // The focus goes to the field, which has the message as its description.
+        tab.Press(SaveNext("players"));
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public void Discarding_leaves_the_focus_on_the_main_button()
+    {
+        var tab = Open(Step("story")).Type("premise", "Typed.").Press("Discard changes").Press("Really discard?");
+        Assert.Equal($"button: {SaveNext("boundaries")}", tab.Focused);
+
+        GoTo(tab, "rules");
+        tab.Press("Change attributes");
+        TypeAttribute(tab, 0, "Might");
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal("button: Apply attributes", tab.Focused);
+        Assert.Equal("Strength,Agility,Wits,Charm", AttributeNames(tab));
+    }
+
+    [Fact]
+    public async Task A_new_adventure_without_a_title_says_so_at_the_field()
+    {
+        var tab = Open("#/adventures/new");
+        tab.Run("requests.length = 0;");
+
+        tab.Press("Create and continue");
+
+        Assert.Equal(T("error.invalid_title"), ErrorAt(tab, "title"));
+        Assert.Equal("true", tab.Run("return named('title').attributes['aria-invalid'];"));
+        Assert.Equal("title", tab.Run("return document.activeElement.attributes.name;"));
+        Assert.Equal("0", tab.Run("return requests.length;"));
+        tab.Heard();
+        PressEnter(tab, "title");
+        Assert.Equal(T("error.invalid_title"), tab.Heard());
+
+        tab.Type("title", "The Risen Crown");
+        Assert.Equal("", ErrorAt(tab, "title"));
+        tab.Run("offline = true;");
+        PressEnter(tab, "title");
+        Assert.Contains(T("error.network"), tab.Page);
+        tab.Run("offline = false;");
+        PressEnter(tab, "title");
+        Assert.EndsWith("/setup/story", tab.Hash, StringComparison.Ordinal);
+        Assert.Equal(2, (await _table.Alice.GetFromJsonAsync<List<JsonElement>>("/api/adventures"))!.Count);
+    }
+
+    [Fact]
+    public void A_wrong_value_that_comes_back_is_still_marked()
+    {
+        var tab = Open(Step("rules")).Type("maxHp", "500");
+        tab.Hash = "#/";
+
+        tab.Hash = Step("rules");
+
+        Assert.Equal("500", tab.Value("maxHp"));
+        Assert.Equal("Max HP must be between 1 and 100.", ErrorAt(tab, "maxHp"));
+        Assert.Equal("true", tab.Run("return named('maxHp').attributes['aria-invalid'];"));
+        Assert.Equal("", ErrorAt(tab, "maxPlayers"));
+
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal(("10", ""), (tab.Value("maxHp"), ErrorAt(tab, "maxHp")));
+    }
+
+    [Fact]
+    public async Task A_half_saved_step_never_shows_a_value_that_is_not_stored()
+    {
+        var tab = Open(Step("rules")).Type("maxHp", "20").Type("turnDeadline", "3600");
+        FailNext(tab, "PUT");
+        tab.Press(SaveNext("players"));
+        Assert.Equal((Step("rules"), 20), (tab.Hash, (await Saved()).MaxHp));
+        Assert.Null(await Deadline());
+
+        tab.Type("maxHp", "10").Type("turnDeadline", "");
+
+        Assert.Contains("Not saved yet: Rules", tab.Page);
+        tab.Press(SaveNext("players"));
+        Assert.Equal((Step("players"), 10), (tab.Hash, (await Saved()).MaxHp));
+    }
+
+    [Fact]
+    public async Task The_reason_waits_for_a_page_that_is_shown()
+    {
+        var tab = Open(Step("story")).Type("premise", "Mine.");
+        await Elsewhere("premise", Table.Premise, "On the phone.");
+        tab.Press(SaveNext("boundaries"));
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        GoTo(tab, "rules");
+        GoTo(tab, "players");
+        Assert.Equal("Step 5 of 6: Players · The Sunken Crown · GhostQuillDM", tab.Run("return document.title;"));
+
+        tab.Run("release();");
+
+        Assert.Contains("“Story” was not saved. Someone changed the same setting elsewhere", tab.Page);
+        Assert.Contains("Who plays?", tab.Page);
+        Assert.Equal("Step 5 of 6: Players · The Sunken Crown · GhostQuillDM", tab.Run("return document.title;"));
+    }
 
     [Theory]
     [InlineData("basics", "title", " ", "Please enter a title")]
@@ -451,6 +653,25 @@ public sealed class SetupStepsTests : IAsyncLifetime
         return (await response.Content.ReadFromJsonAsync<ProviderRow>())!.Id;
     }
 
+    [Fact]
+    public async Task An_open_question_stays_as_it_is_when_another_one_is_answered()
+    {
+        var tab = Open(Step("story")).Type("premise", "Mine.").Type("tone", "Bright");
+        await Elsewhere("premise", Table.Premise, "On the phone.");
+        await Elsewhere("tone", "Wistful", "Grim");
+        tab.Press(SaveNext("boundaries"));
+
+        Assert.Equal("2 1 true", tab.Run("""
+            const questions = () => document.getElementById('app').querySelectorAll('.conflict');
+            const [first, second] = questions();
+            const before = questions().length;
+            press('Keep mine');
+            return [before, questions().length, questions()[0] === second].join(' ');
+            """));
+        tab.Press("Take the other one").Press(SaveNext("boundaries"));
+        Assert.Equal(("Mine.", "Grim"), ((await Saved()).Premise, (await Saved()).Tone));
+    }
+
     // ---- Rules
 
     [Fact]
@@ -517,7 +738,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         GoTo(tab, "start");
         Assert.Contains("Attribute values out of date: Mira", Lines(tab, "miss"));
         tab.Press("Start the adventure");
-        Assert.Contains("Not yet: one thing is missing.", tab.Page);
+        Assert.Equal("Not yet. This is still open:Attribute values out of date: Mira ", Missing(tab));
         Assert.Equal("setup", (await _table.Adventure()).State);
     }
 
@@ -527,7 +748,12 @@ public sealed class SetupStepsTests : IAsyncLifetime
         var tab = Open(Step("rules")).Type("maxHp", "14").Press("Change attributes");
         TypeAttribute(tab, 0, "Wits");
         tab.Press("Apply attributes");
-        Assert.Contains("distinct names", tab.Page);
+        Assert.Equal(T("error.invalid_attributes"), ErrorAt(tab, "attributes"));
+        TypeAttribute(tab, 0, "Might");
+        Assert.Equal("", ErrorAt(tab, "attributes"));
+        tab.Type("attributeMin", "5").Press("Apply attributes");
+        Assert.Equal(T("error.invalid_attribute_range"), ErrorAt(tab, "attributeMin"));
+        Assert.Equal("attributeMin", tab.Run("return document.activeElement.attributes.name;"));
         Assert.Equal(["Strength", "Agility", "Wits", "Charm"], (await Saved()).Attributes);
 
         tab.Press("Cancel");
@@ -549,11 +775,46 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Contains($"“Attributes” {Asked}", tab.Page);
         Assert.Contains("The other version: Lore, Wits", tab.Page);
         tab.Press("Take the other one");
-        Assert.Equal("Lore,Wits", tab.Run("return document.getElementById('app').querySelectorAll('[name=\"attribute\"]').map((i) => i.value).join(',');"));
+        Assert.Equal("Lore,Wits", AttributeNames(tab));
         Assert.Empty(tab.SessionStorage);
+        tab.Press("Apply attributes");
+        Assert.Contains("Attributes changed. These characters need new values: Mira.", tab.Page);
+        Assert.Contains("Lore, Wits", tab.Page);
+        Assert.DoesNotContain("Strength", tab.Page);
+    }
+
+    [Fact]
+    public async Task Cancelling_after_a_question_shows_the_attributes_there_are_now()
+    {
+        var tab = Open(Step("rules")).Press("Change attributes");
+        TypeAttribute(tab, 0, "Might");
+        await Elsewhere("attributes", new[] { "Strength", "Agility", "Wits", "Charm" }, new[] { "Lore", "Wits" });
+        tab.Press("Apply attributes").Press("Cancel");
+
+        Assert.Contains("Lore, Wits", tab.Page);
+        Assert.DoesNotContain("Strength", tab.Page);
+    }
+
+    [Fact]
+    public void The_notes_of_the_step_and_of_its_attributes_can_be_told_apart()
+    {
+        var tab = Open(Step("rules")).Press("Change attributes").Type("maxHp", "14");
+        tab.Heard();
+        TypeAttribute(tab, 0, "Might");
+        Assert.Equal("The attributes have unsaved changes.", tab.Heard());
+        Assert.Contains("You have unsaved changes.", tab.Page);
+
+        tab.Hash = "#/";
+        tab.Hash = Step("rules");
+        Assert.Contains("Your unsaved changes to the attributes are back.", tab.Page);
+        Assert.Contains("Your unsaved changes are back.", tab.Page);
     }
 
     // ---- The checklist
+
+    /// <summary>What "Start" says is missing.</summary>
+    private static string Missing(BrowserTab tab) =>
+        tab.Run("const box = document.getElementById('app').querySelector('.missing'); return box.querySelector('p').textContent + box.querySelectorAll('li').map((li) => `${li.textContent} `).join('');");
 
     [Fact]
     public async Task The_checklist_says_what_is_missing_and_start_says_so_instead_of_trying()
@@ -572,7 +833,9 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Contains("1 open", StepLink(tab, "rules"));
         tab.Run("requests.length = 0;");
         tab.Press("Start the adventure");
-        Assert.Contains("Not yet: 2 things are missing.", tab.Page);
+        Assert.Equal("Not yet. This is still open:No provider No character yet ", Missing(tab));
+        Assert.Equal($"#/adventures/{fresh.Id}/setup/rules #/adventures/{fresh.Id}/setup/players",
+            tab.Run("return document.getElementById('app').querySelector('.missing').querySelectorAll('a').map((a) => a.attributes.href).join(' ');"));
         Assert.Equal("0", tab.Run("return requests.filter((r) => r.startsWith('POST')).length;"));
 
         // Approved, but without a character: a hint.
@@ -605,7 +868,10 @@ public sealed class SetupStepsTests : IAsyncLifetime
         tab.Type("maxHp", "15");
         tab.Hash = "#/";
         tab.Hash = Adventure;
-        Assert.Contains("Not saved yet: Story, Rules", Lines(tab, "miss"));
+        // One line for each, with the way to it.
+        Assert.StartsWith("!Not saved yet: Story", Lines(tab, "miss"), StringComparison.Ordinal);
+        Assert.Contains(" | !Not saved yet: Rules", Lines(tab, "miss"));
+        Assert.Contains("Not saved yet: Story, Rules", tab.Run("return document.getElementById('app').querySelector('.setup-saved').textContent;"));
         tab.Press("Start the adventure");
         Assert.Equal("setup", (await _table.Adventure()).State);
 
@@ -647,6 +913,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         GoTo(tab, "story");
         Assert.Contains("the next start uses it", tab.Page);
         tab.Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
+        Assert.Contains("Not saved yet: Campaign bible", tab.Page);
         GoTo(tab, "start");
         Assert.Contains("The campaign bible has unsaved changes", Lines(tab, "miss"));
         tab.Press("Start again");
@@ -666,7 +933,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Contains("Token usage", tab.Page);
         Assert.True(tab.Offers("All data (JSON)"));
         Assert.True(tab.Offers("Delete adventure"));
-        Assert.True(tab.Offers("Story & chat"));
+        Assert.True(tab.Offers("Chat with the players"));
         GoTo(tab, "players");
         Assert.True(tab.Offers("New code"));
         Assert.True(tab.Offers("Kick"));

@@ -9,7 +9,7 @@ import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
 import { failedJobsSection } from './jobs.js';
 import { rebuildButton } from './memory.js';
-import { firstStepHead, setupView } from './setup.js';
+import { firstStepHead, setupView, titleField } from './setup.js';
 import { usageDetails, usageFacts, usageLoader } from './usage.js';
 
 const LANGUAGES = ['de', 'en'];
@@ -140,28 +140,34 @@ export async function adventureListView(app) {
 /** The first step of the setup, before there is an adventure: its title and its language, which cannot change later. */
 export function newAdventureView() {
   const status = el('div');
-  const title = el('input', { name: 'title', required: true, maxlength: 80 });
+  const title = titleField();
   const lang = el('select', { name: 'language' },
     LANGUAGES.map((code) => el('option', { value: code, selected: code === language() }, t(`adventures.language.${code}`))));
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('setup.create'));
   const form = el('form', { class: 'card narrow', novalidate: true },
     ...firstStepHead(),
-    field(t('adventures.field.title'), title, t('setup.titleHint')),
+    title.node,
     field(t('adventures.field.language'), lang, t('adventures.languageFixedHint')),
     status);
   const draft = keepDraft(form, 'new-adventure', {
     saved: { title: '', language: language() },
-    read: () => ({ title: title.value, language: lang.value }),
+    read: () => ({ title: title.value(), language: lang.value }),
     write: (values) => {
-      title.value = values.title;
+      title.set(values.title);
       lang.value = LANGUAGES.includes(values.language) ? values.language : language();
     },
   });
   form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.back'))));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    submit.disabled = true;
     status.replaceChildren();
+    if (!title.check()) {
+      title.point();
+      return;
+    }
+    // A disabled button loses the focus.
+    const focused = document.activeElement;
+    submit.disabled = true;
     try {
       const saved = await draft.save(async (values) => {
         const adventure = await api('POST', '/api/adventures', values);
@@ -175,6 +181,7 @@ export function newAdventureView() {
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;
+      if (form.contains(focused)) focused.focus();
     }
   });
   setTimeout(() => title.focus()); // after the router has attached the view

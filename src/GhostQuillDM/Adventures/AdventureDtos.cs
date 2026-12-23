@@ -47,7 +47,7 @@ public static class AdventureErrors
 
 public sealed record CreateAdventureRequest(string? Title, string? Language);
 
-/// <summary>The host's settings form. <see cref="Language"/> may be sent back unchanged; changing it is rejected.</summary>
+/// <summary>All settings of an adventure at once (<c>PUT</c>; the setup in the browser changes them one by one). <see cref="Language"/> may be sent back unchanged; changing it is rejected.</summary>
 public sealed record AdventureSettingsInput(
     string? Title,
     string? Premise,
@@ -203,7 +203,7 @@ public sealed record JoinResponse(long AdventureId, string Title, string Status)
 
 public sealed record InviteCodeResponse(string InviteCode);
 
-/// <summary>A provider as offered in the setup form: no URL, models or key.</summary>
+/// <summary>A provider as offered in the setup: no URL, models or key.</summary>
 public sealed record ProviderChoice(long Id, string Name);
 
 /// <summary>

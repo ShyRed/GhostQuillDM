@@ -2,7 +2,7 @@
 // Setup state in parts; any of them can be opened at any time. What is unsaved, and how it is saved, is in ../settings-draft.js.
 import { api } from '../api.js';
 import { deadlineChoice, formatDuration } from '../deadline.js';
-import { el, message } from '../dom.js';
+import { announce, el, message } from '../dom.js';
 import { hasDraft, whileShown } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 import { isHostsSetup, isUnsaved, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
@@ -14,6 +14,12 @@ import { charactersPanel, signed } from './characters.js';
 const stepName = (step) => t(`setup.name.${step}`);
 const stepLabel = (step) => t('setup.step', { number: STEPS.indexOf(step) + 1, all: STEPS.length, name: stepName(step) });
 
+/** The adventure and the step an address of the setup leads to, or null; one without a known step is the checklist's. */
+function stepAt(hash) {
+  const [, id, name] = /^#\/adventures\/(\d+)(?:\/setup(?:\/(.*))?)?$/.exec(hash) ?? [];
+  return id === undefined ? null : { id: Number(id), step: STEPS.find((step) => step === name) ?? 'start' };
+}
+
 /** The words above the form for a new adventure, which is the first step without an adventure yet. */
 export const firstStepHead = () => [el('p', { class: 'muted' }, stepLabel('basics')), el('h1', {}, t('setup.basicsTitle')),
   el('p', { class: 'muted' }, t('setup.basicsIntro'))];
@@ -24,6 +30,7 @@ const outdated = (characters) => played(characters).filter((c) => c.attributesNe
 /** The settings of the Rules step are in two parts: the attributes are applied on their own. */
 const hasUnsaved = (id, step) => isUnsaved(id, step) || (step === 'rules' && isUnsaved(id, 'attributes'));
 const bibleKept = (adventure) => adventure.startFailure?.stage === 'opening';
+const bibleUnsaved = (adventure) => bibleKept(adventure) && hasDraft(`${adventure.id}/bible`);
 
 /**
  * What there is to say before the start, as `{ kind, text, hint, step }`: `miss` keeps the adventure from starting (what the server would refuse, and
@@ -35,9 +42,9 @@ function checks({ id, adventure, characters, providers }) {
   const unsaved = unsavedSteps(id);
   const cast = played(characters);
   const old = outdated(characters);
-  if (unsaved.length > 0) add('miss', unsaved[0], t('setup.unsaved', { names: unsaved.map(stepName).join(', ') }), t('setup.check.unsavedHint'));
+  for (const step of unsaved) add('miss', step, t('setup.unsaved', { names: stepName(step) }), t('setup.check.unsavedHint'));
   if (isUnsaved(id, 'attributes')) add('miss', 'rules', t('setup.check.attributesDraft'), t('setup.check.attributesDraftHint'));
-  if (bibleKept(adventure) && hasDraft(`${id}/bible`)) add('miss', 'story', t('setup.check.bibleDraft'), t('setup.check.bibleDraftHint'));
+  if (bibleUnsaved(adventure)) add('miss', 'story', t('setup.check.bibleDraft'), t('setup.check.bibleDraftHint'));
   if (adventure.premise) add('ok', 'story', t('setup.check.story'), adventure.premise.length > 90 ? `${adventure.premise.slice(0, 90)}…` : adventure.premise);
   else add('note', 'story', t('setup.check.noStory'), t('setup.check.noStoryHint'));
   if (adventure.lines || adventure.veils) add('ok', 'boundaries', t('setup.check.boundaries'));
@@ -72,18 +79,33 @@ export async function setupView(app, id, step, loaded = null) {
     list.node,
     el('div', { class: 'setup-main stack' },
       el('div', { class: 'setup-head' }, title, saveState,
-        el('a', { href: `#/adventures/${id}/feed` }, t('feed.open'))),
+        el('a', { href: `#/adventures/${id}/feed` }, t('setup.chat'))),
       status, content));
   let form = null;
+  let saves = 0;
 
   page.status = status;
   /** What changes with each draft and each answer of the server, around the step itself. */
   page.changed = () => {
     list.update();
     const unsaved = STEPS.filter((s) => hasUnsaved(id, s)).map(stepName);
-    const text = unsaved.length === 0 ? t('setup.allSaved') : t('setup.unsaved', { names: unsaved.join(', ') });
+    if (bibleUnsaved(page.adventure)) unsaved.push(t('bible.title'));
+    const text = saves > 0 ? t('setup.saving') : unsaved.length === 0 ? t('setup.allSaved') : t('setup.unsaved', { names: unsaved.join(', ') });
     if (saveState.textContent !== text) saveState.textContent = text;
   };
+  /** Says that something is being saved until `save` is done, and returns it. */
+  page.saving = async (save) => {
+    saves++;
+    page.changed();
+    try {
+      return await save;
+    } finally {
+      saves--;
+      page.changed();
+    }
+  };
+  /** The server sent a newer version while a step was saved. */
+  page.fresh = (adventure) => { page.adventure = adventure; };
   /** Asks the server again; false when this is no longer the host's setup, and the adventure's page stands here instead. */
   page.load = async () => {
     const fresh = await loadAdventure(app, id);
@@ -121,14 +143,20 @@ export async function setupView(app, id, step, loaded = null) {
 
   page.show();
   whileShown(view, page.changed);
-  const failed = takeFailure();
-  if (failed?.id === id) status.append(notSaved(failed));
-  document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
+  // Only for a page that gets on the screen: the host may have gone on while it was loading.
+  let onScreen = false;
+  view.shown = () => {
+    onScreen = true;
+    const failed = takeFailure();
+    if (failed?.id === id) status.append(notSaved(failed));
+    document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
+  };
   view.cleanup = () => {
+    if (!onScreen) return;
     document.title = 'GhostQuillDM';
     // Going to another step saves this one, however the host went there; leaving the setup does not.
-    const to = new RegExp(`^#/adventures/${id}(?:/setup/(\\w+))?$`).exec(location.hash);
-    if (to && (to[1] ?? 'start') !== step) form?.leave();
+    const to = stepAt(location.hash);
+    if (form && to?.id === id && to.step !== step) page.saving(form.leave());
   };
   return view;
 }
@@ -188,7 +216,7 @@ const nextStep = (step) => STEPS[STEPS.indexOf(step) + 1];
 /**
  * One setting's field: a label, the `control` (an input, or `{ node, input }` around one), what is wrong with it, a hint, and above it the question
  * when somebody else changed the same setting. `value()` and `set(value)` speak of its text, `display` words a value for people; `wrong(value)` gives
- * an error code for what the browser can tell itself.
+ * an error code for what the browser can tell itself. `point()` leads the host to what is wrong.
  */
 function settingField(name, label, control, hint, { value, set, display = (v) => v, wrong = () => null, group = false } = {}) {
   const input = control.input ?? control;
@@ -204,6 +232,14 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
     input.setAttribute('id', id);
     input.setAttribute('aria-describedby', `${id}-error ${id}-hint`);
   }
+  // Once for one press: Enter in a field is a change first and then sends the form.
+  let told = false;
+  const tell = () => {
+    if (told) return;
+    told = true;
+    setTimeout(() => { told = false; });
+    announce(error.textContent);
+  };
   const say = (code) => {
     error.textContent = code ? errorText(code) : '';
     if (code) input.setAttribute('aria-invalid', 'true');
@@ -213,9 +249,18 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
     name,
     node,
     value: value ?? (() => input.value),
-    set: set ?? ((next) => { input.value = next; }),
+    set(next) {
+      if (set) set(next);
+      else input.value = next;
+      if (error.textContent) own.check();
+    },
     focus: () => input.focus(),
     say,
+    /** Puts the focus on the field, whose message is read out with it; if it is there already, nothing would be, so the message is told. */
+    point() {
+      if (node.contains(document.activeElement)) tell();
+      else own.focus();
+    },
     /** Says what is wrong, if anything is; whether it is right. */
     check() {
       const code = wrong(own.value());
@@ -240,7 +285,7 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
     },
   };
   // Wrong only once the host is done with the field, right again at once.
-  node.addEventListener('change', () => own.check());
+  node.addEventListener('change', () => { if (!own.check()) tell(); });
   node.addEventListener('input', () => { if (error.textContent) own.check(); });
   return own;
 }
@@ -258,13 +303,22 @@ function numberField(name, label, min, max, hint, code) {
 const readAll = (fields) => () => Object.fromEntries(fields.map((f) => [f.name, f.value()]));
 const writeAll = (fields) => (values) => { for (const f of fields) if (f.name in values) f.set(values[f.name]); };
 const askAbout = (fields) => (name, other, answer) => fields.find((f) => f.name === name).ask(other, answer);
+/** Says what the server refused at the field it is about; false when it is about none of them. */
+function refused(fields, { code }) {
+  const at = fields.find((f) => f.name === ERROR_AT[code]);
+  at?.say(code);
+  at?.point();
+  return at !== undefined;
+}
+
 const focusQuestion = (node) => node.querySelector('.conflict')?.querySelector('button')?.focus();
 
 // Where the server's refusals belong; the others stand above the buttons.
 const ERROR_AT = {
   invalid_title: 'title', premise_too_long: 'premise', genre_too_long: 'genre', tone_too_long: 'tone', lines_too_long: 'lines', veils_too_long: 'veils',
   invalid_death_mode: 'deathMode', invalid_max_players: 'maxPlayers', max_players_below_players: 'maxPlayers', invalid_max_hp: 'maxHp',
-  invalid_turn_deadline: 'turnDeadlineSeconds', unknown_provider: 'providerId',
+  invalid_turn_deadline: 'turnDeadlineSeconds', unknown_provider: 'providerId', invalid_attributes: 'attributes', attribute_name_reserved: 'attributes',
+  invalid_attribute_range: 'attributeMin',
 };
 
 /**
@@ -274,37 +328,44 @@ const ERROR_AT = {
 function stepForm(page, title, intro, fields, body, hold = () => false) {
   const { id, step } = page;
   const next = nextStep(step);
+  const goOn = t('setup.saveNext', { name: stepName(next) });
+  const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, goOn);
+  // While a save is under way the host may go somewhere else; then what it brings is no longer said here.
+  const isHere = () => form.isConnected && location.hash === setupUrl(id, step);
   const formStatus = el('div');
   const form = el('form', { class: 'card setup-step', novalidate: true }, el('h1', {}, title), el('p', { class: 'muted' }, intro), body);
-  const draft = keepSettings(form, id, step, page.adventure, { read: readAll(fields), write: writeAll(fields), ask: askAbout(fields) });
-  form.append(draft.note, formStatus,
-    stepNav(page, el('button', { type: 'submit', class: 'btn btn-primary' }, t('setup.saveNext', { name: stepName(next) }))));
+  const draft = keepSettings(form, id, step, page.adventure, {
+    read: readAll(fields), write: writeAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => submit.focus(),
+  });
+  form.append(draft.note, formStatus, stepNav(page, submit));
   // A wrong value that came back is still wrong.
   if (isUnsaved(id, step)) fields.forEach((f) => f.check());
 
+  let sending = false;
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (sending) return;
     formStatus.replaceChildren();
     const wrong = fields.filter((f) => !f.check());
     if (wrong.length > 0) {
-      wrong[0].focus();
+      wrong[0].point();
       return;
     }
     if (hold()) return;
+    sending = true;
+    submit.textContent = t('setup.saving');
     try {
-      const saved = await draft.save();
-      if (!form.isConnected) return;
+      const saved = await page.saving(draft.save());
+      if (!isHere()) return;
       if (saved) location.hash = setupUrl(id, next);
       else focusQuestion(form);
     } catch (error) {
-      const at = fields.find((f) => f.name === ERROR_AT[error.code]);
-      if (at) {
-        at.say(error.code);
-        at.focus();
-        return;
-      }
+      if (!isHere() || refused(fields, error)) return;
       formStatus.replaceChildren(message('error', errorText(error.code)),
         error.code === 'not_in_setup' ? el('p', {}, el('a', { class: 'btn', href: `#/adventures/${id}/feed` }, t('feed.open'))) : '');
+    } finally {
+      sending = false;
+      submit.textContent = goOn;
     }
   });
   return { form: draft, nodes: [form] };
@@ -312,8 +373,12 @@ function stepForm(page, title, intro, fields, body, hold = () => false) {
 
 // ---- The steps
 
+/** The title's field, also for the form of a new adventure. */
+export const titleField = () =>
+  textField('title', t('adventures.field.title'), 80, t('setup.titleHint'), { wrong: (value) => (value.trim() ? null : 'invalid_title') });
+
 function basicsStep(page) {
-  const title = textField('title', t('adventures.field.title'), 80, t('setup.titleHint'), { wrong: (value) => (value.trim() ? null : 'invalid_title') });
+  const title = titleField();
   return stepForm(page, t('setup.basicsTitle'), t('setup.basicsIntro'), [title], [
     title.node,
     el('p', {}, el('strong', {}, `${t('adventures.field.language')}: `), t(`adventures.language.${page.adventure.language}`),
@@ -348,7 +413,7 @@ function deathModeField() {
       el('span', {}, el('strong', {}, t(`adventures.death.${mode}`)), el('small', {}, t(`setup.${mode}Hint`))));
   }));
   const chosen = () => radios.find((radio) => radio.checked) ?? radios[0];
-  return settingField('deathMode', t('setup.death'), { node, input: { ...unfocused, focus: () => chosen().focus() } }, null, {
+  return settingField('deathMode', t('setup.death'), { node, input: { ...noInput, focus: () => chosen().focus() } }, null, {
     group: true,
     value: () => chosen().getAttribute('value'),
     set: (mode) => { for (const radio of radios) radio.checked = radio.getAttribute('value') === mode; },
@@ -356,8 +421,8 @@ function deathModeField() {
   });
 }
 
-/** Stands in for the one input of a group of them, which has no wrong value to mark. */
-const unfocused = { setAttribute() {}, removeAttribute() {} };
+/** Stands in for the input of a group, which has several and none to mark as wrong. */
+const noInput = { setAttribute() {}, removeAttribute() {} };
 
 function providerField({ adventure, providers }) {
   const select = el('select', { name: 'providerId' },
@@ -437,7 +502,7 @@ function attributesBlock(page) {
     const add = el('button', { type: 'button', class: 'btn btn-small', onclick: () => addRow().focus() }, t('adventures.addAttribute'));
     const inputs = () => [...rows.querySelectorAll('input')];
     const fields = [
-      settingField('attributes', t('adventures.field.attributes'), { node: rows, input: { ...unfocused, focus: () => (inputs()[0] ?? add).focus() } }, null, {
+      settingField('attributes', t('adventures.field.attributes'), { node: rows, input: { ...noInput, focus: () => (inputs()[0] ?? add).focus() } }, null, {
         group: true,
         value: () => inputs().map((i) => i.value).filter((v) => v.trim() !== ''),
         set(values) {
@@ -455,9 +520,13 @@ function attributesBlock(page) {
     const editor = el('div', { class: 'attributes-editor' },
       cast.length > 0 ? message('info', t('setup.attributesWarn', { names: names(cast) })) : null,
       fields[0].node, add, el('div', { class: 'range-row' }, fields[1].node, fields[2].node));
-    const draft = keepSettings(editor, id, 'attributes', page.adventure, { read: readAll(fields), write: writeAll(fields), ask: askAbout(fields) });
+    const draft = keepSettings(editor, id, 'attributes', page.adventure, {
+      read: readAll(fields), write: writeAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => apply.focus(),
+      // The step has a note of its own a few lines below.
+      words: (state) => (state === 'discarded' ? state : `${state}Attributes`),
+    });
     editor.append(draft.note, status, el('div', { class: 'actions attributes-actions' }, apply,
-      el('button', { type: 'button', class: 'btn', onclick: () => { draft.drop(); show().focus(); } }, t('common.cancel'))));
+      el('button', { type: 'button', class: 'btn', onclick: () => { draft.drop(); show().focus(); page.changed(); } }, t('common.cancel'))));
     // Enter would otherwise press the step's own button.
     editor.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.target.type === 'button') return;
@@ -467,19 +536,20 @@ function attributesBlock(page) {
 
     async function save() {
       status.replaceChildren();
+      fields.forEach((f) => f.say(null));
       try {
-        const saved = await draft.save();
+        const saved = await page.saving(draft.save());
         if (!editor.isConnected) return;
         if (!saved) {
           focusQuestion(editor);
           return;
         }
-        page.adventure = saved;
         page.characters = await api('GET', `/api/adventures/${id}/characters`);
         const old = outdated(page.characters);
         show(message('success', old.length > 0 ? t('setup.attributesOutdated', { names: names(old) }) : t('setup.attributesApplied'))).focus();
         page.changed();
       } catch (error) {
+        if (!editor.isConnected || refused(fields, error)) return;
         status.replaceChildren(message('error', errorText(error.code)));
       }
     }
@@ -534,7 +604,7 @@ function startStep(page) {
   async function saveAll() {
     save.disabled = true;
     page.status.replaceChildren();
-    const failed = await saveSteps(id);
+    const failed = await page.saving(saveSteps(id));
     try {
       await page.reload(failed ? notSaved(failed) : message('success', t('setup.allSaved')));
     } catch (error) {
@@ -552,13 +622,14 @@ function startStep(page) {
       if (!(await page.load())) return;
       showList();
       page.changed();
-      const missing = checks(page).filter((c) => c.kind === 'miss').length;
-      if (missing === 0) {
+      const missing = checks(page).filter((c) => c.kind === 'miss');
+      if (missing.length === 0) {
         await api('POST', `/api/adventures/${id}/start`);
         location.hash = `#/adventures/${id}/feed`;
         return;
       }
-      warning.replaceChildren(message('error', missing === 1 ? t('setup.missing.one') : t('setup.missing.many', { count: missing })));
+      warning.replaceChildren(el('div', { class: 'msg msg-error missing', role: 'alert' }, el('p', {}, t('setup.missing')),
+        el('ul', {}, missing.map((c) => el('li', {}, el('a', { href: setupUrl(id, c.step) }, c.text))))));
     } catch (error) {
       warning.replaceChildren(message('error', errorText(error.code)));
       // The list may show by now what the server missed.

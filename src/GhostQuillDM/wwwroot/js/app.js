@@ -182,6 +182,7 @@ async function render(navigated = false, fromTop = false) {
   }
   app.current = view;
   main.replaceChildren(view);
+  view.shown?.();
   if (fromTop) window.scrollTo(0, 0);
   const heading = navigated === true ? main.querySelector('h1') : null;
   if (heading && !main.contains(document.activeElement)) {

@@ -319,7 +319,7 @@ a.adventure-title:hover { color: var(--accent); }
 .fieldset legend { padding: 0 0.3rem; }
 .attribute-list { display: grid; gap: 0.4rem; margin-bottom: 0.5rem; }
 .attribute-row { display: flex; gap: 0.4rem; align-items: center; }
-.range-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; margin-top: 0.75rem; }
+.range-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem; margin-top: 0.75rem; align-items: start; }
 
 .danger-zone { border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
 /* A finished adventure's export (#26) stands out: taking the story along is what is left to do. */
@@ -722,4 +722,7 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .check-text { overflow-wrap: anywhere; }
 .check-text small { display: block; color: var(--muted); }
 .btn-start { min-height: 2.75rem; }
+.missing p { margin: 0; }
+.missing ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
+.missing li { padding: 0.2rem 0; }
 .setup-more > summary { cursor: pointer; padding: 0.5rem 0; }
