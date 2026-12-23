@@ -120,6 +120,12 @@ public sealed class BrowserTab : IDisposable
           back() { entries.pop(); hash = entries.at(-1).hash; Promise.resolve().then(() => fire('hashchange')); },
         };
         globalThis.scrollY = 0;
+        globalThis.innerHeight = 800;
+        globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+        globalThis.scrollBy = (x, y) => { globalThis.scrollY += y; };
+        // Nothing has a size here: where the text stands is what FeedViewTests looks at.
+        elements.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
+        document.querySelector = (selector) => document.body.querySelector(selector);
         globalThis.scrollTo = (x, y) => { globalThis.scrollY = y; };
         let hash = '';
         globalThis.location = {
@@ -144,7 +150,13 @@ public sealed class BrowserTab : IDisposable
         globalThis.clearInterval = (id) => { minutes.delete(id); };
         globalThis.passMinute = () => { for (const callback of [...minutes.values()]) callback(); };
         globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
-        globalThis.EventSource = class { addEventListener() {} close() {} };
+        // The streams the page opened, by their address; what they bring, the tests send themselves.
+        globalThis.streams = [];
+        globalThis.EventSource = class {
+          constructor(url) { this.url = url; this.handlers = {}; streams.push(this); }
+          addEventListener(type, handler) { this.handlers[type] = handler; }
+          close() { this.closed = true; }
+        };
         globalThis.Intl = {
           DateTimeFormat: class { format() { return 'now'; } },
           NumberFormat: class { format(value) { return String(value); } },

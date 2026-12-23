@@ -338,6 +338,8 @@ a.adventure-title:hover { color: var(--accent); }
 
 /* The feed's bar: a new round, or the user's turn. It lies over the page, in line with the story, and moves nothing. */
 .feed-view { padding-bottom: 3rem; }
+/* Free room at the page's end, so that a short newest round can stand at the top of the screen (reading-position.js). */
+.feed-space { margin-top: -1rem; }
 .turn-bar { position: fixed; z-index: 9; inset: auto 0 0; pointer-events: none; }
 .turn-bar-row { max-width: 1040px; margin: 0 auto; padding: 0 1rem calc(0.6rem + env(safe-area-inset-bottom, 0px)); display: grid; gap: 1rem; }
 .turn-bar-box {
@@ -358,11 +360,24 @@ a.adventure-title:hover { color: var(--accent); }
 /* On a touch screen the keyboard takes the space while the user writes. */
 @media (pointer: coarse) { .feed-view:has(textarea:focus) .turn-bar { display: none; } }
 
+/* The story so far (#102): folded above the newest rounds, its chapters newest first */
+.so-far { padding-block: 0.4rem; }
+.so-far summary { cursor: pointer; font-weight: 600; padding: 0.6rem 0; }
+.so-far-synopsis { font: italic 1.05rem/1.6 var(--font-story); color: var(--muted); margin: 0.2rem 0 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.so-far-chapters { list-style: none; margin: 0.9rem 0 0.4rem; padding: 0; }
+.so-far-chapters li { border-top: 1px solid var(--border); padding: 0.6rem 0; }
+.so-far-chapter { margin: 0; }
+.so-far-chapter strong { color: var(--accent); }
+.so-far-summary { margin: 0.15rem 0 0.4rem; font-size: 0.92rem; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.so-far-chapter + .btn { margin-top: 0.4rem; }
+
 .story-placeholder { font: 1.05rem/1.6 var(--font-story); }
 
 /* The story (#8): DM turns in the sanitized Markdown subset, the one being written growing live */
 .story { min-width: 0; }
 .story-list { display: grid; gap: 1.1rem; }
+.story-more { margin-bottom: 1.1rem; }
+.story-earlier { display: grid; gap: 1.1rem; margin-bottom: 1.1rem; }
 .turn { min-width: 0; }
 .turn-title { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.35rem; }
 .turn-body { font: 1.07rem/1.65 var(--font-story); overflow-wrap: anywhere; }
@@ -453,7 +468,10 @@ a.adventure-title:hover { color: var(--accent); }
   min-height: 6rem;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* What comes in above is made up for in the script, in every browser. */
+  overflow-anchor: none;
 }
+.ooc-older { align-self: center; }
 @media (min-width: 900px) { .ooc-list { max-height: calc(100vh - 20rem); } }
 .ooc-empty { padding: 0.5rem 0; }
 .ooc-message {

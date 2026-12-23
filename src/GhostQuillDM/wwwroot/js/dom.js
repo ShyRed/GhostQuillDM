@@ -65,3 +65,13 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
   });
   return button;
 }
+
+/** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
+export function holdStill(anchor, change) {
+  const { style } = document.documentElement;
+  style.overflowAnchor = 'none';
+  const before = anchor.getBoundingClientRect().top;
+  change();
+  window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+  requestAnimationFrame(() => { style.overflowAnchor = ''; });
+}
