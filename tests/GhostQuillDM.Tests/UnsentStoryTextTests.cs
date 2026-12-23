@@ -1023,7 +1023,7 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         Assert.Contains(says, tab.Page);
         Assert.Equal(2, tab.Heard().Split(says).Length);
         Assert.False(tab.Offers(SendOf(form)));
-        Assert.Equal("Typed here.", tab.Run("return document.activeElement.isConnected ? document.activeElement.value : 'lost';"));
+        Assert.Equal("true", tab.Run("return document.activeElement === document.getElementById('app').querySelector('.kept-text').querySelector('textarea');"));
         tab.Run("navigator.clipboard = { writeText: async (text) => { globalThis.copied = text; } };");
         tab.Press(Copy);
         Assert.Equal("Typed here.", tab.Run("return copied;"));

@@ -88,7 +88,10 @@ public sealed class BrowserTab : IDisposable
           for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
           return event;
         };
-        elements.focus = function () { if (this.isConnected) document.activeElement = this; }; // as in a browser, nothing before it is on the page
+        elements.focus = function () { if (this.isConnected && shown(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page or hidden
+        // A browser takes the focus from what is hidden or gone.
+        let active = null;
+        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && shown(active) ? active : null), set: (node) => { active = node; } });
         elements.contains = function (node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; };
         const create = document.createElement;
         document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
