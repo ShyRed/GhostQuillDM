@@ -4,7 +4,7 @@ using Jint;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// Where the feed screen opens and its bar (wwwroot/js/reading-position.js): the page opens at the newest round once the replay is over,
+/// Where the feed screen opens and its bar (wwwroot/js/reading-position.js): the page opens at the newest round once the newest rounds are drawn,
 /// never moves by itself afterwards, and the bar leads to a new round or to the action box. The real module runs with the real story panel in
 /// a JavaScript engine; each round is 1000 px high on a screen of 800 px, below a header of 100 px.
 /// </summary>
@@ -20,7 +20,6 @@ public sealed class ReadingPositionTests : IDisposable
         globalThis.pass = (ms) => { for (const [id, timer] of [...timers]) if (timer.ms <= ms) { timers.delete(id); timer.callback(); } };
         globalThis.localStorage = { getItem: () => null, setItem: () => {} };
         globalThis.navigator = { language: 'en' };
-        document.documentElement = {};
         globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => dictionary });
 
         globalThis.listeners = {};
@@ -30,6 +29,7 @@ public sealed class ReadingPositionTests : IDisposable
           addEventListener: (type, listener) => { (listeners[type] ??= new Set()).add(listener); },
           removeEventListener: (type, listener) => { listeners[type]?.delete(listener); },
           scrollTo: (x, y) => { scrolls += 1; window.scrollY = y; },
+          scrollBy: (x, y) => { window.scrollY += y; },
         };
         globalThis.fire = (type) => { for (const listener of listeners[type] ?? []) listener({}); };
         globalThis.readerScrollsTo = (y) => { fire('wheel'); window.scrollY = y; fire('scroll'); };
@@ -39,9 +39,14 @@ public sealed class ReadingPositionTests : IDisposable
         document.querySelector = () => topbar;
         document.getElementById = (id) => (id === 'announcer' ? announcer : null);
         globalThis.said = () => announcer.childNodes.map((line) => line.textContent).join(' | ');
+        const roundsIn = (node, found = []) => { for (const c of node.childNodes) { if (c.classes?.has('turn')) found.push(c); else roundsIn(c, found); } return found; };
         // Rounds stand below each other from 500 px on.
         Element.prototype.getBoundingClientRect = function () {
-          const index = this.classes.has('turn') ? this.parentNode.childNodes.filter((n) => n.classes?.has('turn')).indexOf(this) : -1;
+          let top = this;
+          while (top.parentNode) top = top.parentNode;
+          const rounds = roundsIn(top);
+          if (this.classes.has('story-earlier')) return boxAt(500, 1000 * roundsIn(this).length);
+          const index = rounds.indexOf(this);
           return index < 0 ? { top: 740, bottom: 800, height: this.hidden ? 0 : 60 } : boxAt(500 + 1000 * index, 1000);
         };
         globalThis.focused = null;
@@ -52,26 +57,25 @@ public sealed class ReadingPositionTests : IDisposable
           globalThis.round = null;
           globalThis.waiting = false;
           globalThis.wrote = false;
-          globalThis.openings = 0;
+          globalThis.opened = false;
           globalThis.story = storyPanel({ id: 1, role: 'player', state });
           const phase = {
             round: () => globalThis.round,
-            // The panel shows the adventure's state as soon as the replay names it, before the round has been fetched.
-            setState: () => position.roundChanged(),
             awaitsAction: () => waiting,
             actionBox: { getBoundingClientRect: () => boxAt(600 + 1000 * story.rounds(), 200) },
             write: () => { globalThis.wrote = true; },
           };
-          globalThis.position = readingPosition({ story, phase, state, onOpened: () => { openings += 1; } });
-          globalThis.phase = phase;
-          position.connected();
+          globalThis.position = readingPosition({ story, phase });
           if (round) roundIs(round, 'players');
         };
         globalThis.roundIs = (number, phase) => { globalThis.round = { round: number, phase }; position.roundChanged(); };
-        globalThis.event = (type, data, live = false) => { story.handle(type, data); if (type === 'adventure_state') phase.setState(); position.event(type, data, live); };
+        // The page's newest rounds are drawn: it opens.
+        globalThis.drawn = () => { opened = true; position.open(); };
+        // What the page loaded is only drawn; what the stream brings after it was opened also reaches the bar.
+        globalThis.event = (type, data) => { story.handle(type, data); if (opened) position.event(type, data); };
         globalThis.at = '2026-12-20T10:00:00Z';
         globalThis.starts = (n) => event('dm_turn_started', { roundId: n + 1, round: n, actions: [], at });
-        globalThis.streams = (n) => event('dm_turn_delta', { roundId: n + 1, round: n, attempt: 1, text: 'The door opens.' }, true);
+        globalThis.streams = (n) => event('dm_turn_delta', { roundId: n + 1, round: n, attempt: 1, text: 'The door opens.' });
         globalThis.ends = (n) => event('dm_turn', { roundId: n + 1, round: n, attempt: 1, text: 'Text.', kind: 'generated', at });
         globalThis.replay = (from, to) => { for (let n = from; n <= to; n++) { if (n > 0) starts(n); ends(n); } };
         // What the bar says and offers; empty while it is hidden.
@@ -113,20 +117,49 @@ public sealed class ReadingPositionTests : IDisposable
     private static double TopOf(int round) => 500 + (1000.0 * round) - 100 - 8;
 
     [Fact]
-    public void The_page_opens_at_the_top_of_the_newest_round_and_scrolls_once_for_the_whole_replay()
+    public void The_page_opens_at_the_top_of_the_newest_round()
     {
         Run("open('active', 6); replay(0, 5);");
         Assert.Equal(0, Number("scrolls"));
 
-        Run("pass(250);");
+        Run("drawn();");
 
         Assert.Equal(TopOf(5), Number("window.scrollY"));
         Assert.Equal(1, Number("scrolls"));
-        Assert.Equal(1, Number("openings"));
         Assert.Equal("", Text("bar()"));
         Assert.Equal("", Text("said()"));
         // The keyboard and a screen reader start there too.
         Assert.Equal("Round 5", Text("focused.textContent"));
+    }
+
+    [Fact]
+    public void The_page_opens_at_the_round_the_dm_is_writing()
+    {
+        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); drawn(); streams(6);");
+
+        Assert.Equal(TopOf(6), Number("window.scrollY"));
+        Assert.Equal("", Text("bar()"));
+    }
+
+    [Fact]
+    public void An_opening_alone_leaves_the_page_at_its_top()
+    {
+        Run("open('active', 1); replay(0, 0); drawn();");
+
+        Assert.Equal(0, Number("scrolls"));
+    }
+
+    [Fact]
+    public void Drawn_anew_the_page_opens_at_its_newest_round_again()
+    {
+        Run("open('active', 9); replay(0, 8); drawn(); readerScrollsTo(1000); story.show({ firstRound: 0, lastRound: 0, events: [] }, 'active'); opened = false; replay(0, 3); drawn();");
+
+        Assert.Equal(TopOf(3), Number("window.scrollY"));
+        Assert.Equal("", Text("bar()"));
+        // An older database: its next round is news, though the page had been further before.
+        Run("readerScrollsTo(1000); starts(4); ends(4);");
+        Assert.Equal("Round 4 is here Read it ↓", Text("bar()"));
+        Assert.Equal("Round 4 is here", Text("said()"));
     }
 
     [Theory]
@@ -136,86 +169,15 @@ public sealed class ReadingPositionTests : IDisposable
     {
         Run($"open('active', 6); const at = document.createElement('{tag}'); at.tagName = '{tag}'.toUpperCase(); at.append('elsewhere'); at.focus();");
 
-        Run("replay(0, 5); pass(250);");
+        Run("replay(0, 5); drawn();");
 
         Assert.Equal(expected, Text("focused.textContent"));
     }
 
     [Fact]
-    public void A_replayed_state_change_does_not_stand_in_for_the_rounds_view()
-    {
-        Run("open('active'); event('adventure_state', { state: 'active', at }); replay(0, 2); pass(250);");
-        Assert.Equal(0, Number("openings"));
-
-        Run("roundIs(6, 'players'); replay(3, 5); pass(250);");
-
-        Assert.Equal(TopOf(5), Number("window.scrollY"));
-    }
-
-    [Fact]
-    public void A_pause_in_the_replay_does_not_open_the_page_at_an_older_round()
-    {
-        Run("open('active', 6); replay(0, 2); pass(250);");
-        Assert.Equal(0, Number("scrolls"));
-
-        Run("replay(3, 5); pass(250);");
-
-        Assert.Equal(TopOf(5), Number("window.scrollY"));
-    }
-
-    [Fact]
-    public void A_finished_adventure_waits_for_its_end_before_it_opens()
-    {
-        Run("open('finished'); roundIs(5, 'none'); replay(0, 2); pass(250);");
-        Assert.Equal(0, Number("scrolls"));
-
-        Run("replay(3, 5); event('adventure_state', { state: 'finished', at }); pass(250);");
-
-        Assert.Equal(TopOf(5), Number("window.scrollY"));
-    }
-
-    [Fact]
-    public void The_page_opens_at_the_round_the_dm_is_writing_as_soon_as_its_text_streams()
-    {
-        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); streams(6);");
-
-        Assert.Equal(TopOf(6), Number("window.scrollY"));
-        Assert.Equal("", Text("bar()"));
-    }
-
-    [Fact]
-    public void An_opening_alone_leaves_the_page_at_its_top()
-    {
-        Run("open('active', 1); replay(0, 0); pass(250);");
-
-        Assert.Equal(0, Number("scrolls"));
-        Assert.Equal(1, Number("openings"));
-    }
-
-    [Fact]
-    public void A_reader_who_moved_while_the_page_was_opening_stays_and_the_bar_leads_to_the_newest_round()
-    {
-        Run("open('active', 6); replay(0, 3); readerScrollsTo(40); replay(4, 5); pass(250);");
-
-        Assert.Equal(40, Number("window.scrollY"));
-        Assert.Equal("Round 5 is here Read it ↓", Text("bar()"));
-    }
-
-    [Fact]
-    public void Without_the_rounds_view_the_page_still_opens_after_a_longer_silence()
-    {
-        Run("open('active'); event('adventure_state', { state: 'active', at }); replay(0, 5); pass(250);");
-        Assert.Equal(0, Number("openings"));
-
-        Run("pass(10000);");
-
-        Assert.Equal(TopOf(5), Number("window.scrollY"));
-    }
-
-    [Fact]
     public void A_new_round_never_moves_the_reader_and_the_bar_follows_it_until_it_is_read()
     {
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); starts(6);");
+        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000); starts(6);");
         Assert.Equal("Round 6: the DM is writing Read it ↓", Text("bar()"));
 
         Run("streams(6);");
@@ -238,8 +200,8 @@ public sealed class ReadingPositionTests : IDisposable
     }
 
     [Theory]
-    [InlineData("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); streams(6);")]
-    [InlineData("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); starts(6); press();")]
+    [InlineData("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); drawn(); streams(6);")]
+    [InlineData("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000); starts(6); press();")]
     public void A_round_reached_while_it_was_written_is_announced_by_the_bar_once_it_is_finished_unless_the_reader_is_at_it(string reached)
     {
         Run(reached + "readerScrollsTo(1000);");
@@ -257,7 +219,7 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void A_reader_who_stays_at_the_round_while_it_is_written_gets_no_bar_when_it_is_finished()
     {
-        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); streams(6); readerScrollsTo(6600); ends(6); readerScrollsTo(1000);");
+        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); drawn(); streams(6); readerScrollsTo(6600); ends(6); readerScrollsTo(1000);");
 
         Assert.Equal("", Text("bar()"));
     }
@@ -265,7 +227,7 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void A_round_cut_short_by_the_end_of_the_adventure_is_not_being_written()
     {
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000);");
+        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000);");
         Run("event('dm_turn_started', { roundId: 7, round: 6, actions: [{ characterName: 'Mira', text: 'I wait.' }], at }); streams(6);");
 
         Run("event('adventure_state', { state: 'finished', at });");
@@ -295,7 +257,7 @@ public sealed class ReadingPositionTests : IDisposable
     public void A_new_round_that_only_peeks_in_at_the_bottom_still_gets_the_bar_and_one_further_up_does_not()
     {
         // Its top is at 600 px on the screen, then at 400 px, above the middle.
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(5900); starts(6);");
+        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(5900); starts(6);");
         Assert.Equal("Round 6: the DM is writing Read it ↓", Text("bar()"));
         Assert.Equal(5900, Number("window.scrollY"));
 
@@ -307,7 +269,7 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void A_reader_below_the_story_is_pointed_upwards()
     {
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(9000); starts(6); ends(6);");
+        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(9000); starts(6); ends(6);");
 
         Assert.Equal("Round 6 is here Read it ↑", Text("bar()"));
     }
@@ -315,7 +277,7 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void A_failed_turn_says_only_that_the_round_has_started()
     {
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); starts(6);");
+        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000); starts(6);");
         Run("event('dm_turn_failed', { roundId: 7, round: 6, attempt: 1, error: 'timeout', at });");
 
         Assert.Equal("Round 6 has started Read it ↓", Text("bar()"));
@@ -324,7 +286,7 @@ public sealed class ReadingPositionTests : IDisposable
     [Fact]
     public void The_bar_offers_the_action_box_while_it_is_the_users_turn_and_the_box_is_out_of_sight()
     {
-        Run("open('active', 6); replay(0, 5); waiting = true; pass(250);");
+        Run("open('active', 6); replay(0, 5); waiting = true; drawn();");
         Assert.Equal("Your turn · Round 6 Write your action", Text("bar()"));
 
         Run("press();");
@@ -335,27 +297,6 @@ public sealed class ReadingPositionTests : IDisposable
 
         Run("readerScrollsTo(1000); waiting = false; roundIs(6, 'players');");
         Assert.Equal("", Text("bar()"));
-    }
-
-    [Fact]
-    public void A_restored_database_opens_the_page_anew()
-    {
-        Run("open('active', 6); replay(0, 5); pass(250); readerScrollsTo(1000); story.reset(); position.reset(); replay(0, 5); roundIs(6, 'players'); pass(250);");
-
-        Assert.Equal(TopOf(5), Number("window.scrollY"));
-        Assert.Equal(2, Number("openings"));
-    }
-
-    [Fact]
-    public void An_older_restored_database_is_not_held_to_the_round_known_before()
-    {
-        Run("open('active', 9); replay(0, 8); pass(250); story.reset(); position.reset(); event('adventure_state', { state: 'active', at }); replay(0, 3); pass(250);");
-        Assert.Equal(1, Number("openings"));
-
-        Run("roundIs(4, 'players'); pass(250);");
-
-        Assert.Equal(2, Number("openings"));
-        Assert.Equal(TopOf(3), Number("window.scrollY"));
     }
 
     [Fact]

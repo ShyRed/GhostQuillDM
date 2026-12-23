@@ -42,12 +42,12 @@ Everything else is sent as stored. The rule can be applied again after more even
 
 ## Consequences
 
-- No migration, no change to the stream or to any stored event. The UI does not use the endpoints yet.
-- Rules for the browser, for the tickets that build the pages:
+- No migration, no change to the stream or to any stored event. The playing page uses the endpoints since #102: `last=3` to open, `before=` for earlier rounds, `/ooc?before=` for older messages. The reading pages, which will use `chapterOf=`, are not built yet; until then "The story so far" on the playing page loads every round from a chapter's first on with `before=`, so nothing is out of reach.
+- Rules for the browser:
   - It does not show stream events of rounds older than the oldest one it loaded, but keeps them. When a slice with such a round arrives, it applies the kept events with an id above that slice's `through`; the slice has the others. Without this, mechanics applied while the slice was on its way would be missing until a reload.
   - It draws a slice's `events` in the order they come, and does not sort them by id.
-  - When the next part of a chapter arrives, it compares `firstRound` with what it has, and replaces the rounds it already shows (the chapter may have closed in between).
-  - A failed regeneration that was shown goes away when the turn becomes final (`dm_turn_final`): a slice taken after that no longer has it. Today's story panel keeps the note until it is reloaded.
+  - When the next part of a chapter arrives, it compares `firstRound` with what it has, and replaces the rounds it already shows (the chapter may have closed in between). This is for the reading pages: slices asked for with `before=` never overlap.
+  - A failed regeneration that was shown goes away when the turn becomes final (`dm_turn_final`): a slice taken after that no longer has it.
   - It ignores live text of an attempt that the slice already shows as finished or failed, as the story panel does today. A slice can hold an event that is committed but not yet published, whose live text a stream opened right then still announces.
   - After a `reset` it loads the slice again instead of waiting for the full replay.
 - The tests run the app's own story panel on the slice and the real stream, with the slice taken at every point of an adventure that has failures, retries, regenerations, edits, late mechanics, joins (one before the opening is rewritten) and a leave, and compare it with the full replay.

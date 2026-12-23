@@ -5,9 +5,18 @@ import { errorText, formatTime, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
 import { readingPosition } from '../reading-position.js';
+import { storySoFar } from '../story-so-far.js';
 
 /** A roll's modifier with its sign, a zero included (+0), and a real minus sign. */
 const modifier = (n) => (n < 0 ? `−${-n}` : `+${n}`);
+
+// The playing page (docs/spec.md §8, ADR-0032): it opens with the newest rounds, and "Show rounds …" adds a few more.
+const ROUNDS_SHOWN = 3;
+const ROUNDS_MORE = 5;
+// The most rounds the server gives at a time.
+const ROUNDS_PER_SLICE = 10;
+// Long enough for screen readers to have passed over messages that came in above, before new ones are read out again.
+const PAST_MESSAGES_MS = 1000;
 
 const MAX_OOC_LENGTH = 2000;
 const RETRY_MIN_MS = 1000;
@@ -34,15 +43,18 @@ const LIVE = ['dm_turn_snapshot', 'dm_turn_delta'];
 const NOTIFY_CHANGES = new Set(['adventure_state', 'dm_turn', 'dm_turn_started', 'dm_turn_failed']);
 
 /**
- * The adventure feed (docs/spec.md §8): the story, the round's player phase with the action box, and the OOC chat panel, live over
- * the adventure's one stream.
+ * The playing page (docs/spec.md §8): the newest rounds of the story with the story so far above them, the round's player phase with the action
+ * box, and the OOC chat panel. It loads a slice of the feed (ADR-0032) and goes on live over the adventure's one stream from where that ends.
  */
 export async function feedView(app, id) {
-  const adventure = await api('GET', `/api/adventures/${id}`);
-  const stateBadge = el('span', { class: 'badge badge-state' }, t(`adventures.state.${adventure.state}`));
+  const load = () => Promise.all([api('GET', `/api/adventures/${id}`), api('GET', `/api/adventures/${id}/story?last=${ROUNDS_SHOWN}`)]);
+  const [adventure, slice] = await load();
+  const stateBadge = el('span', { class: 'badge badge-state' });
   const status = el('span', { class: 'conn', role: 'status' });
   const errors = el('div');
-  const story = storyPanel(adventure, (text) => position.tell(text));
+  /** The reader went to another page: what arrives now must not scroll that one, or be read out there. */
+  let left = false;
+  const story = storyPanel(adventure, (text) => { if (!left) announce(text); });
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
   const phase = phasePanel(adventure, (round) => {
     story.setEditWindow(round?.editWindow ?? null);
@@ -50,7 +62,30 @@ export async function feedView(app, id) {
   });
   const party = partyPanel(app, adventure);
   const chat = oocPanel(app, adventure);
-  const position = readingPosition({ story, phase, state: adventure.state, onOpened: () => chat.setLive(true) });
+  const position = readingPosition({ story, phase });
+  const soFar = storySoFar(id, async (round) => {
+    const turn = await story.showFrom(round);
+    if (turn && !left) position.goTo(turn);
+  });
+
+  function setState(state) {
+    stateBadge.textContent = t(`adventures.state.${state}`);
+    chat.setState(state);
+    phase.setState(state);
+  }
+
+  /** Draws what was loaded. The slice may know a newer state than the adventure, or an older one: then the stream brings the change. */
+  function show(state, loaded) {
+    story.show(loaded, state);
+    chat.show(loaded.ooc);
+    soFar.show(loaded);
+    setState(loaded.events.filter((e) => e.type === 'adventure_state').at(-1)?.data.state ?? state);
+  }
+
+  function open() {
+    position.open();
+    chat.setLive(true);
+  }
 
   const head = el('div', { class: 'page-head' },
     el('div', {},
@@ -63,29 +98,33 @@ export async function feedView(app, id) {
       el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
       el('a', { class: 'btn', href: `#/adventures/${id}` }, t('feed.details'))));
 
-  const connection = feedConnection(app, id, {
+  show(adventure.state, slice);
+  // The page opens at its newest round as soon as the app has put it on the screen.
+  const opening = setTimeout(open, 0);
+
+  const connection = feedConnection(app, id, slice.through, {
     status(state) {
       status.className = `conn conn-${state}`;
       status.textContent = t(`ooc.status.${state}`);
-      if (state === 'live') position.connected();
     },
-    reset() {
-      story.reset();
-      chat.reset();
-      position.reset();
+    /** The server's database was restored: the page is drawn anew. */
+    async reload() {
+      const [fresh, newest] = await load();
+      if (left) return newest.through;
+      show(fresh.state, newest);
+      open();
+      phase.refreshSoon();
+      party.refreshSoon();
+      return newest.through;
     },
-    event(type, data) {
+    event(type, data, eventId) {
       if (type === 'ooc') chat.append(data);
-      else story.handle(type, data);
-      if (type === 'adventure_state') {
-        stateBadge.textContent = t(`adventures.state.${data.state}`);
-        chat.setState(data.state);
-        phase.setState(data.state);
-      }
+      else story.handle(type, data, eventId);
+      if (type === 'adventure_state') setState(data.state);
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
       if (SHEET_CHANGES.has(type)) party.refreshSoon();
       if (NOTIFY_CHANGES.has(type)) checkSoon();
-      position.event(type, data, LIVE.includes(type));
+      position.event(type, data);
     },
     failed(text) {
       errors.replaceChildren(message('error', text));
@@ -97,8 +136,10 @@ export async function feedView(app, id) {
   });
 
   const view = el('div', { class: 'stack feed-view' }, head, errors,
-    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, story.node, phase.node, party.node), chat.node), position.node);
+    el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, soFar.node, story.node, phase.node, party.node), chat.node), position.node);
   view.cleanup = () => {
+    left = true;
+    clearTimeout(opening);
     connection.stop();
     position.stop();
     phase.stop();
@@ -108,12 +149,12 @@ export async function feedView(app, id) {
 }
 
 /**
- * The adventure's stream. It keeps the id of the last persisted event it passed on: the browser sends it as Last-Event-ID when it
- * reconnects by itself, and a new connection after the browser gave up passes it as ?after=.
+ * The adventure's stream, from the event after `through` on. It keeps the id of the last persisted event it passed on: the browser sends it as
+ * Last-Event-ID when it reconnects by itself, and a new connection after the browser gave up passes it as ?after=.
  */
-function feedConnection(app, id, on) {
+function feedConnection(app, id, through, on) {
   let source = null;
-  let lastId = 0;
+  let lastId = through;
   let retryTimer = null;
   let retryDelay = RETRY_MIN_MS;
   let stopped = false;
@@ -133,17 +174,17 @@ function feedConnection(app, id, on) {
         on.info(null);
       }
     });
-    // The server no longer knows our position (its database was restored): drop what we show; the whole feed follows.
+    // The server no longer knows our position (its database was restored) and would replay the whole feed: load the newest rounds instead.
     source.addEventListener('reset', () => {
-      lastId = 0;
-      on.reset();
+      source.close();
+      reload();
     });
     for (const type of PERSISTED) {
       source.addEventListener(type, (event) => {
         const eventId = Number(event.lastEventId);
         if (eventId <= lastId) return;
         lastId = eventId;
-        on.event(type, JSON.parse(event.data));
+        on.event(type, JSON.parse(event.data), eventId);
       });
     }
     for (const type of LIVE) {
@@ -158,8 +199,19 @@ function feedConnection(app, id, on) {
       }
       // CLOSED: the browser gave up after an HTTP error, which EventSource does not reveal. Ask the stream itself why.
       source.close();
-      diagnose();
+      probe().then((result) => diagnose(result, connect));
     });
+  }
+
+  /** Loads the newest rounds and goes on from there; what is shown stays until they are here. */
+  async function reload() {
+    on.status('connecting');
+    try {
+      lastId = await on.reload();
+      connect();
+    } catch (error) {
+      diagnose(error, reload);
+    }
   }
 
   /** The status the stream answers with right now (0 when the server cannot be reached); the stream is not kept open. */
@@ -176,8 +228,8 @@ function feedConnection(app, id, on) {
     }
   }
 
-  async function diagnose() {
-    const result = await probe();
+  /** What to do about an answer other than the stream; `again` tries what failed once more. */
+  async function diagnose(result, again) {
     if (stopped) return;
     if (result.status === 404) {
       fail('gone', t('ooc.gone'));
@@ -191,10 +243,10 @@ function feedConnection(app, id, on) {
       // Too many open streams (other tabs): say so, and keep trying in case one closes.
       waitingForSlot = true;
       on.info(errorText(result.code));
-      retryLater();
+      retryLater(again);
     } else {
       // Reachable again, or a proxy error during a restart: try again later.
-      retryLater();
+      retryLater(again);
     }
   }
 
@@ -204,10 +256,10 @@ function feedConnection(app, id, on) {
     on.failed(text);
   }
 
-  function retryLater() {
+  function retryLater(again) {
     if (stopped) return;
     on.status('reconnecting');
-    retryTimer = setTimeout(connect, retryDelay);
+    retryTimer = setTimeout(again, retryDelay);
     retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
   }
 
@@ -230,7 +282,11 @@ function feedConnection(app, id, on) {
  * the shown one, which comes back if regenerating fails, and the host may retry) or edit its text (#10).
  *
  * `tell(text)` has screen readers told what nobody may miss and nothing else on the page says: a start or a regeneration that failed, the
- * adventure's end, a death, and a turn deadline that passed with nobody acting. The other lines of the story are only shown.
+ * adventure's end, a death, and a turn deadline that passed with nobody acting. The other lines of the story are only shown, and nothing of what
+ * was loaded is told.
+ *
+ * It shows a slice of the story (`show()`) and what the stream brings after it (`handle()`). Earlier rounds come in above on request, each slice as
+ * a story of its own: they are over, so of the stream only late events reach them (a turn's mechanics can be applied long after it).
  */
 export function storyPanel(adventure, tell = () => {}) {
   const isHost = adventure.role === 'host';
@@ -246,13 +302,30 @@ export function storyPanel(adventure, tell = () => {}) {
    * failed and the host may retry it (`retryButton` while that is possible now).
    */
   const turns = new Map();
+  /** The first round of the slice shown, or null without one. */
+  let firstRound = null;
+  /** The slices with earlier rounds, the earliest first: { firstRound, lastRound, story }. */
+  let earlier = [];
+  /** Events the stream brought for rounds that are not shown: { type, data, id }. */
+  let unshown = [];
+  /** Counts what was drawn anew, so that an answer asked for before does not come into the new story. */
+  let drawn = 0;
+  /** Drawing a slice: nothing in it is news. */
+  let drawing = false;
+  let loading = false;
 
   const placeholder = el('p', { class: 'muted story-placeholder' });
   const preparing = el('p', { class: 'story-preparing', role: 'status' }, t('story.preparing'));
   const list = el('div', { class: 'story-list' });
+  const more = el('button', { type: 'button', class: 'btn btn-small', onclick: () => showMore() });
+  const moreErrors = el('div');
+  const moreBox = el('div', { class: 'story-more', hidden: true }, more, moreErrors);
+  const earlierRounds = el('div', { class: 'story-earlier', hidden: true });
   const node = el('section', { class: 'card story', 'aria-labelledby': 'story-title' },
     el('h2', { id: 'story-title' }, t('feed.storyTitle')),
-    list, preparing, placeholder);
+    moreBox, earlierRounds, list, preparing, placeholder);
+
+  const say = (text) => { if (!drawing) tell(text); };
 
   function hasTurn() {
     return [...turns.values()].some((turn) => turn.text !== '');
@@ -679,7 +752,7 @@ export function storyPanel(adventure, tell = () => {}) {
       return;
     }
     const text = isHost ? t('story.regenerateFailedHost', { reason: errorText(data.error) }) : t('story.regenerateFailedPlayer');
-    tell(text);
+    say(text);
     turn.note.replaceChildren(el('p', { class: 'story-event story-event-error' },
       el('span', {}, text),
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
@@ -727,8 +800,8 @@ export function storyPanel(adventure, tell = () => {}) {
     const reason = data.failure ? errorText(data.failure.error) : '';
     const text = t(key, { reason });
     const hint = data.failure ? t(isHost ? 'story.startFailedHost' : 'story.startFailedPlayer') : null;
-    if (data.failure) tell(`${text} ${hint}`);
-    else if (data.state === 'finished') tell(text);
+    if (data.failure) say(`${text} ${hint}`);
+    else if (data.state === 'finished') say(text);
     list.append(el('p', { class: data.failure ? 'story-event story-event-error' : 'story-event' },
       el('span', {}, text), hint ? el('span', { class: 'muted' }, ` ${hint}`) : null,
       el('time', { datetime: data.at }, ` · ${formatTime(data.at)}`)));
@@ -769,26 +842,27 @@ export function storyPanel(adventure, tell = () => {}) {
     }
   }
 
-  function handle(type, data) {
+  /** Draws an event into the story; true when it changed a round or the adventure's state, not only added a line. */
+  function draw(type, data) {
     if (CAST_CHANGES.has(type)) {
       const text = castText(type, data);
       storyEvent(text, data.at);
-      if (type === 'character_died') tell(text);
-      return;
+      if (type === 'character_died') say(text);
+      return false;
     }
     if (type === 'codex_changed') {
       storyEvent(codexText(data), data.at);
-      return;
+      return false;
     }
     if (type === 'turn_deadline') {
       storyEvent(data.seconds == null ? t('story.deadlineCleared') : t('story.deadlineSet', { duration: formatDuration(data.seconds) }), data.at);
-      return;
+      return false;
     }
     if (type === 'turn_deadline_passed') {
       const text = t(isHost ? 'story.deadlineWaitingHost' : 'story.deadlineWaiting', { number: data.round });
       storyEvent(text, data.at);
-      tell(text);
-      return;
+      say(text);
+      return false;
     }
     if (type === 'adventure_state') {
       state = data.state;
@@ -821,26 +895,132 @@ export function storyPanel(adventure, tell = () => {}) {
       else if (!turn.settled && turn.attempt <= data.attempt) showFailure(turn, data);
     } else if (type === 'dm_turn_final') {
       if (editWindow?.round === data.round) editWindow = null;
+      const turn = turns.get(data.roundId);
+      if (turn?.retryable) {
+        // The host can no longer try again: the version shown is the turn, as for everyone who opens the page from now on.
+        turn.retryable = false;
+        turn.retryButton = null;
+        turn.note.replaceChildren();
+      }
     } else if (type === 'action_submitted') {
       // Who has acted shows in the round's phase panel; the story only gets the actions once the DM turn starts.
-      return;
+      return false;
     } else {
       const turn = turnFor(data);
       // Live text of an attempt already shown in finished form or failed, or older than the one shown, is stale.
-      if (turn.attempt > data.attempt || (turn.good && turn.good.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return;
-      if (turn.editing) return;
+      if (turn.attempt > data.attempt || (turn.good && turn.good.attempt >= data.attempt) || (turn.failed ?? 0) >= data.attempt) return false;
+      if (turn.editing) return false;
       const text = type === 'dm_turn_delta' && turn.attempt === data.attempt && !turn.settled ? turn.text + data.text : data.text;
       showStreaming(turn, data, text);
     }
+    return true;
+  }
+
+  /** Shows an event the stream brought. One of an earlier round goes to its slice, or waits until that is loaded. */
+  function handle(type, data, id = 0) {
+    if (firstRound !== null && data.round < firstRound) {
+      const part = partWith(data.round);
+      if (part) part.story.handle(type, data);
+      else unshown.push({ type, data, id });
+      return;
+    }
+    if (!draw(type, data)) return;
     refresh();
     renderWindow();
   }
 
-  function reset() {
+  /** Shows a slice in place of everything shown so far; `next` is the adventure's state. */
+  function show(slice, next) {
+    drawn += 1;
     turns.clear();
     list.replaceChildren();
-    state = adventure.state;
+    firstRound = slice.firstRound;
+    earlier = [];
+    unshown = [];
+    state = next;
+    drawing = true;
+    // In the order they come: a rewritten opening stands where the opening stood, not where its id would put it.
+    for (const event of slice.events) draw(event.type, event.data);
+    drawing = false;
     refresh();
+    renderWindow();
+    renderEarlier();
+  }
+
+  const partWith = (round) => earlier.find((part) => round >= part.firstRound && round <= part.lastRound);
+  const earliest = () => earlier[0]?.firstRound ?? firstRound;
+  const turnOf = (round) => [...turns.values()].find((turn) => turn.round === round) ?? null;
+  const shownTurn = (round) => (round < firstRound ? partWith(round)?.story.turnOf(round) ?? null : turnOf(round));
+
+  /** Where the next step back starts; it takes a last single round along. */
+  const nextStep = () => (earliest() - ROUNDS_MORE <= 1 ? 0 : earliest() - ROUNDS_MORE);
+
+  function renderEarlier() {
+    earlierRounds.replaceChildren(...earlier.map((part) => part.story.list));
+    earlierRounds.hidden = earlier.length === 0;
+    moreBox.hidden = !(earliest() > 0);
+    moreErrors.replaceChildren();
+    more.textContent = earliest() === 1 ? t('story.earlierOpening') : t('story.earlier', { first: nextStep(), last: earliest() - 1 });
+  }
+
+  /** Loads the rounds from `round` on that are missing and puts them above the ones shown; false when the story was drawn anew meanwhile. */
+  async function loadFrom(round) {
+    const asked = [];
+    for (let before = earliest(); before > round; before -= ROUNDS_PER_SLICE) {
+      asked.push(api('GET', `/api/adventures/${adventure.id}/story?before=${before}&count=${Math.min(ROUNDS_PER_SLICE, before - round)}`));
+    }
+    const now = drawn;
+    const slices = await Promise.all(asked);
+    if (now !== drawn) return false;
+    for (const slice of slices) {
+      const part = { firstRound: slice.firstRound, lastRound: slice.lastRound, story: storyPanel({ id: adventure.id, role: 'player', state: 'active' }) };
+      part.story.show(slice, 'active');
+      // The slice has what was stored before it was cut; what the stream brought later comes on top.
+      const waited = unshown.filter((e) => e.data.round >= slice.firstRound && e.data.round <= slice.lastRound);
+      for (const e of waited) if (e.id > slice.through) part.story.handle(e.type, e.data);
+      unshown = unshown.filter((e) => !waited.includes(e));
+      earlier.unshift(part);
+    }
+    return true;
+  }
+
+  /** "Show rounds …": a few more above, while the text on the screen stays where it is, and the keyboard with it. */
+  async function showMore() {
+    if (loading) return;
+    loading = true;
+    const [first, last] = [nextStep(), earliest() - 1];
+    more.textContent = t('common.loading');
+    let failure = null;
+    try {
+      if (await loadFrom(first)) {
+        const anchor = shownTurn(last + 1);
+        holdStill(anchor.article, renderEarlier);
+        if (document.activeElement === more) anchor.heading.focus({ preventScroll: true });
+        tell(first === last ? t('story.earlierShownOpening') : t('story.earlierShown', { first, last }));
+      }
+    } catch (error) {
+      failure = message('error', errorText(error.code));
+    }
+    loading = false;
+    if (failure) {
+      renderEarlier();
+      moreErrors.replaceChildren(failure);
+    }
+  }
+
+  /** Shows the story from `round` on without a gap; resolves to that round, or null when it cannot be gone to (any more). */
+  async function showFrom(round) {
+    if (loading) return null;
+    loading = true;
+    try {
+      if (round < earliest()) {
+        if (!await loadFrom(round)) return null;
+        renderEarlier();
+      }
+      return shownTurn(round);
+    } finally {
+      loading = false;
+    }
   }
 
   function setEditWindow(next) {
@@ -850,7 +1030,17 @@ export function storyPanel(adventure, tell = () => {}) {
   }
 
   refresh();
-  return { node, handle, reset, setEditWindow, newest, rounds: () => turns.size };
+  return { node, list, handle, show, showFrom, setEditWindow, newest, turnOf, rounds: () => turns.size, earlierRounds };
+}
+
+/** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
+function holdStill(anchor, change) {
+  const { style } = document.documentElement;
+  style.overflowAnchor = 'none';
+  const before = anchor.getBoundingClientRect().top;
+  change();
+  window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+  requestAnimationFrame(() => { style.overflowAnchor = ''; });
 }
 
 /**
@@ -1302,13 +1492,21 @@ export function partyPanel(app, adventure) {
   };
 }
 
-/** The OOC chat; the DM never sees it. Its messages come in through the adventure's stream. */
+/** The OOC chat; the DM never sees it. The newest messages are loaded with the page, older ones on request, new ones come over the stream. */
 function oocPanel(app, adventure) {
   const id = adventure.id;
   const empty = el('li', { class: 'ooc-empty muted' }, t('ooc.none'));
-  const list = el('ol', { class: 'ooc-list' }, empty);
+  const older = el('button', { type: 'button', class: 'btn btn-small', onclick: () => showOlder() }, t('ooc.older'));
+  const olderErrors = el('div');
+  const olderItem = el('li', { class: 'ooc-older' }, older, olderErrors);
+  // It scrolls by itself and holds a button, so the keyboard needs a way into it.
+  const list = el('ol', { class: 'ooc-list', tabindex: 0, 'aria-label': t('ooc.messages') }, empty);
   const log = el('div', { role: 'log', 'aria-live': 'off', 'aria-label': t('ooc.title') }, list);
   let live = false;
+  let liveTimer = null;
+  let oldestId = 0;
+  /** Counts what was drawn anew, as in the story. */
+  let drawn = 0;
   const errors = el('div');
   const input = el('textarea', { name: 'text', rows: 2, maxlength: MAX_OOC_LENGTH, placeholder: t('ooc.placeholder'),
     'aria-label': t('ooc.placeholder') });
@@ -1320,30 +1518,60 @@ function oocPanel(app, adventure) {
     if (state === 'finished') form.replaceChildren(el('p', { class: 'muted' }, t('ooc.finished')));
   }
 
+  const entry = (ooc) => el('li', { class: ooc.authorId === app.me.id ? 'ooc-message own' : 'ooc-message' },
+    el('div', { class: 'ooc-meta' },
+      el('strong', {}, ooc.author),
+      el('time', { datetime: ooc.at }, formatTime(ooc.at))),
+    el('p', { class: 'ooc-text' }, ooc.text));
+
   function append(ooc) {
     const nearBottom = live && list.scrollHeight - list.scrollTop - list.clientHeight < 48;
     empty.remove();
-    list.append(el('li', { class: ooc.authorId === app.me.id ? 'ooc-message own' : 'ooc-message' },
-      el('div', { class: 'ooc-meta' },
-        el('strong', {}, ooc.author),
-        el('time', { datetime: ooc.at }, formatTime(ooc.at))),
-      el('p', { class: 'ooc-text' }, ooc.text)));
+    list.append(entry(ooc));
     if (nearBottom) list.scrollTop = list.scrollHeight;
   }
 
-  function reset() {
-    list.replaceChildren(empty);
+  /** Shows the newest messages in place of everything shown so far. */
+  function show({ messages, more }) {
+    drawn += 1;
     setLive(false);
+    oldestId = messages[0]?.id ?? 0;
+    list.replaceChildren(...(more ? [olderItem] : []), ...(messages.length > 0 ? messages.map((m) => entry(m.data)) : [empty]));
   }
 
-  /**
-   * Once the replay is over the chat shows its newest message, and new ones are read out as they come; during the replay neither happens
-   * for each message.
-   */
-  function setLive(next) {
+  /** The messages before the ones shown come in above them; the ones on the screen stay where they are, and the keyboard with them. */
+  async function showOlder() {
+    if (older.dataset.busy) return;
+    older.dataset.busy = 'true';
+    older.textContent = t('common.loading');
+    olderErrors.replaceChildren();
+    const now = drawn;
+    try {
+      const page = await api('GET', `/api/adventures/${id}/ooc?before=${oldestId}`);
+      if (now !== drawn) return;
+      setLive(false);
+      const focused = document.activeElement === older;
+      const { scrollTop, scrollHeight } = list;
+      olderItem.remove();
+      list.prepend(...(page.more ? [olderItem] : []), ...page.messages.map((m) => entry(m.data)));
+      list.scrollTop = scrollTop + list.scrollHeight - scrollHeight;
+      if (focused) list.focus({ preventScroll: true });
+      oldestId = page.messages[0]?.id ?? oldestId;
+      liveTimer = setTimeout(() => setLive(true, false), PAST_MESSAGES_MS);
+    } catch (error) {
+      olderErrors.replaceChildren(message('error', errorText(error.code)));
+    } finally {
+      delete older.dataset.busy;
+      older.textContent = t('ooc.older');
+    }
+  }
+
+  /** Once the page is open the chat shows its newest message (`atEnd`), and new ones are read out as they come, never the ones loaded. */
+  function setLive(next, atEnd = next) {
+    clearTimeout(liveTimer);
     live = next;
     log.setAttribute('aria-live', live ? 'polite' : 'off');
-    if (live) list.scrollTop = list.scrollHeight;
+    if (atEnd) list.scrollTop = list.scrollHeight;
   }
 
   function disable() {
@@ -1386,5 +1614,5 @@ function oocPanel(app, adventure) {
     log,
     errors,
     form);
-  return { node, append, reset, setState, setLive, disable };
+  return { node, append, show, setState, setLive, disable };
 }

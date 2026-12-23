@@ -21,6 +21,7 @@ public sealed class StoryPanelTests : IDisposable
             }
           }
           replaceChildren(...children) { this.childNodes = []; this.append(...children); }
+          prepend(...children) { for (const c of children) c.remove(); const rest = this.childNodes; this.childNodes = []; this.append(...children); this.childNodes.push(...rest); }
           remove() {
             if (!this.parentNode) return;
             this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);
@@ -65,6 +66,7 @@ public sealed class StoryPanelTests : IDisposable
         }
         globalThis.Node = Node;
         globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data), body: { scrollHeight: 0 } };
+        document.documentElement = new Element('html');
         globalThis.window = { innerHeight: 0, scrollY: 0 };
         globalThis.requestAnimationFrame = (callback) => { callback(); return 1; };
         globalThis.cancelAnimationFrame = () => {};
@@ -102,6 +104,19 @@ public sealed class StoryPanelTests : IDisposable
             {{then}}
             """);
         return _engine.Evaluate("visible(story.node)").AsString();
+    }
+
+    [Fact]
+    public void A_failed_rewrite_is_no_longer_mentioned_once_the_turn_is_final()
+    {
+        const string failed = "['dm_turn_failed', { roundId: 7, round: 1, attempt: 2, error: 'timeout', regeneration: true, at: '2026-12-20T10:02:00Z' }],";
+        Assert.Contains("story.regenerateFailedHost", Story("host", $"[{Written}{failed}]"));
+
+        var final = Story("host", $"[{Written}{failed}['dm_turn_final', {{ roundId: 7, round: 1, attempt: 1, at: '2026-12-20T10:03:00Z' }}]]");
+
+        Assert.DoesNotContain("story.regenerateFailedHost", final);
+        Assert.Contains("GOOD-VERSION", final);
+        Assert.Equal("null", _engine.Evaluate("String(button(story, 'story.retry'))").AsString());
     }
 
     private const string Written =

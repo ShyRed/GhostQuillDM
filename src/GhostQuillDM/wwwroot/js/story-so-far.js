@@ -1,0 +1,80 @@
+import { api } from './api.js';
+import { el, message } from './dom.js';
+import { errorText, t } from './i18n.js';
+
+// With fewer rounds above the page's own, the story's button for earlier rounds is enough.
+const MANY_ROUNDS = 10;
+
+/**
+ * "The story so far" (docs/spec.md §8): a folded card above the newest rounds with the synopsis and the story's contents, every chapter with its
+ * summary, loaded when it is opened. Until the chapters have pages of their own (ADR-0032), each entry shows the rounds from its first on in the
+ * page: `showFrom(round)` loads them and goes there. It is there once a chapter has closed or many rounds are above the ones shown.
+ */
+export function storySoFar(adventureId, showFrom) {
+  const summary = el('summary');
+  const body = el('div', { class: 'so-far-body' });
+  const details = el('details', {}, summary, body);
+  const node = el('section', { class: 'card so-far', hidden: true, 'aria-label': t('soFar.title') }, details);
+  let asked = 0;
+
+  function title(chapters) {
+    const closed = chapters.filter((c) => c.closed);
+    if (closed.length === 0) return t('soFar.title');
+    return t(closed.length === 1 ? 'soFar.chapter' : 'soFar.chapters', { count: closed.length, last: closed.at(-1).lastRound });
+  }
+
+  /** A button that goes to `round`; what goes wrong is said below it. */
+  function readFrom(round, label) {
+    const problem = el('div');
+    const button = el('button', { type: 'button', class: 'btn btn-small' }, label);
+    button.addEventListener('click', async () => {
+      problem.replaceChildren();
+      button.textContent = t('common.loading');
+      try {
+        await showFrom(round);
+      } catch (error) {
+        problem.replaceChildren(message('error', errorText(error.code)));
+      }
+      button.textContent = label;
+    });
+    return [button, problem];
+  }
+
+  function name({ number, closed }) {
+    if (number == null) return null;
+    return el('strong', {}, closed ? t('codex.chapter', { number }) : t('soFar.now', { number }));
+  }
+
+  async function load() {
+    const now = ++asked;
+    body.replaceChildren(el('p', { class: 'muted' }, t('common.loading')));
+    try {
+      // The chapters' bounds come from the story: the Codex has the closed ones only, and one may have closed since the page was opened.
+      const [codex, story] = await Promise.all([api('GET', `/api/adventures/${adventureId}/codex`), api('GET', `/api/adventures/${adventureId}/story?last=1`)]);
+      if (now !== asked) return;
+      summary.textContent = title(story.chapters);
+      const summaries = new Map(codex.chapters.map((c) => [c.firstRound, c.summary]));
+      body.replaceChildren(
+        codex.synopsis ? el('p', { class: 'so-far-synopsis' }, codex.synopsis.text) : '',
+        ...readFrom(0, t('soFar.beginning')),
+        el('ul', { class: 'so-far-chapters' }, story.chapters.toReversed().map((c) => el('li', {},
+          el('p', { class: 'so-far-chapter' }, name(c), ' ', el('span', { class: 'muted' }, t('codex.chapterRounds', { first: c.firstRound, last: c.lastRound }))),
+          c.closed && summaries.get(c.firstRound) ? el('p', { class: 'so-far-summary' }, summaries.get(c.firstRound)) : null,
+          readFrom(c.firstRound, c.firstRound === 0 ? t('soFar.fromOpening') : t('soFar.from', { round: c.firstRound }))))));
+    } catch (error) {
+      if (now === asked) body.replaceChildren(message('error', errorText(error.code)));
+    }
+  }
+
+  details.addEventListener('toggle', () => { if (details.open) load(); });
+
+  return {
+    node,
+    /** The page shows this slice of the newest rounds. */
+    show({ chapters, firstRound }) {
+      node.hidden = !(chapters.some((c) => c.closed) || firstRound > MANY_ROUNDS);
+      summary.textContent = title(chapters);
+      if (details.open) load();
+    },
+  };
+}
