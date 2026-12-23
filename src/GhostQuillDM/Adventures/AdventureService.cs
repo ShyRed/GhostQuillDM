@@ -9,7 +9,8 @@ namespace GhostQuillDM.Adventures;
 /// <summary>Why an adventure operation was refused; the web layer maps it to a status code.</summary>
 public enum Failure { None, NotFound, NotHost, Forbidden, Invalid, Conflict, TooMany }
 
-public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null, int? Limit = null)
+public readonly record struct Outcome<T>(T? Value, Failure Failure = Failure.None, string? Error = null, int? Limit = null,
+    IReadOnlyList<string>? Fields = null)
 {
     public static Outcome<T> Ok(T value) => new(value);
 
@@ -90,9 +91,25 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
 
     /// <summary>The host replaces the settings; only in Setup, and never changing the adventure language.</summary>
     public Task<Outcome<AdventureDetails>> UpdateSettingsAsync(long userId, long id, AdventureSettingsInput input, CancellationToken ct = default) =>
-        queue.RunAsync(id, () => UpdateSettingsCommandAsync(userId, id, input), ct);
+        queue.RunAsync(id, () => SaveSettingsAsync(userId, id, adventure => input.Language is not null && input.Language != adventure.Language
+            ? Outcome<AdventureSettingsInput>.Fail(Failure.Invalid, AdventureErrors.AdventureLanguageFixed)
+            : Outcome<AdventureSettingsInput>.Ok(input)), ct);
 
-    private async Task<Outcome<AdventureDetails>> UpdateSettingsCommandAsync(long userId, long id, AdventureSettingsInput input)
+    /// <summary>
+    /// The host changes single settings (ADR-0033); only in Setup. All of them are saved or none: <c>settings_changed</c> names those somebody
+    /// else changed since the host saw them. Reading and writing in one command, so two saves at the same moment cannot pass each other.
+    /// </summary>
+    public Task<Outcome<AdventureDetails>> ChangeSettingsAsync(long userId, long id, AdventureSettingsChanges changes, CancellationToken ct = default) =>
+        queue.RunAsync(id, () => SaveSettingsAsync(userId, id, adventure =>
+        {
+            var (conflicts, changed) = changes.ApplyTo(adventure.Settings);
+            return conflicts.Count == 0
+                ? Outcome<AdventureSettingsInput>.Ok(changed)
+                : new Outcome<AdventureSettingsInput>(null, Failure.Conflict, AdventureErrors.SettingsChanged, Fields: conflicts);
+        }), ct);
+
+    /// <summary>Part of a settings command: checks and stores the settings <paramref name="next"/> makes of the adventure as it is now.</summary>
+    private async Task<Outcome<AdventureDetails>> SaveSettingsAsync(long userId, long id, Func<Adventure, Outcome<AdventureSettingsInput>> next)
     {
         var current = await GetAsync(userId, id);
         if (current.Value is not { } details)
@@ -107,9 +124,10 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         {
             return Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.NotInSetup);
         }
-        if (input.Language is not null && input.Language != details.Adventure.Language)
+        var asked = next(details.Adventure);
+        if (asked.Value is not { } input)
         {
-            return Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.AdventureLanguageFixed);
+            return new Outcome<AdventureDetails>(null, asked.Failure, asked.Error, Fields: asked.Fields);
         }
         var (error, checkedSettings) = AdventureRules.Check(input, details.MaxPlayersLimit);
         if (error is not null)

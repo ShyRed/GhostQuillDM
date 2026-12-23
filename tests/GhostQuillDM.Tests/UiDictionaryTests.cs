@@ -58,6 +58,7 @@ public sealed partial class UiDictionaryTests : IDisposable
     [InlineData("character_name_taken")]
     [InlineData("dm_turn_running")]
     [InlineData("attribute_name_reserved")]
+    [InlineData("settings_changed")]
     [InlineData("context_overflow")]
     [InlineData("invalid_json_reply")]
     [InlineData("reply_cut_off")]

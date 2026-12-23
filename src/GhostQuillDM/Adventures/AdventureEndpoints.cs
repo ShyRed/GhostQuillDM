@@ -26,6 +26,7 @@ public static class AdventureEndpoints
         adventures.MapPost("/join", Join).RequireRateLimiting(JoinRateLimit);
         adventures.MapGet("/{id:long}", Get);
         adventures.MapPut("/{id:long}", Update);
+        adventures.MapPatch("/{id:long}", Change);
         adventures.MapPut("/{id:long}/provider", (long id, ProviderChangeRequest request, HttpContext http, AdventureService service,
             CancellationToken ct) => SetProvider(service.SetProviderAsync(UserId(http), id, request.ProviderId, ct)));
         adventures.MapDelete("/{id:long}", Delete);
@@ -71,6 +72,10 @@ public static class AdventureEndpoints
     private static async Task<Results<Ok<AdventureResponse>, JsonHttpResult<ApiError>>> Update(
         long id, AdventureSettingsInput input, HttpContext http, AdventureService service, CancellationToken ct) =>
         ToDetails(await service.UpdateSettingsAsync(UserId(http), id, input, ct));
+
+    private static async Task<Results<Ok<AdventureResponse>, JsonHttpResult<ApiError>>> Change(
+        long id, AdventureSettingsChanges changes, HttpContext http, AdventureService service, CancellationToken ct) =>
+        ToDetails(await service.ChangeSettingsAsync(UserId(http), id, changes, ct));
 
     /// <summary>The host's view of the adventure's token totals (#29).</summary>
     private static async Task<Results<Ok<UsageTotals>, JsonHttpResult<ApiError>>> Usage(
@@ -139,7 +144,7 @@ public static class AdventureEndpoints
             Failure.TooMany => StatusCodes.Status429TooManyRequests,
             _ => StatusCodes.Status400BadRequest,
         };
-        return TypedResults.Json(new ApiError(outcome.Error ?? ErrorCodes.NotFound, outcome.Limit), AppJsonContext.Default.ApiError, statusCode: status);
+        return TypedResults.Json(new ApiError(outcome.Error ?? ErrorCodes.NotFound, outcome.Limit, outcome.Fields), AppJsonContext.Default.ApiError, statusCode: status);
     }
 
     // The Active policy guarantees a signed-in user with an id claim.

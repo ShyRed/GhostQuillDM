@@ -235,6 +235,12 @@ echo
 grep -q '"deathMode":"deadly"' "$WORK/configured.json" || fail "settings not saved"
 grep -q 'Königreich' "$WORK/configured.json" || fail "non-ASCII premise not stored intact"
 grep -q '"attributes":\["Kraft","Witz"\]' "$WORK/configured.json" || fail "attribute list not saved"
+curl -fsS -b "$JAR" -X PATCH "${JSON[@]}" -d '{"genre":{"from":"","to":"Fantasy"},"maxHp":{"from":10,"to":10}}' "$URL/api/adventures/${ADVENTURE_ID}" \
+  | grep_q '"genre":"Fantasy".*"attributes":\["Kraft","Witz"\]' || fail "a single setting was not saved, or others changed with it"
+curl -sS -b "$JAR" -X PATCH "${JSON[@]}" -d '{"genre":{"from":"","to":"Horror"}}' "$URL/api/adventures/${ADVENTURE_ID}" \
+  | grep_q '"error":"settings_changed","fields":\["genre"\]' || fail "a setting changed in the meantime was overwritten"
+STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" -X PATCH "${JSON[@]}" -d '{"genre":null}' "$URL/api/adventures/${ADVENTURE_ID}")"
+[ "$STATUS" = 400 ] || fail "a setting sent as a plain null answered $STATUS, not 400"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/invite-code" | tee "$WORK/invite.json"
 echo
 CODE="$(sed -E 's/.*"inviteCode":"([^"]+)".*/\1/' "$WORK/invite.json")"
