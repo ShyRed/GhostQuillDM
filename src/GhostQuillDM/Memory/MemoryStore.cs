@@ -610,14 +610,16 @@ public sealed class MemoryStore(Db db, ProviderStore providers, TokenCalibration
     {
         var jobs = new List<ArchivistJobView>();
         await using var find = connection.Command(
-            "SELECT round, state, attempts, last_error, next_attempt_at FROM turn_final_jobs WHERE adventure_id = $id AND hook = $hook ORDER BY round",
-            transaction)
+            $"""
+            SELECT j.round, j.state, j.attempts, j.last_error, j.next_attempt_at, {TurnFinality.WaitsForProvider}
+            FROM turn_final_jobs j JOIN adventures a ON a.id = j.adventure_id WHERE j.adventure_id = $id AND j.hook = $hook ORDER BY j.round
+            """, transaction)
             .With("$id", adventureId).With("$hook", hook);
         await using var reader = await find.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
             jobs.Add(new ArchivistJobView(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2), reader.GetNullableString(3),
-                reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4))));
+                reader.IsDBNull(4) ? null : AdventureStore.ParseTime(reader.GetString(4)), reader.GetBoolean(5)));
         }
         return jobs;
     }

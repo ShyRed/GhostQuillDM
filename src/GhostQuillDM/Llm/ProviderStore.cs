@@ -41,10 +41,10 @@ public sealed record Provider(
 public sealed record LlmTarget(long ProviderId, LlmEndpoint Endpoint, string ProviderName = "");
 
 /// <summary>
-/// A provider as saved, and whether the save forgot its embeddings key (#24): the endpoint moved to another server and no new key was given, so
-/// the stored one, entered for the old server, is no longer sent anywhere.
+/// A provider as saved, and whether the save forgot its chat key (#90) or its embeddings key (#24): the server the key was entered for changed and
+/// no new key was given, so the stored one is no longer sent anywhere.
 /// </summary>
-public sealed record ProviderSaved(Provider Provider, bool EmbeddingKeyForgotten);
+public sealed record ProviderSaved(Provider Provider, bool ApiKeyForgotten, bool EmbeddingKeyForgotten);
 
 public sealed record ProviderInput(
     string? Name,
@@ -69,6 +69,9 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     private readonly IDataProtector _protector = dataProtection.CreateProtector("GhostQuillDM.Providers.ApiKey.v1");
 
     private readonly IDataProtector _embeddingProtector = dataProtection.CreateProtector("GhostQuillDM.Providers.EmbeddingApiKey.v1");
+
+    /// <summary>The highest id of a provider deleted since the server started: new providers get higher ones (<see cref="CreateAsync"/>).</summary>
+    private long _highestDeletedId;
 
     private const string Columns = "id, name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, utility_context_size, "
         + "embedding_base_url, embedding_api_key_protected, embedding_model, embedding_dimension, embedding_prefix, embedding_version";
@@ -220,22 +223,30 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         return await command.ExecuteScalarAsync(ct) is long maxParallel ? (int)maxParallel : null;
     }
 
+    /// <summary>
+    /// Adds a provider. Its id is one no provider has had since the server started (#90): SQLite by itself would hand it a deleted one's, and work
+    /// under way for that one (a job about to enter the queue, a batch of embeddings) names its provider by the id alone. After a restart no such
+    /// work is left, so an id may come back then.
+    /// </summary>
     public async Task<Provider> CreateAsync(ProviderInput input, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
+        // Holds the write lock, so every delete has either committed, its id recorded, or not begun.
+        await using var transaction = connection.BeginTransaction(deferred: false);
         await using var command = connection.Command(
             """
-            INSERT INTO providers (name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, utility_context_size,
+            INSERT INTO providers (id, name, base_url, api_key_protected, narration_model, utility_model, context_size, max_parallel, utility_context_size,
                 embedding_base_url, embedding_api_key_protected, embedding_model, embedding_dimension, embedding_prefix, created_at)
-            VALUES ($name, $url, $key, $narration, $utility, $context, $parallel, $utilityContext, $embeddingUrl, $embeddingKey, $embeddingModel,
-                $embeddingDimension, $embeddingPrefix, $created)
+            VALUES (MAX($deleted, COALESCE((SELECT MAX(id) FROM providers), 0)) + 1, $name, $url, $key, $narration, $utility,
+                $context, $parallel, $utilityContext, $embeddingUrl, $embeddingKey, $embeddingModel, $embeddingDimension, $embeddingPrefix, $created)
             RETURNING id
-            """);
+            """, transaction).With("$deleted", Interlocked.Read(ref _highestDeletedId));
         Bind(command, input);
         command.With("$key", string.IsNullOrEmpty(input.ApiKey) ? null : _protector.Protect(input.ApiKey));
         command.With("$embeddingKey", string.IsNullOrEmpty(input.EmbeddingApiKey) ? null : _embeddingProtector.Protect(input.EmbeddingApiKey));
         command.With("$created", clock.GetUtcNow().ToString("O", CultureInfo.InvariantCulture));
         var id = (long)(await command.ExecuteScalarAsync(ct))!;
+        await transaction.CommitAsync(ct);
         return (await GetAsync(id, ct))!;
     }
 
@@ -248,13 +259,15 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
     {
         await using var connection = await db.OpenAsync(ct);
         await using var transaction = connection.BeginTransaction(deferred: false);
-        var keySql = input.ClearApiKey ? ", api_key_protected = NULL"
-            : string.IsNullOrEmpty(input.ApiKey) ? string.Empty
-            : ", api_key_protected = $key";
-        // The embeddings key goes to the server it was entered for only: when the endpoint's server changes (its own URL, or the provider's when it
-        // has none) and no new key is given, the stored one is forgotten rather than sent to the new server.
-        var before = await EmbeddingOriginAsync(connection, transaction, id, ct);
-        var serverChanged = before is { } was && !SameOrigin(was.Url, EmbeddingUrl(input.EmbeddingBaseUrl, input.BaseUrl!));
+        // A key goes only to the server it was entered for: when the base URL moves to another server and no new key is given, the stored one is
+        // forgotten rather than sent there (#90). So is the embeddings key (#24), when the endpoint's server changes (its own URL, or the provider's
+        // when it has none).
+        var before = await KeyServersAsync(connection, transaction, id, ct);
+        var chatServerChanged = before is { } chat && !SameOrigin(chat.Url, input.BaseUrl!);
+        var keySql = !string.IsNullOrEmpty(input.ApiKey) && !input.ClearApiKey ? ", api_key_protected = $key"
+            : input.ClearApiKey || chatServerChanged ? ", api_key_protected = NULL"
+            : string.Empty;
+        var serverChanged = before is { } was && !SameOrigin(was.EmbeddingUrl, EmbeddingUrl(input.EmbeddingBaseUrl, input.BaseUrl!));
         var embeddingKeySql = !string.IsNullOrEmpty(input.EmbeddingApiKey) && !input.ClearEmbeddingApiKey ? ", embedding_api_key_protected = $embeddingKey"
             : input.ClearEmbeddingApiKey || serverChanged ? ", embedding_api_key_protected = NULL"
             : string.Empty;
@@ -290,8 +303,9 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
             await stale.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
-        var forgotten = serverChanged && before!.Value.HasKey && string.IsNullOrEmpty(input.EmbeddingApiKey) && !input.ClearEmbeddingApiKey;
-        return await GetAsync(id, ct) is { } provider ? new ProviderSaved(provider, forgotten) : null;
+        var keyForgotten = chatServerChanged && before!.Value.HasKey && string.IsNullOrEmpty(input.ApiKey) && !input.ClearApiKey;
+        var embeddingKeyForgotten = serverChanged && before!.Value.HasEmbeddingKey && string.IsNullOrEmpty(input.EmbeddingApiKey) && !input.ClearEmbeddingApiKey;
+        return await GetAsync(id, ct) is { } provider ? new ProviderSaved(provider, keyForgotten, embeddingKeyForgotten) : null;
     }
 
     /// <summary>The URL the embeddings endpoint is called at: its own, or the provider's.</summary>
@@ -299,22 +313,37 @@ public sealed class ProviderStore(Db db, IDataProtectionProvider dataProtection,
         string.IsNullOrWhiteSpace(embeddingBaseUrl) ? baseUrl.Trim() : embeddingBaseUrl.Trim();
 
     /// <summary>
-    /// The URL the provider's embeddings endpoint is called at now and whether it has a key of its own, or null when the provider does not exist.
+    /// The URLs the provider and its embeddings endpoint are called at now, and whether each has a key of its own; null when the provider does not
+    /// exist.
     /// </summary>
-    private static async Task<(string Url, bool HasKey)?> EmbeddingOriginAsync(SqliteConnection connection, SqliteTransaction transaction, long id,
-        CancellationToken ct)
+    private static async Task<(string Url, bool HasKey, string EmbeddingUrl, bool HasEmbeddingKey)?> KeyServersAsync(SqliteConnection connection,
+        SqliteTransaction transaction, long id, CancellationToken ct)
     {
-        await using var find = connection.Command("SELECT base_url, embedding_base_url, embedding_api_key_protected IS NOT NULL FROM providers WHERE id = $id",
+        await using var find = connection.Command(
+            "SELECT base_url, api_key_protected IS NOT NULL, embedding_base_url, embedding_api_key_protected IS NOT NULL FROM providers WHERE id = $id",
             transaction).With("$id", id);
         await using var reader = await find.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? (EmbeddingUrl(reader.GetNullableString(1), reader.GetString(0)), reader.GetBoolean(2)) : null;
+        return await reader.ReadAsync(ct)
+            ? (reader.GetString(0), reader.GetBoolean(1), EmbeddingUrl(reader.GetNullableString(2), reader.GetString(0)), reader.GetBoolean(3))
+            : null;
     }
 
+    /// <summary>
+    /// Deletes the provider; the adventures that used it have none then. The caller closes its job queue (<see cref="LlmJobQueue.RemoveProvider"/>).
+    /// </summary>
     public async Task<bool> DeleteAsync(long id, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command("DELETE FROM providers WHERE id = $id").With("$id", id);
-        return await command.ExecuteNonQueryAsync(ct) > 0;
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        await using var command = connection.Command("DELETE FROM providers WHERE id = $id", transaction).With("$id", id);
+        if (await command.ExecuteNonQueryAsync(ct) == 0)
+        {
+            return false;
+        }
+        // Before the commit, under the write lock: the next create sees it (CreateAsync).
+        Interlocked.Exchange(ref _highestDeletedId, Math.Max(id, Interlocked.Read(ref _highestDeletedId)));
+        await transaction.CommitAsync(CancellationToken.None);
+        return true;
     }
 
     private static void Bind(SqliteCommand command, ProviderInput input) => command

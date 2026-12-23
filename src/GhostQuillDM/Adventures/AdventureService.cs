@@ -41,7 +41,7 @@ public sealed record AdventureDetails(
 /// its <see cref="AdventureCommandQueue"/>, and checks the user's role inside the command.
 /// </summary>
 public sealed class AdventureService(AdventureStore store, SettingsStore settings, TurnStore turns, DmWork dm, ActionCondenser condenser,
-    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, UserStore users, TimeProvider clock,
+    TurnDeadlines deadlines, AdventureCommandQueue queue, FeedHub feed, CallLogStore callLog, IRoundStarter rounds, UserStore users, TurnFinality finality, TimeProvider clock,
     ILogger<AdventureService> logger)
 {
     public async Task<Outcome<AdventureDetails>> CreateAsync(long userId, string? title, string? language, CancellationToken ct = default)
@@ -128,7 +128,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
 
     /// <summary>
     /// The host sets the adventure's provider. Unlike the other settings this works after the start too (Active or Paused), so an
-    /// adventure whose provider was deleted can go on; a running call keeps its provider, the next one uses the new.
+    /// adventure whose provider was deleted can go on; a running call keeps its provider, the next one uses the new. Memory work that waited for a
+    /// provider runs soon after (#90; not needed in <see cref="UpdateSettingsAsync"/>: in Setup no turn is final yet, so there is none).
     /// </summary>
     public Task<Outcome<AdventureDetails>> SetProviderAsync(long userId, long id, long? providerId, CancellationToken ct = default) =>
         queue.RunAsync(id, async () =>
@@ -142,7 +143,12 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
             {
                 return Outcome<AdventureDetails>.Fail(Failure.Invalid, AdventureErrors.UnknownProvider);
             }
-            return await store.SetProviderAsync(id, provider) switch
+            var result = await store.SetProviderAsync(id, provider);
+            if (result == AdventureStore.ProviderResult.Done)
+            {
+                finality.ProviderChosen(id);
+            }
+            return result switch
             {
                 AdventureStore.ProviderResult.Done => await GetAsync(userId, id),
                 AdventureStore.ProviderResult.Finished => Outcome<AdventureDetails>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),

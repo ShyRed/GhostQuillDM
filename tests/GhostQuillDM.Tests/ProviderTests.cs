@@ -61,18 +61,51 @@ public sealed class ProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task Updating_without_a_key_keeps_it_and_clearing_removes_it()
+    public async Task Updating_without_a_key_keeps_it_on_the_same_server_and_clearing_removes_it()
     {
         var (admin, _) = await _app.Admin();
         var provider = await Create(admin, "http://localhost:11434/v1");
         var original = StoredKey(provider.Id);
 
-        (await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", Input("http://localhost:8080/v1", apiKey: null))).EnsureSuccessStatusCode();
+        var saved = await Save(admin, provider.Id, Input("http://LOCALHOST:11434/api/v2", apiKey: null));
+        Assert.Equal((true, false), (saved.HasApiKey, saved.ApiKeyForgotten));
         Assert.Equal(original, StoredKey(provider.Id));
 
-        var cleared = await admin.PutAsJsonAsync($"/api/admin/providers/{provider.Id}", Input("http://localhost:8080/v1", apiKey: null, clearApiKey: true));
-        Assert.False((await cleared.Content.ReadFromJsonAsync<ProviderRow>())!.HasApiKey);
+        var cleared = await Save(admin, provider.Id, Input("http://localhost:11434/v1", apiKey: null, clearApiKey: true));
+        Assert.Equal((false, false), (cleared.HasApiKey, cleared.ApiKeyForgotten));
         Assert.Null(StoredKey(provider.Id));
+    }
+
+    private sealed record SavedRow(bool HasApiKey, bool ApiKeyForgotten, bool EmbeddingKeyForgotten);
+
+    private static async Task<SavedRow> Save(HttpClient admin, long id, object input)
+    {
+        var response = await admin.PutAsJsonAsync($"/api/admin/providers/{id}", input);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<SavedRow>())!;
+    }
+
+    [Fact]
+    public async Task The_key_goes_only_to_the_server_it_was_entered_for()
+    {
+        await using var first = await FakeLlmServer.StartAsync(FakeLlmServer.Reply("Hi"));
+        await using var second = await FakeLlmServer.StartAsync(FakeLlmServer.Reply("Hi"));
+        var (admin, _) = await _app.Admin();
+        var provider = await Create(admin, first.BaseUrl);
+
+        // Moved to another server (here another port) without a new key: the stored one is removed, and the save says so.
+        var moved = await Save(admin, provider.Id, Input(second.BaseUrl, apiKey: null));
+        Assert.Equal((false, true, false), (moved.HasApiKey, moved.ApiKeyForgotten, moved.EmbeddingKeyForgotten));
+        Assert.Null(StoredKey(provider.Id));
+        await TestStreams(admin, provider.Id, count: 1);
+        Assert.Null(Assert.Single(second.Requests).Authorization);
+
+        // Moved with a new key: that one is kept, and goes to the new server. With no key stored, a move has nothing to remove.
+        Assert.False((await Save(admin, provider.Id, Input(first.BaseUrl, apiKey: null))).ApiKeyForgotten);
+        var withKey = await Save(admin, provider.Id, Input(second.BaseUrl, apiKey: "sk-new"));
+        Assert.Equal((true, false), (withKey.HasApiKey, withKey.ApiKeyForgotten));
+        await TestStreams(admin, provider.Id, count: 1);
+        Assert.Equal("Bearer sk-new", second.Requests[^1].Authorization);
     }
 
     [Theory]
@@ -153,41 +186,24 @@ public sealed class ProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task A_new_provider_that_reuses_a_deleted_providers_id_does_not_inherit_its_queue()
-    {
-        await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
-        var (admin, _) = await _app.Admin();
-        var deleted = await Create(admin, llm.BaseUrl, maxParallel: 1);
-        await TestStreams(admin, deleted.Id, count: 1); // The queue now knows the provider with max parallel 1.
-        (await admin.DeleteAsync($"/api/admin/providers/{deleted.Id}")).EnsureSuccessStatusCode();
-
-        var reused = await Create(admin, llm.BaseUrl, maxParallel: 2);
-        var probe = new ConcurrencyProbe(fullAt: 2);
-        llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
-        await TestStreams(admin, reused.Id, count: 2);
-
-        Assert.Equal(deleted.Id, reused.Id); // SQLite hands out the id again; that is the case this test guards.
-        Assert.Equal(2, probe.Peak);
-    }
-
-    [Fact]
-    public async Task Creating_a_provider_applies_its_max_parallel_even_if_the_queue_already_met_its_id()
+    public async Task A_job_that_read_its_provider_before_the_delete_runs_neither_there_nor_on_the_next_provider()
     {
         await using var llm = await FakeLlmServer.StartAsync(FakeLlmServer.Stream(FakeLlmServer.Delta("Hi"), "[DONE]"));
         var (admin, _) = await _app.Admin();
         var deleted = await Create(admin, llm.BaseUrl, maxParallel: 1);
         (await admin.DeleteAsync($"/api/admin/providers/{deleted.Id}")).EnsureSuccessStatusCode();
-        // A job that looked up the provider before it was deleted reaches the queue afterwards,
-        // so the queue meets the id again while no provider (and no stored limit) exists for it.
         var queue = _app.Services.GetRequiredService<LlmJobQueue>();
-        await queue.RunAsync(new LlmJob(deleted.Id, LlmJobPriority.Background), _ => Task.FromResult(0));
+        Task Late() => queue.RunAsync(new LlmJob(deleted.Id, LlmJobPriority.Background), _ => Task.FromResult(0));
+        Assert.Equal("no_provider", (await Assert.ThrowsAsync<LlmException>(Late)).Code);
 
+        // Also once there is a next provider, which has an id and slots of its own.
         var created = await Create(admin, llm.BaseUrl, maxParallel: 2);
+        Assert.NotEqual(deleted.Id, created.Id);
+        Assert.Equal("no_provider", (await Assert.ThrowsAsync<LlmException>(Late)).Code);
         var probe = new ConcurrencyProbe(fullAt: 2);
         llm.Script = FakeLlmServer.StreamCounted(probe, FakeLlmServer.Delta("Hi"), "[DONE]");
         await TestStreams(admin, created.Id, count: 2);
 
-        Assert.Equal(deleted.Id, created.Id); // SQLite hands out the id again; that is the case this test guards.
         Assert.Equal(2, probe.Peak);
     }
 

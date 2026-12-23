@@ -63,7 +63,7 @@ export async function providersView() {
         field(t('providers.baseUrl'), baseUrl, t('providers.baseUrlHint')),
         field(t('providers.narrationModel'), narration),
         field(t('providers.utilityModel'), utility, t('providers.utilityModelHint')),
-        field(t('providers.apiKey'), apiKey),
+        field(t('providers.apiKey'), apiKey, t('providers.apiKeyHint')),
         field(t('providers.contextSize'), context, t('providers.contextSizeHint')),
         field(t('providers.utilityContextSize'), utilityContext, t('providers.utilityContextSizeHint')),
         field(t('providers.maxParallel'), parallel)),
@@ -103,10 +103,13 @@ export async function providersView() {
         const saved = provider ? await api('PUT', `/api/admin/providers/${provider.id}`, body) : await api('POST', '/api/admin/providers', body);
         formHost.replaceChildren();
         await load();
-        // The embeddings key goes only to the server it was entered for (#24): a save that moved the endpoint without a new key forgot it.
-        const forgotten = saved?.embeddingKeyForgotten ? t('providers.embeddingKeyForgotten', { name: saved.name }) : null;
-        status.replaceChildren(forgotten ? message('info', forgotten) : '');
-        if (forgotten) announce(forgotten);
+        // A key goes only to the server it was entered for (#90, #24): a save that moved the provider or its embeddings endpoint without a new key forgot it.
+        const forgotten = [
+          saved?.apiKeyForgotten ? t('providers.apiKeyForgotten', { name: saved.name }) : null,
+          saved?.embeddingKeyForgotten ? t('providers.embeddingKeyForgotten', { name: saved.name }) : null,
+        ].filter(Boolean);
+        status.replaceChildren(...forgotten.map((text) => message('info', text)));
+        forgotten.forEach(announce);
       } catch (error) {
         formStatus.replaceChildren(message('error', errorText(error.code)));
       }

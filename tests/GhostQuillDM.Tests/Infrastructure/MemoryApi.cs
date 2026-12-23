@@ -14,7 +14,7 @@ public sealed record CardRow(long Id, string Name, string Kind, List<string> Ali
     string Origin, long? CharacterId, List<string> Pinned, List<CardValueRow> History, List<CardNoteRow> Notes, bool SharedName = false);
 public sealed record ThreadEntryRow(int Round, string Change, string Status, string Note);
 public sealed record ThreadRow(long Id, string Title, int Round, string Status, List<ThreadEntryRow> Entries);
-public sealed record ArchivistJobRow(int Round, string State, int Attempts, string? Error);
+public sealed record ArchivistJobRow(int Round, string State, int Attempts, string? Error, DateTimeOffset? NextAttemptAt = null, bool WaitingForProvider = false);
 public sealed record ChapterRow(int Number, int FirstRound, int LastRound, string ClosedBy, string Summary, int RoundsSummarized, bool Pinned);
 public sealed record SynopsisRow(int ThroughRound, int Chapters, string Text, bool Pinned);
 public sealed record MemoryViewRow(long AdventureId, string Title, List<ArchivedRoundRow> Rounds, List<MemoryRow> Memories, List<ThreadRow> Threads,

@@ -82,6 +82,9 @@ Where an adventure is in its life: **Setup**, **Active**, **Paused** or **Finish
 One piece of the DM's instructions in one adventure language, with placeholders filled in when a prompt is built; every language has the same set.
 _Avoid_: System prompt (that is only one of the messages)
 
+**Draft**:
+What a user has typed into a form (the adventure's settings, the campaign bible, a character) but not saved. It stays in their browser until they save or discard it; the server never sees it. The UI calls it "unsaved changes".
+
 ### Characters and mechanics
 
 **Character**:
@@ -173,7 +176,7 @@ An optional duration per player phase (5 minutes to 14 days) after which the DM 
 _Avoid_: Timer, timeout, time limit
 
 **Final**:
-A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist, the chapters), run in round order and retried until it succeeds or is given up. A **given-up** job holds back that hook's later rounds until an admin retries it (a fresh budget of tries) or **skips** it: then the later rounds go ahead, and the skipped round's effect never happens (its mechanics are never applied; it has no memory until a rebuild; its chapter close never happens).
+A DM turn is final once its edit window closes; then it can no longer be regenerated or edited. Only final turns change game state and memory: a turn becoming final gets one **turn final job** per hook (mechanics, the Archivist, the chapters), run in round order and retried until it succeeds or is given up. In an adventure that has no provider, a job that needs one **waits for a provider** instead: its try does not count, and it runs once the host chooses one (in a finished adventure, where the host no longer can, it counts as a failure). A **given-up** job holds back that hook's later rounds until an admin retries it (a fresh budget of tries) or **skips** it: then the later rounds go ahead, and the skipped round's effect never happens (its mechanics are never applied; it has no memory until a rebuild; its chapter close never happens).
 
 **Edit window**:
 The period after the latest DM turn (the opening included) during which the host may regenerate or edit it; it closes when the first action or roll of the next round arrives, when the next round's DM turn starts without any action, or when the adventure finishes. While the turn is being regenerated, the next round takes no action.
@@ -311,7 +314,7 @@ _Avoid_: Locked, frozen
 ### LLM configuration
 
 **Provider**:
-An admin-configured OpenAI-compatible endpoint with its models and settings.
+An admin-configured OpenAI-compatible endpoint with its models and settings. Its API key goes only to the server it was entered for: moving the provider to another server without a new key removes it.
 _Avoid_: Backend, API
 
 **Narration model**:
@@ -321,7 +324,7 @@ The model a provider uses for DM turns.
 The model a provider uses for background work (Archivist, condensing, summaries); defaults to the narration model. It may have a context size of its own, which its prompts are sized by.
 
 **LLM job**:
-One call to a provider's model, waiting its turn in that provider's job queue alongside the provider's other calls.
+One call to a provider's model, waiting its turn in that provider's job queue alongside the provider's other calls. When an admin deletes the provider, its waiting jobs end without being sent, as if their adventure had no provider; a running one may finish.
 _Avoid_: Request, task
 
 **Interactive job**:

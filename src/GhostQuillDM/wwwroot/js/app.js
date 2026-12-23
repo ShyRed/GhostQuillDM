@@ -13,7 +13,8 @@ import { callDetailView, callLogView } from './views/calls.js';
 import { memoryView } from './views/memory.js';
 import { codexView } from './views/codex.js';
 import { settingsView } from './views/settings.js';
-import { startNotifications, stopNotifications } from './notify.js';
+import { startNotifications, stopNotifications, watchList } from './notify.js';
+import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, settleDrafts, startDrafts } from './drafts.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
@@ -67,12 +68,15 @@ const app = {
     } catch {
       this.me = null;
     }
+    if (this.me) startDrafts(this.me.id);
+    else dropEndedDrafts();
     if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
     await render(navigated);
   },
 
   async signedIn(me) {
     this.me = me;
+    startDrafts(me.id);
     if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
     if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
     await render(true);
@@ -80,6 +84,7 @@ const app = {
 
   async logout() {
     await api('POST', '/api/auth/logout').catch(() => {});
+    endDrafts();
     this.me = null;
     location.hash = '#/login';
     await render(true);
@@ -112,6 +117,21 @@ function renderNav() {
 }
 
 let renderSeq = 0;
+let unwatchStarts = null;
+
+/**
+ * Unsaved settings outlive the start of their adventure until its opening is written. The open feed does not look after them, so the adventure
+ * list (asked for every minute) tells when they can go; until then closing the tab warns.
+ */
+function watchStarts() {
+  unwatchStarts?.();
+  unwatchStarts = null;
+  if (!app.me || !hasSetupDraft()) return;
+  unwatchStarts = watchList((adventures) => {
+    adventures.forEach(settleDrafts);
+    if (!hasSetupDraft()) watchStarts();
+  });
+}
 
 /**
  * Whether the page's address is one the user has just gone to, not one they came back to: each visited entry of the browser's history gets a
@@ -136,6 +156,7 @@ async function render(navigated = false, fromTop = false) {
   // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
   if (app.me?.status === 'active' && !app.me.mustChangePassword) startNotifications(app.me.id);
   else stopNotifications();
+  watchStarts();
   const path = route();
   let view;
   try {
@@ -193,6 +214,7 @@ function updateThemeButton() {
 themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
 window.addEventListener('hashchange', () => render(true, newlyVisited()));
+onSessionChange(() => app.refresh());
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);

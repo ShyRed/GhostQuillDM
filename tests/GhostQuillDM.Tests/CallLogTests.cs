@@ -332,6 +332,11 @@ public sealed class CallLogTests : IAsyncDisposable
         await admin.WaitForCallsAsync(null, 1);
 
         Assert.Equal(HttpStatusCode.NoContent, (await admin.DeleteAsync($"/api/admin/providers/{old}")).StatusCode);
+        // After a restart: a running server never hands out the id of a provider deleted since it started (#90).
+        _app.Dispose();
+        _app = new TestApp(dataDirectory: _directory);
+        admin = _app.Browser();
+        (await admin.Login("admin")).EnsureSuccessStatusCode();
         var reused = await CreateProvider(admin, llm.BaseUrl, "New box");
 
         Assert.Equal(old, reused); // SQLite hands out the id again; that is the case this test guards.

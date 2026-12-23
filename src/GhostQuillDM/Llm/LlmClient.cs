@@ -70,6 +70,12 @@ public static class LlmErrors
 
     /// <summary>The provider stalled (<see cref="LlmException.Stalled"/>), took too long to answer, or the call ran past its time cap.</summary>
     public const string Timeout = "timeout";
+
+    /// <summary>
+    /// The provider was deleted while the call waited in its queue, or before it got there (<see cref="LlmJobQueue.RemoveProvider"/>, #90): it was never
+    /// made. The code of an adventure without a provider, as that is what its caller is left with.
+    /// </summary>
+    public const string NoProvider = "no_provider";
 }
 
 /// <summary>
