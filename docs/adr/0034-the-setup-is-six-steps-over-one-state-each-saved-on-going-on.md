@@ -16,6 +16,7 @@ A host met the whole setup on one page: controls, invite code, players, characte
 - **Saving while typing.** Half-written sentences would reach the players, who can read the settings, and every pause would be a request. Going on is a clear moment.
 - **Keeping "Start without the changes"** from the one-page form. With the step named in the checklist, saving or discarding is one click away, and both say what happens.
 - **A wizard that opens the steps one after the other.** The second adventure of a host would then be slower to set up than today.
+- **The draft of the server settings (#98) for the steps.** Its form also takes over what only the other admin changed, but then has one note for the whole form, and the next save replaces the newer version. Here each setting has its own question and its own answer, and a step can be saved from the checklist without its form.
 
 ## Consequences
 
