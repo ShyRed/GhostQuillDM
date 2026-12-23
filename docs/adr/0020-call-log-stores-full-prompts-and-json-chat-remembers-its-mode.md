@@ -28,8 +28,9 @@ Every mode appends the schema to the system message (llama.cpp does not add it t
 
 | Request | Answer |
 |---|---|
-| `json_schema`, strict, an integer with `minimum` and `maximum` | 400 `For 'integer' type, properties maximum, minimum are not supported` |
-| `json_schema`, strict, an array with `maxItems` | 400 `For 'array' type, property 'maxItems' is not supported` |
+| `json_schema`, strict, an integer with `minimum` and `maximum` | 400 `response_format.json_schema.schema: For 'integer' type, properties maximum, minimum are not supported` |
+| `json_schema`, strict, an integer with only `minimum` | 400 `response_format.json_schema.schema: For 'integer' type, property 'minimum' is not supported` |
+| `json_schema`, strict, an array with `maxItems` | 400 `response_format.json_schema.schema: For 'array' type, property 'maxItems' is not supported` |
 | both | 400 that names the integer's only |
 | `json_schema` without the three (enums, nested arrays, the Archivist's whole schema) | 200, valid; the Archivist's 3 of 3, within the bounds the prompt states |
 | `json_object` | 400 `response_format.type: Input should be 'json_schema'` |

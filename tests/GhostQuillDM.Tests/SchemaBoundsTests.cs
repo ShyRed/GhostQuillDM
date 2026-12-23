@@ -254,6 +254,20 @@ public sealed class SchemaBoundsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Bounds_refused_on_the_retry_and_again_without_them_fail_as_invalid_schema_and_nothing_is_remembered()
+    {
+        var refuse = HttpError(400, AnthropicError("response_format.json_schema.schema: No."));
+        var llm = await Server(Sequence(Completion(OutOfBounds), refuse, refuse, Completion(Valid)));
+
+        Assert.Equal(LlmErrors.InvalidSchema, (await Assert.ThrowsAsync<LlmException>(() => Chat())).Code);
+        await Chat();
+
+        Assert.Equal(["bounded", "bounded", "unbounded", "bounded"], Asked(llm));
+        Assert.Equal([(false, "invalid_json_reply"), (true, "schema_bounds_unsupported"), (true, "invalid_schema"), (false, "ok")],
+            (await _admin!.WaitForCallsAsync(null, 4)).Select(c => (c.Retry, c.Outcome)));
+    }
+
+    [Fact]
     public async Task Chats_refused_at_the_same_time_are_each_repeated_once()
     {
         var bothIn = new TaskCompletionSource();
@@ -358,11 +372,11 @@ public sealed class SchemaBoundsTests : IAsyncDisposable
         engine.Execute(BrowserModules.FakeDom);
         engine.SetValue("dictionary", File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "i18n", $"{language}.json")));
         engine.SetValue("lang", language);
-        engine.SetValue("page", JsonSerializer.Serialize(new
-        {
-            adventureId = (long?)null, retentionDays = 30, next = (long?)null,
-            calls = new[] { new { id = 1, at = "2026-12-23T10:00:00Z", purpose = "archivist", requestedModel = "m", jsonMode = "json_schema", latencyMs = 5, outcome = "schema_bounds_unsupported" } },
-        }, JsonSerializerOptions.Web));
+        engine.SetValue("page",
+            """
+            {"adventureId":null,"retentionDays":30,"next":null,"calls":[{"id":1,"at":"2026-12-23T10:00:00Z","purpose":"archivist","requestedModel":"m",
+            "jsonMode":"json_schema","latencyMs":5,"outcome":"schema_bounds_unsupported"}]}
+            """);
         engine.Execute(
             """
             globalThis.Intl = {

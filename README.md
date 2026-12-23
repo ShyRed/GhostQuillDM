@@ -35,7 +35,8 @@ A secret planted in the story did not reach the players in either language. That
 **Which servers and models work?** The project was tried with LM Studio and with one cloud service, Anthropic's.
 
 - Ollama and llama.cpp should work by their documentation, but have not been tested.
-- **Anthropic's OpenAI-compatible API** (`https://api.anthropic.com/v1`) was tried with Claude Haiku 5.5 on 2026-12-23: the provider tests and a short adventure.
+- **Anthropic's OpenAI-compatible API** (`https://api.anthropic.com/v1`) was tried with Claude Haiku 5.5 on 2026-12-23: the provider tests and a short adventure in English.
+  - It needs a version later than 0.1.0. With 0.1.0, Anthropic refuses the requests for JSON, so the adventure gets no memory.
   - It offers no embeddings. Leave the embedding model empty, or use another server for it.
   - This model thinks before it writes, and Anthropic does not report how much. That counts toward the longest reply, so see "Reasoning models" above.
   - Anthropic says [this interface](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) is meant mainly for testing and comparing models. For most uses it is not a long-term solution.
