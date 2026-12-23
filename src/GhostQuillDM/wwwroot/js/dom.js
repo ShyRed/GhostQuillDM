@@ -19,7 +19,21 @@ export function field(label, input, hint) {
   return el('label', { class: 'field' }, el('span', { class: 'field-label' }, label), input, hint ? el('small', { class: 'hint' }, hint) : null);
 }
 
+/**
+ * Says something to screen readers without showing it: the page itself is no live region, so only what is said here, alerts and status
+ * lines are read out. The region stays on the page, since many screen readers miss one that appears together with its text.
+ */
+export function announce(text) {
+  const announcer = document.getElementById?.('announcer');
+  if (announcer) announcer.textContent = text;
+}
+
+/** A message for the user. A success is the answer to something they just did, so it is announced as well. */
 export function message(kind, text) {
+  if (kind === 'success') {
+    announce(text);
+    return el('p', { class: `msg msg-${kind}` }, text);
+  }
   return el('p', { class: `msg msg-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text);
 }
 

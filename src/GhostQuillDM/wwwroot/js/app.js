@@ -112,7 +112,8 @@ function renderNav() {
 
 let renderSeq = 0;
 
-async function render() {
+/** Shows the current route's screen; `navigated`: the user went there, so the keyboard and screen readers start at its heading. */
+async function render(navigated = false) {
   const seq = ++renderSeq;
   if (app.current?.cleanup) app.current.cleanup();
   app.current = null;
@@ -130,7 +131,7 @@ async function render() {
     else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
   } catch (error) {
     if (seq !== renderSeq) return;
-    if (error.status === 401) { app.me = null; return render(); }
+    if (error.status === 401) { app.me = null; return render(navigated); }
     view = message('error', errorText(error.code));
   }
   // A newer render started while this one was loading: drop this view (and stop anything it started).
@@ -140,6 +141,11 @@ async function render() {
   }
   app.current = view;
   main.replaceChildren(view);
+  const heading = navigated === true ? main.querySelector('h1') : null;
+  if (heading && !main.contains(document.activeElement)) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
 }
 
 async function applyLanguage(lang, persist) {
@@ -170,7 +176,7 @@ function updateThemeButton() {
 
 themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
-window.addEventListener('hashchange', () => render());
+window.addEventListener('hashchange', () => render(true));
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);
