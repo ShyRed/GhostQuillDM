@@ -49,6 +49,7 @@ public sealed class AdminToolingUiTests
             import { setLanguage } from './js/i18n.js';
             import { changedSettings, settingsView } from './js/views/settings.js';
             import { adminAdventureRows, adminAdventuresView } from './js/views/adventures.js';
+            import { systemView } from './js/views/system.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
         return engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString();
@@ -80,6 +81,24 @@ public sealed class AdminToolingUiTests
         Assert.Contains("id=\"setting-callLogRetentionDays\" min=\"1\" max=\"365\" step=\"1\" value=\"7\"", html);
         // Registration is closed: the box is not checked.
         Assert.Contains("<input type=\"checkbox\" id=\"setting-registrationOpen\"></input>", html);
+    }
+
+    [Theory]
+    [InlineData("en", "GhostQuillDM version")]
+    [InlineData("de", "GhostQuillDM-Version")]
+    public void The_system_page_shows_the_version_with_its_short_commit(string language, string label)
+    {
+        var html = Run(language, "return (await systemView()).html();", new Dictionary<string, string>(SettingsReply)
+        {
+            ["/api/admin/backups"] = "200 []",
+            ["/api/admin/diagnostics"] = "200 " + Json(new
+            {
+                version = "0.1.0-beta.1+af1900057380ba96", runtime = ".NET 11.0.1", nativeAot = true, invariantGlobalization = true,
+                sqliteVersion = "3.53.4", checks = Array.Empty<object>(),
+            }),
+        });
+
+        Assert.Contains($"<dt>{label}</dt><dd>0.1.0-beta.1 (af19000)</dd>", html);
     }
 
     private static Dictionary<string, string> AdventuresPage(int failedJobs, string hook) => new()

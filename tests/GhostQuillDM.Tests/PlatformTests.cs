@@ -34,6 +34,18 @@ public sealed class PlatformTests : IDisposable
         var report = await admin.GetFromJsonAsync<JsonElement>("/api/admin/diagnostics");
 
         Assert.True(report.GetProperty("allPassed").GetBoolean());
+        // The version comes from the release tag (#80). A build without one, as here, does not pass for a release.
+        Assert.StartsWith("0.0.0-dev", report.GetProperty("version").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Diagnostics_with_the_version_are_refused_to_everyone_else()
+    {
+        var (admin, _) = await _app.Admin();
+        var (player, _) = await _app.ActiveUser(admin, "mira");
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await player.GetAsync("/api/admin/diagnostics")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _app.Browser().GetAsync("/api/admin/diagnostics")).StatusCode);
     }
 
     [Fact]
