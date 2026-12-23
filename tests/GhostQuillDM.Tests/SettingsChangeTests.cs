@@ -22,8 +22,11 @@ public sealed class SettingsChangeTests : IDisposable
     private static Task<HttpResponseMessage> Change(HttpClient client, long id, params (string Name, object Change)[] changes) =>
         client.PatchAsJsonAsync($"/api/adventures/{id}", changes.ToDictionary(c => c.Name, c => c.Change));
 
-    private static Task<HttpResponseMessage> ChangeRaw(HttpClient client, long id, string json) =>
-        client.PatchAsync($"/api/adventures/{id}", new StringContent(json, Encoding.UTF8, "application/json"));
+    private static async Task<HttpResponseMessage> ChangeRaw(HttpClient client, long id, string json)
+    {
+        using var body = new StringContent(json, Encoding.UTF8, "application/json");
+        return await client.PatchAsync($"/api/adventures/{id}", body);
+    }
 
     private static async Task<AdventureView> Saved(HttpResponseMessage response)
     {
