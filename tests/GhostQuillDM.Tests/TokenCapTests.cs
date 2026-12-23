@@ -104,9 +104,12 @@ public sealed class TokenCapTests : IAsyncDisposable
         var (refused, repeated) = (table.Llm.Requests[0].Body, table.Llm.Requests[1].Body);
         Assert.Equal((2048, 2048), (refused.GetProperty(Old).GetInt32(), repeated.GetProperty(New).GetInt32()));
         Assert.Equal(refused.GetProperty("messages").GetRawText(), repeated.GetProperty("messages").GetRawText());
+        // The first action makes the opening final, which starts its Archivist call.
+        await table.ActOk(table.Bob, 1, "Mira acts.");
+        await table.WaitForPhaseAsync(2, "players");
         // The refusal is no failed try of the DM's: nothing was retried by ADR-0018's rules.
-        var calls = (await table.Admin.WaitForCallsAsync(table.Id, 4)).Where(c => c.Purpose != "archivist").ToList();
-        Assert.Equal([("bible", false, "token_cap_unsupported"), ("bible", false, "ok"), ("opening", false, "ok")],
+        var calls = (await table.Admin.WaitForCallsAsync(table.Id, 5)).Where(c => c.Purpose != "archivist").ToList();
+        Assert.Equal([("bible", false, "token_cap_unsupported"), ("bible", false, "ok"), ("opening", false, "ok"), ("dm_turn", false, "ok")],
             calls.Select(c => (c.Purpose, c.Retry, c.Outcome)));
         // What the admin sees of the refused try: the server's own words, and no tokens.
         var entry = await table.Admin.CallOk(calls[0].Id);
@@ -318,9 +321,11 @@ public sealed class TokenCapTests : IAsyncDisposable
             Assert.Equal(("length", 2048, 2048), (call.FinishReason, call.MaxTokens, call.Call.ReasoningTokens));
         }
 
+        // A quarter of the context is the most a DM call asks for, so the context has to be big enough too.
         WithDmMaxTokens(4096);
         await using (var table = await Table.CreateAsync(_app, script))
         {
+            (await table.Admin.PutAsJsonAsync($"/api/admin/providers/{table.ProviderId}", Provider(table.Llm.BaseUrl))).EnsureSuccessStatusCode();
             await table.StartOk();
 
             Assert.Equal("active", (await table.WaitForOpeningAsync()).State);

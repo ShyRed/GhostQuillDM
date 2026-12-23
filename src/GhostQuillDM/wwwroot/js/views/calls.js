@@ -14,7 +14,7 @@ function label(prefix, value) {
 
 function outcomeBadge(outcome) {
   if (outcome === 'ok') return el('span', { class: 'badge badge-active' }, t('calls.outcome.ok'));
-  if (outcome === 'cancelled' || outcome === 'json_mode_unsupported') {
+  if (outcome === 'cancelled' || outcome === 'json_mode_unsupported' || outcome === 'token_cap_unsupported') {
     return el('span', { class: 'badge badge-pending' }, label('calls.outcome', outcome));
   }
   return el('span', { class: 'badge badge-locked', title: errorText(outcome) }, outcome);
