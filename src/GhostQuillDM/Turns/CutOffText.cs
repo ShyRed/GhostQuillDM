@@ -103,9 +103,22 @@ public static class CutOffText
         {
             return true;
         }
-        line = line.TrimEnd(": ");
-        return line.Length > 4 && (line.StartsWith("**") && line.EndsWith("**") || line.StartsWith("__") && line.EndsWith("__"))
-            && line[2..^2].IndexOf(line[..2]) < 0 && line[2..^2].TrimEnd("\"')]”“’‘»«*_ ") is [.., not ('.' or '!' or '?' or '…')];
+        return BoldLabel(line.TrimEnd(": "));
+    }
+
+    /// <summary>Whether a line is bold from its start to its end, in one piece, and no sentence.</summary>
+    private static bool BoldLabel(ReadOnlySpan<char> line)
+    {
+        var asterisks = line.StartsWith("**") && line.EndsWith("**");
+        var underscores = line.StartsWith("__") && line.EndsWith("__");
+        if (line.Length <= 4 || !(asterisks || underscores))
+        {
+            return false;
+        }
+        var label = line[2..^2];
+        var inOnePiece = label.IndexOf(line[..2]) < 0;
+        var sentence = label.TrimEnd("\"')]”“’‘»«*_ ") is not [.., not ('.' or '!' or '?' or '…')];
+        return inOnePiece && !sentence;
     }
 
     /// <summary>Whether the text before a dot ends in a longer abbreviation or a Roman number ("Ludwig XIV.").</summary>
