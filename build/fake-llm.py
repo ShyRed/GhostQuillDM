@@ -45,8 +45,10 @@ memory can be found by its meaning without a word the full-text search would fin
 one thing a short text is about. An input holding "embed-fail" gets HTTP 500, and an
 embedding model named "wrong-model" is answered by "fake-loaded-model" (for trying the model substitution check).
 Every answer is HTTP/1.0 and closes its connection without announcing it, as the simplest servers do: the app must cope with that (#78).
-Set FAKE_LLM_LOG to a file to get a line per step of every connection (#78): its number, then accepted, read (the path and the type of
-response_format), answered (the status, once the answer is written), closed, or an error by its class. Never a prompt, a header or a key.
+Set FAKE_LLM_LOG to a file to get a line per step of every connection (#78), with the time and the connection's number: "accepted", "headers"
+(they have arrived, with the path), "read" (the body too, with the path and the type of response_format), "answered" (with the status, once the
+answer is written) and "closed"; or "ended without a request", "error" with the exception's class, and "not accepted" with the class of what
+accept failed with (number "?"). Never a prompt, a header's value or a key. A log that cannot be written is said once on stderr.
 """
 import hashlib
 import threading
@@ -320,14 +322,21 @@ def embedding(text):
 
 LOG_PATH = os.environ.get("FAKE_LLM_LOG")
 LOG_LOCK = threading.Lock()
+LOG_FAILED = [False]
 
 
 def log_step(number, step):
-    """One line of the connection log (see above), with the time as the app's call log has it (UTC)."""
+    """One line of the connection log (see above), with the time as the app's call log has it (UTC). A failed write must not cost the connection."""
     if not LOG_PATH:
         return
-    with LOG_LOCK, open(LOG_PATH, "a", encoding="utf-8", newline="\n") as log:
-        log.write(f"{datetime.now(timezone.utc):%H:%M:%S.%f} connection {number}: {step}\n")
+    with LOG_LOCK:
+        try:
+            with open(LOG_PATH, "a", encoding="utf-8", newline="\n") as log:
+                log.write(f"{datetime.now(timezone.utc):%H:%M:%S.%f} connection {number}: {step}\n")
+        except OSError as error:
+            if not LOG_FAILED[0]:
+                LOG_FAILED[0] = True
+                print(f"fake-llm: the connection log has gaps, a line could not be written ({type(error).__name__})", file=sys.stderr, flush=True)
 
 
 class Server(ThreadingHTTPServer):
@@ -375,9 +384,9 @@ class Handler(BaseHTTPRequestHandler):
         super().send_response(code, message)
 
     def do_POST(self):
+        self.log_step(f"headers {self.path}")
         length = int(self.headers.get("Content-Length") or 0)
         if self.path.startswith("/fail-next/"):
-            self.log_step(f"read {self.path}")
             times = self.path.rsplit("/", 1)[1]
             if not times.isdigit():
                 self.send_response(400)
