@@ -1,6 +1,6 @@
 import { api, ApiError } from '../api.js';
-import { announce, confirmButton, el, field, message } from '../dom.js';
-import { draftKeys, draftNewer, draftOpen, dropDrafts, keepDraft, waitingDrafts } from '../drafts.js';
+import { announce, confirmButton, el, field, focusLost, message } from '../dom.js';
+import { draftKeys, draftNewer, draftOpen, dropDrafts, hasDraft, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -148,13 +148,16 @@ export async function providersView() {
       k.again.hidden = true;
     });
     const isOpen = () => open?.draft === draft;
-    /** The provider was saved: its form closes, unless another one is open by now, and the page shows the providers as they are. */
+    /**
+     * The provider was saved: its form closes, unless another one is open by now or it holds text for another new one, and the page shows the
+     * providers as they are.
+     */
     const ended = async () => {
-      const mine = isOpen();
-      if (mine) closeForm();
+      const closes = isOpen() && (provider || !hasDraft(draftKey(provider)));
+      if (closes) closeForm();
       await load();
       showWaiting();
-      if (mine) focusOpener(draftKey(provider));
+      if (closes || focusLost()) focusOpener(draftKey(provider));
     };
     /** Why nothing was saved; with another form open, the page says what was not. */
     const failed = (text) => {

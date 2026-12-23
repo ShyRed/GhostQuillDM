@@ -66,6 +66,9 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
   return button;
 }
 
+/** Whether the keyboard has no place on the page any more: what had the focus is gone. */
+export const focusLost = () => !document.activeElement?.isConnected || document.activeElement === document.body;
+
 /** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
 export function holdStill(anchor, change) {
   const { style } = document.documentElement;
@@ -74,4 +77,11 @@ export function holdStill(anchor, change) {
   change();
   window.scrollBy(0, anchor.getBoundingClientRect().top - before);
   requestAnimationFrame(() => { style.overflowAnchor = ''; });
+}
+
+/** Changes `part` of the page; the box the user is writing in, if it is another part, stays where it is on the screen. */
+export function holdWriting(part, change) {
+  const box = document.activeElement;
+  if (box?.tagName === 'TEXTAREA' && box.isConnected && !part.contains(box)) holdStill(box, change);
+  else change();
 }

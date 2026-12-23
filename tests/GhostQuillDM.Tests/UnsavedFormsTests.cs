@@ -270,6 +270,51 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task What_is_typed_for_another_provider_while_one_is_being_added_stays_as_unsaved_changes()
+    {
+        var tab = Open(Providers).Press("Add provider").Type("name", "third").Type("baseUrl", "http://127.0.0.1:9/v1").Type("narrationModel", "fake-7b");
+        tab.Run("hold = 'POST /api/admin/providers';");
+        tab.PressIn("name", "Save").PressIn("name", "Back").Press("Add provider").Type("name", "fourth").PressIn("name", "Save");
+        tab.Run("release();");
+
+        Assert.Equal("fourth", tab.Value("name"));
+        Assert.Contains(Unsaved, tab.Page);
+        tab.PressIn("name", "Save");
+        var names = (await _admin.GetFromJsonAsync<List<ProviderRow>>("/api/admin/providers"))!.Select(p => p.Name);
+        Assert.Equal(["first", "fourth", "second", "third"], names.Order(StringComparer.Ordinal));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public void Back_during_a_save_leaves_the_keyboard_at_the_provider()
+    {
+        var tab = Open(Providers).Press("Edit", 1).Type("name", "second, renamed").PressIn("name", "Back");
+        var opener = Focused(tab);
+        tab.Press(Continue);
+        tab.Run($"hold = 'PUT /api/admin/providers/{_second}';");
+        tab.PressIn("name", "Save").PressIn("name", "Back");
+        tab.Run("release();");
+
+        Assert.Contains("second, renamed", tab.Page);
+        Assert.Equal(opener, Focused(tab));
+    }
+
+    [Fact]
+    public async Task Back_during_a_save_that_a_newer_version_stops_leaves_the_keyboard_at_the_provider()
+    {
+        var tab = Open(Providers).Press("Edit").Type("name", "typed");
+        (await _admin.PutAsJsonAsync($"/api/admin/providers/{_first}", Provider("elsewhere", "other-7b"))).EnsureSuccessStatusCode();
+        tab.Run("hold = 'GET /api/admin/providers';");
+        tab.PressIn("name", "Save").PressIn("name", "Back");
+        var opener = Focused(tab);
+        Assert.NotEqual("", opener);
+        tab.Run("release();");
+
+        Assert.Equal("elsewhere", (await ProviderAsync(_first)).Name);
+        Assert.Equal(opener, Focused(tab));
+    }
+
+    [Fact]
     public async Task A_refused_save_keeps_the_typed_key_in_its_field()
     {
         var tab = Open(Providers).Press("Edit").Type("name", "").Type("apiKey", "SECRET-KEY").PressIn("name", "Save");
@@ -368,6 +413,7 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
         var tab = new BrowserTab(new SimulatedBrowser(carol), Settings);
         _tabs.Add(tab);
         tab.Type("setting-callLogRetentionDays", "77");
+        Assert.Contains("callLogRetentionDays", tab.SessionStorage["gq.drafts"]);
         tab.Hash = NewAdventure;
         tab.Type("title", "Kept");
         (await _admin.PostAsJsonAsync($"/api/admin/users/{me.Id}/admin", new { isAdmin = false })).EnsureSuccessStatusCode();
@@ -375,7 +421,8 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
         tab = Rebuild(tab, "reload");
 
         Assert.Equal("Kept", tab.Value("title"));
-        Assert.DoesNotContain("77", string.Concat(tab.SessionStorage.Values));
+        // Not the value: the session's random id may hold the same digits.
+        Assert.DoesNotContain("callLogRetentionDays", tab.SessionStorage["gq.drafts"]);
     }
 
     // ---- A new adventure

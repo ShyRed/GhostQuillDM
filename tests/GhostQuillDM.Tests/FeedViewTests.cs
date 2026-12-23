@@ -789,6 +789,31 @@ public sealed class FeedViewTests : IDisposable
     }
 
     [Fact]
+    public void The_box_the_user_writes_in_stays_where_it_is_when_the_round_above_it_grows()
+    {
+        Run("answerRound(6); told(5); openFeed();");
+        // The chat stands below the round's panel, whose people take 40 px each.
+        Run("""
+            const usual = Element.prototype.getBoundingClientRect;
+            const people = () => collect(view, (n) => n.classes.has('phase-people'))[0].childNodes.length;
+            globalThis.chatBox = collect(view, (n) => n.tag === 'textarea' && n.attributes.name === 'text')[0];
+            Element.prototype.getBoundingClientRect = function () {
+              return this === chatBox ? { top: 9000 + 40 * people() - window.scrollY, bottom: 9100, height: 100 } : usual.call(this);
+            };
+            Object.defineProperty(chatBox, 'isConnected', { value: true });
+            chatBox.tagName = 'TEXTAREA';
+            chatBox.focus();
+            window.scrollY = 8500;
+            globalThis.stood = chatBox.getBoundingClientRect().top;
+            """);
+
+        Run("answerRound(6, { characters: [{ id: 3, name: 'Mira' }, { id: 4, name: 'Ash' }, { id: 5, name: 'Corin' }] }); stored('character_joined', { name: 'Ash', player: 'cleo' }); stored('action_submitted', { characterId: 4 }); pass(1000);");
+
+        Assert.Equal(Number("stood"), Number("chatBox.getBoundingClientRect().top"));
+        Assert.True(Number("window.scrollY") > 8500);
+    }
+
+    [Fact]
     public void Ordinary_story_lines_are_not_announced()
     {
         Run("answerRound(6); told(5); openFeed();");

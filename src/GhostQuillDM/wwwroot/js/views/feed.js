@@ -1,7 +1,9 @@
 import { api, ApiError } from '../api.js';
 import { deadlineLine, formatDuration } from '../deadline.js';
-import { announce, confirmButton, el, holdStill, message } from '../dom.js';
+import { announce, confirmButton, el, focusLost, holdStill, holdWriting, message } from '../dom.js';
+import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { errorText, formatTime, t } from '../i18n.js';
+import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
 import { readingPosition } from '../reading-position.js';
@@ -29,6 +31,8 @@ const PERSISTED = ['ooc', 'adventure_state', 'dm_turn', 'action_submitted', 'dm_
   'character_joined', 'character_status', 'character_died', 'codex_changed'];
 // Changes to the players and the cast (#14): a line in the story each.
 const CAST_CHANGES = new Set(['player_joined', 'player_left', 'character_joined', 'character_status', 'character_died']);
+/** How long "Really send for round N?" stands before a press answers it: longer than the second click of a double click takes to come. */
+const ASKED_MS = 600;
 // Events after which the round's phase (who has acted, whether the DM is writing, the edit window) is fetched again.
 const PHASE_CHANGES = new Set(['adventure_state', 'dm_turn', 'action_submitted', 'dm_turn_started', 'dm_turn_failed', 'dm_turn_regenerating',
   'dm_turn_final', 'dm_turn_retrying', 'mechanics_applied', 'turn_deadline', 'turn_deadline_passed', 'player_left', 'character_joined',
@@ -44,13 +48,28 @@ const LIVE = ['dm_turn_snapshot', 'dm_turn_delta'];
 // Events after which the notifications ask for the adventure list at once (#28): a DM turn starting, written or failing here.
 const NOTIFY_CHANGES = new Set(['adventure_state', 'dm_turn', 'dm_turn_started', 'dm_turn_failed']);
 
+/** What the note of an unsent text says, by its draft's state; `newer`, when it stands on something else by now. */
+const unsentWords = (newer = () => 'unsentBack') => (state) => {
+  const usual = { unsaved: 'unsent', restored: 'unsentBack', saving: 'sending', refused: 'notSent', discarded: 'discarded' };
+  return usual[state] ?? newer(state);
+};
+
+/** A text as the server keeps it. */
+const cleaned = (text) => text.replace(/[\u202A-\u202E\u2066-\u2069]/g, '').replace(/\r\n?/g, '\n').trim();
+
+/** Puts `text` into a box, unless it is there: that would take the cursor to its end. */
+function fill(area, text) {
+  if (area.value !== text) area.value = text;
+}
+
 /**
  * The playing page (docs/spec.md §8): the newest rounds of the story with the story so far above them, the round's player phase with the action
  * box, and the OOC chat panel. It loads a slice of the feed (ADR-0032) and goes on live over the adventure's one stream from where that ends.
  */
 export async function feedView(app, id) {
   const load = () => Promise.all([api('GET', `/api/adventures/${id}`), api('GET', `/api/adventures/${id}/story?last=${ROUNDS_SHOWN}`)]);
-  const [adventure, slice] = await load();
+  const [adventure, slice] = await load().catch(dropIfGone(`${id}/`));
+  settleDrafts({ id, state: adventure.state });
   const stateBadge = el('span', { class: 'badge badge-state' });
   const status = el('span', { class: 'conn', role: 'status' });
   const errors = el('div');
@@ -59,9 +78,10 @@ export async function feedView(app, id) {
   const story = storyPanel(adventure, (text) => { if (!left) announce(text); });
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
   const phase = phasePanel(adventure, (round) => {
-    story.setEditWindow(round?.editWindow ?? null);
+    // Before the round is there, nothing is known about the window; "none" would mean that the turn is final.
+    if (round) story.setEditWindow(round.editWindow ?? null);
     position.roundChanged();
-  });
+  }, (round, characterId) => story.actionIn(round, characterId));
   const party = partyPanel(app, adventure);
   const chat = oocPanel(app, adventure);
   const position = readingPosition({ story, phase });
@@ -84,6 +104,7 @@ export async function feedView(app, id) {
 
   function setState(state) {
     stateBadge.textContent = t(`adventures.state.${state}`);
+    settleDrafts({ id, state });
     chat.setState(state);
     phase.setState(state);
   }
@@ -132,7 +153,7 @@ export async function feedView(app, id) {
       return newest.through;
     },
     event(type, data, eventId) {
-      if (type === 'ooc') chat.append(data);
+      if (type === 'ooc') chat.append(data, eventId);
       else story.handle(type, data, eventId);
       if (type === 'adventure_state') setState(data.state);
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
@@ -142,9 +163,10 @@ export async function feedView(app, id) {
       if (type === 'dm_turn_started' || type === 'dm_turn') soFar.refreshSoon();
       position.event(type, data);
     },
-    failed(text) {
+    failed(text, gone) {
       errors.replaceChildren(message('error', text));
       chat.disable();
+      if (gone) dropDrafts(`${id}/`);
     },
     info(text) {
       errors.replaceChildren(text ? message('info', text) : '');
@@ -273,7 +295,7 @@ function feedConnection(app, id, through, on) {
   function fail(state, text) {
     stop();
     on.status(state);
-    on.failed(text);
+    on.failed(text, state === 'gone');
   }
 
   function retryLater(again) {
@@ -310,6 +332,8 @@ function feedConnection(app, id, through, on) {
  */
 export function storyPanel(adventure, tell = () => {}) {
   const isHost = adventure.role === 'host';
+  // The host's unsaved edits (#101), one per turn: `{adventure}/turn/{round}`.
+  const edits = `${adventure.id}/turn/`;
   let state = adventure.state;
   /** The latest DM turn while it is in its edit window ({ round, attempt, kind }), as the round's view last said; null once final. */
   let editWindow = null;
@@ -343,9 +367,11 @@ export function storyPanel(adventure, tell = () => {}) {
   const moreErrors = el('div');
   const moreBox = el('div', { class: 'story-more', hidden: true }, more, moreErrors);
   const earlierRounds = el('div', { class: 'story-earlier', hidden: true });
+  /** The host's unsaved edits of turns that are not shown. */
+  const keptAbove = el('div', { class: 'story-kept' });
   const node = el('section', { class: 'card story', 'aria-labelledby': 'story-title' },
     el('h2', { id: 'story-title' }, t('feed.storyTitle')),
-    moreBox, earlierRounds, list, preparing, placeholder);
+    moreBox, keptAbove, earlierRounds, list, preparing, placeholder);
 
   const say = (text) => { if (!drawing) tell(text); };
 
@@ -369,16 +395,17 @@ export function storyPanel(adventure, tell = () => {}) {
       const controls = el('div', { class: 'turn-controls' });
       const badge = el('span', { class: 'badge turn-window', hidden: true });
       const note = el('div', { class: 'turn-note' });
+      const kept = el('div', { class: 'turn-kept' });
       const checks = el('ul', { class: 'turn-checks', 'aria-label': t('story.checks.title') });
       const effects = el('ul', { class: 'turn-effects', 'aria-label': t('story.mechanics.title') });
       const mechanics = el('div', { class: 'turn-mechanics' });
       const title = data.round === 0 ? t('story.opening') : t('story.round', { number: data.round });
       const heading = el('h3', { class: 'turn-title', tabindex: -1 }, title);
       const article = el('article', { class: 'turn', 'aria-label': title },
-        el('div', { class: 'turn-head' }, heading, badge), actions, checks, body, label, effects, mechanics, controls, note);
+        el('div', { class: 'turn-head' }, heading, badge), actions, checks, body, label, effects, mechanics, controls, note, kept);
       list.append(article);
-      turn = { round: data.round, article, heading, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false,
-        retryable: false, retryButton: null, editing: false, editor: null, actions, checks, body, label, effects, mechanics, controls, badge, note, frame: 0 };
+      turn = { round: data.round, article, heading, attempt: 0, settled: false, text: '', kind: 'generated', good: null, regenerating: null, retrying: false, waits: false,
+        retryable: false, retryButton: null, editing: false, editor: null, actions, checks, body, label, effects, mechanics, controls, badge, note, kept, keptText: null, frame: 0 };
       turns.set(data.roundId, turn);
     }
     return turn;
@@ -417,16 +444,78 @@ export function storyPanel(adventure, tell = () => {}) {
       turn.badge.className = open ? 'badge badge-pending turn-window' : 'badge turn-window';
       turn.badge.textContent = t(open ? 'story.window.open' : 'story.window.final');
       turn.badge.title = t(open ? 'story.window.openHint' : 'story.window.finalHint');
-      if (!open && turn.editing) {
-        // The window closed while the host was editing: the turn is final, the draft is not saved.
-        turn.editing = false;
-        showSettled(turn);
-        turn.note.replaceChildren(message('error', t('story.editClosed')));
+      const known = windowKnown || !isLatest || adventure.past || state === 'finished';
+      if (isHost && !open && known) renderKept(turn);
+      if (open && turn.editing) {
+        turn.editor.rewritten();
+        turn.editor.follow();
       }
       renderRetry(turn, open);
       renderControls(turn, open);
       renderMechanics(turn, open);
     }
+  }
+
+  /** The turn as the host edits it: its attempt, and its text with its tag lines (#13), which only the host ever sees. */
+  function versionOf(turn) {
+    const tags = editWindow?.round === turn.round ? editWindow.mechanics : null;
+    return { attempt: turn.good?.attempt ?? turn.attempt, text: [turn.good?.text ?? turn.text, tags].filter(Boolean).join('\n\n') };
+  }
+
+  /**
+   * Whether an unsaved edit is the turn by now: it was saved, but the page was reloaded before it heard so. The server writes white space and tag
+   * lines in its own way, and nobody can read a final turn's tag lines any more.
+   */
+  function wasSaved(turn, { base, values }) {
+    if (!turn.good || !(base?.attempt < turn.good.attempt)) return false;
+    const bare = (text, tags) => (tags ? text : text.replace(/\[\[[^\]]*\]\]/g, '')).replace(/\s+/g, '');
+    const now = versionOf(turn).text;
+    return bare(values.text, false) === bare(now, false) && (editWindow?.round !== turn.round || bare(values.text, true) === bare(now, true));
+  }
+
+  /** The unsaved edit of a turn, or null. */
+  function editOf(turn) {
+    const key = edits + turn.round;
+    if (isHost && hasDraft(key) && wasSaved(turn, draftOf(key))) dropDrafts(key);
+    return isHost ? draftOf(key) : null;
+  }
+
+  function keptEdit(round, text, done) {
+    const label = round === 0 ? t('story.keptOpening') : t('story.keptEdit', { round });
+    return keptText(`${label}: ${t('story.editClosed')}`, label, text, () => {
+      dropDrafts(edits + round);
+      done();
+    });
+  }
+
+  /** The turn is final: what the host typed and had not saved stays below it, to be read and copied, also when they were editing just now. */
+  function renderKept(turn) {
+    const typed = turn.editing ? turn.editor.unsaved() : null;
+    const focused = turn.editing && turn.editor.focused();
+    const top = turn.editing ? turn.editor.top() : 0;
+    const open = turn.editing || turn.waits;
+    turn.waits = false;
+    if (turn.editing) {
+      turn.editing = false;
+      showSettled(turn);
+    }
+    const text = editOf(turn)?.values.text ?? (typed && !wasSaved(turn, typed) ? typed.values.text : null);
+    if (text === null) {
+      if (focused) turn.heading.focus({ preventScroll: true });
+      return;
+    }
+    if (text === turn.keptText) return;
+    turn.keptText = text;
+    const kept = keptEdit(turn.round, text, () => {
+      turn.keptText = null;
+      turn.kept.replaceChildren();
+      turn.heading.focus({ preventScroll: true });
+    });
+    turn.kept.replaceChildren(kept.node);
+    // It changes in place, wherever the host is on the page.
+    if (open) say(kept.says);
+    // The turn's whole text stands above it now.
+    if (focused) kept.focus(top);
   }
 
   /**
@@ -481,7 +570,15 @@ export function storyPanel(adventure, tell = () => {}) {
       : null;
     const edit = canEdit ? el('button', { type: 'button', class: 'btn btn-small' }, t('story.edit')) : null;
     edit?.addEventListener('click', () => startEditing(turn));
-    turn.controls.replaceChildren(el('small', { class: 'hint' }, t('story.hostHint')), el('div', { class: 'actions' }, regenerate, edit));
+    const waiting = edit && editOf(turn)
+      ? waitingDraft(edits + turn.round, () => startEditing(turn), { text: t('story.editWaiting'), discarded: () => {
+        renderWindow();
+        turn.editButton?.focus({ preventScroll: true });
+      } }).node
+      : '';
+    turn.editButton = edit;
+    turn.waits = waiting !== '';
+    turn.controls.replaceChildren(waiting, el('small', { class: 'hint' }, t('story.hostHint')), el('div', { class: 'actions' }, regenerate, edit));
   }
 
   async function regenerateTurn(turn) {
@@ -498,18 +595,14 @@ export function storyPanel(adventure, tell = () => {}) {
 
   /**
    * The host edits the latest turn's text in place: its Markdown source, counted in code points like the server does. The edit names
-   * the version it started from; if a newer one arrives meanwhile (a regeneration, an edit in another tab), the editor says so and can
-   * load it, and the server refuses to save over it (dm_turn_changed).
+   * the version it started from, and the server refuses to save over another one (dm_turn_changed). If a newer one arrives meanwhile (a
+   * regeneration, an edit in another tab), the editor says so and shows it below the host's text, and the next save replaces it.
    */
   function startEditing(turn) {
     turn.editing = true;
     turn.note.replaceChildren();
-    let base = turn.good?.attempt ?? turn.attempt;
+    const key = edits + turn.round;
     const text = el('textarea', { rows: 10, id: `turn-edit-${turn.round}`, name: 'turn' });
-    // The host edits the narration together with the turn's tag lines (#13), which only the host ever sees.
-    const tags = editWindow?.round === turn.round ? editWindow.mechanics : null;
-    text.value = [turn.good?.text ?? turn.text, tags].filter(Boolean).join('\n\n');
-    const changed = el('div', { class: 'turn-edit-changed' });
     const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
     const count = () => {
       const length = [...text.value].length;
@@ -517,60 +610,95 @@ export function storyPanel(adventure, tell = () => {}) {
       counter.classList.toggle('over', length > DM_TURN_MAX);
     };
     const save = el('button', { type: 'submit', class: 'btn btn-primary btn-small' }, t('story.editSave'));
-    const cancel = el('button', { type: 'button', class: 'btn btn-small' }, t('common.cancel'));
+    const back = el('button', { type: 'button', class: 'btn btn-small' }, t('common.back'));
     const errors = el('div');
     const form = el('form', { class: 'action-form turn-edit', novalidate: true },
       el('label', { class: 'field-label', for: text.id }, t('story.editLabel')),
-      changed,
-      text,
-      el('div', { class: 'action-form-foot' }, counter, el('div', { class: 'actions' }, cancel, save)),
+      text);
+    /** The version the editor stands on, and the attempt its own save made, which the stream brings as a new version like any other. */
+    let base = null;
+    let ownAttempt = null;
+    /** The last save was refused because the DM is rewriting the turn. */
+    let rewriting = false;
+    const draft = keepDraft(form, key, {
+      saved: versionOf(turn),
+      read: (version) => {
+        base = version;
+        return text.value === version.text ? version : { attempt: version.attempt, text: text.value };
+      },
+      write: (version) => {
+        fill(text, version.text);
+        count();
+      },
+      // The stream may not have brought the page's own save yet.
+      latest: async () => (ownAttempt !== null && turn.good?.attempt <= ownAttempt ? base : versionOf(turn)),
+      beside: (version) => el('section', { 'aria-label': t('story.newVersion') }, el('h4', {}, t('story.newVersion')), renderMarkdown(version.text)),
+      words: (next) => (next.startsWith('newer') ? next.replace('newer', 'turnNewer') : next),
+    });
+    form.append(
+      el('div', { class: 'action-form-foot' }, counter, el('div', { class: 'actions' }, back, save)),
+      draft.note,
       el('small', { class: 'hint' }, t('story.editHint')),
       errors);
-    cancel.addEventListener('click', () => {
+    function close() {
+      const focused = form.contains(document.activeElement);
       turn.editing = false;
       showSettled(turn);
       renderWindow();
+      if (focused) turn.editButton?.focus({ preventScroll: true });
+    }
+    back.addEventListener('click', () => {
+      draft.close();
+      close();
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
       errors.replaceChildren();
       try {
-        await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt: base, text: text.value });
+        const saved = await draft.save(async ({ attempt, text: typed }) => {
+          const answer = await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt, text: typed });
+          ownAttempt = answer?.editWindow?.attempt ?? null;
+          return { attempt: ownAttempt ?? attempt, text: typed };
+        });
         // The edited version arrives through the stream as a dm_turn event, for everyone alike.
-        turn.editing = false;
-        showSettled(turn);
-        renderWindow();
+        if (saved && turn.editing && !hasDraft(key)) close();
       } catch (error) {
         errors.replaceChildren(message('error', errorText(error.code)));
-        if (error.code === 'dm_turn_changed') warnChanged();
-        save.disabled = false;
+        rewriting = error.code === 'dm_turn_regenerating';
       }
+      const lost = save.disabled && focusLost();
+      save.disabled = false;
+      if (lost && turn.editing) save.focus({ preventScroll: true });
+      // What the stream brought during the save; it may be this very text.
+      if (turn.editing) turn.editor.follow();
     });
-    /** A newer version of the turn exists: keep the draft, say so, and offer to load the new version (then saving works again). */
-    function warnChanged() {
-      if (!turn.good || turn.good.attempt === base) return;
-      const load = el('button', { type: 'button', class: 'btn btn-small' }, t('story.editLoadNew'));
-      load.addEventListener('click', async () => {
-        const attempt = turn.good.attempt;
-        // The new version's own tags: the window as last fetched may still describe the version before it, so ask again.
-        let tags = null;
-        try {
-          const fresh = await api('GET', `/api/adventures/${adventure.id}/round`);
-          if (fresh.editWindow?.round === turn.round && fresh.editWindow.attempt === attempt) tags = fresh.editWindow.mechanics ?? null;
-        } catch (error) {
-          errors.replaceChildren(message('error', errorText(error.code)));
-          return;
+    turn.editor = {
+      /** Another version became the turn: told once the window describes that one too, with its tag lines. */
+      follow() {
+        if (!turn.good || turn.good.attempt <= ownAttempt || editWindow?.attempt !== turn.good.attempt) return;
+        const typed = turn.editor.unsaved();
+        if (!save.disabled && typed && wasSaved(turn, typed)) {
+          // It is what the host has typed: it was saved, and only the answer was lost.
+          dropDrafts(key);
+          close();
+        } else {
+          draft.follow(versionOf(turn));
         }
-        base = attempt;
-        text.value = [turn.good.text, tags].filter(Boolean).join('\n\n');
-        changed.replaceChildren();
+      },
+      /** The refusal of a save goes once the DM has ended rewriting the turn. */
+      rewritten() {
+        if (!rewriting || turn.regenerating !== null) return;
+        rewriting = false;
         errors.replaceChildren();
-        count();
-      });
-      changed.replaceChildren(message('error', t('story.editChanged')), load);
-    }
-    turn.editor = { warnChanged };
+      },
+      /** Whether the keyboard is in the editor; while it saves, its button is off and has lost the focus. */
+      focused: () => form.contains(document.activeElement) || (save.disabled && focusLost()),
+      /** Where the box is on the screen. */
+      top: () => text.getBoundingClientRect().top,
+      /** What the host typed and has not saved, as a draft, or null. */
+      unsaved: () => (text.value === base.text ? null : { base, values: { text: text.value } }),
+    };
     text.addEventListener('input', count);
     count();
     turn.body.replaceChildren(form);
@@ -601,6 +729,7 @@ export function storyPanel(adventure, tell = () => {}) {
    * its shorter version for the DM opens on demand.
    */
   function showActions(turn, round, actions) {
+    turn.told = actions;
     turn.actions.replaceChildren(...actions.map((action) => el('section', { class: action.holdingBack ? 'action holding-back' : 'action' },
       el('h4', { class: 'action-name' }, action.characterName),
       action.holdingBack ? el('p', { class: 'muted' }, t('phase.holdingBack')) : renderMarkdown(action.text),
@@ -739,7 +868,6 @@ export function storyPanel(adventure, tell = () => {}) {
     turn.retryable = false;
     turn.retryButton = null;
     showSettled(turn);
-    if (turn.editing) turn.editor?.warnChanged();
   }
 
   /** Streamed text of an attempt being written, drawn at most once per frame however fast pieces arrive. */
@@ -978,6 +1106,13 @@ export function storyPanel(adventure, tell = () => {}) {
   const nextStep = () => (earliest() - ROUNDS_MORE <= 1 ? 0 : earliest() - ROUNDS_MORE);
 
   function renderEarlier() {
+    if (isHost && !adventure.past) {
+      const away = draftKeys(edits).map((key) => Number(key.slice(edits.length))).filter((round) => round < earliest());
+      keptAbove.replaceChildren(...away.map((round) => keptEdit(round, draftOf(edits + round).values.text, () => {
+        renderEarlier();
+        more.focus({ preventScroll: true });
+      }).node));
+    }
     earlierRounds.replaceChildren(...earlier.map((part) => part.story.list));
     earlierRounds.hidden = earlier.length === 0;
     moreBox.hidden = !(earliest() > 0);
@@ -992,7 +1127,7 @@ export function storyPanel(adventure, tell = () => {}) {
   }
 
   function addSlice(slice) {
-    const part = { firstRound: slice.firstRound, lastRound: slice.lastRound, story: storyPanel({ id: adventure.id, role: adventure.role, state: 'active' }) };
+    const part = { firstRound: slice.firstRound, lastRound: slice.lastRound, story: storyPanel({ id: adventure.id, role: adventure.role, state: 'active', past: true }) };
     part.story.show(slice, 'active');
     // The slice has what was stored before it was cut; what the stream brought later comes on top.
     const waited = unshown.filter((e) => e.data.round >= slice.firstRound && e.data.round <= slice.lastRound);
@@ -1066,6 +1201,9 @@ export function storyPanel(adventure, tell = () => {}) {
     if (turn && !goTo(turn) && came) tellAbove(came);
   }
 
+  /** What a character did in a round, once its DM turn has started: its text, or undefined when it held back or the round is not shown. */
+  const actionIn = (round, characterId) => shownTurn(round)?.told?.find((a) => a.characterId === characterId && !a.holdingBack)?.text;
+
   /** The page is left: what is still to be loaded for it no longer is. */
   function stop() {
     drawn += 1;
@@ -1074,64 +1212,80 @@ export function storyPanel(adventure, tell = () => {}) {
   function setEditWindow(next) {
     editWindow = next;
     windowKnown = true;
-    renderWindow();
+    holdWriting(node, renderWindow);
   }
 
   refresh();
-  return { node, list, handle, show, showFrom, setEditWindow, newest, turnOf, rounds: () => turns.size, earlierRounds, stop };
+  return { node, list, handle, show, showFrom, setEditWindow, newest, turnOf, actionIn, rounds: () => turns.size, earlierRounds, stop };
 }
 
 /**
  * The round's player phase (docs/spec.md §5): who has acted (never what, until the DM turn starts), the user's own action box, and
  * the host's control to start the DM turn now. It reads the round from the server whenever the stream reports a change, so each
  * user gets only what they may see.
+ *
+ * What the user typed and has not sent is kept (#101, drafts.js). An action belongs to the round and the character it was written for: when that
+ * has moved on, the text stays in the box, the page says so, and the player is asked before it is sent. A shorter version belongs to one round's
+ * action for good: later it can only be read and copied. `actionIn(round, characterId)` tells what a character did in a round that is over.
  */
-export function phasePanel(adventure, onRound) {
+export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const id = adventure.id;
   const isHost = adventure.role === 'host';
   let state = adventure.state;
   let round = null;
   let timer = null;
   let stopped = false;
-  let saved = '';
-  let savedCondensed = '';
   let lastShown = '';
+  /** The user is in the shorter version's form right now: when it goes, they are told. */
+  let tellShorter = false;
   let pollTimer = null;
 
-  const title = el('h2', { id: 'phase-title' });
+  const title = el('h2', { id: 'phase-title', tabindex: -1 });
   const statusLine = el('p', { class: 'phase-status', role: 'status' });
   // The round's turn deadline (#12), counting down live; the DM turn's own events refresh the round when it passes.
   const deadline = deadlineLine();
   const people = el('ul', { class: 'phase-people', 'aria-label': t('phase.whoTitle') });
   const errors = el('div');
   const yourTurn = el('p', { class: 'your-turn', hidden: true }, t('phase.yourTurn'));
-  const text = el('textarea', { name: 'action', rows: 5, 'aria-label': t('phase.actionLabel'), placeholder: t('phase.placeholder') });
+  const text = el('textarea', { name: 'action', id: 'action-text', rows: 5, 'aria-label': t('phase.actionLabel'), placeholder: t('phase.placeholder') });
   const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
   const readLimit = el('small', { class: 'hint phase-read-limit', hidden: true });
   const replaceNote = el('small', { class: 'hint phase-read-limit', hidden: true }, t('phase.condensed.replaceAuthor'));
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' });
+  const actionNote = el('div', { class: 'phase-draft' });
   const form = el('form', { class: 'action-form', novalidate: true, hidden: true },
     el('label', { class: 'field-label', for: 'action-text' }, t('phase.actionLabel')),
     text,
     el('div', { class: 'action-form-foot' }, counter, submit),
+    actionNote,
     readLimit,
     replaceNote,
     el('small', { class: 'hint' }, t('phase.privacyHint')));
-  text.id = 'action-text';
-  // The shorter version the DM reads of a long action (#23): its state, and the author's own edit of it.
+  // Stands in for the action box while the user cannot act.
+  const actionKey = `${id}/action`;
+  const actionKept = waitingDraft(actionKey, null, { text: t('phase.kept'), opening: true, discarded: () => {
+    actionDraft?.clear();
+    actionKept.hide();
+    title.focus({ preventScroll: true });
+  } });
+  // The shorter version the DM reads of a long action (#23): its state, and the author's own edit of it, a form per round.
   const condensedStatus = el('p', { class: 'condensed-status', role: 'status' });
-  const condensedText = el('textarea', { name: 'condensed', rows: 4, id: 'condensed-text' });
-  const condensedCounter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
-  const condensedSave = el('button', { type: 'submit', class: 'btn' }, t('phase.condensed.save'));
   const condensedErrors = el('div');
-  const condensedForm = el('form', { class: 'action-form condensed-form', novalidate: true },
-    el('label', { class: 'field-label', for: 'condensed-text' }, t('phase.condensed.label')),
-    condensedText,
-    el('div', { class: 'action-form-foot' }, condensedCounter, condensedSave),
-    el('small', { class: 'hint' }, t('phase.condensed.hint')));
+  const condensedForm = el('div', { class: 'condensed-editor' });
+  const condensedWaits = el('p', { class: 'msg msg-info', hidden: true }, t('phase.condensed.kept'));
+  const condensedKept = el('div', { class: 'phase-kept' });
+  const gone = el('p', { class: 'muted', hidden: true }, t('kept.discarded'));
+  // The unsent action, once it cannot be sent: the adventure is finished, or the character is dead.
+  const actionOver = el('div', { class: 'phase-kept' });
+  let overShown = null;
+  /** The form the user was in when the adventure was finished, and where its box was: the keyboard goes to the text kept from it. */
+  let leftAt = null;
+  let leftTop = 0;
+  /** The server could not be asked how the finished round ended. */
+  let unanswered = false;
   const condensedBox = el('section', { class: 'condensed', hidden: true, 'aria-labelledby': 'condensed-title' },
     el('h3', { id: 'condensed-title', class: 'condensed-title' }, t('phase.condensed.title')),
-    condensedStatus, condensedErrors, condensedForm);
+    condensedStatus, condensedErrors, condensedForm, condensedWaits);
   // The check requests that ask the user's character to roll this round (#13): a Roll button each, then the server's result.
   const checksList = el('ul', { class: 'phase-checks' });
   const checksErrors = el('div');
@@ -1146,10 +1300,29 @@ export function phasePanel(adventure, onRound) {
   const forceHint = el('small', { class: 'hint' });
   const hostBox = el('div', { class: 'phase-host', hidden: true }, forceHint, force);
   const node = el('section', { class: 'card phase', 'aria-labelledby': 'phase-title', hidden: true },
-    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, condensedBox, hostBox);
+    title, statusLine, deadline.node, people, yourTurn, deadNote, outActions, errors, checksBox, form, actionKept.node, gone, actionOver, condensedBox, condensedKept,
+    hostBox);
 
-  const dirty = () => text.value !== saved;
-  const condensedDirty = () => condensedText.value !== savedCondensed;
+  /** The action's draft, once the user can act; `written`: the round and the character the text in the box is for; `asked`: for which round
+   * and character the player has been asked whether to send a text written for something else. */
+  let actionDraft = null;
+  let written = null;
+  let asked = null;
+  const askingFor = () => `${round.roundId}:${round.myCharacterId}`;
+  /** Runs while the question has only just been asked. */
+  let justAsked = null;
+  /** The form of the round's shorter version: { round, form, draft, known }, `known` being the version it stands on. */
+  let shorter = null;
+  /** Unsaved shorter versions of rounds that are over: their key → the node that shows it, or null while the server is asked whether it has it. */
+  const shorterKept = new Map();
+
+  /** The user's action in a round as the server has it. */
+  const actionOf = (of) => ({ round: of.round, character: of.myCharacterId, text: of.myAction?.text ?? '' });
+  const dirty = () => cleaned(text.value) !== cleaned(round?.myAction?.text ?? '');
+  /** Whether the text in the box was written for another round, or for another character. */
+  const carried = () => written !== null && dirty() && (written.round !== round.round || written.character !== round.myCharacterId);
+  /** What the server answered to a request about a round; an answer about an earlier round than the page knows by now is late. */
+  const take = (answer) => { if ((answer.round ?? 0) >= (round.round ?? 0)) round = answer; };
   const playing = () => state === 'active' && round?.phase === 'players';
 
   /** Characters as the server counts them: Unicode code points, so an emoji counts once (the string iterator walks code points). */
@@ -1166,12 +1339,263 @@ export function phasePanel(adventure, onRound) {
     if (!readLimit.hidden) readLimit.textContent = t('phase.readLimit', { limit });
   }
 
-  /** The counter of the shorter version, against what the DM reads of an action (just the count when there is no read limit). */
-  function updateCondensedCounter() {
-    const limit = round?.actionReadLimit;
-    const count = length(condensedText.value);
-    condensedCounter.textContent = limit != null ? t('phase.counter', { count, max: limit }) : t('phase.condensed.length', { count });
-    condensedCounter.classList.toggle('over', limit != null && count > limit);
+  function updateSubmit() {
+    submit.textContent = carried() && asked === askingFor() ? t('phase.sendCarried', { round: round.round })
+      : round.myAction ? t('phase.saveEdit') : t('phase.submit');
+  }
+
+  function keepAction() {
+    const draft = keepDraft(form, actionKey, {
+      saved: actionOf(round),
+      read: (version) => {
+        if (cleaned(text.value) !== cleaned(version.text)) return { round: written.round, character: written.character, text: text.value };
+        written = version;
+        return version;
+      },
+      write: (version) => {
+        fill(text, version.text);
+        written = version;
+      },
+      latest: async () => {
+        round = await api('GET', `/api/adventures/${id}/round`);
+        return actionOf(round);
+      },
+      words: unsentWords((next) => {
+        if (written.character !== round.myCharacterId) return 'unsentCharacter';
+        if (written.round !== round.round) return ['unsentRound', { written: written.round, round: round.round }];
+        return next.replace('newer', 'unsentNewer');
+      }),
+    });
+    actionNote.replaceChildren(draft.note);
+    return draft;
+  }
+
+  function dropAction() {
+    if (actionDraft) actionDraft.clear();
+    else dropDrafts(actionKey);
+  }
+
+  /** What was sent is no draft, however its answer fared: it is the action of the round it was written for. */
+  function dropSentAction() {
+    const values = draftOf(actionKey)?.values;
+    if (!values) return;
+    const now = round && values.round === round.round && values.character === round.myCharacterId;
+    const sent = now ? round.myAction?.text : actionIn(values.round, values.character);
+    if (sent !== undefined && cleaned(sent) === cleaned(values.text)) dropAction();
+  }
+
+  /**
+   * Shows the unsent action to be read and copied, with `why` it cannot be sent; null when it can, or may still be on its way. Returns the
+   * text shown if it is a new one.
+   */
+  function renderActionOver(why) {
+    const values = why === null ? null : draftOf(actionKey)?.values ?? null;
+    const says = values && `${t('phase.keptLabel', { round: values.round })}: ${why}`;
+    const shown = values && `${says}\n${values.text}`;
+    if (shown === overShown) return null;
+    overShown = shown;
+    const kept = values && keptText(says, t('phase.keptLabel', { round: values.round }), values.text, () => {
+      dropAction();
+      discarded();
+    });
+    actionOver.replaceChildren(...(kept ? [kept.node] : []));
+    tellNote(`${actionKey} over`, actionOver, says);
+    return kept;
+  }
+
+  /** The keyboard goes on in the text kept from `box`, if it was there when the adventure was finished and has not gone elsewhere. */
+  function goOnIn(box, kept) {
+    if (leftAt !== box) return;
+    leftAt = null;
+    if (focusLost() || node.contains(document.activeElement)) kept.focus(leftTop);
+  }
+
+  /** A kept text was discarded; once the adventure is finished, the panel stays to say so. */
+  function discarded() {
+    render();
+    if (state === 'finished') {
+      gone.hidden = false;
+      announce(gone.textContent);
+    }
+    title.focus({ preventScroll: true });
+  }
+
+  /** The adventure is finished: of the round's panel only the texts stay that were typed and not sent, without them nothing. */
+  function renderFinished() {
+    deadline.update(null);
+    clearTimeout(pollTimer);
+    // Only the round as it ended says what arrived in the last moment; without an answer, what the page knows must do.
+    // Until then the panel stays as it is.
+    if (round?.phase !== 'finished' && !unanswered) return;
+    const box = document.activeElement;
+    const writing = [form, condensedBox].find((part) => part.contains(box));
+    if (writing) {
+      leftAt = writing;
+      leftTop = box.getBoundingClientRect().top;
+    }
+    dropSentAction();
+    const kept = renderActionOver(submit.disabled ? null : t('kept.finished'));
+    if (shorter && !shorter.busy()) {
+      condensedForm.replaceChildren();
+      shorter = null;
+    }
+    renderShorterKept();
+    const parts = [title, actionOver, condensedKept];
+    if (actionOver.childNodes.length + condensedKept.childNodes.length > 0) {
+      title.textContent = t('phase.notSent');
+      for (const part of node.childNodes) if (part !== gone) part.hidden = !parts.includes(part);
+      node.hidden = false;
+      if (kept) goOnIn(form, kept);
+    } else if (title.textContent !== t('phase.notSent')) {
+      node.hidden = true;
+    }
+  }
+
+  /** The action box follows the round, and what is typed in it stays; while the user cannot act, the page says that their text is kept. */
+  function renderAction(canAct) {
+    dropSentAction();
+    if (canAct) {
+      if (actionDraft) actionDraft.follow(actionOf(round));
+      else actionDraft = keepAction();
+      updateSubmit();
+      // No maxLength: it would cut a long paste silently; the counter and the server's action_too_long say so instead.
+      updateCounter();
+    }
+    const dead = !canAct && !submit.disabled && round.myCharacterDead === true;
+    renderActionOver(dead ? t('phase.keptDead') : null);
+    if (!canAct && !submit.disabled && !dead) actionKept.update();
+    else actionKept.hide();
+  }
+
+  // ---- The shorter version: one draft per round, `{adventure}/condensed/{round}`
+
+  const condensedDrafts = `${id}/condensed/`;
+  const shorterOf = (of) => ({ action: of.myAction.text, text: of.myAction.condensed.text ?? '' });
+
+  /** The form in which the author writes the shorter version of this round's action. */
+  function keepShorter() {
+    const area = el('textarea', { name: 'condensed', rows: 4, id: 'condensed-text' });
+    const count = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
+    const save = el('button', { type: 'submit', class: 'btn' }, t('phase.condensed.save'));
+    const node = el('form', { class: 'action-form condensed-form', novalidate: true },
+      el('label', { class: 'field-label', for: 'condensed-text' }, t('phase.condensed.label')),
+      area,
+      el('div', { class: 'action-form-foot' }, count, save));
+    /** The counter, against what the DM reads of an action (just the count when there is no read limit). */
+    function updateCount() {
+      const limit = round?.actionReadLimit;
+      const used = length(area.value);
+      count.textContent = limit != null ? t('phase.counter', { count: used, max: limit }) : t('phase.condensed.length', { count: used });
+      count.classList.toggle('over', limit != null && used > limit);
+    }
+    const editor = { round: round.round, form: node, known: shorterOf(round), updateCount, busy: () => save.disabled };
+    const draft = keepDraft(node, condensedDrafts + editor.round, {
+      saved: editor.known,
+      read: (version) => (cleaned(area.value) === cleaned(version.text) ? version : { action: version.action, text: area.value }),
+      write: (version) => {
+        fill(area, version.text);
+        updateCount();
+      },
+      latest: async () => {
+        round = await api('GET', `/api/adventures/${id}/round`);
+        // If the round is over, or the action has no shorter version any more, the server says so to the save.
+        if (round.round === editor.round && round.myAction?.condensed) editor.known = shorterOf(round);
+        return editor.known;
+      },
+      words: (next) => next.replace('newer', 'shorterNewer'),
+    });
+    node.append(draft.note, el('small', { class: 'hint' }, t('phase.condensed.hint')));
+    async function send() {
+      if (save.disabled || !round) return;
+      save.disabled = true;
+      condensedErrors.replaceChildren();
+      try {
+        const saved = await draft.save(async (values) => {
+          const answer = await api('PUT', `/api/adventures/${id}/action/condensed`, { round: editor.round, text: values.text });
+          take(answer);
+          return answer.round === editor.round && answer.myAction?.condensed ? shorterOf(answer) : values;
+        });
+        if (stopped) return;
+        save.disabled = false;
+        render();
+        if (saved && round.phase === 'players') condensedErrors.replaceChildren(message('success', t('phase.condensed.saved')));
+      } catch (error) {
+        const problem = error.code === 'condensed_too_long' && error.limit != null
+          ? t('phase.condensed.tooLong', { limit: error.limit })
+          : errorText(error.code);
+        condensedErrors.replaceChildren(message('error', problem));
+        refreshSoon();
+      } finally {
+        save.disabled = false;
+      }
+    }
+    node.addEventListener('submit', (event) => {
+      event.preventDefault();
+      send();
+    });
+    area.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+        event.preventDefault();
+        send();
+      }
+    });
+    area.addEventListener('input', updateCount);
+    condensedForm.replaceChildren(node);
+    return Object.assign(editor, { draft });
+  }
+
+  /** What was typed for a round that is over, or for an action that is short now, is shown below, to be read and copied. */
+  function renderShorterKept() {
+    const over = draftKeys(condensedDrafts).filter((key) => {
+      const of = Number(key.slice(condensedDrafts.length));
+      if (of !== round?.round) return true;
+      // Still to be saved, or being saved.
+      if (shorter?.busy() || (shorter && !condensedForm.hidden)) return false;
+      if (state === 'finished') return true;
+      const waits = round.phase === 'regenerating' || (round.phase === 'players' && (!playing() || round.myAction?.condensed));
+      return !waits;
+    });
+    for (const key of over) {
+      if (!shorterKept.has(key)) {
+        shorterKept.set(key, null);
+        showShorter(key);
+      }
+    }
+    for (const key of shorterKept.keys()) if (!over.includes(key)) shorterKept.delete(key);
+    // The same nodes put in again would lose the focus and the selection.
+    const shown = [...shorterKept.values()].filter(Boolean);
+    if (shown.length !== condensedKept.childNodes.length || shown.some((kept, i) => kept !== condensedKept.childNodes[i])) condensedKept.replaceChildren(...shown);
+  }
+
+  async function showShorter(key) {
+    const of = Number(key.slice(condensedDrafts.length));
+    const over = state === 'finished' && (!round || of === round.round);
+    const tell = tellShorter || over;
+    const { text: typed } = draftOf(key).values;
+    const isOver = of !== round?.round || round.phase !== 'players';
+    // It may have been saved, and only the answer was lost.
+    const answer = isOver ? await api('GET', `/api/adventures/${id}/rounds/${of}/condensed`).catch(() => null) : null;
+    if (stopped || !shorterKept.has(key) || !hasDraft(key)) return;
+    const saved = over ? round?.myAction?.condensed?.text : undefined;
+    if ((saved !== undefined && cleaned(saved) === cleaned(typed))
+      || answer?.actions.some((a) => a.characterId === round?.myCharacterId && cleaned(a.text ?? '') === cleaned(typed))) {
+      dropDrafts(key);
+    } else {
+      const label = t('phase.condensed.keptLabel', { round: of });
+      const says = over ? `${label}: ${t('kept.finishedSave')}` : t(isOver ? 'phase.condensed.over' : 'phase.condensed.unneeded', { round: of });
+      if (tell) announce(says);
+      const kept = keptText(says, label, typed, () => {
+        dropDrafts(key);
+        discarded();
+      });
+      shorterKept.set(key, kept.node);
+      if (state === 'finished') {
+        holdWriting(node, renderFinished);
+        goOnIn(condensedBox, kept);
+        return;
+      }
+    }
+    holdWriting(node, state === 'finished' ? renderFinished : renderShorterKept);
   }
 
   /** Before an edit of the full text replaces the author's own shorter version, say so (saving still replaces it). */
@@ -1185,8 +1609,12 @@ export function phasePanel(adventure, onRound) {
     condensedBox.hidden = !condensed;
     clearTimeout(pollTimer);
     pollTimer = null;
+    if (shorter && (!condensed || shorter.round !== round.round) && !shorter.busy()) {
+      condensedForm.replaceChildren();
+      shorter = null;
+    }
     if (!condensed) {
-      savedCondensed = '';
+      renderShorterKept();
       return;
     }
     const limit = round.actionReadLimit ?? 0;
@@ -1195,11 +1623,19 @@ export function phasePanel(adventure, onRound) {
       ? t('phase.condensed.failed', { reason: errorText(condensed.error), limit })
       : t(`phase.condensed.${condensed.state}`, { limit });
     condensedForm.hidden = condensed.state === 'pending';
-    const shown = condensed.text ?? '';
-    // Keep what the user is typing: a refresh must never throw away an edit in progress.
-    if (!condensedDirty()) condensedText.value = shown;
-    savedCondensed = shown;
-    updateCondensedCounter();
+    const waits = condensedForm.hidden && hasDraft(condensedDrafts + round.round);
+    if (waits && condensedWaits.hidden) announce(condensedWaits.textContent);
+    condensedWaits.hidden = !waits;
+    if (condensed.state !== 'pending') {
+      if (!shorter) {
+        shorter = keepShorter();
+      } else if (shorter.round === round.round) {
+        shorter.known = shorterOf(round);
+        shorter.draft.follow(shorter.known);
+      }
+      shorter.updateCount();
+    }
+    renderShorterKept();
     if (condensed.state === 'pending' && !stopped) pollTimer = setTimeout(refreshSoon, CONDENSE_POLL_MS);
   }
 
@@ -1290,7 +1726,14 @@ export function phasePanel(adventure, onRound) {
     const shown = round ? `${round.roundId}:${round.phase}` : '';
     if (shown !== lastShown) errors.replaceChildren();
     lastShown = shown;
-    const visible = round && round.phase !== 'none' && state !== 'finished' && state !== 'setup';
+    if (state === 'finished') {
+      renderFinished();
+      return;
+    }
+    // An adventure can go on after its end only when a backup from before was restored.
+    for (const part of [statusLine, people, errors]) part.hidden = false;
+    gone.hidden = true;
+    const visible = round && round.phase !== 'none' && state !== 'setup';
     node.hidden = !visible;
     deadline.update(visible ? round.deadline ?? null : null);
     if (!visible) return;
@@ -1312,19 +1755,15 @@ export function phasePanel(adventure, onRound) {
     }
     renderOutActions(out);
     renderChecks(canAct);
+    const writing = [form, condensedBox].find((box) => !box.hidden && box.contains(document.activeElement));
+    tellShorter = writing === condensedBox;
     form.hidden = !canAct;
-    if (canAct) {
-      const own = round.myAction?.text ?? '';
-      // Keep what the user is typing: a refresh must never throw away an edit in progress.
-      if (!dirty()) text.value = own;
-      saved = own;
-      submit.textContent = round.myAction ? t('phase.saveEdit') : t('phase.submit');
-      // No maxLength: it would cut a long paste silently; the counter and the server's action_too_long say so instead.
-      updateCounter();
-    }
+    renderAction(canAct);
     yourTurn.hidden = !(canAct && !round.myAction);
     renderCondensed(canAct);
     updateReplaceNote();
+    // The form goes away with the keyboard in it: the next Tab goes on from the round's heading.
+    if (writing?.hidden) title.focus({ preventScroll: true });
 
     const canForce = isHost && state === 'active' && (round.phase === 'players' || round.phase === 'failed');
     hostBox.hidden = !canForce;
@@ -1340,9 +1779,14 @@ export function phasePanel(adventure, onRound) {
     timer = null;
     try {
       round = await api('GET', `/api/adventures/${id}/round`);
-      if (!stopped) render();
+      if (!stopped) holdWriting(node, render);
     } catch (error) {
-      if (!stopped) errors.replaceChildren(message('error', errorText(error.code)));
+      if (stopped) return;
+      errors.replaceChildren(message('error', errorText(error.code)));
+      if (state === 'finished') {
+        unanswered = true;
+        holdWriting(node, render);
+      }
     }
   }
 
@@ -1352,21 +1796,32 @@ export function phasePanel(adventure, onRound) {
   }
 
   async function send() {
-    if (submit.disabled || !round) return;
+    if (submit.disabled || !round || !actionDraft) return;
+    if (carried() && asked !== askingFor()) {
+      asked = askingFor();
+      clearTimeout(justAsked);
+      justAsked = setTimeout(() => { justAsked = null; }, ASKED_MS);
+      updateSubmit();
+      announce(submit.textContent);
+      return;
+    }
+    if (justAsked !== null) return;
     submit.disabled = true;
     errors.replaceChildren();
     try {
-      const value = text.value;
-      round = await api('PUT', `/api/adventures/${id}/action`, { round: round.round, text: value });
-      // What the server keeps is now the saved text (it trims it), so later refreshes may show it again.
-      text.value = round.myAction?.text ?? value;
-      saved = text.value;
-      // A new full text gets a new shorter version: whatever was typed for the old one no longer applies.
-      condensedText.value = '';
-      savedCondensed = '';
+      const saved = await actionDraft.save(async (values, version) => {
+        // For the round the page had when it was checked, whatever it hears of meanwhile.
+        const answer = await api('PUT', `/api/adventures/${id}/action`, { round: version.round, text: values.text });
+        take(answer);
+        return actionOf(answer);
+      });
+      if (stopped) return;
+      submit.disabled = false;
       render();
-      if (round.phase === 'players') errors.replaceChildren(message('success', t('phase.saved')));
-      condensedErrors.replaceChildren();
+      if (saved) {
+        if (round.phase === 'players') errors.replaceChildren(message('success', t('phase.saved')));
+        condensedErrors.replaceChildren();
+      }
     } catch (error) {
       errors.replaceChildren(message('error', errorText(error.code)));
       refreshSoon();
@@ -1380,49 +1835,25 @@ export function phasePanel(adventure, onRound) {
     send();
   });
 
-  async function sendCondensed() {
-    if (condensedSave.disabled || !round) return;
-    condensedSave.disabled = true;
-    condensedErrors.replaceChildren();
-    try {
-      const value = condensedText.value;
-      round = await api('PUT', `/api/adventures/${id}/action/condensed`, { round: round.round, text: value });
-      condensedText.value = round.myAction?.condensed?.text ?? value;
-      savedCondensed = condensedText.value;
-      render();
-      if (round.phase === 'players') condensedErrors.replaceChildren(message('success', t('phase.condensed.saved')));
-    } catch (error) {
-      const problem = error.code === 'condensed_too_long' && error.limit != null
-        ? t('phase.condensed.tooLong', { limit: error.limit })
-        : errorText(error.code);
-      condensedErrors.replaceChildren(message('error', problem));
-      refreshSoon();
-    } finally {
-      condensedSave.disabled = false;
-    }
-  }
+  // The question on the button needs a press of its own: not the second click of a double click, and not the Enter that is still held.
+  submit.addEventListener('click', (event) => {
+    if (event.detail > 1) event.preventDefault();
+  });
+  submit.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+  });
 
-  condensedForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    sendCondensed();
-  });
-  condensedText.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
-      event.preventDefault();
-      sendCondensed();
-    }
-  });
-  condensedText.addEventListener('input', updateCondensedCounter);
-  // Enter makes a new line (actions are often long); Ctrl/Cmd+Enter submits.
+  // Enter makes a new line (actions are often long); Ctrl/Cmd+Enter submits, once however long it is held: the second time answers a question.
   text.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
       event.preventDefault();
-      send();
+      if (!event.repeat) send();
     }
   });
-  text.addEventListener('input', () => {
+  form.addEventListener('input', () => {
     updateCounter();
     updateReplaceNote();
+    if (actionDraft) updateSubmit();
   });
   force.addEventListener('click', async () => {
     force.disabled = true;
@@ -1453,8 +1884,10 @@ export function phasePanel(adventure, onRound) {
       text.focus({ preventScroll: true });
     },
     setState(next) {
+      const changed = state !== next;
       state = next;
-      render();
+      holdWriting(node, render);
+      if (state === 'finished' && changed && round?.phase !== 'finished') refreshSoon();
     },
     stop() {
       stopped = true;
@@ -1550,14 +1983,87 @@ function oocPanel(app, adventure) {
   /** Counts what was drawn anew, as in the story. */
   let drawn = 0;
   const errors = el('div');
+  /** The newest message the page has, and the newest there was when the user began to write theirs. */
+  let newestId = 0;
+  let began = 0;
+  /** The user's own messages, as they came: { id, text }. */
+  let mine = [];
+  /** The last message may have reached the server, though no answer came. */
+  let unsure = false;
   const input = el('textarea', { name: 'text', rows: 2, maxlength: MAX_OOC_LENGTH, placeholder: t('ooc.placeholder'),
     'aria-label': t('ooc.placeholder') });
   const send = el('button', { type: 'submit', class: 'btn btn-primary' }, t('ooc.send'));
   const form = el('form', { class: 'ooc-form', novalidate: true },
     input, send, el('small', { class: 'hint' }, t('ooc.sendHint')));
+  input.addEventListener('input', () => { began ||= newestId; });
+  const draft = keepDraft(form, `${id}/ooc`, {
+    saved: { text: '', after: 0 },
+    read: (nothing) => {
+      if (input.value.trim() !== '') return { text: input.value, after: began };
+      began = 0;
+      return nothing;
+    },
+    write: ({ text, after }) => {
+      fill(input, text);
+      began = after;
+    },
+    // Not while a message is typed: that is what the chat is for.
+    words: (state) => (state === 'unsaved' ? null : unsentWords()(state)),
+  });
+  form.append(draft.note);
+  const keptBox = el('div');
+
+  function came(ooc, eventId) {
+    newestId = Math.max(newestId, eventId ?? 0);
+    if (ooc.authorId === app.me.id) mine.push({ id: eventId ?? 0, text: cleaned(ooc.text) });
+  }
+
+  /**
+   * Whether the text in the box is one of the user's own messages by now, sent from another tab or by a request whose answer was lost: then it is
+   * no unsent text any more. While the page is sending, only the answer tells which of two equal messages came.
+   */
+  function dropSent() {
+    if (send.disabled || input.value.trim() === '' || !mine.some((m) => m.id > began && m.text === cleaned(input.value))) return false;
+    draft.clear();
+    errors.replaceChildren();
+    showOver();
+    return true;
+  }
+
+  let finished = false;
+  /** The message kept from the form once the adventure is finished, and whether the user was writing it then. */
+  let over = null;
+  let writing = false;
+  let boxTop = 0;
 
   function setState(state) {
-    if (state === 'finished') form.replaceChildren(el('p', { class: 'muted' }, t('ooc.finished')));
+    if (state !== 'finished' || finished) return;
+    finished = true;
+    writing = input === document.activeElement;
+    boxTop = input.getBoundingClientRect().top;
+    form.replaceChildren(el('p', { class: 'muted' }, t('ooc.finished')));
+    showOver();
+  }
+
+  /** The adventure is finished: a message that was typed and not sent stays to be read and copied, unless it may still be on its way. */
+  function showOver() {
+    if (!finished) return;
+    const text = send.disabled ? null : draftOf(`${id}/ooc`)?.values.text ?? null;
+    if (text === over) return;
+    over = text;
+    const says = `${t('ooc.kept')}: ${t('kept.finished')}`;
+    const kept = text !== null && keptText(says, t('ooc.kept'), text, () => {
+      draft.clear();
+      showOver();
+      announce(t('kept.discarded'));
+      list.focus({ preventScroll: true });
+    });
+    keptBox.replaceChildren(...(kept ? [kept.node] : []));
+    tellNote(`${id}/ooc over`, keptBox, kept ? says : null);
+    if (!kept) return;
+    errors.replaceChildren();
+    if (writing && (focusLost() || document.activeElement === input)) kept.focus(boxTop);
+    writing = false;
   }
 
   const entry = (ooc) => el('li', { class: ooc.authorId === app.me.id ? 'ooc-message own' : 'ooc-message' },
@@ -1566,7 +2072,9 @@ function oocPanel(app, adventure) {
       el('time', { datetime: ooc.at }, formatTime(ooc.at))),
     el('p', { class: 'ooc-text' }, ooc.text));
 
-  function append(ooc) {
+  function append(ooc, eventId) {
+    came(ooc, eventId);
+    dropSent();
     const nearBottom = live && list.scrollHeight - list.scrollTop - list.clientHeight < 48;
     empty.remove();
     list.append(entry(ooc));
@@ -1579,6 +2087,10 @@ function oocPanel(app, adventure) {
     drawn += 1;
     setLive(false);
     oldestId = messages[0]?.id ?? 0;
+    newestId = 0;
+    mine = [];
+    messages.forEach((m) => came(m.data, m.id));
+    dropSent();
     list.replaceChildren(...(more ? [olderItem] : []), ...(messages.length > 0 ? messages.map((m) => entry(m.data)) : [empty]));
   }
 
@@ -1631,20 +2143,45 @@ function oocPanel(app, adventure) {
     send.disabled = true;
   }
 
+  /** Posts a message and returns its number. Without an answer, or with one from a server or proxy in trouble, nobody knows whether it arrived. */
+  async function post(text) {
+    try {
+      return (await api('POST', `/api/adventures/${id}/ooc`, { text }))?.eventId ?? 0;
+    } catch (error) {
+      unsure = !error.status || error.status >= 500;
+      throw error;
+    }
+  }
+
+  /** The number of the user's own message with this text among the newest ones, if it came after they began to write; else 0. */
+  async function find(text) {
+    const { messages } = await api('GET', `/api/adventures/${id}/ooc?before=${Number.MAX_SAFE_INTEGER}`);
+    return messages.find((m) => m.id > began && m.data.authorId === app.me.id && cleaned(m.data.text) === cleaned(text))?.id ?? 0;
+  }
+
   async function submit() {
-    const text = input.value;
-    if (text.trim() === '' || send.disabled) return;
+    if (input.value.trim() === '' || send.disabled) return;
     send.disabled = true;
     errors.replaceChildren();
     try {
       // The message comes back through the stream, like everyone else's.
-      await api('POST', `/api/adventures/${id}/ooc`, { text });
-      input.value = '';
+      await draft.save(async ({ text }) => {
+        // The stream may be down as well, so the page looks for itself.
+        const arrived = unsure ? await find(text) : 0;
+        unsure = false;
+        const sent = arrived || await post(text);
+        // What is written from now on is another message, also with the same words.
+        newestId = Math.max(newestId, sent);
+        if (began) began = newestId;
+      });
     } catch (error) {
-      errors.replaceChildren(message('error', errorText(error.code)));
+      send.disabled = input.disabled;
+      if (!dropSent()) errors.replaceChildren(message('error', errorText(error.code)));
     } finally {
       send.disabled = input.disabled;
-      input.focus();
+      // Not away from where the user went on meanwhile.
+      if (!finished && (focusLost() || form.contains(document.activeElement))) input.focus();
+      showOver();
     }
   }
 
@@ -1665,6 +2202,7 @@ function oocPanel(app, adventure) {
     el('p', { class: 'hint' }, t('ooc.hint')),
     log,
     errors,
-    form);
+    form,
+    keptBox);
   return { node, append, show, setState, setLive, disable };
 }

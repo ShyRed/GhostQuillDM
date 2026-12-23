@@ -674,6 +674,179 @@ public sealed class UnsavedCodexTests : IAsyncLifetime
         Assert.Single(kind == "card" ? cards.Where(c => c.Name == "Eldmoor").Select(c => c.Name) : cards.Single(c => c.Id == _jorg).Notes.Select(n => n.Text));
     }
 
+    [Theory]
+    [InlineData("card")]
+    [InlineData("note")]
+    public async Task What_is_typed_into_the_form_of_something_new_while_that_is_being_sent_stays_as_unsaved_changes(string kind)
+    {
+        var tab = Open();
+        _ = kind == "card" ? tab.Press("New card").Type("name", "Eldmoor") : PressTool(tab, "note", _jorg).Type("note", "Eldmoor");
+        var url = $"POST /api/adventures/{_table.Id}/codex/cards{(kind == "note" ? $"/{_jorg}/notes" : "")}";
+        var (field, press) = kind == "card" ? ("name", "Save") : ("note", "Add note");
+        tab.Run($"requests.length = 0; hold = '{url}';");
+        tab.PressIn(field, press).PressIn(field, "Back");
+        _ = kind == "card" ? tab.Press("New card") : PressTool(tab, "note", _jorg);
+        tab.Type(field, "Fogmere").PressIn(field, press);
+        Assert.Equal(1, Requests(tab, url));
+        Assert.Contains("still being saved", tab.Page);
+        tab.Run("release();");
+
+        // The first one is there, and the second one is still in its form, unsaved.
+        Assert.Equal("Fogmere", tab.Value(field));
+        Assert.Contains(Unsaved, tab.Page);
+        Assert.Contains("Eldmoor", tab.Page);
+        tab = Rebuild(tab, "reload");
+        Assert.Equal("Fogmere", tab.Value(field));
+        tab.PressIn(field, press);
+
+        Assert.Empty(tab.SessionStorage);
+        var cards = (await _table.Alice.CodexOk(_table.Id)).Cards;
+        var names = kind == "card" ? cards.Select(c => c.Name).ToList() : cards.Single(c => c.Id == _jorg).Notes.Select(n => n.Text).ToList();
+        Assert.Single(names, "Eldmoor");
+        Assert.Single(names, "Fogmere");
+    }
+
+    [Fact]
+    public async Task A_save_that_finds_a_newer_version_leaves_what_was_typed_into_the_reopened_editor()
+    {
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "First.");
+        await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/codex';");
+        tab.PressIn("description", "Save").PressIn("description", "Back");
+        PressTool(tab, "card", _jorg).Type("description", "First. Second.");
+        tab.Run("release();");
+
+        Assert.Equal("First. Second.", tab.Value("description"));
+        Assert.Contains(Newer, tab.Page);
+        tab = Rebuild(tab, "reload");
+        Assert.Equal("First. Second.", tab.Value("description"));
+        Assert.Contains("Changed elsewhere.", tab.Page);
+        Assert.Equal("Changed elsewhere.", (await CardAsync(_jorg)).Description);
+        tab.PressIn("description", "Save");
+        Assert.Equal("First. Second.", (await CardAsync(_jorg)).Description);
+    }
+
+    [Fact]
+    public void Back_during_a_save_leaves_the_keyboard_at_the_entry()
+    {
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.");
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/codex/cards/{_jorg}';");
+        tab.PressIn("description", "Save").PressIn("description", "Back");
+        tab.Run("release();");
+        Assert.Equal($"codex-card-{_jorg}", Focused(tab));
+
+        // Not when the host has gone on meanwhile.
+        PressTool(tab, "card", _jorg).Type("description", "Typed again.");
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/codex/cards/{_jorg}';");
+        tab.PressIn("description", "Save").PressIn("description", "Back");
+        tab.Run("named('search').focus(); release();");
+        Assert.Equal("search", Focused(tab));
+    }
+
+    [Theory]
+    [InlineData("newer")]
+    [InlineData("newer at the last moment")]
+    [InlineData("refused")]
+    public async Task Back_during_a_save_that_fails_leaves_the_keyboard_at_the_entry(string why)
+    {
+        async Task Elsewhere() => await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.");
+        if (why == "newer")
+        {
+            await Elsewhere();
+        }
+        else if (why == "refused")
+        {
+            tab.Type("name", "");
+        }
+        tab.Run($"hold = '{(why == "newer at the last moment" ? $"PUT /api/adventures/{_table.Id}/codex/cards/{_jorg}" : $"GET /api/adventures/{_table.Id}/codex")}';");
+        tab.PressIn("description", "Save").PressIn("description", "Back");
+        if (why == "newer at the last moment")
+        {
+            await Elsewhere();
+        }
+        tab.Run("release();");
+
+        Assert.NotEqual("Typed here.", (await CardAsync(_jorg)).Description);
+        Assert.Equal($"codex-card-{_jorg}", Focused(tab));
+    }
+
+    [Fact]
+    public async Task A_save_stopped_by_a_newer_version_does_not_leave_the_reopened_editor_saying_that_it_is_saving()
+    {
+        const string saving = "still being saved";
+        var tab = PressTool(Open(), "card", _jorg).Type("description", "Typed here.");
+        await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        // The check of the version is slow, and the page loads the Codex anew when the host comes back.
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/codex';");
+        tab.PressIn("description", "Save");
+        tab.Run("globalThis.first = release;");
+        tab.Hash = "#/account";
+        tab.Hash = Codex;
+        Assert.Contains(Newer, tab.Page);
+        tab.PressIn("description", "Save");
+        Assert.Contains(saving, tab.Page);
+        tab.Run("first();");
+
+        Assert.DoesNotContain(saving, tab.Page);
+        Assert.Contains(Newer, tab.Page);
+        Assert.True(tab.Offers("Discard changes"));
+        Assert.Equal("Changed elsewhere.", (await CardAsync(_jorg)).Description);
+        tab.PressIn("description", "Save");
+        Assert.Equal("Typed here.", (await CardAsync(_jorg)).Description);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_save_refused_while_the_user_was_away_says_why_when_they_are_back(bool backBefore)
+    {
+        var tab = Open().Press("New card").Type("description", "Foggy.");
+        tab.Run($"hold = 'POST /api/adventures/{_table.Id}/codex/cards';");
+        tab.PressIn("name", "Save");
+        tab.Hash = "#/account";
+        if (backBefore)
+        {
+            tab.Hash = Codex;
+            tab.PressIn("name", "Save");
+            Assert.Contains("still being saved", tab.Page);
+        }
+        tab.Run("release();");
+        tab.Hash = Codex;
+        if (!backBefore)
+        {
+            tab = Rebuild(tab, "reload");
+        }
+
+        const string why = "Not saved: ";
+        Assert.Contains(why, tab.Page);
+        Assert.DoesNotContain("still being saved", tab.Page);
+        Assert.Contains(why, tab.Heard());
+        Assert.Equal("Foggy.", tab.Value("description"));
+        // Typed on, and saved: nothing of it is left.
+        tab.Type("name", "Eldmoor");
+        Assert.DoesNotContain(why, tab.Page);
+        tab.PressIn("name", "Save");
+        Assert.Single((await _table.Alice.CodexOk(_table.Id)).Cards, c => c.Name == "Eldmoor");
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task What_was_hidden_while_a_stopped_save_was_loading_it_stays_hidden()
+    {
+        var tab = PressTool(Open().Press(ShowSecrets), "card", _jorg).Type("description", "Typed here.");
+        await _table.Alice.UpdateCardOk(_table.Id, _jorg, Card("Jörg", description: "Changed elsewhere."));
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/codex?secrets=true';");
+        tab.PressIn("description", "Save").Press(HideSecrets);
+
+        tab.Run("release();");
+
+        // The newer version stops the save, so nothing is loaded after it.
+        Assert.Contains(Newer, tab.Page);
+        Assert.DoesNotContain("SECRET", tab.Page);
+        Assert.True(tab.Offers(ShowSecrets));
+    }
+
     [Fact]
     public void A_note_that_waits_goes_when_its_text_was_saved_after_all()
     {

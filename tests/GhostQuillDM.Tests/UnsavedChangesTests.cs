@@ -310,6 +310,26 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         Assert.Equal("", tab.Value("name"));
     }
 
+    [Fact]
+    public async Task A_character_refused_while_the_user_was_away_can_be_sent_again()
+    {
+        var tab = Open(Builder).Type("name", "");
+        tab.Type("background", "Born at sea.");
+        tab.Run($"hold = 'POST /api/adventures/{_table.Id}/characters';");
+        tab.Press("Create character");
+        tab.Hash = "#/account";
+        tab.Hash = Builder;
+        // Pressed while the first request is under way: the button works again afterwards.
+        tab.Press("Create character");
+        Assert.Contains("still being saved", tab.Page);
+        Assert.True(tab.Offers("Create character"));
+        tab.Run("release();");
+        Assert.Contains("Not saved: ", tab.Page);
+
+        tab.Type("name", "Corin").Press("Create character");
+        Assert.Single(await _table.Alice.Characters(_table.Id), c => c.Name == "Corin");
+    }
+
     [Theory]
     [InlineData("another page")]
     [InlineData("language")]

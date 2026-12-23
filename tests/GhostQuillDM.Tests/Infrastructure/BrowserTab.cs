@@ -81,14 +81,17 @@ public sealed class BrowserTab : IDisposable
         elements.querySelectorAll = function (selector) { return all(this, (n) => matches(n, selector)); };
         elements.querySelector = function (selector) { return this.querySelectorAll(selector)[0] ?? null; };
         elements.removeEventListener = function (type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((l) => l !== listener); };
-        elements.dispatch = function (type) {
-          const event = { type, target: this, button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        elements.dispatch = function (type, details = {}) {
+          const event = { type, target: this, button: 0, ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
           const path = [];
           for (let n = this; n; n = n.parentNode) path.push(n);
           for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
           return event;
         };
-        elements.focus = function () { if (this.isConnected) document.activeElement = this; }; // as in a browser, nothing before it is on the page
+        elements.focus = function () { if (this.isConnected && shown(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page or hidden
+        // A browser takes the focus from what is hidden or gone.
+        let active = null;
+        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && shown(active) ? active : null), set: (node) => { active = node; } });
         elements.contains = function (node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; };
         const create = document.createElement;
         document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
@@ -145,13 +148,16 @@ public sealed class BrowserTab : IDisposable
         let timers = 0;
         const minutes = new Map();
         let soon = [];
-        globalThis.setTimeout = (callback, ms) => { if (!ms) soon.push(callback); return ++timers; };
+        const short = new Map();
+        globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else if (ms <= 1500) short.set(timers, callback); return timers; };
+        globalThis.passSecond = () => { const due = [...short.values()]; short.clear(); for (const callback of due) callback(); };
         globalThis.passMoment = () => { const due = soon; soon = []; for (const callback of due) callback(); };
-        globalThis.clearTimeout = () => {};
+        globalThis.clearTimeout = (id) => { short.delete(id); };
         globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); return timers; };
         globalThis.clearInterval = (id) => { minutes.delete(id); };
         globalThis.passMinute = () => { for (const callback of [...minutes.values()]) callback(); };
         globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
+        globalThis.AbortController ??= class { abort() {} };
         // The streams the page opened, by their address; what they bring, the tests send themselves.
         globalThis.streams = [];
         globalThis.EventSource = class {
@@ -191,10 +197,10 @@ public sealed class BrowserTab : IDisposable
         globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
         globalThis.pressable = (label) => all(document.body, (n) => ['button', 'a'].includes(n.tag) && shown(n) && !n.disabled
           && (n.attributes['aria-label'] ?? n.textContent) === label);
-        globalThis.press = (label, index = 0) => {
+        globalThis.press = (label, index = 0, clicks = 1) => {
           const node = pressable(label)[index];
           if (!node) throw new Error(`nothing to press named ${label} on: ${page()}`);
-          const event = node.dispatch('click');
+          const event = node.dispatch('click', { detail: clicks });
           if (event.defaultPrevented) return;
           if (node.tag === 'a') location.hash = node.attributes.href;
           if (node.attributes.type === 'submit') formOf(node).dispatch('submit');
@@ -203,7 +209,8 @@ public sealed class BrowserTab : IDisposable
         """;
 
     private readonly SimulatedBrowser _browser;
-    private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()));
+    // A page that never comes to rest fails its test instead of hanging the run.
+    private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()).TimeoutInterval(TimeSpan.FromMinutes(1)));
 
     /// <summary>Opens the app at <paramref name="hash"/> in a new tab, or reloads one given its <paramref name="sessionStorage"/>.</summary>
     public BrowserTab(SimulatedBrowser browser, string hash = "#/", Dictionary<string, string>? sessionStorage = null)
@@ -285,8 +292,28 @@ public sealed class BrowserTab : IDisposable
         return this;
     }
 
+    /// <summary>A second or so passes: runs what the page does a moment later.</summary>
+    public BrowserTab PassSecond()
+    {
+        Run("passSecond();");
+        return this;
+    }
+
     /// <summary>A minute passes: runs what the page repeats every minute, such as asking for the adventure list.</summary>
     public void PassMinute() => Run("passMinute();");
+
+    /// <summary>
+    /// The page's stream brings these events (type, data, id), and a second passes: the page asks for the round again. Events it has already are
+    /// passed over, as after a reconnect.
+    /// </summary>
+    public void Receive(IEnumerable<(string Type, string Data, long Id)> events)
+    {
+        foreach (var (type, data, id) in events)
+        {
+            Run($"streams.at(-1).handlers['{type}']?.({{ data: {System.Text.Json.JsonSerializer.Serialize(data)}, lastEventId: '{id}' }});");
+        }
+        Run("passSecond();");
+    }
 
     /// <summary>
     /// What screen readers were told since the last call: runs what the page does right after it was shown, and empties the line for announcements.

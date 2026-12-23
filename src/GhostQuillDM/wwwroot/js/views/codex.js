@@ -3,8 +3,8 @@
 // for, so a host who plays can stay surprised) and edit any entry, each edit pinned. Every text here is written by a model, the host or a player,
 // so it is set as text, never as Markdown or HTML.
 import { api } from '../api.js';
-import { el, field, message } from '../dom.js';
-import { draftKeys, draftNewer, draftOpen, draftValues, dropDrafts, dropIfGone, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
+import { el, field, focusLost, message } from '../dom.js';
+import { draftKeys, draftNewer, draftOpen, draftValues, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 const KINDS = ['npc', 'place', 'item', 'faction', 'quest'];
@@ -452,6 +452,7 @@ export async function codexView(app, id) {
     const { form, read, write } = makeForm(item);
     // The entry as it was last loaded, whose version a save names.
     let now = item;
+    const fresh = !values || !item;
     const latest = async () => {
       await load();
       const found = entryOf(codex, kind, ref);
@@ -460,12 +461,19 @@ export async function codexView(app, id) {
       return values(now);
     };
     const isOpen = () => open?.draft === draft;
-    /** The entry was saved: its editor closes, unless another one is open by now, and the page shows the Codex as it is. */
+    /**
+     * The entry was saved: its editor closes, unless another one is open by now or it holds text for something else that is new, and the page
+     * shows the Codex as it is.
+     */
     const ended = async () => {
-      const mine = isOpen();
-      if (mine) closeEditor();
+      const closes = isOpen() && !(fresh && hasDraft(key));
+      if (closes) closeEditor();
       await load(t(done));
-      if (mine) focusOpener(kind, ref);
+      if (closes || focusLost()) focusOpener(kind, ref);
+    };
+    /** The Codex was drawn anew after the user had gone "Back": the button that had the keyboard is another one now. */
+    const keepKeyboard = () => {
+      if (focusLost()) focusOpener(kind, ref);
     };
     /** Why nothing was saved; with another editor open, it says what was not. */
     const failed = (text) => showError({ text: isOpen() ? text : `${nameOf(key) ?? t('codex.entry')}: ${text}` });
@@ -473,7 +481,7 @@ export async function codexView(app, id) {
       saved: values ? values(item) : { text: '', visibility: 'public' },
       read,
       write,
-      latest: values && item ? latest : undefined,
+      latest: fresh ? undefined : latest,
       beside,
       savedAway: () => ended().catch(showError),
     });
@@ -496,11 +504,15 @@ export async function codexView(app, id) {
         const saved = await save().catch((error) => (['card_changed', 'chapter_changed'].includes(error.code) ? save() : Promise.reject(error)));
         if (saved) await ended();
         else if (isOpen()) draft.note.scrollIntoView?.({ block: 'nearest' });
-        else if (draftNewer(key)) failed(t('draft.notSaved'));
+        else {
+          if (draftNewer(key)) failed(t('draft.notSaved'));
+          keepKeyboard();
+        }
       } catch (error) {
         // Not found: the entry is gone, or the whole adventure, which loading the Codex tells.
         const why = error.status === 404 && !error.text ? await load().then(() => ({ text: t(comesBack(kind) ? 'codex.entryAway' : 'codex.entryGone') }), (e) => e) : error;
         failed(why.text ?? errorText(why.code));
+        if (!isOpen()) keepKeyboard();
       }
     });
     open = { kind, ref, key, draft };
@@ -523,7 +535,7 @@ export async function codexView(app, id) {
         await api('POST', `${base}${path}`);
         await load(t('codex.unpinned'));
         // The pressed button is gone; the keyboard stays where the host has taken it meanwhile.
-        if (!document.activeElement?.isConnected || document.activeElement === document.body) focusOpener(kind, refOf(kind, item));
+        if (focusLost()) focusOpener(kind, refOf(kind, item));
       } catch (error) {
         if (button) button.disabled = false;
         showError(error);
