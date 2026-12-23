@@ -752,9 +752,8 @@ public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
         table.Llm.Embeddings = Embed();
         await WaitForVectorsAsync(table.Id, "the vectors after the back-off");
         Assert.False((await ProviderView(table)).TryGetProperty("embeddingError", out _));
-        // The call log says when each call began. Refused calls, one or more: a test slower than the back-off sees the next one refused too (the HTTP
-        // client may also send a call twice on a pooled connection the server dropped, which is still one call). Then the call that worked. Each
-        // call began a back-off after the one before it.
+        // The call log says when each call began. Refused calls, one or more: a test slower than the back-off sees the next one refused too.
+        // Then the call that worked. Each call began a back-off after the one before it.
         await WaitUntilAsync(() => App.Scalar("SELECT COUNT(*) FROM call_log WHERE adventure_id = $id AND purpose = 'embedding' AND outcome = 'ok'",
             table.Id) >= 1, "the successful call in the call log");
         var calls = (await table.Admin.CallsOk(table.Id)).Calls.Where(c => c.Purpose == "embedding").OrderBy(c => c.At).ToList();
