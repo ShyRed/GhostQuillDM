@@ -145,15 +145,27 @@ export function newAdventureView() {
     el('h1', {}, t('adventures.new')),
     field(t('adventures.field.title'), title),
     field(t('adventures.field.language'), lang, t('adventures.languageFixedHint')),
-    status,
-    el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.cancel'))));
+    status);
+  const draft = keepDraft(form, 'new-adventure', {
+    saved: { title: '', language: language() },
+    read: () => ({ title: title.value, language: lang.value }),
+    write: (values) => {
+      title.value = values.title;
+      lang.value = LANGUAGES.includes(values.language) ? values.language : language();
+    },
+  });
+  form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.back'))));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
     status.replaceChildren();
     try {
-      const adventure = await api('POST', '/api/adventures', { title: title.value, language: lang.value });
-      location.hash = `#/adventures/${adventure.id}`;
+      const saved = await draft.save(async (values) => {
+        const adventure = await api('POST', '/api/adventures', values);
+        location.hash = `#/adventures/${adventure.id}`;
+      });
+      // Still being created, from this page before it was rebuilt; if that fails, the user can try again.
+      if (!saved) submit.disabled = false;
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;
@@ -240,6 +252,7 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
       adventure.state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
       el('a', { class: 'btn', href: '#/' }, t('adventures.back'))));
 
+  const settings = isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : null;
   status.dataset.status = '';
   root.append(head, status);
   if (hasDraft(`${id}/settings`) && isHost && adventure.state === 'setup') root.append(settingsWaiting(id, () => settings.show()));
@@ -250,7 +263,6 @@ export async function adventureView(app, id, { reopenBible = false } = {}) {
       el('strong', {}, t('phase.yourTurn')), ' ',
       el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
   }
-  const settings = isHost && adventure.state === 'setup' ? settingsForm(adventure, providers, reload) : null;
   // After a failed opening the bible is kept for the next start, so the host can read and edit it in Setup too.
   const bible = isHost && (adventure.state !== 'setup' || adventure.startFailure?.stage === 'opening') ? biblePanel(adventure, reopenBible) : null;
   const finished = adventure.state === 'finished';
@@ -409,12 +421,14 @@ function hostControls(adventure, characters, run, status, providers, parts, relo
     };
     const changed = () => parts.filter((part) => part && hasDraft(part.key));
     const saveAndStart = async () => {
+      let saved = false;
       for (const part of changed()) {
         // A newer saved version is replaced only from its own form, which says so.
         if (draftNewer(part.key) || !(await part.save())) {
-          await part.show();
+          await part.show(saved ? t('lifecycle.savedNotStarted') : null);
           return;
         }
+        saved = true;
       }
       await begin(true);
     };
@@ -686,9 +700,12 @@ function biblePanel(adventure, reopen) {
       // Opening it may have found a newer version.
       return saveOpen !== null && !draftNewer(key) && (await saveOpen()) !== null;
     },
-    async show() {
+    /** Leads to the editor, or to the button that opens it if it could not be loaded; `note` says what happened to the rest. */
+    async show(note) {
       if (!saveOpen) await load(edit);
+      if (note) status.append(message('error', note));
       section.scrollIntoView({ block: 'center' });
+      (body.querySelector('textarea') ?? reveal).focus({ preventScroll: true });
     },
   };
 }
