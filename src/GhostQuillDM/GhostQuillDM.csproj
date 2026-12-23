@@ -32,4 +32,17 @@
     <InternalsVisibleTo Include="GhostQuillDM.MemoryHarness" />
   </ItemGroup>
 
+  <!-- The licenses of the parts a published binary contains go along in licenses/ (#80); .NET's come from the runtime packs it is built from. -->
+  <Target Name="PublishLicenses" AfterTargets="ComputeResolvedFilesToPublishList" DependsOnTargets="ResolveRuntimePackAssets" Condition="'$(RuntimeIdentifier)' != ''">
+    <ItemGroup>
+      <_NetRuntimePack Include="@(ResolvedRuntimePack)" Condition="'%(FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_AspNetRuntimePack Include="@(ResolvedRuntimePack)" Condition="'%(FrameworkName)' == 'Microsoft.AspNetCore.App'" />
+      <_License Include="licenses\*.txt" />
+      <ResolvedFileToPublish Include="@(_License)" RelativePath="licenses/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+      <ResolvedFileToPublish Include="%(_NetRuntimePack.PackageDirectory)/LICENSE.TXT" RelativePath="licenses/dotnet-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+      <ResolvedFileToPublish Include="%(_NetRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" RelativePath="licenses/dotnet-THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
+      <ResolvedFileToPublish Include="%(_AspNetRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT" RelativePath="licenses/aspnetcore-THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
 </Project>

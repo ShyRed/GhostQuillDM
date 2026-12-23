@@ -10,6 +10,8 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/ci.yml
+    with:
+      tag: ${{ github.ref_name }}
 
   release:
     name: GitHub release and container image
@@ -40,15 +42,11 @@ jobs:
             fi
           done
           (cd release && sha256sum * > SHA256SUMS.txt)
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" release/* --generate-notes --verify-tag
       - name: Prepare image context
         run: |
           mkdir -p docker/linux-amd64 docker/linux-arm64
-          cp dist/ghostquilldm-linux-x64/* docker/linux-amd64/
-          cp dist/ghostquilldm-linux-arm64/* docker/linux-arm64/
+          cp -r dist/ghostquilldm-linux-x64/* docker/linux-amd64/
+          cp -r dist/ghostquilldm-linux-arm64/* docker/linux-arm64/
           chmod +x docker/linux-*/GhostQuillDM
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -61,6 +59,7 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/ghostquilldm
+          # A normal release also gets "latest", a pre-release only its own version.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -72,3 +71,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # Last, so that a failed image leaves no release behind. A tag with a hyphen (v1.2.3-rc.1) is a pre-release, as for the image's tags.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          options=(--generate-notes --verify-tag)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" release/* "${options[@]}"
