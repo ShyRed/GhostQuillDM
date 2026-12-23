@@ -38,6 +38,7 @@ language that says "fake-chapter-summary" and names the chapter's number and rou
 one that says "fake-synopsis" and how many chapters it read. A chapter whose record holds "chapter-fail" gets HTTP 500 (the outbox retries it).
 A model whose name contains "no-max-tokens" refuses max_tokens with HTTP 400, as OpenAI's o-series and GPT-5 are reported to (#82), and answers a
 request with max_completion_tokens.
+A model whose name contains "no-bounds" refuses a json_schema with minimum, maximum or maxItems with HTTP 400, as Anthropic's API does (#86).
 Every reply names the requested model, except for a model named "wrong-model": that is answered by "fake-loaded-model", as LM Studio
 answers an unknown model with the one it has loaded (for trying the provider test's warning).
 POST /v1/embeddings (#24) answers as LM Studio does: a vector per input, in order, usage 0. A vector is the input's words (lower case, without
@@ -182,6 +183,17 @@ def instance_of(schema):
     if "enum" in schema:
         return schema["enum"][-1]
     return "Willkommen, Reisende! (fake-json)"
+
+
+def bounds_refusal(schema):
+    """Anthropic's words (#86) for the first number bound in a schema or one inside it; None without any."""
+    kind = schema.get("type")
+    found = [key for key in ("maximum", "minimum", "maxItems") if key in schema]
+    if found:
+        named = f"properties {', '.join(found)} are" if len(found) > 1 else f"property '{found[0]}' is"
+        return f"response_format.json_schema.schema: For '{kind}' type, {named} not supported"
+    children = [*schema.get("properties", {}).values(), *([schema["items"]] if "items" in schema else [])]
+    return next((refusal for refusal in map(bounds_refusal, children) if refusal), None)
 
 
 def schema_in_prompt(messages):
@@ -478,6 +490,11 @@ class Handler(BaseHTTPRequestHandler):
             # LM Studio's answer to a response_format type it does not take.
             self.answer(400, {"error": "'response_format.type' must be 'json_schema' or 'text'"})
             return
+        if kind == "json_schema" and "no-bounds" in body.get("model", ""):
+            refusal = bounds_refusal(body["response_format"]["json_schema"]["schema"])
+            if refusal:
+                self.answer(400, {"error": {"code": "invalid_request_error", "message": refusal, "type": "invalid_request_error", "param": None}})
+                return
         if is_archivist(messages):
             time.sleep(ARCHIVIST_DELAY)
             if "archivist-fail" in messages[-1].get("content", ""):

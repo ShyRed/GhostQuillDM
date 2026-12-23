@@ -12,9 +12,12 @@ function label(prefix, value) {
   return text === key ? value : text;
 }
 
+/** Outcomes that are no failures: the app cancelled the call, or the server refused a form of it and it was repeated in another (ADR-0020). */
+const NOT_FAILED = ['cancelled', 'json_mode_unsupported', 'token_cap_unsupported', 'schema_bounds_unsupported'];
+
 function outcomeBadge(outcome) {
   if (outcome === 'ok') return el('span', { class: 'badge badge-active' }, t('calls.outcome.ok'));
-  if (outcome === 'cancelled' || outcome === 'json_mode_unsupported' || outcome === 'token_cap_unsupported') {
+  if (NOT_FAILED.includes(outcome)) {
     return el('span', { class: 'badge badge-pending' }, label('calls.outcome', outcome));
   }
   return el('span', { class: 'badge badge-locked', title: errorText(outcome) }, outcome);

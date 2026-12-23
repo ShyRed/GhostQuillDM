@@ -133,7 +133,8 @@ public sealed record MemoryScan(IReadOnlyList<StoryText> Texts, MemoryCounts Cou
     {
         // A try the server refused and the gateway repeated in another way (ADR-0020) is a call, but no failed one.
         await using var command = connection.Command("""
-            SELECT purpose, COUNT(*), SUM(outcome NOT IN ('ok', 'json_mode_unsupported', 'token_cap_unsupported')), SUM(COALESCE(prompt_tokens, 0)), SUM(COALESCE(completion_tokens, 0)),
+            SELECT purpose, COUNT(*), SUM(outcome NOT IN ('ok', 'json_mode_unsupported', 'token_cap_unsupported', 'schema_bounds_unsupported')),
+                   SUM(COALESCE(prompt_tokens, 0)), SUM(COALESCE(completion_tokens, 0)),
                    SUM(COALESCE(reasoning_tokens, 0)), SUM(usage_estimated), CAST(AVG(latency_ms) AS INTEGER), MAX(latency_ms), SUM(latency_ms)
             FROM call_log WHERE adventure_id = $id GROUP BY purpose ORDER BY purpose
             """).With("$id", adventureId);

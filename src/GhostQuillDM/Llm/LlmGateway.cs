@@ -48,6 +48,13 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// </summary>
     private readonly ConcurrentDictionary<(long ProviderId, string BaseUrl, string Model), TokenCapParameter> _capParameters = new();
 
+    /// <summary>
+    /// The providers, base URLs and models whose server refused a schema with number bounds and answered the same call without them (#86): later
+    /// <c>json_schema</c> calls go without at once. Kept in memory only, like <see cref="_jsonModes"/>, and never taken back during a run: a server that
+    /// refuses a schema without bounds would refuse it with them too.
+    /// </summary>
+    private readonly ConcurrentDictionary<(long ProviderId, string BaseUrl, string Model), bool> _withoutNumberBounds = new();
+
     private static (long ProviderId, string BaseUrl, string Model) KeyOf(LlmTarget target) =>
         (target.ProviderId, target.Endpoint.BaseUrl, target.Endpoint.Model);
 
@@ -61,6 +68,15 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         if (cap.Repeated)
         {
             _capParameters[KeyOf(target)] = cap.Parameter;
+        }
+    }
+
+    /// <summary>After a JSON chat's call the server answered: if its schema went without the bounds it has, later ones do from the start.</summary>
+    private void RememberBounds(LlmTarget target, string mode, JsonSchemas schema)
+    {
+        if (mode == JsonModes.JsonSchema && schema.BoundsDropped)
+        {
+            _withoutNumberBounds[KeyOf(target)] = true;
         }
     }
 
@@ -209,7 +225,10 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// reply tolerantly: a <c>```json</c> fence is stripped and the outermost <c>{…}</c> taken.</item>
     /// <item>A server that refuses the parameter <paramref name="maxTokens"/> is sent in gets the same call once more with the other one, in the
     /// same mode, as a streamed call does (<see cref="TokenCap"/>); neither refusal is taken for the other.</item>
-    /// <item>A 400 or 422 about the schema itself (not the format's type) fails as <c>invalid_schema</c> and is not remembered.</item>
+    /// <item>A 400 or 422 about the schema itself (not the format's type) steps down no mode. If the schema has number bounds
+    /// (<see cref="JsonSchema.HasNumberBounds"/>), the call is repeated, at most once per chat, with <c>response_format</c>'s schema without them, as
+    /// Anthropic's API needs it (#86); once that is answered, it is remembered per provider and model. The prompt and the check keep the bounds, so a
+    /// reply out of bounds gets the retry below. A schema refused without bounds fails as <c>invalid_schema</c>, and nothing is remembered.</item>
     /// <item>A reply that does not match the schema (checked by <see cref="JsonSchema.Validate"/>) gets one retry that tells the model what
     /// was wrong; if that fails too, <c>invalid_json_reply</c>.</item>
     /// </list>
@@ -220,8 +239,8 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     /// Every HTTP call is its own call log entry, marked with its mode and, for the retry, <see cref="LlmCallInfo.Retry"/>. Each call
     /// ends as <c>timeout</c> after <paramref name="callTimeout"/> (default <c>GhostQuill:LlmCallTimeout</c>), and a reply that stalls
     /// after its headers after the idle timeout, so a JSON chat can never hold its provider's slot for ever.
-    /// <paramref name="validation"/>, if given, is what the reply is checked against instead of <paramref name="schema"/> (which the server and
-    /// the prompt still get), e.g. <see cref="JsonSchema.WithoutBounds"/> for a caller that drops out-of-bounds values one by one.
+    /// <paramref name="validation"/>, if given, is what the reply is checked against instead of <paramref name="schema"/> (which the server, as far
+    /// as it takes the bounds, and the prompt still get), e.g. <see cref="JsonSchema.WithoutBounds"/> for a caller that drops out-of-bounds values one by one.
     /// </summary>
     public async Task<JsonChatResult<T>> ChatJsonAsync<T>(LlmTarget target, LlmJobPriority priority, LlmCallInfo call, string language,
         IReadOnlyList<ChatMessage> messages, JsonSchema schema, JsonTypeInfo<T> typeInfo, int? maxTokens = null, TimeSpan? callTimeout = null,
@@ -229,7 +248,7 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
     {
         var enqueued = clock.GetTimestamp();
         var limit = callTimeout ?? options.Value.LlmCallTimeout;
-        var schemas = new JsonSchemas(schema, validation ?? schema);
+        var schemas = new JsonSchemas(schema, schema, validation ?? schema);
         return await queue.RunAsync(new LlmJob(target.ProviderId, priority, call.AdventureId),
             token => JsonChainAsync(target, call, language, messages, schemas, typeInfo, maxTokens, limit, clock.GetElapsedTime(enqueued), token), ct);
     }
@@ -368,8 +387,13 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         }
     }
 
-    /// <summary>The schema the server and the prompt get, and the one a reply is checked against.</summary>
-    private sealed record JsonSchemas(JsonSchema Sent, JsonSchema Checked);
+    /// <summary>The schema in the prompt, the one in <c>response_format</c> (the same, or without its number bounds), and the one a reply is checked against.</summary>
+    private sealed record JsonSchemas(JsonSchema Prompted, JsonSchema Sent, JsonSchema Checked)
+    {
+        public bool BoundsDropped => Prompted.HasNumberBounds && !Sent.HasNumberBounds;
+
+        public JsonSchemas WithoutNumberBounds() => this with { Sent = Sent.WithoutNumberBounds() };
+    }
 
     private async Task<JsonChatResult<T>> JsonChainAsync<T>(LlmTarget target, LlmCallInfo call, string language, IReadOnlyList<ChatMessage> messages,
         JsonSchemas schema, JsonTypeInfo<T> typeInfo, int? maxTokens, TimeSpan callTimeout, TimeSpan queued, CancellationToken ct)
@@ -377,7 +401,11 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         var key = KeyOf(target);
         var cap = CapFor(target, maxTokens);
         var mode = _jsonModes.GetValueOrDefault(key, JsonModes.JsonSchema);
-        var prompt = WithSchema(messages, schema.Sent, language);
+        var prompt = WithSchema(messages, schema.Prompted, language);
+        if (_withoutNumberBounds.ContainsKey(key))
+        {
+            schema = schema.WithoutNumberBounds();
+        }
         JsonAttempt<T> first;
         while (true)
         {
@@ -397,8 +425,14 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
                 _jsonModes[key] = mode;
                 queued = TimeSpan.Zero;
             }
+            catch (LlmException ex) when (RefusesBounds(ex, mode, schema))
+            {
+                schema = schema.WithoutNumberBounds();
+                queued = TimeSpan.Zero;
+            }
         }
         RememberCap(target, cap);
+        RememberBounds(target, mode, schema);
         if (first.Error is null)
         {
             return new JsonChatResult<T>(first.Value!, mode, Retried: false, first.Completion.Model);
@@ -411,8 +445,22 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             new("assistant", first.Completion.Content),
             new("user", PromptTemplates.Render(language, "json-retry", new Dictionary<string, string> { ["error"] = first.Error })),
         ];
-        var second = await JsonCallAsync(target, call with { Retry = true }, retry, schema, typeInfo, cap with { Repeated = true }, callTimeout, mode, TimeSpan.Zero,
-            ct);
+        JsonAttempt<T> second;
+        while (true)
+        {
+            try
+            {
+                second = await JsonCallAsync(target, call with { Retry = true }, retry, schema, typeInfo, cap with { Repeated = true }, callTimeout, mode,
+                    TimeSpan.Zero, ct);
+                break;
+            }
+            catch (LlmException ex) when (RefusesBounds(ex, mode, schema))
+            {
+                // The first call's server took them; this one's, behind the same address, does not.
+                schema = schema.WithoutNumberBounds();
+            }
+        }
+        RememberBounds(target, mode, schema);
         if (second.Error is null)
         {
             return new JsonChatResult<T>(second.Value!, mode, Retried: true, second.Completion.Model);
@@ -441,6 +489,11 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
             catch (LlmException ex) when (RejectsMode(ex, mode))
             {
                 record.Fail(ex, CallOutcomes.JsonModeUnsupported);
+                throw;
+            }
+            catch (LlmException ex) when (RefusesBounds(ex, mode, schema))
+            {
+                record.Fail(ex, CallOutcomes.SchemaBoundsUnsupported);
                 throw;
             }
             catch (LlmException ex) when (RejectsSchema(ex, mode))
@@ -534,6 +587,14 @@ public sealed partial class LlmGateway(LlmClient client, LlmJobQueue queue, Call
         mode == JsonModes.JsonSchema
         && failure is { Code: LlmErrors.HttpError, Status: 400 or 422 }
         && SchemaWord().IsMatch(failure.Message);
+
+    /// <summary>
+    /// Whether the call is worth repeating without the schema's number bounds (#86): the server refused the schema, and what it was sent has some.
+    /// Which keyword it blames does not matter, as Anthropic names one kind at a time and others use their own words. False once they are dropped, so
+    /// a chat does it at most once.
+    /// </summary>
+    private static bool RefusesBounds(LlmException failure, string mode, JsonSchemas schema) =>
+        schema.Sent.HasNumberBounds && RejectsSchema(failure, mode) && !RejectsMode(failure, mode);
 
     /// <summary>A server's words for "this response_format type is not supported", the type in quotes or backticks or bare.</summary>
     [GeneratedRegex(

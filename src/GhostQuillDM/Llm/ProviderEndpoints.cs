@@ -70,7 +70,7 @@ public static class ProviderEndpoints
         providers.MapPost("/{id:long}/test-embeddings", TestEmbeddings);
     }
 
-    /// <summary>The schema of the structured-output test: a string, an enum and a bounded integer, all enforced by grammar where supported.</summary>
+    /// <summary>The schema of the structured-output test: a string, an enum and a bounded integer, all enforced by grammar where supported (Anthropic refuses the bounds, #86).</summary>
     internal static readonly JsonSchema JsonTestSchema = JsonSchema.Object(
         ("greeting", JsonSchema.String("One short sentence greeting the adventurers.")),
         ("mood", JsonSchema.Enum("The mood of the greeting.", "calm", "eager", "grim")),

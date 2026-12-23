@@ -514,6 +514,7 @@
   "calls.outcome.cancelled": "cancelled",
   "calls.outcome.json_mode_unsupported": "JSON mode not supported",
   "calls.outcome.token_cap_unsupported": "token limit parameter not supported",
+  "calls.outcome.schema_bounds_unsupported": "schema bounds not supported",
   "calls.detailTitle": "Call #{id}",
   "calls.purposeLabel": "Purpose",
   "calls.outcomeLabel": "Outcome",

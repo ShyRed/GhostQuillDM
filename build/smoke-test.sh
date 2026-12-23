@@ -81,7 +81,7 @@ failed_calls() {
   timeout -k 5 20 "$PYTHON" - "$db" >&3 2>/dev/null <<'PY' || echo "(the call log could not be read)" >&3
 import re, sqlite3, sys
 LIMIT = 40
-FAILED = "outcome NOT IN ('ok', 'cancelled', 'json_mode_unsupported', 'token_cap_unsupported')"
+FAILED = "outcome NOT IN ('ok', 'cancelled', 'json_mode_unsupported', 'token_cap_unsupported', 'schema_bounds_unsupported')"
 db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
 (calls, failed) = db.execute(f"SELECT COUNT(*), COALESCE(SUM({FAILED}), 0) FROM call_log").fetchone()
 rows = db.execute(f"SELECT at, purpose, adventure_id, round, outcome, http_status, error FROM call_log WHERE {FAILED} ORDER BY id DESC LIMIT {LIMIT}").fetchall()
@@ -464,6 +464,18 @@ grep -q '"mode":"json_schema"' "$WORK/cap-json.json" || fail "the JSON chat was 
 for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_schema".*"outcome":"token_cap_unsupported"' && break; sleep 0.2; done
 curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_schema".*"outcome":"token_cap_unsupported"' \
   || fail "the refused max_tokens is not in the call log"
+
+echo "== schema bounds: a model that refuses minimum, maximum and maxItems gets the schema without them, as strict json_schema (#86)"
+curl -fsS -b "$JAR" "${JSON[@]}" \
+  -d "{\"name\":\"fake-bounds\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-no-bounds\"}" \
+  "$URL/api/admin/providers" >"$WORK/provider4.json"
+PROVIDER4_ID="$(sed -E 's/.*"id":([0-9]+).*/\1/' "$WORK/provider4.json")"
+CURL_MAX_TIME=$SLOW_TIME curl -fsS -b "$JAR" -X POST "$URL/api/admin/providers/${PROVIDER4_ID}/test-json" | tee "$WORK/bounds-json.json"
+echo
+grep -q '"mode":"json_schema"' "$WORK/bounds-json.json" || fail "the JSON chat was not repeated without the schema's bounds in its mode"
+for _ in $(seq 1 50); do curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_schema".*"outcome":"schema_bounds_unsupported"' && break; sleep 0.2; done
+curl -fsS -b "$JAR" "$URL/api/admin/calls" | grep_q '"jsonMode":"json_schema".*"outcome":"schema_bounds_unsupported"' \
+  || fail "the refused schema bounds are not in the call log"
 
 echo "== condensed actions: a long action is condensed by the utility model and the DM turn reads it (#23, new JSON paths under AOT)"
 LAST_ID="$(sed -nE 's/^id: ([0-9]+)/\1/p' "$ROUNDS" | tail -n 1 | tr -d '\r')"

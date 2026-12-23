@@ -76,7 +76,8 @@ public static class ArchivistSchema
 
     /// <summary>
     /// The schema, using only what local servers enforce by grammar (docs/research/local-llm-servers.md §2): integer bounds, string enums,
-    /// <c>maxItems</c>, every property required and no others. String lengths are not enforceable there; the server checks them.
+    /// <c>maxItems</c>, every property required and no others. String lengths are not enforceable there; the server checks them. A provider that
+    /// refuses the integer bounds and <c>maxItems</c>, as Anthropic does, gets the schema without them (<see cref="JsonSchema.WithoutNumberBounds"/>).
     /// </summary>
     public static readonly JsonSchema Schema = JsonSchema.Object(
         ("round_summary", JsonSchema.String("A few sentences: what happened in this round.")),
@@ -121,7 +122,8 @@ public static class ArchivistSchema
     /// <summary>
     /// The schema's shape without its bounds (<see cref="JsonSchema.WithoutBounds"/>): what a reply is checked against, so that
     /// <see cref="ArchivistRules"/> drops an operation out of bounds (an importance of 11, a 13th fact, an unknown visibility) instead of the
-    /// whole reply being refused. The server still gets <see cref="Schema"/>, whose bounds its grammar enforces.
+    /// whole reply being refused. The provider still gets <see cref="Schema"/>, whose bounds its grammar
+    /// enforces if it takes them.
     /// </summary>
     public static readonly JsonSchema Shape = Schema.WithoutBounds();
 }
