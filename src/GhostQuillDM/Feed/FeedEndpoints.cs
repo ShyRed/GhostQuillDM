@@ -31,6 +31,8 @@ public static class FeedEndpoints
         var adventures = app.MapGroup("/api/adventures").RequireAuthorization(Policies.Active);
         adventures.MapGet("/{id:long}/events", Events);
         adventures.MapPost("/{id:long}/ooc", PostOoc).RequireRateLimiting(OocRateLimit);
+        adventures.MapGet("/{id:long}/ooc", OlderOoc);
+        adventures.MapGet("/{id:long}/story", Story);
     }
 
     /// <summary>
@@ -60,6 +62,45 @@ public static class FeedEndpoints
     {
         var outcome = await feed.PostOocAsync(UserId(http), id, request.Text, ct);
         return outcome.Value is { } posted ? TypedResults.Created((string?)null, new OocPostResponse(posted.Id)) : Problem(outcome);
+    }
+
+    /// <summary>
+    /// A slice of the story (ADR-0032): <c>?last=3</c>, <c>?before={round}&amp;count=10</c> (count is 10 without it) or <c>?chapterOf={round}</c>. Any
+    /// other combination, a value that is no number, or a number of rounds outside 1 to <see cref="StorySlices.MaxRounds"/>, is an
+    /// <c>invalid_request</c>. They come as text, so that one that cannot be read gets that answer too.
+    /// </summary>
+    private static async Task<Results<Ok<StorySlice>, JsonHttpResult<ApiError>>> Story(
+        long id, string? last, string? before, string? count, string? chapterOf, HttpContext http, StoryStore story, CancellationToken ct)
+    {
+        StoryRange? range = (last, before, count, chapterOf) switch
+        {
+            ({ } text, null, null, null) when TryRounds(text, out var rounds) => new StoryRange.Last(rounds),
+            (null, { } text, null, null) when TryNumber(text, out var round) => new StoryRange.Before(round, StorySlices.MaxRounds),
+            (null, { } text, { } many, null) when TryNumber(text, out var round) && TryRounds(many, out var rounds) => new StoryRange.Before(round, rounds),
+            (null, null, null, { } text) when TryNumber(text, out var round) => new StoryRange.ChapterOf(round),
+            _ => null,
+        };
+        if (range is null)
+        {
+            return Problem(Outcome<StorySlice>.Fail(Failure.Invalid, FeedErrors.InvalidRequest));
+        }
+        var outcome = await story.SliceAsync(UserId(http), id, range, ct);
+        return outcome.Value is { } slice ? TypedResults.Ok(slice) : Problem(outcome);
+
+        static bool TryNumber(string text, out int number) => int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out number);
+        static bool TryRounds(string text, out int rounds) => TryNumber(text, out rounds) && rounds is >= 1 and <= StorySlices.MaxRounds;
+    }
+
+    /// <summary>The <see cref="StorySlices.OocMessages"/> OOC messages before event <paramref name="before"/>, for paging back from a slice's.</summary>
+    private static async Task<Results<Ok<OocPage>, JsonHttpResult<ApiError>>> OlderOoc(
+        long id, string? before, HttpContext http, StoryStore story, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(before) || !TryCursor(before, out var eventId))
+        {
+            return Problem(Outcome<OocPage>.Fail(Failure.Invalid, FeedErrors.InvalidEventId));
+        }
+        var outcome = await story.OocAsync(UserId(http), id, eventId, ct);
+        return outcome.Value is { } page ? TypedResults.Ok(page) : Problem(outcome);
     }
 
     private static SseItem<string> ToSse(FeedEvent e) => new(e.Data, e.Type)

@@ -24,6 +24,9 @@ public static class FeedErrors
     public const string AdventureFinished = "adventure_finished";
     public const string InvalidEventId = "invalid_event_id";
     public const string TooManyStreams = "too_many_streams";
+
+    /// <summary>A story slice was asked for with parameters that do not go together, or for too many rounds.</summary>
+    public const string InvalidRequest = "invalid_request";
 }
 
 /// <summary>

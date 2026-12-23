@@ -114,7 +114,14 @@ public sealed class AdventureStore(Db db)
     public async Task<AdventureRole> RoleAsync(long adventureId, long userId, CancellationToken ct = default)
     {
         await using var connection = await db.OpenAsync(ct);
-        await using var command = connection.Command($"SELECT {Role} FROM adventures a WHERE a.id = $id")
+        return await RoleAsync(connection, null, adventureId, userId, ct);
+    }
+
+    /// <summary>The user's role as the caller's transaction sees it, for a read that must not answer with anything newer than the role.</summary>
+    internal static async Task<AdventureRole> RoleAsync(SqliteConnection connection, SqliteTransaction? transaction, long adventureId, long userId,
+        CancellationToken ct)
+    {
+        await using var command = connection.Command($"SELECT {Role} FROM adventures a WHERE a.id = $id", transaction)
             .With("$id", adventureId).With("$user", userId);
         return AdventureText.ParseRole(await command.ExecuteScalarAsync(ct) as string);
     }
