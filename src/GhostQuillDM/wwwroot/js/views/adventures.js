@@ -1,7 +1,7 @@
 import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
-import { confirmButton, el, field, message } from '../dom.js';
-import { draftNewer, draftOpen, dropIfGone, hasDraft, keepDraft, settleDrafts, settleDraftsByList, waitingDraft, whileShown } from '../drafts.js';
+import { announce, confirmButton, el, field, message } from '../dom.js';
+import { draftNewer, draftOpen, dropIfGone, hasDraft, keepDraft, settleDrafts, settleDraftsByList, tellNote, waitingDraft, whileShown } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
@@ -699,6 +699,7 @@ function invitePanel(adventure, run) {
       try {
         await navigator.clipboard.writeText(adventure.inviteCode);
         copy.textContent = t('adventures.copied');
+        announce(t('adventures.copied'));
       } catch { /* clipboard refused; the code is still visible */ }
     } }, t('adventures.copy'))
     : null;
@@ -822,6 +823,8 @@ function settingsWaiting(id, go) {
   const node = el('div', { class: 'msg msg-info draft-note' },
     el('p', {}, t('draft.settings')),
     el('button', { type: 'button', class: 'btn btn-small', onclick: go }, t('draft.toSettings')));
+  // Told when the page is shown; what happens to the changes after that, the form tells.
+  tellNote(`${id}/settings above`, node, t('draft.settings'));
   whileShown(node, () => { node.hidden = !hasDraft(`${id}/settings`); });
   return node;
 }
@@ -899,6 +902,7 @@ function settingsForm(adventure, providers, reload) {
   const saved = settingsValues(adventure);
   const draft = keepDraft(form, key, {
     saved,
+    returnTold: true,
     read: () => ({
       ...Object.fromEntries(Object.entries(inputs).map(([name, node]) => [name, node.value])),
       attributes: [...attributeList.querySelectorAll('input')].map((i) => i.value).filter((v) => v.trim() !== ''),

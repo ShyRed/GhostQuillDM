@@ -3,7 +3,7 @@
 // sessionStorage (per tab; without site data only the memory is left), under keys that start with the adventure's id, e.g. `12/settings` or
 // `12/characters/3/details`. They belong to one signed-in session of the browser: `gq.session` in localStorage changes whenever someone
 // signs out or another user signs in, and drafts of an older session are dropped, in every tab. A session that only expired leaves them.
-import { confirmButton, el } from './dom.js';
+import { announce, confirmButton, el } from './dom.js';
 import { t } from './i18n.js';
 
 const DRAFTS_KEY = 'gq.drafts';
@@ -20,6 +20,25 @@ let session = null;
 const forms = new Map();
 // What to call when the drafts change, by the node it is for (see whileShown).
 const shown = new Map();
+
+// The notes about drafts that screen readers were told, by what they are about, each with the node that shows it.
+const told = new Map();
+
+/**
+ * Has screen readers told what the note `node` says (`text`, null when it says nothing), once: not again while it stays, nor when a rebuild of
+ * the page puts the same note there again. A note made for a page still being built is told when it is on the page, if it gets there.
+ */
+export function tellNote(about, node, text) {
+  const before = told.get(about);
+  if (text === null) {
+    told.delete(about);
+    return;
+  }
+  told.set(about, { node, text });
+  if (before?.text === text && before.node.isConnected) return;
+  if (node.isConnected) announce(text);
+  else setTimeout(() => { if (node.isConnected && told.get(about)?.node === node && told.get(about).text === text) announce(text); });
+}
 
 function read(area, key) {
   try { return globalThis[area].getItem(key); } catch { return null; }
@@ -191,9 +210,9 @@ function fitted(values, like) {
  * `save(send)` saves: `send(values)` sends them and returns the version saved (nothing when the form is done with). It resolves to whether
  * they were saved: if another version was saved since the draft began, it only says so, and the next save replaces that one. A draft kept by
  * another version of the app may not fit the form: see {@link fitted}.
- * `close()` remembers that the user closed the form without saving.
+ * `close()` remembers that the user closed the form without saving. `returnTold`: the page itself tells that the changes are back.
  */
-export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest }) {
+export function keepDraft(form, key, { saved, read: readForm, write: writeForm, latest, returnTold = false }) {
   const text = el('p');
   const discard = confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
     setSaved(base);
@@ -215,13 +234,14 @@ export function keepDraft(form, key, { saved, read: readForm, write: writeForm, 
     clean = readForm();
   }
 
-  /** The page changes only with the state, never with each key press: it is a live region, which screen readers read out. */
+  /** The note changes only with the state, never with each key press, and each state is announced. */
   function show(next) {
     if (next === state) return;
     state = next;
     note.hidden = next === '';
     text.textContent = next === '' ? '' : t(`draft.${next}`);
     discard.hidden = next === 'discarded';
+    tellNote(key, note, next === '' || (next === 'restored' && returnTold) ? null : text.textContent);
   }
 
   const isNewer = () => state === 'newer' || state === 'newerAgain';
@@ -320,7 +340,10 @@ export function waitingDraft(key, open) {
   const node = el('div', { class: 'msg msg-info draft-note' },
     el('p', {}, t('draft.waiting')),
     el('button', { type: 'button', class: 'btn btn-small', onclick: open }, t('draft.continue')));
-  const update = () => { node.hidden = !hasDraft(key); };
+  const update = () => {
+    node.hidden = !hasDraft(key);
+    tellNote(`${key} waiting`, node, node.hidden ? null : t('draft.waiting'));
+  };
   update();
   return { node, update };
 }

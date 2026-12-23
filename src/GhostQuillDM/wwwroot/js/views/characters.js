@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { confirmButton, el, field, message } from '../dom.js';
-import { draftOpen, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDraft } from '../drafts.js';
+import { draftOpen, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
@@ -140,6 +140,15 @@ function attributeSteppers(adventure) {
   };
 }
 
+/** In the builder: the settings have unsaved changes, which the new character does not use. */
+function savedSettingsNote(adventureId) {
+  const node = el('div', { class: 'msg msg-info draft-note' },
+    el('p', {}, t('characters.savedSettings')),
+    el('a', { class: 'btn btn-small', href: `#/adventures/${adventureId}` }, t('draft.toSettings')));
+  tellNote(`${adventureId}/settings builder`, node, t('characters.savedSettings'));
+  return node;
+}
+
 /** The character builder: the player-owned fields and one value per attribute of the adventure. */
 export async function characterBuilderView(app, adventureId) {
   const [adventure, characters] = await Promise.all([
@@ -157,11 +166,7 @@ export async function characterBuilderView(app, adventureId) {
     // Attribute values can be re-set only in Setup; a character built later keeps them as built.
     el('p', { class: 'muted' }, t(adventure.state === 'setup' ? 'characters.builderIntro' : 'characters.builderIntroLater', { title: adventure.title })),
     // The attributes and HP come from the settings as they are saved.
-    adventure.state === 'setup' && hasDraft(`${adventureId}/settings`)
-      ? el('div', { class: 'msg msg-info draft-note' },
-        el('p', {}, t('characters.savedSettings')),
-        el('a', { class: 'btn btn-small', href: `#/adventures/${adventureId}` }, t('draft.toSettings')))
-      : null,
+    adventure.state === 'setup' && hasDraft(`${adventureId}/settings`) ? savedSettingsNote(adventureId) : null,
     ...details.nodes,
     steppers.node,
     el('p', { class: 'muted' }, t('characters.startingHp', { hp: adventure.maxHp })),
