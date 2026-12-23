@@ -3,7 +3,6 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using GhostQuillDM.Tests.Infrastructure;
-using Microsoft.Data.Sqlite;
 
 namespace GhostQuillDM.Tests;
 
@@ -175,13 +174,18 @@ public sealed class SettingsChangeTests : IDisposable
     [InlineData("""{"premise":{"to":"x"}}""")]
     [InlineData("""{"providerId":{"from":null}}""")]
     [InlineData("""{"premise":"x"}""")]
+    [InlineData("""{"premise":null}""")]
+    [InlineData("""{"providerId":null}""")]
+    [InlineData("""{"premise":{"from":"","to":"x","form":"y"}}""")]
     public async Task A_misspelt_setting_or_half_a_change_is_refused(string json)
     {
         var (admin, _) = await _app.Admin();
+        var providerId = await AddProvider(admin, "Local");
         var id = (await admin.CreateAdventureOk()).Id;
 
         Assert.Equal(HttpStatusCode.BadRequest, (await ChangeRaw(admin, id, json)).StatusCode);
-        Assert.Equal(("", "en"), ((await admin.GetAdventure(id)).Premise, (await admin.GetAdventure(id)).Language));
+        var after = await admin.GetAdventure(id);
+        Assert.Equal(("", "en", providerId), (after.Premise, after.Language, after.ProviderId));
     }
 
     [Fact]
@@ -197,13 +201,7 @@ public sealed class SettingsChangeTests : IDisposable
 
         var player = await Change(bob, adventure.Id, change);
         var outsider = await Change(admin, adventure.Id, change);
-        using (var connection = new SqliteConnection($"Data Source={_app.DatabasePath}"))
-        {
-            connection.Open();
-            using var start = connection.CreateCommand();
-            start.CommandText = "UPDATE adventures SET state = 'active'";
-            start.ExecuteNonQuery();
-        }
+        _app.SetState(adventure.Id, "active");
         var started = await Change(alice, adventure.Id, change);
 
         Assert.Equal((HttpStatusCode.Forbidden, "not_host"), (player.StatusCode, await player.ErrorCode()));
@@ -231,5 +229,23 @@ public sealed class SettingsChangeTests : IDisposable
         // A deleted provider is no longer anyone's last one.
         (await admin.DeleteAsync($"/api/admin/providers/{second}")).EnsureSuccessStatusCode();
         Assert.Equal(first, (await alice.CreateAdventureOk()).ProviderId);
+    }
+
+    [Fact]
+    public async Task A_new_adventure_takes_the_provider_of_its_hosts_newest_adventure_that_has_one()
+    {
+        var (admin, _) = await _app.Admin();
+        var first = await AddProvider(admin, "Local");
+        var older = await admin.CreateAdventureOk();
+        var second = await AddProvider(admin, "Remote");
+        var newer = await admin.CreateAdventureOk();
+        await Saved(await Change(admin, newer.Id, ("providerId", Set(first, second))));
+
+        var newest = await admin.CreateAdventureOk();
+        Assert.Equal((first, second), ((await admin.GetAdventure(older.Id)).ProviderId, newest.ProviderId));
+
+        // The newest one has none now, so the one before it counts.
+        await Saved(await Change(admin, newest.Id, ("providerId", Set(second, null))));
+        Assert.Equal(second, (await admin.CreateAdventureOk()).ProviderId);
     }
 }

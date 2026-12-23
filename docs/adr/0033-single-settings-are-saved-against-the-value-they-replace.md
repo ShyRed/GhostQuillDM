@@ -6,11 +6,11 @@
 
 - The stored value is still `from`: the setting changes.
 - The stored value is already `to`: nothing to do. Both wanted the same, or a request is repeated because its answer was lost.
-- Anything else: somebody else changed it. The whole request is refused with 409 `settings_changed`, and `fields` names these settings. Nothing is saved, so the client can show the other version and ask, for exactly those settings.
+- Anything else: somebody else changed it. The whole request is refused with 409 `settings_changed`, and `fields` names these settings. Nothing is saved, so the client can ask for exactly those settings. The answer has only their names; to show the other version, the client loads the adventure again.
 
 The changed settings are then checked together with the ones that stay, by the same rules as a `PUT`. An attribute range whose two ends were changed by two people is refused if they no longer fit together.
 
-**Both values have to be sent, a null as null, and an unknown name is refused** (400). A partial update that ignores what it does not understand would answer "saved" to a misspelt setting, and read a dropped `to` as "clear this". The unset provider is the one setting that is really null.
+**Both values have to be sent, a null as null, and an unknown name or a plain null instead of a change is refused** (400). A partial update that ignores what it does not understand would answer "saved" to a misspelt setting, and read a dropped `to` as "clear this". The unset provider is the one setting that is really null. Responses leave nulls out, so a client that reads it from the adventure has to send `"from": null` itself. The language is fixed when the adventure is created; it is no setting here, so naming it is refused like any unknown name.
 
 ## Considered
 
@@ -21,6 +21,7 @@ The changed settings are then checked together with the ones that stay, by the s
 ## Consequences
 
 - No migration: the comparison needs only what is stored anyway.
+- A repeated request wins again if somebody has put back exactly the old value in between: the comparison cannot tell that from "not changed yet". A version number could, but this needs a lost answer, a revert and a repeat. A client should therefore not repeat a change by itself long afterwards.
 - A long premise is sent twice. That is at most 4,000 characters.
 - Texts are compared as they are stored (trimmed), and with line breaks treated alike, because browsers may send them back differently.
 - The provider (`PUT …/provider`) and the turn deadline keep their own endpoints, which also work after the start.

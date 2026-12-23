@@ -4,9 +4,17 @@ namespace GhostQuillDM.Adventures;
 
 /// <summary>
 /// One changed setting: the value the host saw (<see cref="From"/>) and the new one. Both must be sent, a null as null: a client that drops
-/// one is told (400) instead of clearing a setting by accident.
+/// one is told (400) instead of clearing a setting by accident. A struct, so that a plain null in place of a change is malformed as well (400)
+/// and cannot be taken for a setting left out, which is <c>default</c>. The constructor is named because the serializer would otherwise take
+/// a struct's empty one, which marks nothing as sent.
 /// </summary>
-public sealed record SettingChange<T>([property: JsonRequired] T? From, [property: JsonRequired] T? To);
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+[method: JsonConstructor]
+public readonly record struct SettingChange<T>([property: JsonRequired] T? From, [property: JsonRequired] T? To)
+{
+    /// <summary>False for a setting the request leaves out.</summary>
+    internal bool IsSent { get; } = true;
+}
 
 /// <summary>
 /// The settings the host changes in Setup (<c>PATCH /api/adventures/{id}</c>, ADR-0033); one left out stays as it is. A name that is not a
@@ -14,19 +22,19 @@ public sealed record SettingChange<T>([property: JsonRequired] T? From, [propert
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record AdventureSettingsChanges(
-    SettingChange<string>? Title = null,
-    SettingChange<string>? Premise = null,
-    SettingChange<string>? Genre = null,
-    SettingChange<string>? Tone = null,
-    SettingChange<string>? Lines = null,
-    SettingChange<string>? Veils = null,
-    SettingChange<long?>? ProviderId = null,
-    SettingChange<string>? DeathMode = null,
-    SettingChange<List<string>>? Attributes = null,
-    SettingChange<int?>? AttributeMin = null,
-    SettingChange<int?>? AttributeMax = null,
-    SettingChange<int?>? MaxPlayers = null,
-    SettingChange<int?>? MaxHp = null)
+    SettingChange<string> Title = default,
+    SettingChange<string> Premise = default,
+    SettingChange<string> Genre = default,
+    SettingChange<string> Tone = default,
+    SettingChange<string> Lines = default,
+    SettingChange<string> Veils = default,
+    SettingChange<long?> ProviderId = default,
+    SettingChange<string> DeathMode = default,
+    SettingChange<List<string>> Attributes = default,
+    SettingChange<int?> AttributeMin = default,
+    SettingChange<int?> AttributeMax = default,
+    SettingChange<int?> MaxPlayers = default,
+    SettingChange<int?> MaxHp = default)
 {
     /// <summary>
     /// The settings with these changes made, still to be checked (<see cref="AdventureRules.Check"/>), and the names of those somebody else
@@ -51,9 +59,9 @@ public sealed record AdventureSettingsChanges(
             MaxHp: Take("maxHp", MaxHp, current.MaxHp, SameValue));
         return (conflicts, settings);
 
-        T? Take<T>(string name, SettingChange<T>? change, T? now, Func<T?, T?, bool> same)
+        T? Take<T>(string name, SettingChange<T> change, T? now, Func<T?, T?, bool> same)
         {
-            if (change is null)
+            if (!change.IsSent)
             {
                 return now;
             }
