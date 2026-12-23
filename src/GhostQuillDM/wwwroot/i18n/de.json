@@ -350,6 +350,7 @@
   "story.earlier": "Runden {first}–{last} zeigen",
   "story.earlierOpening": "Eröffnung zeigen",
   "story.earlierShown": "Runden {first}–{last} stehen jetzt darüber.",
+  "story.earlierShownRound": "Runde {round} steht jetzt darüber.",
   "story.earlierShownOpening": "Die Eröffnung steht jetzt darüber.",
   "story.startFailed": "Der DM konnte nicht beginnen: {reason}",
   "story.startFailedHost": "Behebe die Ursache und starte das Abenteuer auf seiner Detailseite erneut.",

@@ -338,6 +338,8 @@ a.adventure-title:hover { color: var(--accent); }
 
 /* The feed's bar: a new round, or the user's turn. It lies over the page, in line with the story, and moves nothing. */
 .feed-view { padding-bottom: 3rem; }
+/* Room for the panels below the story until they have something to show, so the page can open at a short newest round. */
+.feed-view.opening { padding-bottom: 100vh; }
 .turn-bar { position: fixed; z-index: 9; inset: auto 0 0; pointer-events: none; }
 .turn-bar-row { max-width: 1040px; margin: 0 auto; padding: 0 1rem calc(0.6rem + env(safe-area-inset-bottom, 0px)); display: grid; gap: 1rem; }
 .turn-bar-box {
@@ -376,7 +378,6 @@ a.adventure-title:hover { color: var(--accent); }
 .story-list { display: grid; gap: 1.1rem; }
 .story-more { margin-bottom: 1.1rem; }
 .story-earlier { display: grid; gap: 1.1rem; margin-bottom: 1.1rem; }
-.story-earlier[hidden] { display: none; }
 .turn { min-width: 0; }
 .turn-title { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.35rem; }
 .turn-body { font: 1.07rem/1.65 var(--font-story); overflow-wrap: anywhere; }

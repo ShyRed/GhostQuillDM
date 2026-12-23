@@ -172,6 +172,34 @@ public sealed class FeedViewTests : IDisposable
         Assert.Equal(1, Number("scrolls"));
     }
 
+    /// <summary>A page that ends below a newest round of 200 px, with the round's panel below it once that has something to show; no browser scrolls past the end.</summary>
+    private const string ShortNewestRound = """
+        const pageEnd = () => 500 + 1000 * (rounds().split(' ').length - 1) + 200 + (find(view, (n) => n.classes.has('phase')).hidden ? 0 : 900) + (view.classes.has('opening') ? 800 : 0);
+        let y = 0;
+        Object.defineProperty(window, 'scrollY', { get: () => { y = Math.max(0, Math.min(y, pageEnd() - 800)); return y; }, set: (value) => { y = value; } });
+        """;
+
+    [Fact]
+    public void A_short_newest_round_is_at_the_top_too_before_the_panels_below_it_have_answered_and_after()
+    {
+        Run(ShortNewestRound + "told(5); openFeed();");
+        Assert.Equal(TopOf(2), Number("window.scrollY"));
+
+        Run("answerRound(6);");
+
+        Assert.False(_engine.Evaluate("view.classes.has('opening')").AsBoolean());
+        Assert.Equal(TopOf(2), Number("window.scrollY"));
+        Assert.Equal(1, Number("scrolls"));
+    }
+
+    [Fact]
+    public void The_space_below_the_story_goes_also_when_a_panel_cannot_be_loaded()
+    {
+        Run("refuse = '/round'; told(5); openFeed();");
+
+        Assert.False(_engine.Evaluate("view.classes.has('opening')").AsBoolean());
+    }
+
     [Fact]
     public void A_live_turn_moves_nothing_and_shows_in_the_bar()
     {
@@ -352,6 +380,106 @@ public sealed class FeedViewTests : IDisposable
     }
 
     [Fact]
+    public void The_story_so_far_appears_when_the_first_chapter_closes_while_the_page_is_open()
+    {
+        Run("chapters = [{ number: 1, firstRound: 0, lastRound: 5, closed: false }]; told(5); openFeed();");
+        Assert.True(_engine.Evaluate("soFar().hidden").AsBoolean());
+
+        Run("chapters = [{ number: 1, firstRound: 0, lastRound: 5, closed: true }, { number: 2, firstRound: 6, lastRound: 6, closed: false }]; feedStarts(6);");
+
+        Assert.False(_engine.Evaluate("soFar().hidden").AsBoolean());
+        Assert.Equal("The story so far: 1 chapter, rounds 0–5", Text("find(soFar(), (n) => n.tag === 'summary').textContent"));
+
+        // Somebody is reading it: it stays as it is, the title with the list.
+        Run("openSoFar();");
+        Run("chapters[1].closed = true; feedEnds(6);");
+        Assert.Equal("The story so far: 1 chapter, rounds 0–5", Text("find(soFar(), (n) => n.tag === 'summary').textContent"));
+        Assert.Contains("Chapter 2 (now)", Text("visible(soFar())"));
+    }
+
+    [Theory]
+    [InlineData("click('Show rounds 23–27');", "click('Read from round 12');", "Round 12")]
+    [InlineData("click('Read from round 12');", "click('Show rounds 23–27');", "Round 12")]
+    [InlineData("click('Read from round 12');", "click('Read from round 22');", "Round 22")]
+    [InlineData("click('Read from round 22');", "click('Read from round 12');", "Round 12")]
+    public void A_button_pressed_while_other_rounds_are_loading_still_does_what_it_says(string first, string second, string arrivesAt)
+    {
+        Run(Chapters + "told(30); openFeed();");
+        Run("openSoFar();");
+
+        Run($"holdStory = true; {first}");
+        Run(second);
+        Run("release();");
+
+        Assert.Equal(string.Join(' ', Enumerable.Range(12, 19)), Text("rounds()"));
+        Assert.Equal(arrivesAt, Text("focused.textContent"));
+    }
+
+    [Fact]
+    public void Rounds_that_arrive_when_the_reader_has_started_to_write_leave_the_page_and_the_focus_alone()
+    {
+        Run(Chapters + "answerRound(31); told(30); openFeed();");
+        Run("openSoFar();");
+        Run("holdStory = true; click('Read from round 12');");
+        Run("find(view, (n) => n.id === 'action-text').focus(); readerScrollsTo(300); scrolls = 0; heard();");
+
+        Run("release();");
+
+        Assert.Equal(string.Join(' ', Enumerable.Range(12, 19)), Text("rounds()"));
+        Assert.Equal("action-text", Text("focused.id"));
+        // 16 rounds came in above; the page itself went nowhere.
+        Assert.Equal(16300, Number("window.scrollY"));
+        Assert.Equal(0, Number("scrolls"));
+        Assert.Equal("Rounds 12–27 are above now.", Text("heard()"));
+    }
+
+    [Theory]
+    [InlineData(23, 22, "Round 22 is above now.")]
+    [InlineData(1, 0, "The opening is above now.")]
+    public void A_single_round_that_comes_in_above_is_named(int shownFrom, int round, string line)
+    {
+        // The chapter before the last begins one round before the ones shown.
+        Run($"chapters = [{{ number: 1, firstRound: 0, lastRound: {round}, closed: true }}, {{ number: 2, firstRound: {round}, lastRound: {round}, closed: true }}]; answerRound({shownFrom + 3}); told({shownFrom + 2}); openFeed();");
+        Run("openSoFar();");
+        Run($"holdStory = true; collect(soFar(), (n) => n.tag === 'button')[1].dispatch('click'); find(view, (n) => n.id === 'action-text').focus();");
+
+        Run("release();");
+
+        Assert.Equal(line, Text("heard()"));
+    }
+
+    [Fact]
+    public void Many_rounds_are_asked_for_a_few_at_a_time_and_what_has_arrived_stays_when_one_answer_fails()
+    {
+        Run("told(100); openFeed();");
+        Run("openSoFar();");
+        Run("holdStory = true; click('Read from the beginning');");
+        Assert.Equal(5, Number("heldAnswers.length"));
+        Run("refuse = 'before=38'; release();");
+
+        Assert.Equal(string.Join(' ', Enumerable.Range(38, 63)), Text("rounds()"));
+        Assert.Contains("Something went wrong on the server.", Text("visible(soFar())"));
+
+        Run("refuse = null; requests.length = 0; click('Read from the beginning');");
+        Assert.Equal("story?before=38&count=10", Text("asked('story?')[0]"));
+        Assert.Equal(101, Number("rounds().split(' ').length"));
+        Assert.Equal("Opening", Text("focused.textContent"));
+    }
+
+    [Theory]
+    [InlineData("player", "the DM turn starts with the first action.")]
+    [InlineData("host", "the DM turn starts with the first action, or when you start it.")]
+    public void Earlier_rounds_are_worded_for_who_reads_them(string role, string line)
+    {
+        Run($"adventure.role = '{role}'; told(20); store('turn_deadline_passed', {{ roundId: 16, round: 15 }}, 15); openFeed();");
+
+        Run("click('Show rounds 13–17');");
+
+        Assert.Contains(line, Text("pageText()"));
+        Assert.DoesNotContain("Try again", Text("pageText()"));
+    }
+
+    [Fact]
     public void Without_a_closed_chapter_the_story_so_far_still_leads_to_the_beginning_of_a_long_one()
     {
         Run("chapters = [{ number: 1, firstRound: 0, lastRound: 40, closed: false }]; told(40); openFeed();");
@@ -392,15 +520,19 @@ public sealed class FeedViewTests : IDisposable
         Assert.Equal(2000, Number("find(view, (n) => n.classes.has('ooc-list')).scrollTop"));
         Assert.Equal("off", Text("chat().attributes['aria-live']"));
         Assert.Equal("ooc-list", Text("focused.className"));
+        // A new one that comes in this second is said all the same, and the chat follows it if the reader is at its end.
+        Run("heard(); list.clientHeight = 0; list.scrollTop = 4000; stored('ooc', { author: 'ben', authorId: 9, text: 'Hello now' });");
+        Assert.Equal("ben: Hello now", Text("heard()"));
+        Assert.Equal(4040, Number("list.scrollTop"));
         Run("pass(1000);");
         Assert.Equal("polite", Text("chat().attributes['aria-live']"));
 
         Run("click('Show older messages');");
-        Assert.Equal(string.Join(' ', Enumerable.Range(0, 121)), Text("hello()"));
+        Assert.Equal(string.Join(' ', Enumerable.Range(0, 121)) + " now", Text("hello()"));
         Assert.Equal("null", Text("String(labelled('Show older messages'))"));
 
         Run("stored('ooc', { author: 'ben', authorId: 9, text: 'Hello again' });");
-        Assert.EndsWith("119 120 again", Text("hello()"), StringComparison.Ordinal);
+        Assert.EndsWith("120 now again", Text("hello()"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -509,7 +641,7 @@ public sealed class FeedViewTests : IDisposable
     [InlineData("player", Died, "Mira has died.")]
     [InlineData("player", DeadlinePassed, "The turn deadline of round 6 has passed with no action yet: the DM turn starts with the first action.")]
     [InlineData("host", DeadlinePassed, "The turn deadline of round 6 has passed with no action yet: the DM turn starts with the first action, or when you start it.")]
-    public void What_the_reader_must_not_miss_is_announced_when_it_happens_and_never_from_the_replay(string role, string happens, string line)
+    public void What_the_reader_must_not_miss_is_announced_when_it_happens_and_never_from_what_was_loaded(string role, string happens, string line)
     {
         // It is among what the page loads, twice even; then it happens.
         Run($"adventure.role = '{role}'; answerRound(6); told(5);" + (happens + happens).Replace("stored(", "store(", StringComparison.Ordinal) + "openFeed();");

@@ -86,7 +86,7 @@ public sealed class PlayingPageTests : IAsyncLifetime
         int.Parse(tab.Run($"return document.getElementById('app').querySelectorAll('{selector}').length;"), CultureInfo.InvariantCulture);
 
     [Fact]
-    public void Opening_the_page_costs_the_same_with_three_hundred_rounds_as_with_thirty()
+    public void Opening_the_page_costs_the_same_with_three_hundred_rounds_as_with_sixty()
     {
         const string measure = "return [requests.filter((r) => r.includes('/adventures/')).join(), document.getElementById('app').querySelectorAll('.turn').length, document.getElementById('app').querySelectorAll('.ooc-message').length, all(document.getElementById('app'), () => true).length].join(' ; ');";
         Told(1, 60);

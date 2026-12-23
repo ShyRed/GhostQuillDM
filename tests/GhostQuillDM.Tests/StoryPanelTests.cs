@@ -38,6 +38,7 @@ public sealed class StoryPanelTests : IDisposable
         class Element extends Node {
           constructor(tag) {
             super();
+            this.tagName = tag.toUpperCase();
             this.tag = tag; this.attributes = {}; this.listeners = {}; this.classes = new Set();
             this.hidden = false; this.value = ''; this.disabled = false; this.title = ''; this.dataset = {}; this.style = {};
           }

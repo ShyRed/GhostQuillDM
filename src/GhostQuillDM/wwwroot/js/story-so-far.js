@@ -8,14 +8,17 @@ const MANY_ROUNDS = 10;
 /**
  * "The story so far" (docs/spec.md §8): a folded card above the newest rounds with the synopsis and the story's contents, every chapter with its
  * summary, loaded when it is opened. Until the chapters have pages of their own (ADR-0032), each entry shows the rounds from its first on in the
- * page: `showFrom(round)` loads them and goes there. It is there once a chapter has closed or many rounds are above the ones shown.
+ * page: `showFrom(round)` loads them and goes there. It is there once a chapter has closed or many rounds are above the ones shown;
+ * `change(change)` makes a change to it while the page is open.
  */
-export function storySoFar(adventureId, showFrom) {
+export function storySoFar(adventureId, { showFrom, change }) {
   const summary = el('summary');
-  const body = el('div', { class: 'so-far-body' });
+  const body = el('div');
   const details = el('details', {}, summary, body);
   const node = el('section', { class: 'card so-far', hidden: true, 'aria-label': t('soFar.title') }, details);
   let asked = 0;
+  /** The first round the page had when it was opened. */
+  let pageFrom = 0;
 
   function title(chapters) {
     const closed = chapters.filter((c) => c.closed);
@@ -66,15 +69,30 @@ export function storySoFar(adventureId, showFrom) {
     }
   }
 
+  function render(chapters) {
+    node.hidden = !(chapters.some((c) => c.closed) || pageFrom > MANY_ROUNDS);
+    summary.textContent = title(chapters);
+  }
+
   details.addEventListener('toggle', () => { if (details.open) load(); });
 
   return {
     node,
     /** The page shows this slice of the newest rounds. */
     show({ chapters, firstRound }) {
-      node.hidden = !(chapters.some((c) => c.closed) || firstRound > MANY_ROUNDS);
-      summary.textContent = title(chapters);
+      pageFrom = firstRound;
+      render(chapters);
       if (details.open) load();
+    },
+    /** A chapter may have closed. While somebody reads the card it stays as it is; opening it again brings it up to date. */
+    async refresh() {
+      if (details.open) return;
+      try {
+        const { chapters } = await api('GET', `/api/adventures/${adventureId}/story?last=1`);
+        if (!details.open) change(() => render(chapters));
+      } catch {
+        // The next round asks again.
+      }
     },
   };
 }
