@@ -261,7 +261,7 @@ public sealed class StorySliceTests : IAsyncDisposable
             Assert.Equal(ooc, slice.Ooc.Messages.Select(e => e.Id).Concat(rest.Where(e => e.Type == "ooc").Select(e => long.Parse(e.Id!, CultureInfo.InvariantCulture))));
             // A browser leaves out what the stream tells of a round older than the oldest it loaded (a turn's mechanics can come late).
             var shown = panel.Shows(slice.Events.Select(e => (e.Type, e.Data.GetRawText())).Concat(rest
-                .Where(e => e.Type != "ooc" && !(RoundOf(e.Type, JsonElement.Parse(e.Data)) < slice.FirstRound)).Select(e => (e.Type, e.Data))), role);
+                .Where(e => e.Type != "ooc" && (RoundOf(e.Type, JsonElement.Parse(e.Data)) is not { } round || round >= slice.FirstRound)).Select(e => (e.Type, e.Data))), role);
             Assert.Equal(replay.TakeLast(shown.Count), shown);
             Assert.Equal(6 - slice.FirstRound + 1, shown.Count(piece => piece.StartsWith("ROUND ", StringComparison.Ordinal)));
             if (slice.FirstRound == 0)
