@@ -35,7 +35,7 @@ ls -l
 for file in GhostQuillDM appsettings.json README.md LICENSE licenses; do [[ -e "$file" ]] || fail "$file is missing"; done
 
 echo "== version"
-timeout 60 ./GhostQuillDM --self-check >"$WORK/self-check.json" || fail "the self-check failed or took longer than 60 s"
+timeout 60 ./GhostQuillDM --self-check >"$WORK/self-check.json" || { cat "$WORK/self-check.json" >&2; fail "the self-check failed or took longer than 60 s"; }
 # Up to the commit: "0.1.0+<commit>", whose + is written as \u002B here.
 version="$(sed -nE 's/.*"version":"([^"\\+]+).*/\1/p' "$WORK/self-check.json")"
 [[ "$version" == "$VERSION" ]] || fail "the program's version is '$version', expected $VERSION"

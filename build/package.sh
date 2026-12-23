@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs the published files of CI's AOT jobs: an archive per platform with their checksums in release/, and the Docker image's build context in
-# docker/. The release publishes what this makes, and CI tests it on every pull request (#84), so both call this script.
+# docker/. The release publishes what this makes. CI packs it on every pull request and starts the image and the Linux archives, so both call this script (#84).
 # Usage: build/package.sh <folder with the ghostquilldm-<rid> artifacts> <tag, e.g. v0.1.0>. Needs bash, tar, sha256sum and, for Windows, zip.
 set -euo pipefail
 

@@ -164,7 +164,7 @@ docker run --rm -v ghostquill-data:/data -v "${PWD}:/host" busybox cp -r /data/b
 
 Copy `/data/keys` the same way, into another folder. On Linux, the copies belong to root, and only root can read the keys: use `sudo` to move, copy or delete them.
 
-**Restore:** put the backup file into the current folder. Write its name in place of `backup.db`. The files must belong to user 1654, as which the server runs. On a new computer, first start the server once [as above](#with-docker), so that its volume exists.
+**Restore:** put the backup file into the current folder. Write its name in place of `backup.db`. The files must belong to user 1654, as which the server runs. On a new computer, first start the server once [as above](#with-docker), so that its container and volume exist.
 
 ```
 docker stop ghostquill

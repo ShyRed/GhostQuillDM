@@ -37,7 +37,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-      # The archives go to release/, the image's build context to docker/. CI has tested what this script makes (#84).
+      # The archives go to release/, the image's build context to docker/. CI has packed all of it with this script, and started the image and the Linux archives (#84).
       - name: Package archives and image context
         run: build/package.sh dist "$GITHUB_REF_NAME"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0

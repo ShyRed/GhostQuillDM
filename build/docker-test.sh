@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests a Docker image with the README's own Docker commands (#84): the first start, a backup, a restore over changed data, on a new volume without
-# and with the keys, and an update. The commands are read from README.md, so a wrong one fails here. Only the image, the names, the port and the
-# backup's file name are replaced, and the "docker pull" of the update is left out, as the image under test is not published.
+# Tests a Docker image with the README's own Docker commands (#84): the first start, a backup, a restore over changed data after a crash, on a new
+# volume without and with the keys, and an update. The commands are read from README.md, so a wrong one fails here, and so does a block with Docker
+# commands that this test does not know. Only the image, the names, the port and the backup's file name are replaced. The "docker pull" of the update
+# is not run, as the image under test is not published: its image is compared with the one that the update starts.
 # Usage: build/docker-test.sh <image> <expected version, e.g. 0.1.0>. Needs Linux with bash, curl, docker and GNU coreutils' timeout.
 # Its container, volume and files have names of their own and are removed at the end.
 set -euo pipefail
@@ -21,14 +22,20 @@ JAR="$WORK/cookies.txt"
 APP_UID=1654
 START_TIME=60
 COMMAND_TIME=120
+QUERY_TIME=20
+# The README's code blocks with Docker commands: each is looked up and run below.
+DOCKER_BLOCKS=5
 BACKUP=""
+
+# What Docker says about the container: inspect <format>.
+inspect() { timeout "$QUERY_TIME" docker inspect -f "$1" "$NAME"; }
 
 cleanup() {
   local rc=$?
   if (( rc != 0 )); then
-    echo "-- the container: $(docker inspect -f '{{.State.Status}}, exit code {{.State.ExitCode}} {{.State.Error}}' "$NAME" 2>&1)" >&2
+    echo "-- the container: $(inspect '{{.State.Status}}, exit code {{.State.ExitCode}} {{.State.Error}}' 2>&1)" >&2
     echo "-- its last log lines:" >&2
-    timeout 20 docker logs --tail 60 "$NAME" >&2 || true
+    timeout "$QUERY_TIME" docker logs --tail 60 "$NAME" >&2 || true
   fi
   # Each step is bounded, and one that fails does not keep the others from running.
   timeout 60 docker rm -f -v "$NAME" >/dev/null 2>&1 || true
@@ -73,7 +80,7 @@ api() { curl -fsS --connect-timeout 10 --max-time 60 -b "$JAR" -H 'Content-Type:
 await_server() {
   local deadline=$((SECONDS + START_TIME))
   until curl -fsS --max-time 5 "$URL/health" >/dev/null 2>&1; do
-    [[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" == true ]] || fail "the container ended"
+    [[ "$(inspect '{{.State.Running}}')" == true ]] || fail "the container ended, or docker inspect failed or took longer than $QUERY_TIME s"
     (( SECONDS < deadline )) || fail "the server did not answer within $START_TIME s"
     sleep 0.5
   done
@@ -116,11 +123,20 @@ new_computer() {
 }
 
 mkdir "$HOST"
+# Each code block with a Docker command, also an indented one: the line it is on and the command.
+blocks="$(awk '
+  /^[ \t]*(```|~~~)/ { inside = !inside; found = 0; next }
+  inside && !found && /(^|[ \t;&|(])docker[ \t]/ { found = 1; print NR ": " $0 }' "$README")"
+[[ "$(grep -c . <<< "$blocks")" == "$DOCKER_BLOCKS" ]] || fail "the README has not $DOCKER_BLOCKS code blocks with Docker commands, which this test runs, but:
+$blocks"
 FIRST_START="$(readme '### With Docker' 'docker run -d')"
 DOCKER_HEADING='### Backup, restore and update with Docker'
 COPY_BACKUPS="$(readme "$DOCKER_HEADING" 'cp -r /data/backups')"
 RESTORE_KEYS="$(readme "$DOCKER_HEADING" 'cp -r /host/keys')"
 UPDATE="$(readme "$DOCKER_HEADING" 'docker rm')"
+pulled="$(sed -n 's/^docker pull //p' <<< "$UPDATE")"
+started="$(sed -nE 's/^docker run .* //p' <<< "$UPDATE")"
+[[ -n "$pulled" && "$pulled" == "$started" ]] || fail "the README's update pulls '$pulled' but starts '$started'"
 
 echo "== the helper image"
 timeout "$COMMAND_TIME" docker pull -q busybox || { sleep 10; timeout "$COMMAND_TIME" docker pull -q busybox; } || fail "busybox could not be pulled"
@@ -138,7 +154,7 @@ api "$URL/api/admin/diagnostics" >"$WORK/diagnostics.json" || fail "the System p
 version="$(sed -nE 's/.*"version":"([^"\\+]+).*/\1/p' "$WORK/diagnostics.json")"
 [[ "$version" == "$VERSION" ]] || fail "the server's version is '$version', expected $VERSION"
 grep -q '"allPassed":true' "$WORK/diagnostics.json" || fail "the server's own checks failed: $(cat "$WORK/diagnostics.json")"
-docker top "$NAME" -o pid,uid,args | tee "$WORK/top.txt"
+timeout "$QUERY_TIME" docker top "$NAME" -o pid,uid,args | tee "$WORK/top.txt" || fail "docker top failed or took longer than $QUERY_TIME s"
 awk -v uid="$APP_UID" 'NR > 1 && $2 != uid { other = 1 } END { exit (NR != 2 || other) }' "$WORK/top.txt" || fail "the server does not run alone as user $APP_UID"
 
 echo "== something to recognise"
@@ -161,6 +177,9 @@ echo "== restore over changed data"
 create_adventure "After the backup"
 api -X DELETE "$URL/api/admin/providers/$PROVIDER_ID" || fail "the provider was not deleted"
 expect_adventures "Before the backup" "After the backup"
+# A crash leaves the write-ahead log with these changes behind. The README deletes it, or they would come back over the restored file.
+run "docker kill $NAME"
+run "docker run --rm -v $VOLUME:/data busybox test -s /data/ghostquill.db-wal"
 run "$RESTORE"
 await_server
 expect_status 200 "the session did not survive a restore that left the keys alone"
@@ -194,16 +213,16 @@ expect_key connection_failed
 
 echo "== update"
 create_adventure "Before the update"
-before="$(docker inspect -f '{{.Id}}' "$NAME")"
-grep -q '^docker pull ' <<< "$UPDATE" || fail "the README's update does not pull the image"
+before="$(inspect '{{.Id}}')" || fail "docker inspect failed or took longer than $QUERY_TIME s"
 run "$(grep -v '^docker pull ' <<< "$UPDATE")"
 await_server
-[[ "$(docker inspect -f '{{.Id}}' "$NAME")" != "$before" ]] || fail "the container was not replaced"
+after="$(inspect '{{.Id}}')" || fail "docker inspect failed or took longer than $QUERY_TIME s"
+[[ "$after" != "$before" ]] || fail "the container was not replaced"
 expect_status 200 "the session did not survive the update"
 expect_adventures "Before the backup" "Before the update"
 expect_key connection_failed
 
 echo "== stop"
 run "docker stop $NAME"
-[[ "$(docker inspect -f '{{.State.ExitCode}}' "$NAME")" == 0 ]] || fail "the server did not stop cleanly"
+[[ "$(inspect '{{.State.ExitCode}}')" == 0 ]] || fail "the server did not stop cleanly"
 echo "docker ok"
