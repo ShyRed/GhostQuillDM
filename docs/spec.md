@@ -283,9 +283,10 @@ One complete template set per adventure language (instructions in that language)
 
 ## 11. Operations
 
-- One executable plus the native SQLite library. It listens on HTTP on a configurable port and is meant to sit behind a reverse proxy; Kestrel HTTPS with a certificate file (`Kestrel:Endpoints:Https`) is optional.
+- One executable plus the native SQLite library, with the licenses of the bundled parts in `licenses/` (#80). It listens on HTTP on a configurable port and is meant to sit behind a reverse proxy; Kestrel HTTPS with a certificate file (`Kestrel:Endpoints:Https`) is optional.
 - Reverse proxies other than loopback must be listed in `GhostQuill:TrustedProxies` (IPs or CIDR networks, e.g. `172.16.0.0/12` for a proxy container). Only then are `X-Forwarded-For/-Proto` honoured, so the session cookie becomes `Secure` and rate limits apply per client instead of per proxy. `GhostQuill:AlwaysSecureCookies` forces `Secure` regardless.
 - Configuration: `appsettings.json` next to the executable plus environment variables. A configurable data directory holds the SQLite database and Data Protection keys.
+- **Version** (#80): a release's binaries carry the version of its tag (`v0.1.0` gives `0.1.0`), every other build `0.0.0-dev`, both with the commit they were built from. Admins see it on the System page (`version` of `GET /api/admin/diagnostics`), and `--self-check` prints it. Nobody else is told, not even by `/health`.
 - Backup: copy the database file after a clean stop, or use the admin's "Backup now" button on the System page. A clean stop folds the WAL into `ghostquill.db` and removes `ghostquill.db-wal`; after a crash, committed data may still sit in `ghostquill.db-wal`, so copy `-wal` and `-shm` along with the file. "Backup now" copies the database with SQLite's online backup API while the server keeps serving, into `backups/ghostquill-<yyyyMMdd-HHmmss>.db` in the data directory (UTC; `-2`, `-3`, … when that name is taken).
   - Backups run one at a time. A file gets its final name only once it is complete, and the server never overwrites one. The files of a backup that never finished (crash or kill) are removed before the next backup starts.
   - Backups stay on the server: there is no download through the browser. Admins see them listed, newest first by the time and number in their names (name, size, time), and can delete them; the API accepts only the name of an existing backup, never a path.
@@ -309,7 +310,7 @@ One complete template set per adventure language (instructions in that language)
   - Each platform is built on its own OS, on pinned runner images: windows-2025 → win-x64, ubuntu-24.04 → linux-x64, ubuntu-24.04-arm → linux-arm64.
   - AOT publish with every trim/AOT warning treated as an error, then a smoke test of the published binary. When it fails, it prints the server log's last lines and the call log's failed calls (purpose, outcome, HTTP status or connection failure kind; never a prompt or reply), read from the database file (#65), and the fake LLM's connection log (each connection's steps from accepted to closed, with the path, the `response_format` type and the status; never a prompt, header or key) with a line if the fake LLM's process is gone (#78).
   - CodeQL analysis.
-  - Tag pushes create a GitHub Release with the binaries, plus a Docker image (distroless/chiseled base) on GHCR.
+  - Tag pushes (`v*`) build and test everything again with the tag's version, then push a Docker image (distroless/chiseled base, x64 and arm64) to GHCR, and last create a GitHub Release with an archive per platform, each with the README and the licenses, and their checksums; so a failed image leaves no release behind. A normal release's image is also tagged `latest` and `major.minor`; a tag with a hyphen (`v0.1.0-rc.1`) gives a pre-release, whose image has only its own version (#80).
 
 ## 13. Milestones
 

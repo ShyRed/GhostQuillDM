@@ -170,6 +170,7 @@ echo "== self-check"
 timeout "$SLOW_TIME" "$BIN" --self-check | tee "$WORK/self-check.json" || fail_bounded $? "the self-check" "the self-check failed"
 grep -q '"nativeAot":true' "$WORK/self-check.json" || fail "binary is not native AOT"
 grep -q '"allPassed":true' "$WORK/self-check.json" || fail "platform checks failed"
+grep -q '"version":"[0-9]' "$WORK/self-check.json" || fail "the binary does not know its version"
 
 echo "== start"
 start
