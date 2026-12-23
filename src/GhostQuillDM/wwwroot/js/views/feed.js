@@ -76,7 +76,8 @@ export async function feedView(app, id) {
   const story = storyPanel(adventure, (text) => { if (!left) announce(text); });
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
   const phase = phasePanel(adventure, (round) => {
-    story.setEditWindow(round?.editWindow ?? null);
+    // Before the round is there, nothing is known about the window; "none" would mean that the turn is final.
+    if (round) story.setEditWindow(round.editWindow ?? null);
     position.roundChanged();
   }, (round, characterId) => story.actionIn(round, characterId));
   const party = partyPanel(app, adventure);
@@ -1193,6 +1194,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   let timer = null;
   let stopped = false;
   let lastShown = '';
+  /** The user is in the shorter version's form right now: when it goes, they are told. */
+  let tellShorter = false;
   let pollTimer = null;
 
   const title = el('h2', { id: 'phase-title', tabindex: -1 });
@@ -1434,6 +1437,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
 
   async function showShorter(key) {
     const of = Number(key.slice(condensedDrafts.length));
+    const tell = tellShorter;
     const { text: typed } = draftOf(key).values;
     const isOver = of !== round.round || round.phase !== 'players';
     // It may have been saved, and only the answer was lost.
@@ -1443,7 +1447,9 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       dropDrafts(key);
     } else {
       const label = t('phase.condensed.keptLabel', { round: of });
-      shorterKept.set(key, keptText(t(isOver ? 'phase.condensed.over' : 'phase.condensed.unneeded', { round: of }), label, typed, () => {
+      const says = t(isOver ? 'phase.condensed.over' : 'phase.condensed.unneeded', { round: of });
+      if (tell) announce(says);
+      shorterKept.set(key, keptText(says, label, typed, () => {
         dropDrafts(key);
         render();
         title.focus({ preventScroll: true });
@@ -1599,11 +1605,15 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     }
     renderOutActions(out);
     renderChecks(canAct);
+    const writing = [form, condensedBox].find((box) => !box.hidden && box.contains(document.activeElement));
+    tellShorter = writing === condensedBox;
     form.hidden = !canAct;
     renderAction(canAct);
     yourTurn.hidden = !(canAct && !round.myAction);
     renderCondensed(canAct);
     updateReplaceNote();
+    // The form goes away with the keyboard in it: the next Tab goes on from the round's heading.
+    if (writing?.hidden) title.focus({ preventScroll: true });
 
     const canForce = isHost && state === 'active' && (round.phase === 'players' || round.phase === 'failed');
     hostBox.hidden = !canForce;

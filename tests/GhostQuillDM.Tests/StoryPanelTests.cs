@@ -22,6 +22,7 @@ public sealed class StoryPanelTests : IDisposable
           }
           replaceChildren(...children) { this.childNodes = []; this.append(...children); }
           prepend(...children) { for (const c of children) c.remove(); const rest = this.childNodes; this.childNodes = []; this.append(...children); this.childNodes.push(...rest); }
+          contains(node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; }
           remove() {
             if (!this.parentNode) return;
             this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);

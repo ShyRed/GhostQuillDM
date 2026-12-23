@@ -347,9 +347,11 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
         (await _table.ForceTurn()).EnsureSuccessStatusCode();
         await _table.WaitForPhaseAsync(1, "writing");
         tab.Heard();
+        tab.Run("named('action').focus();");
         Hear(tab);
 
         Assert.False(Shows(tab, Action));
+        Assert.Equal("h2: Round 1", tab.Focused, ignoreCase: true);
         Assert.Contains(kept, tab.Page);
         Assert.Contains(kept, tab.Heard());
         tab = Rebuild(tab, "reload");
@@ -552,6 +554,19 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     // ---- The host's edit of a DM turn
 
     [Theory]
+    [InlineData("another page")]
+    [InlineData("language")]
+    [InlineData("reload")]
+    public async Task While_the_edit_window_is_open_the_page_never_says_that_it_closed(string how)
+    {
+        var tab = Rebuild(await TypedAsync(Turn, "The host's own words."), how);
+
+        Assert.True(tab.Offers(Continue));
+        Assert.Equal("", Kept(tab));
+        Assert.DoesNotContain("The edit window closed", tab.Page);
+    }
+
+    [Theory]
     [InlineData("editing")]
     [InlineData("closed")]
     [InlineData("away")]
@@ -679,10 +694,14 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
     {
         var tab = await TypedAsync(Shorter, "I sail, in short.");
         await MoveOnAsync(1);
+        tab.Heard();
+        tab.Run("named('condensed').focus();");
         Hear(tab);
 
         Assert.Equal("I sail, in short.", Kept(tab));
         Assert.Contains("The DM turn of round 1 started before you saved your shorter version.", tab.Page);
+        Assert.Contains("The DM turn of round 1 started before you saved your shorter version.", tab.Heard());
+        Assert.Equal("h2: Round 2", tab.Focused, ignoreCase: true);
         await _table.ActOk(_table.Bob, 2, LongAction("I land."));
         await _table.WaitForCondensedAsync(_table.Bob);
         tab = Rebuild(tab, "reload");
