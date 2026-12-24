@@ -67,6 +67,10 @@ A user's preferred language for the interface, independent of any adventure lang
 The host's short description of what the adventure is about, which seeds everything the DM creates.
 _Avoid_: Prompt, scenario
 
+**Story idea**:
+A ready-made premise with its genre and tone, in the adventure language, that the host can start from in the setup. Once filled in, it is the host's own text; the adventure does not remember which one it was.
+_Avoid_: Template, preset, scenario
+
 **Lines and veils**:
 The host's content boundaries for an adventure: lines are never crossed; veils happen off-screen.
 _Avoid_: Content filter

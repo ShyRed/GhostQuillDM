@@ -79,7 +79,7 @@ An **embedding model** is optional. It helps the DM find memories that say the s
 ## Play
 
 1. **Let your friends in.** They open your server's address and register. You unlock them under **Users**. (You can close the registration under **Settings**.)
-2. **Create an adventure:** **New adventure** asks for a title and the language, which cannot be changed later. It is the first of six steps; story, boundaries, rules, players and a checklist follow. Everything but the title may stay as it is. If your server has more than one provider, **choose the provider** under Rules; a single one is already chosen.
+2. **Create an adventure:** **New adventure** asks for a title and the language, which cannot be changed later. It is the first of six steps; story, boundaries, rules, players and a checklist follow. Everything but the title may stay as it is, and the Story step has four ready-made ideas to start from. If your server has more than one provider, **choose the provider** under Rules; a single one is already chosen.
 3. **Invite players:** the Players step shows an invite code. Your friends enter it under **Join with a code**, and you approve them on the same page.
 4. **Build characters.** Each player builds one. If you want to play too, build your own; you can also play alone.
 5. **Start the adventure.** The checklist says what is still missing. The DM first writes a secret plan, the campaign bible, then the opening. This can take a few minutes on a local model. If it fails, the page says why, and you can start again.

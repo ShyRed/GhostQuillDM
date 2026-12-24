@@ -46,7 +46,7 @@ function sent(name, value) {
 }
 
 /** Whether two values are the same to the server, which trims texts; a browser may write a line break differently. */
-function same(a, b) {
+export function same(a, b) {
   const plain = (value) => (Array.isArray(value) ? value.map(plain) : String(value).trim().replace(/\r\n?/g, '\n'));
   return JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 }
@@ -150,14 +150,15 @@ export const saveSteps = (id) => track((async () => {
 
 /**
  * Keeps what is typed into the fields of `part` as its draft, and brings back what was kept. `root` holds the fields; `read()` gives their values and
- * `write(values)` sets some of them; `ask(name, other, answer)` shows the question about a setting somebody else changed to `other` (null: no
- * question), which calls `answer(mine)`. `fresh(adventure)` is told of each newer version the server sent, `refocus()` puts the focus somewhere when
- * "Discard changes" goes away with it, and `words` is {@link draftNote}'s.
+ * `write(values, event)` sets some of them, `event` being 'discard' when the host discards the changes; `ask(name, other, answer)` shows the question about
+ * a setting somebody else changed to `other` (null: no question), which calls `answer(mine)`. `fresh(adventure)` is told of each newer version the
+ * server sent, `refocus()` puts the focus somewhere when "Discard changes" goes away with it, and `words` is {@link draftNote}'s. `sending()` is
+ * called when the values are sent, and returns what to call once they are saved.
  *
  * Returns the `note` about unsaved changes; `save()`, which resolves to the saved adventure, or to null when a question is open or something was
  * typed meanwhile, and rejects when the server refuses; `leave()`, which saves for a host who goes on to another step; and `drop()`.
  */
-export function keepSettings(root, id, part, adventure, { read, write, ask, fresh, refocus, words }) {
+export function keepSettings(root, id, part, adventure, { read, write, ask, fresh, refocus, words, sending = () => () => {} }) {
   const key = draftKey(id, part);
   // The version on the server, and the one each unsaved value began from: the same but for the settings that are asked about.
   let now = settingsOf(adventure, part);
@@ -175,7 +176,7 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
 
   function reset() {
     base = now;
-    write(now);
+    write(now, 'discard');
     question([]);
   }
 
@@ -241,7 +242,9 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
     // A refused request saves nothing. Nothing may be left to ask, as when somebody else typed the same: then the rest is sent again.
     for (let tries = 0; tries < 3; tries++) {
       const values = read();
+      const saved = sending();
       const answer = await send(id, part, base, values, (version) => take(version, { ...values, [DEADLINE]: base[DEADLINE] }));
+      if (answer.saved) saved();
       take(answer.adventure, answer.saved ? values : base, answer.refused);
       if (answer.saved) return isUnsaved(id, part) ? null : adventure;
       if (asked.length > 0) return null;

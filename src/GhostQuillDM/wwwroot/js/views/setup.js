@@ -10,6 +10,7 @@ import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
 } from './adventures.js';
 import { charactersPanel, signed } from './characters.js';
+import { storyIdeas, suggestions } from './ideas.js';
 
 const stepName = (step) => t(`setup.name.${step}`);
 const stepLabel = (step) => t('setup.step', { number: STEPS.indexOf(step) + 1, all: STEPS.length, name: stepName(step) });
@@ -228,9 +229,9 @@ const nextStep = (step) => STEPS[STEPS.indexOf(step) + 1];
 /**
  * One setting's field: a label, the `control` (an input, or `{ node, input }` around one), what is wrong with it, a hint, and above it the question
  * when somebody else changed the same setting. `value()` and `set(value)` speak of its text, `display` words a value for people; `wrong(value)` gives
- * an error code for what the browser can tell itself. `point()` leads the host to what is wrong.
+ * an error code for what the browser can tell itself. `point()` leads the host to what is wrong. `max` is the longest text allowed.
  */
-function settingField(name, label, control, hint, { value, set, display = (v) => v, wrong = () => null, group = false } = {}) {
+function settingField(name, label, control, hint, { value, set, display = (v) => v, wrong = () => null, group = false, max } = {}) {
   const input = control.input ?? control;
   const id = `setting-${name}`;
   const error = el('span', { class: 'field-error', id: `${id}-error` });
@@ -262,6 +263,8 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
   };
   const own = {
     name,
+    label,
+    max,
     node,
     value: value ?? (() => input.value),
     set(next) {
@@ -315,8 +318,8 @@ function settingField(name, label, control, hint, { value, set, display = (v) =>
 }
 
 const textField = (name, label, max, hint, options) =>
-  settingField(name, label, el('input', { name, maxlength: max, autocomplete: 'off' }), hint, options);
-const areaField = (name, label, max, rows, hint) => settingField(name, label, el('textarea', { name, rows, maxlength: max }), hint);
+  settingField(name, label, el('input', { name, maxlength: max, autocomplete: 'off' }), hint, { max, ...options });
+const areaField = (name, label, max, rows, hint) => settingField(name, label, el('textarea', { name, rows, maxlength: max }), hint, { max });
 
 /** A whole number from `min` to `max`. */
 function numberField(name, label, min, max, hint, code) {
@@ -347,18 +350,34 @@ const ERROR_AT = {
 
 /**
  * A step with settings: its heading, its `fields` within `body`, and "Save and continue", which stays when something is wrong, could not be saved or
- * has to be decided first. `hold()` may keep the host here too: it says why and returns true.
+ * has to be decided first. `hold()` may keep the host here too: it says why and returns true. `helpers` fill fields by a tap (ideas.js): their
+ * `update(event)` is called after each change of the fields, and their `sending()`, if they have one, as keepSettings says.
  */
-function stepForm(page, title, intro, fields, body, hold = () => false) {
+function stepForm(page, title, intro, fields, body, { hold = () => false, helpers = [] } = {}) {
   const { id, step } = page;
   const next = nextStep(step);
   const goOn = t('setup.saveNext', { name: stepName(next) });
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, goOn);
   const formStatus = el('div');
   const form = el('form', { class: 'card setup-step', novalidate: true }, el('h1', {}, title), el('p', { class: 'muted' }, intro), body);
+  // Not while the fields are still being filled for the first time.
+  let ready = false;
+  const tellHelpers = (event) => { if (ready) helpers.forEach((h) => h.update(event)); };
   const draft = keepSettings(form, id, step, page.adventure, {
-    read: readAll(fields), write: writeAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => submit.focus(),
+    read: readAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => submit.focus(),
+    write(values, event) {
+      writeAll(fields)(values);
+      tellHelpers(event);
+    },
+    sending() {
+      const saved = helpers.map((h) => h.sending?.());
+      return () => saved.forEach((done) => done?.());
+    },
   });
+  ready = true;
+  tellHelpers('start');
+  // After the draft's own listeners. Clicks too: a tap on a suggestion, or on an answer about somebody else's change.
+  for (const type of ['input', 'click']) form.addEventListener(type, () => tellHelpers());
   form.append(draft.note, formStatus, stepNav(page, submit));
   // A wrong value that came back is still wrong.
   if (isUnsaved(id, step)) fields.forEach((f) => f.check());
@@ -409,13 +428,17 @@ function basicsStep(page) {
 
 function storyStep(page) {
   const premise = areaField('premise', t('adventures.field.premise'), 4000, 6, t('setup.premiseHint'));
-  const genre = textField('genre', t('adventures.field.genre'), 100, t('setup.genreHint'));
-  const tone = textField('tone', t('adventures.field.tone'), 100, t('setup.toneHint'));
+  const genre = textField('genre', t('adventures.field.genre'), 100, t('setup.suggestionHint'));
+  const tone = textField('tone', t('adventures.field.tone'), 100, t('setup.suggestionHint'));
   const kept = bibleKept(page.adventure);
+  const ideas = storyIdeas(page.adventure, [premise, genre, tone]);
+  const genres = suggestions(page.adventure, genre);
+  const tones = suggestions(page.adventure, tone);
   const shown = stepForm(page, t('setup.storyTitle'), t('setup.storyIntro'), [premise, genre, tone], [
     kept ? message('info', t('setup.bibleKept')) : null,
+    ideas.node,
     premise.node,
-    el('div', { class: 'grid-2' }, genre.node, tone.node)]);
+    el('div', { class: 'grid-2' }, el('div', {}, genre.node, genres.node), el('div', {}, tone.node, tones.node))], { helpers: [ideas, genres, tones] });
   // After a failed opening the next start uses the bible there is, so the host can read and edit it here.
   return { ...shown, nodes: kept ? [...shown.nodes, biblePanel(page.adventure)] : shown.nodes };
 }
@@ -423,7 +446,9 @@ function storyStep(page) {
 function boundariesStep(page) {
   const lines = areaField('lines', t('setup.lines'), 2000, 4, t('setup.linesHint'));
   const veils = areaField('veils', t('setup.veils'), 2000, 4, t('setup.veilsHint'));
-  return stepForm(page, t('setup.boundariesTitle'), t('setup.boundariesIntro'), [lines, veils], [lines.node, veils.node]);
+  const helpers = [lines, veils].map((field) => suggestions(page.adventure, field, { lines: true }));
+  return stepForm(page, t('setup.boundariesTitle'), t('setup.boundariesIntro'), [lines, veils],
+    [lines.node, helpers[0].node, veils.node, helpers[1].node], { helpers });
 }
 
 /** Heroic or deadly, each with what it means. */
@@ -485,7 +510,7 @@ function rulesStep(page) {
   const [deathMode, maxPlayers, maxHp, deadline, provider] = fields.map((f) => f.node);
   const attributes = attributesBlock(page);
   return stepForm(page, t('setup.rulesTitle'), t('setup.rulesIntro'), fields, [
-    deathMode, el('div', { class: 'grid-2' }, maxPlayers, maxHp), deadline, provider, attributes.node], attributes.hold);
+    deathMode, el('div', { class: 'grid-2' }, maxPlayers, maxHp), deadline, provider, attributes.node], { hold: attributes.hold });
 }
 
 /**
