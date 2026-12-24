@@ -150,7 +150,7 @@ export const saveSteps = (id) => track((async () => {
 
 /**
  * Keeps what is typed into the fields of `part` as its draft, and brings back what was kept. `root` holds the fields; `read()` gives their values and
- * `write(values, by)` sets some of them, `by` being 'discard' when the host discards the changes; `ask(name, other, answer)` shows the question about
+ * `write(values, event)` sets some of them, `event` being 'discard' when the host discards the changes; `ask(name, other, answer)` shows the question about
  * a setting somebody else changed to `other` (null: no question), which calls `answer(mine)`. `fresh(adventure)` is told of each newer version the
  * server sent, `refocus()` puts the focus somewhere when "Discard changes" goes away with it, and `words` is {@link draftNote}'s. `sending()` is
  * called when the values are sent, and returns what to call once they are saved.

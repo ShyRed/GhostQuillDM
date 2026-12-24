@@ -351,7 +351,7 @@ const ERROR_AT = {
 /**
  * A step with settings: its heading, its `fields` within `body`, and "Save and continue", which stays when something is wrong, could not be saved or
  * has to be decided first. `hold()` may keep the host here too: it says why and returns true. `helpers` fill fields by a tap (ideas.js): their
- * `update(by)` is called after each change of the fields, and their `sending()`, if they have one, as keepSettings says.
+ * `update(event)` is called after each change of the fields, and their `sending()`, if they have one, as keepSettings says.
  */
 function stepForm(page, title, intro, fields, body, { hold = () => false, helpers = [] } = {}) {
   const { id, step } = page;
@@ -362,12 +362,12 @@ function stepForm(page, title, intro, fields, body, { hold = () => false, helper
   const form = el('form', { class: 'card setup-step', novalidate: true }, el('h1', {}, title), el('p', { class: 'muted' }, intro), body);
   // Not while the fields are still being filled for the first time.
   let ready = false;
-  const tellHelpers = (by) => { if (ready) helpers.forEach((h) => h.update(by)); };
+  const tellHelpers = (event) => { if (ready) helpers.forEach((h) => h.update(event)); };
   const draft = keepSettings(form, id, step, page.adventure, {
     read: readAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => submit.focus(),
-    write(values, by = 'server') {
+    write(values, event) {
       writeAll(fields)(values);
-      tellHelpers(by);
+      tellHelpers(event);
     },
     sending() {
       const saved = helpers.map((h) => h.sending?.());
@@ -377,7 +377,7 @@ function stepForm(page, title, intro, fields, body, { hold = () => false, helper
   ready = true;
   tellHelpers('start');
   // After the draft's own listeners. Clicks too: a tap on a suggestion, or on an answer about somebody else's change.
-  for (const type of ['input', 'click']) form.addEventListener(type, () => tellHelpers('host'));
+  for (const type of ['input', 'click']) form.addEventListener(type, () => tellHelpers());
   form.append(draft.note, formStatus, stepNav(page, submit));
   // A wrong value that came back is still wrong.
   if (isUnsaved(id, step)) fields.forEach((f) => f.check());

@@ -432,8 +432,32 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         Assert.Equal(Own, Fields(tab));
     }
 
+    /// <summary>The next save reaches the server, but its answer never comes, or the page is told that there is no connection.</summary>
+    private static void LoseTheAnswer(BrowserTab tab, bool told) =>
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method !== 'PATCH') return real(url, init); globalThis.fetch = real; real(url, init); return {(told ? "Promise.reject(new TypeError('x'))" : "new Promise(() => {})")}; }};");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_save_whose_answer_was_lost_counts_as_one_when_a_later_change_is_discarded(bool told)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told);
+        tab.Press(SaveNext);
+        Assert.Equal((Story, Salt), (tab.Hash, await SavedStory()));
+        tab.Type("tone", "Grim");
+        tab = Reload(tab);
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal(Salt, Fields(tab));
+
+        tab.Press(Undo);
+
+        Assert.Equal(Own, Fields(tab));
+    }
+
     [Fact]
-    public async Task An_idea_that_could_not_be_saved_is_dropped_by_discarding_like_any_other_change()
+    public async Task After_a_save_that_failed_and_a_discard_nothing_the_host_typed_is_lost()
     {
         var tab = Open(Story).Type("premise", "Typed.");
         Tap(tab, SaltRoad);
@@ -445,8 +469,32 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         tab.Press("Discard changes").Press("Really discard?");
 
         Assert.Equal((Own, Own), (Fields(tab), await SavedStory()));
+        // The page cannot know that the server did not get it, so the way back stays.
+        Assert.Contains(Changed, tab.Page);
+        Assert.False(tab.WarnsOnClosing);
+        tab.Press(Undo).Press(AlsoDrop);
+        Assert.Equal(("Typed.", "Fantasy", "Wistful"), Fields(tab));
+    }
+
+    [Fact]
+    public void After_a_save_that_failed_the_way_back_behind_the_saved_idea_is_there_too()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Press(SaveNext).Press("Back: Story").Press(Undo).Type("premise", "Typed.");
+        Tap(tab, NightShift);
+        tab.Run("offline = true;");
+        tab.Press(SaveNext).Press(SaveNext);
+        tab.Run("offline = false;");
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal(Salt, Fields(tab));
+
+        tab.Press(Undo).Press(AlsoDrop);
+        Assert.Equal(("Typed.", "Fantasy", "Wistful"), Fields(tab));
+        tab.Press(Undo).Press(AlsoDrop);
+
+        Assert.Equal(Own, Fields(tab));
         Assert.False(tab.Offers(Undo));
-        Assert.Empty(tab.SessionStorage);
     }
 
     [Fact]
@@ -468,11 +516,23 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", changes.ToDictionary(c => c.Setting, c => new { from = c.From, to = c.To })))
             .EnsureSuccessStatusCode();
 
+    /// <summary>Undo asks first, and then every field is as it was before the tap.</summary>
+    private static void UndoesAll(BrowserTab tab, (string, string, string) before)
+    {
+        var now = Fields(tab);
+        Assert.Contains(Changed, tab.Page);
+        tab.Press(Undo);
+        Assert.Equal(now, Fields(tab));
+        tab.Press(AlsoDrop);
+        Assert.Equal(before, Fields(tab));
+        Assert.False(tab.Offers(Undo));
+    }
+
     [Theory]
     [InlineData("before the idea was saved")]
     [InlineData("before the idea was saved, and a reload")]
     [InlineData("after the idea was saved")]
-    public async Task Undo_leaves_alone_what_somebody_else_has_changed(string when)
+    public async Task Undo_asks_before_it_replaces_what_somebody_else_has_changed(string when)
     {
         var tab = Open(Story);
         Tap(tab, SaltRoad);
@@ -494,33 +554,50 @@ public sealed class StoryIdeasTests : IAsyncLifetime
             tab.Press("Back: Story");
         }
         Assert.Equal((SaltPremise, "Horror", "Tense"), Fields(tab));
-        Assert.Contains(Changed, tab.Page);
 
-        // The host has changed nothing, so there is nothing to ask.
-        tab.Press(Undo);
-
-        Assert.Equal((Table.Premise, "Horror", "Wistful"), Fields(tab));
+        UndoesAll(tab, Own);
         tab.Press(SaveNext);
-        Assert.Equal((Table.Premise, "Horror", "Wistful"), await SavedStory());
+        Assert.Equal(Own, await SavedStory());
     }
 
     [Theory]
-    [InlineData("Keep mine", Table.Premise)]
-    [InlineData("Take the other one", "On the phone.")]
-    public async Task After_the_question_undo_leaves_alone_only_a_version_the_host_took(string answer, string premise)
+    [InlineData("Wistful")]
+    [InlineData("Tense")]
+    public async Task A_word_added_elsewhere_does_not_end_the_way_back_to_the_hosts_own_premise(string tone)
     {
-        var tab = Open(Story);
+        // With "Tense", genre and tone are the idea's from the beginning.
+        var tab = Open(Story).Type("tone", tone).Press(SaveNext).Press("Back: Story");
+        Tap(tab, SaltRoad);
+        tab.Press(SaveNext);
+        await Elsewhere(("premise", SaltPremise, $"{SaltPremise} Beware."));
+
+        tab.Press("Back: Story");
+
+        Assert.Equal(($"{SaltPremise} Beware.", "Fantasy", "Tense"), Fields(tab));
+        UndoesAll(tab, (Table.Premise, "Fantasy", tone));
+    }
+
+    [Theory]
+    [InlineData("Keep mine")]
+    [InlineData("Take the other one")]
+    public async Task An_answer_about_somebody_elses_change_does_not_end_the_way_back_to_what_was_typed(string answer)
+    {
+        var tab = Open(Story).Type("premise", "Typed.");
         Tap(tab, SaltRoad);
         await Elsewhere(("premise", Table.Premise, "On the phone."));
         tab.Press(SaveNext).Press(answer);
 
         tab.Press(Undo);
+        if (answer != "Keep mine")
+        {
+            tab.Press(AlsoDrop);
+        }
 
-        Assert.Equal((premise, "Fantasy", "Wistful"), Fields(tab));
+        Assert.Equal(("Typed.", "Fantasy", "Wistful"), Fields(tab));
     }
 
     [Fact]
-    public async Task Once_somebody_else_has_replaced_all_of_an_idea_there_is_nothing_to_undo()
+    public async Task The_way_back_is_there_when_nothing_of_the_idea_is_left()
     {
         var tab = Open(Story);
         Tap(tab, SaltRoad);
@@ -530,9 +607,30 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         tab.Press("Back: Story");
 
         Assert.Equal(("On the phone.", "Horror", "Grim"), Fields(tab));
-        Assert.False(tab.Offers(Undo));
-        Assert.DoesNotContain("The Salt Road” was", tab.Page);
         Assert.DoesNotContain("Filled in", tab.Page);
+        UndoesAll(tab, Own);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Discarding_instead_of_answering_keeps_the_way_back_over_somebody_elses_change(bool keptMineFirst)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Press(SaveNext).Press("Back: Story").Type("tone", "Slow");
+        await Elsewhere(("tone", "Tense", "Grim"));
+        tab.Press(SaveNext);
+        Assert.Contains("The other version: Grim", tab.Page);
+        if (keptMineFirst)
+        {
+            tab.Press("Keep mine");
+        }
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal((SaltPremise, "Fantasy", "Grim"), Fields(tab));
+        UndoesAll(tab, Own);
     }
 
     [Fact]

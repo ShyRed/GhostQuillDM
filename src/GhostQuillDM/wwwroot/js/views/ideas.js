@@ -19,8 +19,8 @@ const langOf = (adventure) => (adventure.language === language() ? null : advent
  * `taps` belongs to what the fields hold, `saved` to the version on the server. Saving makes `taps` the saved ones, discarding brings the saved ones
  * back, so neither can take away the way back behind an idea that was saved.
  *
- * Returns the `node`; `sending()`, called when the fields are sent, which returns what to call once they are saved; and `update(by)`, called after each
- * change of the fields: by the 'host', by the 'server' (somebody else's value came in) or by 'discard'; and with 'start' once a new page has its values.
+ * Returns the `node`; `sending()`, called when the fields are sent, which returns what to call once they are saved; and `update(event)`, called after
+ * each change of the fields: `event` is 'start' once a new page has its values, 'discard' when the host has discarded the changes, and else left out.
  */
 export function storyIdeas(adventure, fields) {
   const key = `${adventure.id}/settings/idea`;
@@ -28,22 +28,15 @@ export function storyIdeas(adventure, fields) {
   const read = () => Object.fromEntries(fields.map((f) => [f.name, f.value()]));
   const write = (values) => { for (const f of fields) f.set(values[f.name]); };
 
-  // Each tap is `{ title, before, filled }`, the last one at the end; `shown` is what the fields held last, also on the page before this one.
+  // Each tap is `{ title, before, filled }`, the last one at the end.
   const known = [{ title: '', before: EMPTY, filled: EMPTY }];
-  let { taps, saved, shown } = fitted(draftOf(key) ?? {}, { taps: known, saved: known, shown: EMPTY });
+  let { taps, saved } = fitted(draftOf(key) ?? {}, { taps: known, saved: known });
   // What another version of the app kept may not fit.
   [taps, saved] = [taps, saved].map((list) => list.filter((tap) => tap.title !== ''));
 
   function store() {
-    if (taps.length + saved.length > 0) setDraft(key, { taps, saved, shown });
+    if (taps.length + saved.length > 0) setDraft(key, { taps, saved });
     else dropDrafts(key);
-  }
-
-  /** Somebody else has changed the setting `name`: no "Undo" touches it any more. */
-  function leaveAlone(name, value) {
-    const without = (tap) => ({ ...tap, before: { ...tap.before, [name]: value }, filled: { ...tap.filled, [name]: value } });
-    taps = taps.map(without);
-    saved = saved.map(without);
   }
 
   const text = el('p');
@@ -73,22 +66,19 @@ export function storyIdeas(adventure, fields) {
   const cards = ideas.map((idea) => el('button', { type: 'button', class: 'idea', lang: langOf(adventure), onclick: () => use(idea) },
     el('strong', {}, idea.title), ' ', el('small', {}, idea.line)));
 
-  function update(by) {
+  function update(event) {
     const values = read();
-    if (by === 'discard') taps = saved;
-    // The host's own changes were all seen, so any other one is somebody else's.
-    if (by === 'server' || by === 'start') for (const name of Object.keys(EMPTY)) if (!same(values[name], shown[name])) leaveAlone(name, values[name]);
+    if (event === 'discard') taps = saved;
     // Nothing to bring back any more.
     while (taps.length > 0 && sameStory(values, taps.at(-1).before)) taps = taps.slice(0, -1);
     // Without a draft everything was saved, whichever way that was done.
-    if (by === 'start' && !isUnsaved(adventure.id, 'story')) saved = taps;
-    shown = values;
+    if (event === 'start' && !isUnsaved(adventure.id, 'story')) saved = taps;
     store();
 
     const last = taps.at(-1);
     note.hidden = !last;
     if (last) {
-      const says = t(sameStory(values, ideas.find((idea) => idea.title === last.title) ?? EMPTY) ? 'setup.ideaFilled' : 'setup.ideaChanged', { name: last.title });
+      const says = t(sameStory(values, last.filled) ? 'setup.ideaFilled' : 'setup.ideaChanged', { name: last.title });
       if (text.textContent !== says) text.textContent = says;
     }
     ideas.forEach((idea, i) => {
@@ -103,6 +93,9 @@ export function storyIdeas(adventure, fields) {
     update,
     sending() {
       const sent = taps;
+      // Until the answer is there, and if it gets lost, either version may be the saved one: the way back stays behind both.
+      saved = [...saved.filter((tap) => !sent.includes(tap)), ...sent];
+      store();
       return () => {
         saved = sent;
         store();
