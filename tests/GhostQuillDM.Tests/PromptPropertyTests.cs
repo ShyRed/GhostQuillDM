@@ -400,11 +400,13 @@ public sealed partial class PromptPropertyTests
                 var adventure = new OpeningInput(language, "T", Words(random, shape == 0 ? 900 : 60, language), "G", "T", "", "", DeathMode.Heroic,
                     [.. Enumerable.Range(1, players).Select(i => new PromptCharacter($"P{i}".PadRight(name, 'x'), "C", "A", Words(random, shape == 0 ? 600 : 20, language),
                         [new AttributeValue("Wits", 1)], 10, 10, [], [], Id: i))]);
-                List<RevealedAction> Acts(int round) => [.. adventure.Characters.Select(c => new RevealedAction(c.Id, c.Name, random.Next(5) == 0,
-                    Words(random, random.Next(4) == 0 ? 5 : random.Next(150, 2000), language))
-                {
-                    ActionId = round * 100 + c.Id!.Value, CondensedText = random.Next(4) == 0 ? Words(random, 120, language) : null, CondensedByAuthor = random.Next(2) == 0,
-                })];
+                // Holding back is no action: it has neither a text nor a condensed version.
+                List<RevealedAction> Acts(int round) => [.. adventure.Characters.Select(c => random.Next(5) == 0
+                    ? new RevealedAction(c.Id, c.Name, true, "")
+                    : new RevealedAction(c.Id, c.Name, false, Words(random, random.Next(4) == 0 ? 5 : random.Next(150, 2000), language))
+                    {
+                        ActionId = round * 100 + c.Id!.Value, CondensedText = random.Next(4) == 0 ? Words(random, 120, language) : null, CondensedByAuthor = random.Next(2) == 0,
+                    })];
                 var history = Enumerable.Range(0, 6).Select(r => new PastRound(r, r == 0 ? [] : Acts(r), Words(random, shape == 1 ? 1500 : 200, language))).ToList();
                 var memory = shape < 2 ? null
                     : new DmMemory("", [], [.. history.Select(r => new RoundSummary(r.Number, Words(random, 200, language)))], [], [], new AliasMatcher([]), [], 0);

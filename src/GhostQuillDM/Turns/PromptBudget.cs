@@ -44,7 +44,8 @@ public static class PromptBudget
 
     /// <summary>
     /// The most a past round's actions together take, as a share of the budget (not of the room, which changes every turn: the prefix must not), so
-    /// their DM turns keep most of it.
+    /// their DM turns keep most of it. Where it would leave an action neither text nor marker, each of the round's actions gets its floor instead
+    /// (<see cref="MinKeptPerPart"/> and the marker, #110).
     /// </summary>
     public const double PastActionsShare = 0.06;
 

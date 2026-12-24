@@ -304,18 +304,27 @@ public sealed class PromptAssemblyTests
         AssertFits(plan.Messages);
     }
 
-    /// <summary>A round-6 turn of <paramref name="players"/> players who wrote <paramref name="action"/> characters each round, with short DM turns.</summary>
-    private static TurnInput Crowd(int players, int contextSize, int action = 400, int narration = 100, int round = 6)
+    /// <summary>
+    /// A turn of <paramref name="players"/> players who wrote <paramref name="action"/> characters each round before and <paramref name="now"/> in this
+    /// one, with short DM turns.
+    /// </summary>
+    private static TurnInput Crowd(int players, int contextSize, int action = 400, int narration = 100, int round = 6, string language = "en", int name = 6,
+        int now = 40, int bible = 6, int sheet = 0)
     {
-        List<PromptCharacter> cast = [.. Enumerable.Range(1, players).Select(n => new PromptCharacter($"Hero{n:00}", "", "", "", [], 10, 10, [], [], Id: n))];
+        List<PromptCharacter> cast = [.. Enumerable.Range(1, players).Select(n => new PromptCharacter($"Hero{n:00}".PadRight(name, 'x'), "", "", new string('s', sheet), [], 10, 10, [], [], Id: n))];
         List<RevealedAction> Acts(int r, int length) => [.. cast.Select(c => new RevealedAction(c.Id, c.Name, false, $"{c.Name} acts in {r} ".PadRight(length, 'a')) { ActionId = c.Id })];
-        return new TurnInput(Adventure with { Characters = cast, Npcs = [] }, "Bible.", round,
+        return new TurnInput(Adventure with { Language = language, Characters = cast, Npcs = [] }, new string('b', bible), round,
             [.. Enumerable.Range(0, round).Select(n => new PastRound(n, n == 0 ? [] : Acts(n, action), $"NARRATION-{n} ".PadRight(narration, 'x')))],
-            Acts(round, 40), contextSize, DmPrompts.ReplyReserve(contextSize, 2048));
+            Acts(round, now), contextSize, DmPrompts.ReplyReserve(contextSize, 2048));
     }
 
     private static string Asked(TurnPlan plan, int round) =>
-        plan.Messages.Single(m => m.Role == "user" && m.Content.StartsWith($"Round {round}: what the player characters did.", StringComparison.Ordinal)).Content;
+        plan.Messages.Single(m => m.Role == "user" && (m.Content.StartsWith($"Round {round}: what the player characters did.", StringComparison.Ordinal)
+            || m.Content.StartsWith($"Runde {round}: was die Spielerfiguren getan haben.", StringComparison.Ordinal))).Content;
+
+    /// <summary>The texts of a message's action elements, in order.</summary>
+    private static List<string> Texts(string message) =>
+        [.. message.Split("<action character=\"").Skip(1).Select(e => e[(e.IndexOf('\n') + 1)..e.IndexOf("\n</action>", StringComparison.Ordinal)])];
 
     [Theory]
     [InlineData(1, 3000)]
@@ -333,6 +342,66 @@ public sealed class PromptAssemblyTests
         AssertFits(plan.Messages, contextSize, DmPrompts.ReplyReserve(contextSize, 2048));
         // The next turn shows the round the same, byte for byte, so the prompt's prefix stays.
         Assert.Equal(asked, Asked(DmPrompts.TryPlan(Crowd(players, contextSize, round: 7))!, 5));
+    }
+
+    [Theory]
+    [InlineData(8192)]
+    [InlineData(8272)]
+    public void A_past_round_that_gives_way_never_grows(int contextSize)
+    {
+        // 6% leaves these actions some text, but less than their floors: giving way once raised them to the floors, and this round's actions, or
+        // the round before the newest one, paid for it.
+        var plan = DmPrompts.TryPlan(Crowd(8, contextSize, action: 600, narration: 1500, language: "de", name: 10, now: 600, bible: 8000, sheet: 500))!;
+
+        var share = (int)((int)((contextSize - 2048) * 2.7) * PromptBudget.PastActionsShare);
+        Assert.InRange(DmPrompts.Length(Asked(plan, 4)), 1, share);
+        Assert.InRange(DmPrompts.Length(Asked(plan, 5)), 1, share);
+        Assert.All(Texts(plan.Messages[^1].Content), t => Assert.InRange(DmPrompts.Length(t), 150, 600));
+        AssertFits(plan.Messages, contextSize, 2048, 2.7);
+    }
+
+    [Fact]
+    public void Where_this_rounds_actions_need_the_room_past_ones_shrink_to_their_markers_and_a_prompt_is_still_built()
+    {
+        // The floors of twelve players' past actions leave this round's no room for theirs.
+        var plan = DmPrompts.TryPlan(Crowd(12, 5800, action: 600, narration: 1500, name: 10, now: 600, bible: 6000))!;
+
+        // Both rounds are there, the older one's actions as their markers alone.
+        Assert.All(Texts(Asked(plan, 4)), t => Assert.Equal("[…shortened]", t));
+        var past = Texts(Asked(plan, 5));
+        Assert.Equal(12, past.Count);
+        Assert.All(past, t => Assert.EndsWith("[…shortened]", t));
+        Assert.All(past, t => Assert.InRange(DmPrompts.Length(t), "[…shortened]".Length, 112));
+        Assert.All(Texts(plan.Messages[^1].Content), t => Assert.InRange(DmPrompts.Length(t), 98, 600));
+        AssertFits(plan.Messages, 5800, 1450);
+    }
+
+    [Theory]
+    [InlineData("en", 4, 3678)]
+    [InlineData("en", 8, 4998)]
+    [InlineData("de", 12, 7914)]
+    [InlineData("en", 20, 8748)]
+    public void Where_not_even_the_markers_of_the_newest_round_fit_the_bible_gives_them_room(string language, int players, int contextSize)
+    {
+        var plan = DmPrompts.TryPlan(Crowd(players, contextSize, action: 100, narration: 1200, round: 3, language: language, name: 60, now: 100, bible: 6000), out var failure);
+
+        Assert.True(plan is not null, failure);
+        Assert.All(Texts(Asked(plan, 2)), t => Assert.NotEqual("", t));
+        AssertFits(plan.Messages, contextSize, DmPrompts.ReplyReserve(contextSize, 2048), language == "de" ? 2.7 : 3.2);
+    }
+
+    [Fact]
+    public void A_past_action_at_its_floor_does_not_take_what_those_who_held_back_leave()
+    {
+        var input = Crowd(20, 15_000, action: 5000, language: "de");
+        var plan = DmPrompts.TryPlan(input with
+        {
+            History = [.. input.History.Select(r => r with { Actions = [.. r.Actions.Select((a, i) => i == 0 ? a : a with { HoldingBack = true, Text = "" })] })],
+        })!;
+
+        var written = Texts(Asked(plan, 5))[0];
+        Assert.EndsWith(" […gekürzt]", written);
+        Assert.Equal(100 + " […gekürzt]".Length, DmPrompts.Length(written));
     }
 
     [Theory]
