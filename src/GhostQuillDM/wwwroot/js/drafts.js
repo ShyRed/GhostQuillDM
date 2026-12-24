@@ -15,6 +15,8 @@ const OF_ADVENTURE = /^\d+\//;
 // What was typed on the playing page stays to be read and copied when the adventure is finished.
 const STORY = /^\d+\/(?:action|ooc|(?:condensed|turn)\/\d+)$/;
 const ADMIN = 'admin/';
+// What a story idea replaced (#112): kept for "Undo" like a draft, but nothing that is still to be saved.
+const REPLACED = /^\d+\/settings\/idea$/;
 // The settings had one draft before the setup had steps (#99); no form shows it any more.
 const OLD_SETTINGS = /^\d+\/settings$/;
 
@@ -68,10 +70,11 @@ function warn(event) {
 }
 
 function persist() {
-  const any = Object.keys(drafts).length > 0;
-  write('sessionStorage', DRAFTS_KEY, any ? JSON.stringify({ session, drafts }) : null);
+  const keys = Object.keys(drafts);
+  write('sessionStorage', DRAFTS_KEY, keys.length > 0 ? JSON.stringify({ session, drafts }) : null);
+  const unsaved = keys.some((key) => !REPLACED.test(key));
   // Only while there is something to lose: the listener keeps some browsers from caching the page.
-  globalThis.window?.[any ? 'addEventListener' : 'removeEventListener']?.('beforeunload', warn);
+  globalThis.window?.[unsaved ? 'addEventListener' : 'removeEventListener']?.('beforeunload', warn);
   for (const node of document.body?.querySelectorAll?.('[draft-watch]') ?? []) node.draftsChanged();
 }
 

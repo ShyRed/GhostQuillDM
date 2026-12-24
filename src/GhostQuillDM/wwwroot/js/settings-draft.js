@@ -46,7 +46,7 @@ function sent(name, value) {
 }
 
 /** Whether two values are the same to the server, which trims texts; a browser may write a line break differently. */
-function same(a, b) {
+export function same(a, b) {
   const plain = (value) => (Array.isArray(value) ? value.map(plain) : String(value).trim().replace(/\r\n?/g, '\n'));
   return JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 }

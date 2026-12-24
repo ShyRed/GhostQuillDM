@@ -10,6 +10,8 @@ A host met the whole setup on one page: controls, invite code, players, characte
 - **Somebody else's change is asked about per setting.** A setting changed only by the other person is taken over. For one both changed, the page shows the other version and asks "Keep mine" or "Take the other one"; until then the draft keeps the value it began from, so nothing can overwrite the other version by mistake. The form as a whole is never "newer".
 - **The attributes are applied by a button of their own.** Changing them can make the values of existing characters invalid (spec §3). That should be a decision, not a side effect of going on, so the button names the characters it concerns.
 - **"Start" can always be pressed.** It loads the adventure again and then either starts or says what is missing; a disabled button explains nothing. Unsaved changes count as missing: most settings are fixed after the start, so starting without them would lose them. The server's own checks stay as they are and have the last word.
+- **Ready-made ideas and suggestions only type for the host (#112).** A tap changes the fields of the step, and from there on the text is a draft like any other, so saving, discarding and the question about somebody else's change need no second way. The texts are in one script (`story-ideas.js`) and not in the UI's dictionaries (ADR-0009): they become part of the adventure, so they follow its language, while the browser loads only the dictionary of the page's language.
+- **A tap never costs the host their own text.** An idea replaces three fields at once, on a large target that a thumb can hit while scrolling. What it replaced is therefore kept in the tab for "Undo", beside the step's draft and longer than it: also after going on has saved the idea. "Undo" asks first when something was changed after the tap. The suggestions need no "Undo": they are added beside the host's own words, and take the place only of another suggestion.
 
 ## Considered
 
@@ -17,10 +19,16 @@ A host met the whole setup on one page: controls, invite code, players, characte
 - **Keeping "Start without the changes"** from the one-page form. With the step named in the checklist, saving or discarding is one click away, and both say what happens.
 - **A wizard that opens the steps one after the other.** The second adventure of a host would then be slower to set up than today.
 - **The draft of the server settings (#98) for the steps.** Its form also takes over what only the other admin changed, but then has one note for the whole form, and the next save replaces the newer version. Here each setting has its own question and its own answer, and a step can be saved from the checklist without its form.
+- **"Undo" of an idea only until the step is saved.** It would need no record of its own, but going on by any link saves, so one wrong tap and one more would lose a premise for good.
+- **"Undo" that leaves alone what was changed after the tap.** No question would be needed, but premise, genre and tone would then come from two different stories.
+- **A suggestion that always replaces the genre or the tone.** Simpler to explain, but "Gothic western with steam" would be gone at one tap.
+- **Ideas written by the AI model.** They need a provider, which a new adventure may not have yet, and a wait.
 
 ## Consequences
 
 - The turn deadline has an endpoint of its own, which knows no replaced value (ADR-0033). The browser compares it with the answer it has just received; a change by somebody else within the moment between the two requests is overwritten. The deadline can be changed at any time, so the harm is small.
 - A step with a changed deadline takes two requests. If the second is refused, the first one's settings are saved, and the page says what was not.
 - What the checklist calls missing repeats the server's conditions for a start (spec §3) in the browser. A new condition there needs a line in the list; without one the start is refused with the server's reason, which the page shows.
+- A new adventure language needs its own ideas and suggestions; a test compares the languages.
+- The browser finds a suggestion in a text by its words, so "No torture, please" counts as holding "Torture", and the same thing said in other words does not.
 - Nothing in the UI uses `PUT /api/adventures/{id}` any more. It stays for scripts.
