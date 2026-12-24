@@ -304,6 +304,50 @@ public sealed class PromptAssemblyTests
         AssertFits(plan.Messages);
     }
 
+    /// <summary>A round-6 turn of <paramref name="players"/> players who wrote <paramref name="action"/> characters each round, with short DM turns.</summary>
+    private static TurnInput Crowd(int players, int contextSize, int action = 400, int narration = 100, int round = 6)
+    {
+        List<PromptCharacter> cast = [.. Enumerable.Range(1, players).Select(n => new PromptCharacter($"Hero{n:00}", "", "", "", [], 10, 10, [], [], Id: n))];
+        List<RevealedAction> Acts(int r, int length) => [.. cast.Select(c => new RevealedAction(c.Id, c.Name, false, $"{c.Name} acts in {r} ".PadRight(length, 'a')) { ActionId = c.Id })];
+        return new TurnInput(Adventure with { Characters = cast, Npcs = [] }, "Bible.", round,
+            [.. Enumerable.Range(0, round).Select(n => new PastRound(n, n == 0 ? [] : Acts(n, action), $"NARRATION-{n} ".PadRight(narration, 'x')))],
+            Acts(round, 40), contextSize, DmPrompts.ReplyReserve(contextSize, 2048));
+    }
+
+    private static string Asked(TurnPlan plan, int round) =>
+        plan.Messages.Single(m => m.Role == "user" && m.Content.StartsWith($"Round {round}: what the player characters did.", StringComparison.Ordinal)).Content;
+
+    [Theory]
+    [InlineData(1, 3000)]
+    [InlineData(4, 4200)]
+    [InlineData(16, 8192)]
+    public void Past_actions_whose_frame_takes_their_whole_share_keep_the_start_of_their_text_the_same_from_turn_to_turn(int players, int contextSize)
+    {
+        // #110: the frame around a past round's actions costs about 405 characters and 40 per player, more than 6% of the budget on these contexts.
+        var plan = DmPrompts.TryPlan(Crowd(players, contextSize))!;
+
+        // Each keeps its floor: 100 characters of its text, then the marker.
+        var asked = Asked(plan, 5);
+        Assert.All(Enumerable.Range(1, players), n =>
+            Assert.Contains($"<action character=\"Hero{n:00}\">\n{$"Hero{n:00} acts in 5 ".PadRight(100, 'a')} […shortened]\n</action>", asked));
+        AssertFits(plan.Messages, contextSize, DmPrompts.ReplyReserve(contextSize, 2048));
+        // The next turn shows the round the same, byte for byte, so the prompt's prefix stays.
+        Assert.Equal(asked, Asked(DmPrompts.TryPlan(Crowd(players, contextSize, round: 7))!, 5));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(6)]
+    public void Past_actions_that_all_have_room_for_some_text_stay_within_their_share_of_the_budget(int players)
+    {
+        var plan = DmPrompts.TryPlan(Crowd(players, 8192, action: 2000))!;
+
+        var asked = Asked(plan, 5);
+        Assert.InRange(DmPrompts.Length(asked), (int)(Budget() * PromptBudget.PastActionsShare) - (2 * players), (int)(Budget() * PromptBudget.PastActionsShare));
+        Assert.All(Enumerable.Range(1, players), n => Assert.Contains($"Hero{n:00} acts in 5", asked));
+    }
+
     [Fact]
     public void The_last_full_round_and_the_one_before_always_stay_verbatim_even_when_older_rounds_are_compacted()
     {

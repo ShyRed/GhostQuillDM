@@ -730,7 +730,8 @@ grep -q '"status":"written_out","formerPlayer":{"id":[0-9]*,"username":"player"}
 # summaries and chapter 1's (#19, #21, checked below); the utility model keeps 8,192 tokens for the Archivist.
 # 5,600 tokens leave the retrieved facts their whole cap (#108): 8% of (5,600 - 1,400 for the reply) x 2.75 characters per token = 924
 # characters. The ten "bemerkt" facts of rounds 0 to 9 rank before the first "betreten" one, and they take 718 with it. (On 4,600 tokens the
-# section had what the other sections left, 200 characters, for the 198 of two "bemerkt" facts and the shorter "betreten" one after them.)
+# section had what the other sections left, 200 characters, for the 198 of two "bemerkt" facts and the shorter "betreten" one after them; since
+# #110 round 9's action, shown empty there before, takes the room of the last.)
 # The rounds are compacted up to about 7,000 tokens.
 SMALL_CONTEXT="${SMOKE_SMALL_CONTEXT:-5600}"
 PROVIDER_BODY="\"name\":\"fake\",\"baseUrl\":\"http://127.0.0.1:${LLM_PORT}/v1\",\"narrationModel\":\"fake-7b\""

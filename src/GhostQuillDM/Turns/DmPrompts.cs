@@ -314,12 +314,14 @@ public static class DmPrompts
         if (kept.Sum(k => k.Cost(overhead)) > room - limits.Sum())
         {
             kept = GiveWay(language, kept, kept.Sum(k => k.Cost(overhead)) - (room - limits.Sum()), overhead, marker);
+            kept = LastResort(language, kept, kept.Sum(k => k.Cost(overhead)) - (room - floors), pastActions, overhead, marker);
             if (kept.Sum(k => k.Cost(overhead)) > room - limits.Sum())
             {
                 (texts, limits, condensed) = Fitted(input.Actions, Math.Max(0, room - kept.Sum(k => k.Cost(overhead))));
             }
         }
-        if (texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any())
+        // The newest rounds alone may be too much too, when every character holds back and no action's floor shows it.
+        if (texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any() || kept.Sum(k => k.Cost(overhead)) > room)
         {
             failure = FloorsDoNotFit;
             return null;
@@ -473,11 +475,44 @@ public static class DmPrompts
         return shorter;
     }
 
+    /// <summary>
+    /// When this round's actions do not fit even at their floors (<paramref name="excess"/> is what is missing), the newest rounds whose actions
+    /// got their floors only because the share of <paramref name="share"/> left one of them empty (<see cref="Asked"/>) give that room back, the
+    /// older first, down to a marker for each action: a small context that had a prompt with empty past actions still has one (#110).
+    /// </summary>
+    private static List<Shown> LastResort(string language, List<Shown> kept, int excess, int share, int overhead, string marker)
+    {
+        var shorter = new List<Shown>(kept);
+        for (var i = 0; i < shorter.Count && excess > 0; i++)
+        {
+            var (round, before) = (shorter[i].Round, shorter[i].Cost(overhead));
+            if (LeavesEmpty(round, share - AskedFrame(language, round), marker))
+            {
+                shorter[i] = shorter[i] with { Asked = Asked(language, round, Length(shorter[i].Asked) - excess, marker, Length(marker)) };
+                excess -= before - shorter[i].Cost(overhead);
+            }
+        }
+        return shorter;
+    }
+
+    /// <summary>What an action cut to its floor takes: <see cref="PromptBudget.MinKeptPerPart"/> of its text and the marker.</summary>
+    private static int ActionFloor(string marker) => MinKeptPerPart + Length(marker) + 1;
+
     /// <summary>The room a past round's user message is cut to at the most: its frame and each action's floor.</summary>
     private static int AskedFloor(string language, PastRound round) =>
+        AskedFrame(language, round) + (round.Actions.Count * ActionFloor(PromptTemplates.Text(language, "cut-marker")));
+
+    /// <summary>What a past round's user message takes without the text of its actions.</summary>
+    private static int AskedFrame(string language, PastRound round) =>
         Length(PromptTemplates.Render(language, "round-user",
-            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], ""))))
-        + (round.Actions.Count * (MinKeptPerPart + Length(PromptTemplates.Text(language, "cut-marker")) + 1));
+            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], ""))));
+
+    /// <summary>Whether an action of the round would have neither text nor marker in <paramref name="room"/>, though its player wrote one.</summary>
+    private static bool LeavesEmpty(PastRound round, int room, string marker)
+    {
+        var (texts, limits, _) = Fitted(round.Actions, Math.Max(0, room));
+        return texts.Where((text, i) => limits[i] < Math.Min(Length(text), Length(marker))).Any();
+    }
 
     /// <summary>
     /// The compaction of the older rounds (spec §6, ADR-0025), with memory: the rounds shown verbatim, the compacted rounds' section, where the
@@ -824,7 +859,7 @@ public static class DmPrompts
         List<string> actors = [.. names.Concat(pastActors).Distinct(StringComparer.Ordinal)];
         var roundFrame = Math.Max(Length(PromptTemplates.Text(language, "opening-user")),
             Length(PromptTemplates.Render(language, "round-user", RoundValues(round, ""))) + Frames(language, actors));
-        var floor = PromptBudget.VerbatimRounds * (roundFrame + (actors.Count * (MinKeptPerPart + Length(marker) + 1))
+        var floor = PromptBudget.VerbatimRounds * (roundFrame + (actors.Count * ActionFloor(marker))
             + MinKeptPerPart + PromptBudget.CutMargin + (2 * overhead));
         return Math.Max(0, (int)(PromptBudget.ActionsShare * (room - floor)));
     }
@@ -983,16 +1018,24 @@ public static class DmPrompts
         return PromptTemplates.Render(language, "dm-system", values);
     }
 
-    /// <summary>The user message of a past round: the opening's request for round 0, else its actions within <paramref name="room"/>.</summary>
-    private static string Asked(string language, PastRound round, int room, string marker)
+    /// <summary>
+    /// The user message of a past round: the opening's request for round 0, else its actions within <paramref name="room"/>. Where that is too
+    /// little for some text or the marker of every action, because the frame around them takes most of it, each action gets its floor instead
+    /// (<paramref name="floor"/>, or <see cref="ActionFloor"/>), so the DM never reads an action as empty that its player wrote (#110). It depends
+    /// on the round and the budget only, so the message stays the same from turn to turn.
+    /// </summary>
+    private static string Asked(string language, PastRound round, int room, string marker, int? floor = null)
     {
         if (round.Number == 0)
         {
             return PromptTemplates.Text(language, "opening-user");
         }
-        var empty = PromptTemplates.Render(language, "round-user",
-            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
-        var (texts, limits, _) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
+        var forTexts = Math.Max(0, room - AskedFrame(language, round));
+        if (LeavesEmpty(round, forTexts, marker))
+        {
+            forTexts = round.Actions.Count * (floor ?? ActionFloor(marker));
+        }
+        var (texts, limits, _) = Fitted(round.Actions, forTexts);
         return PromptTemplates.Render(language, "round-user", RoundValues(round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
     }
 

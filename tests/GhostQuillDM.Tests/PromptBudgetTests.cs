@@ -493,6 +493,22 @@ public sealed class PromptBudgetTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task On_a_small_context_the_next_turn_still_reads_what_the_player_did_the_round_before()
+    {
+        // #110: the DM was told that Mira acted, but with nothing in it.
+        var table = await Playing(Completion(QuietRound), turns: [Reply("The gate opens."), Reply("The hall is dark.")]);
+        await SetProviderAsync(table, 3000);
+
+        await PlayRoundAsync(table, 1, "Mira opens the gate " + new string('a', 600));
+        await PlayRoundAsync(table, 2, "Mira goes in.");
+
+        var prompt = TurnPrompts(table)[1];
+        var before = prompt.Single(m => m.Role == "user" && m.Content.StartsWith("Round 1: what the player characters did.", StringComparison.Ordinal)).Content;
+        Assert.Matches("<action character=\"Mira\">\nMira opens the gate a+ \\[…shortened\\]\n</action>", before);
+        PlayerPhaseTestsFits(prompt, 3000);
+    }
+
+    [Fact]
     public async Task The_card_index_forgets_a_finished_adventure_and_keeps_only_the_most_recently_used_ones()
     {
         var table = await Playing(Completion(QuietRound), turns: [Reply("Round one.")]);
