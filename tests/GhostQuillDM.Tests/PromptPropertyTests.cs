@@ -376,6 +376,77 @@ public sealed partial class PromptPropertyTests
         Assert.True(missing.Count == 0, string.Join("\n", missing.Take(20)));
     }
 
+    [Theory]
+    // #110: on a small context the frame around a past round's actions took all of their share, and the DM read actions as empty.
+    [InlineData("de", null, 10)]
+    [InlineData("en", null, 10)]
+    // The lowest estimate a model's calibration can give, and the longest names a character can have.
+    [InlineData("de", 0.6, 60)]
+    [InlineData("en", 0.6, 60)]
+    public void An_action_a_player_wrote_is_never_shown_empty_at_any_context_size_or_number_of_players(string language, double? calibrated, int name)
+    {
+        var random = new Random(110 + name);
+        double? perToken = calibrated is { } factor ? TokenEstimates.Effective(language, TokenEstimates.Seed(language) * factor) : null;
+        var ratio = perToken ?? TokenEstimates.Seed(language);
+        var marker = PromptTemplates.Text(language, "cut-marker");
+        var failures = new List<string>();
+        var (built, cutPast) = (0, 0);
+        // The server allows a context from 1,024 tokens and up to 20 players; from about 31,300 tokens 6% is enough for every shape.
+        for (var context = 1024; context <= 40_000 && failures.Count < 10; context += context < 16_000 ? 97 : 1201)
+        {
+            foreach (var players in new[] { 1, 2, 3, 4, 6, 10, 15, 20 })
+            {
+                var shape = random.Next(4);
+                var adventure = new OpeningInput(language, "T", Words(random, shape == 0 ? 900 : 60, language), "G", "T", "", "", DeathMode.Heroic,
+                    [.. Enumerable.Range(1, players).Select(i => new PromptCharacter($"P{i}".PadRight(name, 'x'), "C", "A", Words(random, shape == 0 ? 600 : 20, language),
+                        [new AttributeValue("Wits", 1)], 10, 10, [], [], Id: i))]);
+                // Holding back is no action: it has neither a text nor a condensed version.
+                List<RevealedAction> Acts(int round) => [.. adventure.Characters.Select(c => random.Next(5) == 0
+                    ? new RevealedAction(c.Id, c.Name, true, "")
+                    : new RevealedAction(c.Id, c.Name, false, Words(random, random.Next(4) == 0 ? 5 : random.Next(150, 2000), language))
+                    {
+                        ActionId = round * 100 + c.Id!.Value, CondensedText = random.Next(4) == 0 ? Words(random, 120, language) : null, CondensedByAuthor = random.Next(2) == 0,
+                    })];
+                var history = Enumerable.Range(0, 6).Select(r => new PastRound(r, r == 0 ? [] : Acts(r), Words(random, shape == 1 ? 1500 : 200, language))).ToList();
+                var memory = shape < 2 ? null
+                    : new DmMemory("", [], [.. history.Select(r => new RoundSummary(r.Number, Words(random, 200, language)))], [], [], new AliasMatcher([]), [], 0);
+                var maxTokens = DmPrompts.ReplyReserve(context, 2048);
+                var input = new TurnInput(adventure, Words(random, 5000, language), 6, history, Acts(6), context, maxTokens, CharsPerToken: perToken, Memory: memory);
+                if (DmPrompts.TryPlan(input) is not { } plan)
+                {
+                    continue;
+                }
+                built++;
+                var label = $"{language} context {context} players {players} shape {shape}";
+                var used = plan.Messages.Sum(m => Length(m.Content)) + (plan.Messages.Count * (int)Math.Ceiling(8 * ratio));
+                if (used > (int)Math.Floor((context - maxTokens) * ratio))
+                {
+                    failures.Add($"{label}: {used} characters are over the budget");
+                }
+                var rounds = plan.Messages.Where(m => m.Role == "user").Select(m => (m.Content, Shown: ActionElement().Matches(m.Content))).Where(m => m.Shown.Count > 0).ToList();
+                foreach (var (message, i) in rounds.Select((r, i) => (r, i)))
+                {
+                    var actions = i == rounds.Count - 1 ? input.Actions : history[^(rounds.Count - 1 - i)].Actions;
+                    foreach (var (action, shown) in actions.Zip(message.Shown.Select(m => m.Groups[2].Value)))
+                    {
+                        // Who held back wrote nothing, and the prompt says so in words, never by an empty element or by the marker.
+                        var right = action.HoldingBack
+                            ? shown == PromptTemplates.Render(language, "holding-back", new Dictionary<string, string> { ["name"] = action.CharacterName }).Split('\n')[1]
+                            : shown.EndsWith(marker, StringComparison.Ordinal)
+                                || new[] { action.Text, action.CondensedText ?? action.Text }.Any(t => shown == DmPrompts.UnfencedName(t.Trim()));
+                        cutPast += i < rounds.Count - 1 && shown.EndsWith(marker, StringComparison.Ordinal) ? 1 : 0;
+                        if (!right || shown.Length == 0)
+                        {
+                            failures.Add($"{label}: message {i + 1} of {rounds.Count} shows {(action.HoldingBack ? "a character holding back" : "an action")} as \"{shown}\"");
+                        }
+                    }
+                }
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+        Assert.True(built > 500 && cutPast > 1000, $"Only {built} prompts with {cutPast} past actions cut.");
+    }
+
     /// <summary>A table for the comparison with #9: its characters with sheets of about <paramref name="sheet"/> characters, and a 900-character premise.</summary>
     private static OpeningInput Table(Random random, string language, int players, int sheet) =>
         new(language, "Die versunkene Krone", Words(random, 900, language), "Fantasy", "Wehmütig", "", "", DeathMode.Heroic,

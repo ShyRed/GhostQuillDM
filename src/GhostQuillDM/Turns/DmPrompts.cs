@@ -227,8 +227,9 @@ public static class DmPrompts
     /// threads, the current scene (with the notes' heading). If the room left is less than <see cref="PromptBudget.MinRoomShare"/> of the budget
     /// or <see cref="PromptBudget.MinRoomPerPart"/> per acting character and once more, there is no prompt (<c>context_too_small</c>).</item>
     /// <item>The last full round and the one before stay verbatim (each round's actions within <see cref="PromptBudget.PastActionsShare"/> of the
-    /// budget), but give way to this round's actions down to the room the read limit promises (<see cref="PublicActionsRoom"/>): their DM turns
-    /// are cut from their start, the older first, then their actions, never below their floors.</item>
+    /// budget, or at their floors where that would show one empty, #110), but give way to this round's actions down to the room the read limit
+    /// promises (<see cref="PublicActionsRoom"/>): their DM turns are cut from their start, the older first, then their actions, never below their
+    /// floors (but <see cref="LastResort"/>).</item>
     /// <item>This round's actions get what they need, by the reading rule of ADR-0016, cut to equal shares with the marker when they do not fit;
     /// never less than the read limit each.</item>
     /// <item>The cards within their cap, whole, in order; an NPC's card memory with its sheet out of the cards' room. The retrieved memories claim
@@ -245,9 +246,10 @@ public static class DmPrompts
     /// <summary>
     /// <see cref="TryPlan(TurnInput)"/>, saying why there is no prompt: <see cref="TooLittleRoom"/> (the core block leaves less than the minimum room)
     /// or <see cref="FloorsDoNotFit"/> (the newest rounds and this round's actions do not fit even at their floors). Before the turn fails, what is
-    /// least needed gives way, so a prompt is built wherever #9 built one: first the memory (the prompt is built as #9 built it, older rounds
-    /// newest first; the window and summaries recorded before stay for the next turn), then the guarantee of the round before the newest one (it
-    /// goes in only if it fits, as #9 had it). The failure is the last attempt's.
+    /// least needed gives way, so a prompt is built wherever #9 built one (but for the two cases of #110 in ADR-0025): first the memory (the prompt is
+    /// built as #9 built it, older rounds newest first; the window and summaries recorded before stay for the next turn), then the guarantee of the
+    /// round before the newest one (it goes in only if it fits, as #9 had it), then the bible, by what the markers of the newest round's actions
+    /// take. The failure is the last attempt's.
     /// </summary>
     public static TurnPlan? TryPlan(TurnInput input, out string? failure)
     {
@@ -256,11 +258,15 @@ public static class DmPrompts
             return plan;
         }
         var bare = input with { Memory = null };
-        return (input.Memory is null ? null : Plan(bare, PromptBudget.VerbatimRounds, out failure)) ?? Plan(bare, 1, out failure);
+        var last = (input.Memory is null ? null : Plan(bare, PromptBudget.VerbatimRounds, out failure)) ?? Plan(bare, 1, out failure);
+        // Room for a marker for each of the newest round's actions, which #9 could show empty, may be all that is missing (#110).
+        return last is null && failure == FloorsDoNotFit && input.History.Count > 0
+            ? Plan(bare, 1, out failure, input.History[^1].Actions.Count * Length(PromptTemplates.Text(input.Adventure.Language, "cut-marker")))
+            : last;
     }
 
-    /// <summary>The prompt with <paramref name="newest"/> rounds always verbatim, or null and why.</summary>
-    private static TurnPlan? Plan(TurnInput input, int newest, out string? failure)
+    /// <summary>The prompt with <paramref name="newest"/> rounds always verbatim and the bible shorter by <paramref name="fromBible"/>, or null and why.</summary>
+    private static TurnPlan? Plan(TurnInput input, int newest, out string? failure, int fromBible = 0)
     {
         failure = null;
         var adventure = input.Adventure;
@@ -286,7 +292,7 @@ public static class DmPrompts
         var sheets = Sheets(adventure, null);
         var sheetsShown = SheetsWithin(adventure, sheets, sheetsCap, marker);
         var bible = input.Bible.Trim();
-        var bibleCap = Share(budget, PromptBudget.BibleShare);
+        var bibleCap = Math.Max(0, Math.Min(Share(budget, PromptBudget.BibleShare), fromBible > 0 ? Length(bible) : int.MaxValue) - fromBible);
         var synopsis = memory is null ? "" : Section(language, memory.Synopsis.Trim(), Share(budget, PromptBudget.SynopsisShare), marker);
         var threads = memory is null ? "" : Threads(language, memory.Threads, Share(budget, PromptBudget.ThreadsShare));
         var notes = new Notes(language);
@@ -314,12 +320,14 @@ public static class DmPrompts
         if (kept.Sum(k => k.Cost(overhead)) > room - limits.Sum())
         {
             kept = GiveWay(language, kept, kept.Sum(k => k.Cost(overhead)) - (room - limits.Sum()), overhead, marker);
+            kept = LastResort(language, kept, kept.Sum(k => k.Cost(overhead)) - (room - floors), pastActions, overhead, marker);
             if (kept.Sum(k => k.Cost(overhead)) > room - limits.Sum())
             {
                 (texts, limits, condensed) = Fitted(input.Actions, Math.Max(0, room - kept.Sum(k => k.Cost(overhead))));
             }
         }
-        if (texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any())
+        // The newest rounds alone may be too much too, when every character holds back and no action's floor shows it.
+        if (texts.Where((text, i) => limits[i] < Math.Min(MinKeptPerPart, Length(text))).Any() || kept.Sum(k => k.Cost(overhead)) > room)
         {
             failure = FloorsDoNotFit;
             return null;
@@ -466,18 +474,55 @@ public static class DmPrompts
         }
         for (var i = 0; i < shorter.Count && excess > 0; i++)
         {
-            var before = shorter[i].Cost(overhead);
-            shorter[i] = shorter[i] with { Asked = Asked(language, shorter[i].Round, AskedFloor(language, shorter[i].Round), marker) };
-            excess -= before - shorter[i].Cost(overhead);
+            // A round whose share is below its floors is shorter already: giving way never makes one longer.
+            var floors = Asked(language, shorter[i].Round, AskedFloor(language, shorter[i].Round), marker);
+            if (Length(floors) < Length(shorter[i].Asked))
+            {
+                excess -= Length(shorter[i].Asked) - Length(floors);
+                shorter[i] = shorter[i] with { Asked = floors };
+            }
         }
         return shorter;
     }
 
+    /// <summary>
+    /// When this round's actions do not fit even at their floors (<paramref name="excess"/> is what is missing), the newest rounds whose actions
+    /// got their floors only because the share of <paramref name="share"/> left one of them empty (<see cref="Asked"/>) give that room back, the
+    /// older first, down to a marker for each action: a small context that had a prompt with empty past actions still has one (#110).
+    /// </summary>
+    private static List<Shown> LastResort(string language, List<Shown> kept, int excess, int share, int overhead, string marker)
+    {
+        var shorter = new List<Shown>(kept);
+        for (var i = 0; i < shorter.Count && excess > 0; i++)
+        {
+            var (round, before) = (shorter[i].Round, shorter[i].Cost(overhead));
+            if (LeavesEmpty(round, share - AskedFrame(language, round), marker))
+            {
+                shorter[i] = shorter[i] with { Asked = Asked(language, round, Length(shorter[i].Asked) - excess, marker, Length(marker)) };
+                excess -= before - shorter[i].Cost(overhead);
+            }
+        }
+        return shorter;
+    }
+
+    /// <summary>What an action cut to its floor takes: <see cref="PromptBudget.MinKeptPerPart"/> of its text and the marker.</summary>
+    private static int ActionFloor(string marker) => MinKeptPerPart + Length(marker) + 1;
+
     /// <summary>The room a past round's user message is cut to at the most: its frame and each action's floor.</summary>
     private static int AskedFloor(string language, PastRound round) =>
+        AskedFrame(language, round) + (round.Actions.Count * ActionFloor(PromptTemplates.Text(language, "cut-marker")));
+
+    /// <summary>What a past round's user message takes without the text of its actions.</summary>
+    private static int AskedFrame(string language, PastRound round) =>
         Length(PromptTemplates.Render(language, "round-user",
-            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], ""))))
-        + (round.Actions.Count * (MinKeptPerPart + Length(PromptTemplates.Text(language, "cut-marker")) + 1));
+            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], ""))));
+
+    /// <summary>Whether an action of the round would have neither text nor marker in <paramref name="room"/>, though its player wrote one.</summary>
+    private static bool LeavesEmpty(PastRound round, int room, string marker)
+    {
+        var (texts, limits, _) = Fitted(round.Actions, Math.Max(0, room));
+        return texts.Where((text, i) => limits[i] < Math.Min(Length(text), Length(marker))).Any();
+    }
 
     /// <summary>
     /// The compaction of the older rounds (spec §6, ADR-0025), with memory: the rounds shown verbatim, the compacted rounds' section, where the
@@ -824,7 +869,7 @@ public static class DmPrompts
         List<string> actors = [.. names.Concat(pastActors).Distinct(StringComparer.Ordinal)];
         var roundFrame = Math.Max(Length(PromptTemplates.Text(language, "opening-user")),
             Length(PromptTemplates.Render(language, "round-user", RoundValues(round, ""))) + Frames(language, actors));
-        var floor = PromptBudget.VerbatimRounds * (roundFrame + (actors.Count * (MinKeptPerPart + Length(marker) + 1))
+        var floor = PromptBudget.VerbatimRounds * (roundFrame + (actors.Count * ActionFloor(marker))
             + MinKeptPerPart + PromptBudget.CutMargin + (2 * overhead));
         return Math.Max(0, (int)(PromptBudget.ActionsShare * (room - floor)));
     }
@@ -983,16 +1028,21 @@ public static class DmPrompts
         return PromptTemplates.Render(language, "dm-system", values);
     }
 
-    /// <summary>The user message of a past round: the opening's request for round 0, else its actions within <paramref name="room"/>.</summary>
-    private static string Asked(string language, PastRound round, int room, string marker)
+    /// <summary>
+    /// The user message of a past round: the opening's request for round 0, else its actions within <paramref name="room"/>. Where that is too
+    /// little for some text or the marker of every action, because the frame around them takes most of it, each action gets its floor instead
+    /// (<paramref name="floor"/>, or <see cref="ActionFloor"/>), so the DM never reads an action as empty that its player wrote (#110). It depends
+    /// on the round and the budget only, so the message stays the same from turn to turn.
+    /// </summary>
+    private static string Asked(string language, PastRound round, int room, string marker, int? floor = null)
     {
         if (round.Number == 0)
         {
             return PromptTemplates.Text(language, "opening-user");
         }
-        var empty = PromptTemplates.Render(language, "round-user",
-            RoundValues(round.Number, RenderActions(language, round.Actions, new string[round.Actions.Count], new int[round.Actions.Count], "")));
-        var (texts, limits, _) = Fitted(round.Actions, Math.Max(0, room - Length(empty)));
+        var forTexts = Math.Max(0, room - AskedFrame(language, round));
+        var each = floor ?? ActionFloor(marker);
+        var (texts, limits, _) = LeavesEmpty(round, forTexts, marker) ? Fitted(round.Actions, round.Actions.Count * each, each) : Fitted(round.Actions, forTexts);
         return PromptTemplates.Render(language, "round-user", RoundValues(round.Number, RenderActions(language, round.Actions, texts, limits, marker)));
     }
 
@@ -1016,16 +1066,16 @@ public static class DmPrompts
     /// read in its condensed version if it has one, unless that was made by the model and the full text fits even if every action were
     /// read in full (others held back or wrote little): then the DM reads the full text. A text longer than its share is cut with the
     /// marker; for an action with a condensed version that is the condensed version, which keeps more than the start of the full text.
-    /// <c>Condensed</c> says for each action whether its condensed version was chosen.
+    /// <c>Condensed</c> says for each action whether its condensed version was chosen. No action gets more than <paramref name="most"/>.
     /// </summary>
-    private static (string[] Texts, int[] Limits, bool[] Condensed) Fitted(IReadOnlyList<RevealedAction> actions, int room)
+    private static (string[] Texts, int[] Limits, bool[] Condensed) Fitted(IReadOnlyList<RevealedAction> actions, int room, int most = int.MaxValue)
     {
         var full = actions.Select(a => a.HoldingBack ? "" : Prepared(a.Text)).ToArray();
         // Shares only grow when other texts get shorter, so a full text that fits here still fits once the others are chosen.
-        var fullLimits = Shares([.. full.Select(Length)], room);
+        var fullLimits = Shares([.. full.Select(t => Math.Min(Length(t), most))], room);
         var condensed = actions.Select((a, i) => a.CondensedText is not null && (a.CondensedByAuthor || Length(full[i]) > fullLimits[i])).ToArray();
         var texts = actions.Select((a, i) => condensed[i] ? Prepared(a.CondensedText!) : full[i]).ToArray();
-        return (texts, Shares([.. texts.Select(Length)], room), condensed);
+        return (texts, Shares([.. texts.Select(t => Math.Min(Length(t), most))], room), condensed);
     }
 
     /// <summary>
