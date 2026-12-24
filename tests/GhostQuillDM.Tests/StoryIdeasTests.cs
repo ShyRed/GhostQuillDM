@@ -498,6 +498,32 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     }
 
     [Fact]
+    public void After_a_reload_and_a_save_that_failed_each_tap_is_undone_once()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Type("tone", "Grim");
+        Tap(tab, NightShift);
+        // The first try is kept over the reload, the second one after it.
+        foreach (var reload in new[] { true, false })
+        {
+            tab.Run("offline = true;");
+            tab.Press(SaveNext);
+            tab.Run("offline = false;");
+            tab = reload ? Reload(tab) : tab;
+        }
+        tab.Type("genre", "Western").Press("Discard changes").Press("Really discard?");
+        Assert.Equal(Own, Fields(tab));
+
+        tab.Press(Undo).Press(AlsoDrop);
+        Assert.Equal((SaltPremise, "Fantasy", "Grim"), Fields(tab));
+        tab.Press(Undo).Press(AlsoDrop);
+
+        Assert.Equal(Own, Fields(tab));
+        Assert.False(tab.Offers(Undo));
+    }
+
+    [Fact]
     public async Task An_undo_that_was_saved_ends_the_way_back()
     {
         var tab = Open(Story);

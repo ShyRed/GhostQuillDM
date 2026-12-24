@@ -94,7 +94,9 @@ export function storyIdeas(adventure, fields) {
     sending() {
       const sent = taps;
       // Until the answer is there, and if it gets lost, either version may be the saved one: the way back stays behind both.
-      saved = [...saved.filter((tap) => !sent.includes(tap)), ...sent];
+      // By content: after a reload the same tap is another object in each list.
+      const inSent = new Set(sent.map((tap) => JSON.stringify(tap)));
+      saved = [...saved.filter((tap) => !inSent.has(JSON.stringify(tap))), ...sent];
       store();
       return () => {
         saved = sent;
