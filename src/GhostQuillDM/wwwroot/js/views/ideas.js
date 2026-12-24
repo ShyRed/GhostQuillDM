@@ -2,8 +2,8 @@
 // step's fields; from there on it is like typed text (../settings-draft.js). The texts are in ../story-ideas.js.
 import { announce, confirmButton, el } from '../dom.js';
 import { draftOf, dropDrafts, fitted, setDraft } from '../drafts.js';
-import { errorText, language, t } from '../i18n.js';
-import { same } from '../settings-draft.js';
+import { language, t } from '../i18n.js';
+import { isUnsaved, same } from '../settings-draft.js';
 import { STORY_IDEAS } from '../story-ideas.js';
 
 const EMPTY = { premise: '', genre: '', tone: '' };
@@ -14,10 +14,13 @@ const langOf = (adventure) => (adventure.language === language() ? null : advent
 
 /**
  * The ideas as cards, over the `fields` premise, genre and tone. A tap replaces what they hold; the note below the cards says so and offers "Undo".
- * What was replaced is kept in the tab beside the step's draft, also after the step was saved, so a tap never costs the host their own text.
  *
- * Returns the `node`; `update(byHost)`, to be called after each change of the fields, by the host or by the page; and `discarded()`, for when the host
- * has discarded the step's changes.
+ * What the taps replaced is kept in the tab, so none of them costs the host their own text. It is kept twice, as the step's draft keeps its values:
+ * `taps` belongs to what the fields hold, `saved` to the version on the server. Saving makes `taps` the saved ones, discarding brings the saved ones
+ * back, so neither can take away the way back behind an idea that was saved.
+ *
+ * Returns the `node`; `sending()`, called when the fields are sent, which returns what to call once they are saved; and `update(by)`, called after each
+ * change of the fields: by the 'host', by the 'server' (somebody else's value came in) or by 'discard'; and with 'start' once a new page has its values.
  */
 export function storyIdeas(adventure, fields) {
   const key = `${adventure.id}/settings/idea`;
@@ -25,21 +28,30 @@ export function storyIdeas(adventure, fields) {
   const read = () => Object.fromEntries(fields.map((f) => [f.name, f.value()]));
   const write = (values) => { for (const f of fields) f.set(values[f.name]); };
 
-  // What each tap replaced, `{ title, before, filled }`, the last one at the end. What another version of the app kept may not fit.
-  let taps = fitted(draftOf(key) ?? {}, { taps: [{ title: '', before: EMPTY, filled: EMPTY }] }).taps.filter((tap) => tap.title !== '');
+  // Each tap is `{ title, before, filled }`, the last one at the end; `shown` is what the fields held last, also on the page before this one.
+  const known = [{ title: '', before: EMPTY, filled: EMPTY }];
+  let { taps, saved, shown } = fitted(draftOf(key) ?? {}, { taps: known, saved: known, shown: EMPTY });
+  // What another version of the app kept may not fit.
+  [taps, saved] = [taps, saved].map((list) => list.filter((tap) => tap.title !== ''));
 
-  function keep(next) {
-    taps = next;
-    if (taps.length > 0) setDraft(key, { taps });
+  function store() {
+    if (taps.length + saved.length > 0) setDraft(key, { taps, saved, shown });
     else dropDrafts(key);
+  }
+
+  /** Somebody else has changed the setting `name`: no "Undo" touches it any more. */
+  function leaveAlone(name, value) {
+    const without = (tap) => ({ ...tap, before: { ...tap.before, [name]: value }, filled: { ...tap.filled, [name]: value } });
+    taps = taps.map(without);
+    saved = saved.map(without);
   }
 
   const text = el('p');
   const undo = confirmButton(t('setup.undo'), t('setup.undoConfirm'), () => {
     const { title, before } = taps.at(-1);
-    keep(taps.slice(0, -1));
+    taps = taps.slice(0, -1);
     write(before);
-    announce(t('setup.undone'));
+    announce(t('setup.undone', { name: title }));
     // The button goes away, or stands for the tap before.
     cards[ideas.findIndex((idea) => idea.title === title)]?.focus();
   }, 'btn btn-small', () => !sameStory(read(), taps.at(-1).filled));
@@ -47,12 +59,12 @@ export function storyIdeas(adventure, fields) {
 
   function use(idea) {
     const values = read();
-    const filled = Object.fromEntries(Object.keys(EMPTY).map((name) => [name, idea[name]]));
-    if (!sameStory(values, filled)) {
+    if (!sameStory(values, idea)) {
       // Another idea in the place of an untouched one: what was there before the first is what counts.
       const last = taps.at(-1);
       const untouched = last && sameStory(values, last.filled);
-      keep([...(untouched ? taps.slice(0, -1) : taps), { title: idea.title, before: untouched ? last.before : values, filled }]);
+      const filled = Object.fromEntries(Object.keys(EMPTY).map((name) => [name, idea[name]]));
+      taps = [...(untouched ? taps.slice(0, -1) : taps), { title: idea.title, before: untouched ? last.before : values, filled }];
       write(filled);
     }
     announce(t('setup.ideaFilled', { name: idea.title }));
@@ -61,14 +73,22 @@ export function storyIdeas(adventure, fields) {
   const cards = ideas.map((idea) => el('button', { type: 'button', class: 'idea', lang: langOf(adventure), onclick: () => use(idea) },
     el('strong', {}, idea.title), ' ', el('small', {}, idea.line)));
 
-  function update(byHost) {
+  function update(by) {
     const values = read();
-    // Nothing to bring back any more. Not while the page is still putting its values into the fields.
-    if (byHost && taps.length > 0 && sameStory(values, taps.at(-1).before)) keep(taps.slice(0, -1));
+    if (by === 'discard') taps = saved;
+    // The host's own changes were all seen, so any other one is somebody else's.
+    if (by === 'server' || by === 'start') for (const name of Object.keys(EMPTY)) if (!same(values[name], shown[name])) leaveAlone(name, values[name]);
+    // Nothing to bring back any more.
+    while (taps.length > 0 && sameStory(values, taps.at(-1).before)) taps = taps.slice(0, -1);
+    // Without a draft everything was saved, whichever way that was done.
+    if (by === 'start' && !isUnsaved(adventure.id, 'story')) saved = taps;
+    shown = values;
+    store();
+
     const last = taps.at(-1);
-    note.hidden = !last || sameStory(values, last.before);
+    note.hidden = !last;
     if (last) {
-      const says = t('setup.ideaFilled', { name: last.title });
+      const says = t(sameStory(values, ideas.find((idea) => idea.title === last.title) ?? EMPTY) ? 'setup.ideaFilled' : 'setup.ideaChanged', { name: last.title });
       if (text.textContent !== says) text.textContent = says;
     }
     ideas.forEach((idea, i) => {
@@ -81,21 +101,24 @@ export function storyIdeas(adventure, fields) {
   return {
     node: el('div', {}, heading, el('div', { class: 'ideas', role: 'group', 'aria-labelledby': 'story-ideas' }, cards), note),
     update,
-    discarded() {
-      // The way back stays for an idea that was saved and is on the page again.
-      const last = taps.findLastIndex((tap) => sameStory(read(), tap.filled));
-      if (last < taps.length - 1) keep(taps.slice(0, last + 1));
-      update(true);
+    sending() {
+      const sent = taps;
+      return () => {
+        saved = sent;
+        store();
+      };
     },
   };
 }
 
 /** The words of a text in small letters, with a space around each: whether one text holds another is then a question of whole words. */
-const words = (text) => ` ${text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ')} `;
+const words = (text) => ` ${text.normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ')} `;
+
+const withoutEnd = (text) => text.replace(/[\s,.;]+$/, '');
 
 /**
  * Suggestions to tap for one `field`, none of which can be added again while it is in the text. In a text of `lines` each becomes a line of its own.
- * Otherwise it takes the place of another suggestion, and stands beside the host's own words. Nothing the host has typed goes away.
+ * Otherwise it comes after the host's own words, and takes the place of a suggestion that stands there already, alone or after a comma.
  */
 export function suggestions(adventure, field, { lines = false } = {}) {
   const texts = STORY_IDEAS[adventure.language][field.name];
@@ -103,18 +126,25 @@ export function suggestions(adventure, field, { lines = false } = {}) {
 
   function withText(text) {
     const value = field.value();
-    if (value.trim() === '') return text;
-    if (lines) return value.endsWith('\n') ? value + text : `${value}\n${text}`;
-    return texts.some((other) => words(other) === words(value)) ? text : `${value.replace(/[\s,]+$/, '')}, ${text}`;
+    if (lines) return value.trim() === '' ? text : value.endsWith('\n') ? value + text : `${value}\n${text}`;
+    const own = withoutEnd(value);
+    const comma = own.lastIndexOf(',');
+    const isSuggestion = texts.some((other) => words(other) === words(own.slice(comma + 1)));
+    const kept = isSuggestion ? withoutEnd(own.slice(0, Math.max(comma, 0))) : own;
+    return kept === '' ? text : `${kept}, ${text}`;
   }
+
+  const note = el('small', { class: 'hint suggestion-note' });
+  // The text beside which the note is true.
+  let full = null;
 
   function add(text) {
     if (isIn(text)) return;
     const next = withText(text);
     if (next.length > field.max) {
-      const code = `${field.name}_too_long`;
-      field.refuse(code);
-      announce(errorText(code));
+      full = field.value();
+      note.textContent = t('setup.suggestionTooLong', { text, max: field.max });
+      announce(note.textContent);
       return;
     }
     field.set(next);
@@ -125,8 +155,9 @@ export function suggestions(adventure, field, { lines = false } = {}) {
   const buttons = texts.map((text) => el('button', { type: 'button', class: 'suggestion', lang: langOf(adventure), onclick: () => add(text) }, text));
   return {
     node: el('div', { class: 'suggestions', role: 'group', 'aria-label': t('setup.suggestions', { field: field.label }) },
-      lines ? el('small', { class: 'hint' }, t('setup.tapToAdd')) : null, buttons),
+      lines ? el('small', { class: 'hint' }, t('setup.tapToAdd')) : null, buttons, note),
     update() {
+      if (field.value() !== full) note.textContent = '';
       texts.forEach((text, i) => {
         if (isIn(text)) buttons[i].setAttribute('aria-disabled', 'true');
         else buttons[i].removeAttribute('aria-disabled');

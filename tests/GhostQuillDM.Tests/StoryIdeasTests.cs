@@ -19,7 +19,8 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     private const string NightPremise = "Six people keep an old station running through the long night. Since yesterday a seventh voice answers on the radio. It knows the characters’ names.";
     private const string Filled = "Filled in “The Salt Road”: premise, genre and tone. Change whatever you like.";
     private const string Undo = "Undo";
-    private const string AlsoDrop = "Also drop what you changed since?";
+    private const string AlsoDrop = "Also drop what was changed since?";
+    private const string Changed = "“The Salt Road” was filled in here and has been changed since.";
     private const string SaveNext = "Save and continue: Boundaries";
 
     private static readonly (string, string, string) Own = (Table.Premise, "Fantasy", "Wistful");
@@ -214,7 +215,7 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         Assert.Equal(("A city under the ice.", "", "Wistful"), Fields(tab));
         Assert.False(tab.Offers(Undo));
         Assert.DoesNotContain("Filled in", tab.Page);
-        Assert.Contains("Undone: premise, genre and tone are as they were before.", tab.Heard());
+        Assert.Contains("Undone: “The Salt Road” has been taken out again.", tab.Heard());
         Assert.Equal($"button: {SaltRoad}", tab.Focused);
         tab.Press(SaveNext);
         Assert.Equal(("A city under the ice.", "", "Wistful"), await SavedStory());
@@ -307,7 +308,7 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         tab.Press(Undo);
 
         Assert.Equal((SaltPremise, "Fantasy", "Tense and slow"), Fields(tab));
-        Assert.Contains(Filled, tab.Page);
+        Assert.Contains(Changed, tab.Page);
         tab.Press(Undo).Press(AlsoDrop);
         Assert.Equal(Own, Fields(tab));
         Assert.False(tab.Offers(Undo));
@@ -339,6 +340,213 @@ public sealed class StoryIdeasTests : IAsyncLifetime
 
         tab.Press(Undo);
 
+        Assert.Equal(Own, Fields(tab));
+    }
+
+    // The tone that is changed before the step is saved, and what is done afterwards; then only that is discarded.
+    [Theory]
+    [InlineData("", "another idea", "save")]
+    [InlineData("Grim", "typing", "save")]
+    [InlineData("Grim", "another idea", "save")]
+    [InlineData("", "undo", "save")]
+    [InlineData("", "another idea", "list")]
+    [InlineData("Grim", "typing", "checklist")]
+    [InlineData("", "another idea", "save and reload")]
+    [InlineData("", "another idea and reload", "save")]
+    [InlineData("", "undo and reload", "save")]
+    public async Task Discarding_a_later_change_never_takes_the_way_back_behind_a_saved_idea(string tone, string then, string save)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        if (tone.Length > 0)
+        {
+            tab.Type("tone", tone);
+        }
+        var saved = (SaltPremise, "Fantasy", tone.Length > 0 ? tone : "Tense");
+        switch (save)
+        {
+            case "list":
+                tab.Hash = $"{Adventure}/setup/rules";
+                break;
+            case "checklist":
+                tab.Hash = "#/";
+                tab.Hash = Adventure;
+                tab.Press("Save changes");
+                break;
+            default:
+                tab.Press(SaveNext);
+                break;
+        }
+        Assert.Equal(saved, await SavedStory());
+        tab = save.EndsWith("reload", StringComparison.Ordinal) ? Reload(tab) : tab;
+        tab.Hash = Story;
+
+        if (then.StartsWith("another idea", StringComparison.Ordinal))
+        {
+            Tap(tab, NightShift);
+        }
+        else if (then.StartsWith("undo", StringComparison.Ordinal))
+        {
+            tab.Press(Undo);
+            Assert.Equal(Own, Fields(tab));
+        }
+        else
+        {
+            tab.Type("genre", "Fantasy!");
+        }
+        tab = then.EndsWith("reload", StringComparison.Ordinal) ? Reload(tab) : tab;
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal(saved, Fields(tab));
+
+        tab.Press(Undo);
+        if (tone.Length > 0)
+        {
+            tab.Press(AlsoDrop);
+        }
+        Assert.Equal(Own, Fields(tab));
+    }
+
+    [Theory]
+    [InlineData("typing")]
+    [InlineData("another idea")]
+    [InlineData("undo")]
+    public async Task What_is_done_while_the_idea_is_being_saved_can_be_discarded_without_losing_the_way_back(string meanwhile)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+        tab.Press(SaveNext);
+        switch (meanwhile)
+        {
+            case "typing": tab.Type("tone", "Grim"); break;
+            case "another idea": Tap(tab, NightShift); break;
+            default: tab.Press(Undo); break;
+        }
+        tab.Run("release();");
+        Assert.Equal((Story, Salt), (tab.Hash, await SavedStory()));
+
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal(Salt, Fields(tab));
+        tab.Press(Undo);
+
+        Assert.Equal(Own, Fields(tab));
+    }
+
+    [Fact]
+    public async Task An_idea_that_could_not_be_saved_is_dropped_by_discarding_like_any_other_change()
+    {
+        var tab = Open(Story).Type("premise", "Typed.");
+        Tap(tab, SaltRoad);
+        tab.Run("offline = true;");
+        tab.Press(SaveNext);
+        tab.Run("offline = false;");
+        Assert.Equal((Story, Salt), (tab.Hash, Fields(tab)));
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal((Own, Own), (Fields(tab), await SavedStory()));
+        Assert.False(tab.Offers(Undo));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task An_undo_that_was_saved_ends_the_way_back()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Press(SaveNext).Press("Back: Story").Press(Undo).Press(SaveNext);
+
+        Assert.Equal(Own, await SavedStory());
+        Assert.Empty(tab.SessionStorage);
+        tab.Press("Back: Story");
+        Assert.False(tab.Offers(Undo));
+    }
+
+    // ---- Undo and somebody else's change
+
+    private async Task Elsewhere(params (string Setting, string From, string To)[] changes) =>
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", changes.ToDictionary(c => c.Setting, c => new { from = c.From, to = c.To })))
+            .EnsureSuccessStatusCode();
+
+    [Theory]
+    [InlineData("before the idea was saved")]
+    [InlineData("before the idea was saved, and a reload")]
+    [InlineData("after the idea was saved")]
+    public async Task Undo_leaves_alone_what_somebody_else_has_changed(string when)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        if (when.StartsWith("after", StringComparison.Ordinal))
+        {
+            tab.Press(SaveNext);
+        }
+        await Elsewhere(("genre", "Fantasy", "Horror"));
+        if (when.EndsWith("reload", StringComparison.Ordinal))
+        {
+            tab = Reload(tab);
+        }
+        else
+        {
+            if (when.StartsWith("before", StringComparison.Ordinal))
+            {
+                tab.Press(SaveNext);
+            }
+            tab.Press("Back: Story");
+        }
+        Assert.Equal((SaltPremise, "Horror", "Tense"), Fields(tab));
+        Assert.Contains(Changed, tab.Page);
+
+        // The host has changed nothing, so there is nothing to ask.
+        tab.Press(Undo);
+
+        Assert.Equal((Table.Premise, "Horror", "Wistful"), Fields(tab));
+        tab.Press(SaveNext);
+        Assert.Equal((Table.Premise, "Horror", "Wistful"), await SavedStory());
+    }
+
+    [Theory]
+    [InlineData("Keep mine", Table.Premise)]
+    [InlineData("Take the other one", "On the phone.")]
+    public async Task After_the_question_undo_leaves_alone_only_a_version_the_host_took(string answer, string premise)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        await Elsewhere(("premise", Table.Premise, "On the phone."));
+        tab.Press(SaveNext).Press(answer);
+
+        tab.Press(Undo);
+
+        Assert.Equal((premise, "Fantasy", "Wistful"), Fields(tab));
+    }
+
+    [Fact]
+    public async Task Once_somebody_else_has_replaced_all_of_an_idea_there_is_nothing_to_undo()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Press(SaveNext);
+        await Elsewhere(("premise", SaltPremise, "On the phone."), ("genre", "Fantasy", "Horror"), ("tone", "Tense", "Grim"));
+
+        tab.Press("Back: Story");
+
+        Assert.Equal(("On the phone.", "Horror", "Grim"), Fields(tab));
+        Assert.False(tab.Offers(Undo));
+        Assert.DoesNotContain("The Salt Road” was", tab.Page);
+        Assert.DoesNotContain("Filled in", tab.Page);
+    }
+
+    [Fact]
+    public void The_note_says_only_what_is_true_after_a_change()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        Assert.DoesNotContain(Changed, tab.Page);
+
+        tab.Type("premise", "Something else.").Type("genre", "Western").Type("tone", "Grim");
+
+        Assert.Contains(Changed, tab.Page);
+        Assert.DoesNotContain("premise, genre and tone", tab.Page);
+        tab.Press(Undo).Press(AlsoDrop);
         Assert.Equal(Own, Fields(tab));
     }
 
@@ -383,7 +591,7 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     [Fact]
     public async Task A_suggestion_replaces_another_one_and_stands_beside_the_hosts_own_words()
     {
-        var tab = Open(Story).Type("genre", "").Type("tone", "Slow and strange,");
+        var tab = Open(Story).Type("genre", "").Type("tone", "Slow and strange.");
         tab.Heard();
 
         Tap(tab, "Horror");
@@ -394,26 +602,50 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         Assert.Equal("Western", tab.Value("genre"));
         Tap(tab, "Dark");
         Assert.Equal("Slow and strange, Dark", tab.Value("tone"));
-        tab.Type("tone", "Slow and strange,");
         Tap(tab, "Dry humour");
 
         tab.Press(SaveNext);
         Assert.Equal((Table.Premise, "Western", "Slow and strange, Dry humour"), await SavedStory());
     }
 
-    [Fact]
-    public void A_suggestion_that_does_not_fit_is_not_added_and_the_field_says_why()
+    [Theory]
+    [InlineData("", "Dark")]
+    [InlineData("  ", "Dark")]
+    [InlineData("heroic", "Dark")]
+    [InlineData("Heroic;", "Dark")]
+    [InlineData("Slow", "Slow, Dark")]
+    [InlineData("Slow,", "Slow, Dark")]
+    [InlineData("Slow; ", "Slow, Dark")]
+    [InlineData("Slow, Heroic", "Slow, Dark")]
+    [InlineData("Slow, Tense, Heroic.", "Slow, Tense, Dark")]
+    [InlineData("Heroic, slow", "Heroic, slow, Dark")]
+    [InlineData("Slow, not heroic", "Slow, not heroic, Dark")]
+    [InlineData("Slow and heroic", "Slow and heroic, Dark")]
+    [InlineData("Slow!", "Slow!, Dark")]
+    public void Only_a_suggestion_at_the_end_gives_way_to_the_next_one(string tone, string then)
     {
-        const string tooLong = "The genre is too long (at most 100 characters).";
+        var tab = Open(Story).Type("tone", tone);
+
+        Tap(tab, "Dark");
+
+        Assert.Equal(then, tab.Value("tone"));
+    }
+
+    [Fact]
+    public void A_suggestion_that_does_not_fit_is_not_added_and_the_page_says_so_without_calling_the_field_wrong()
+    {
+        const string notAdded = "“Western” was not added: at most 100 characters fit in here.";
         var own = new string('x', 95);
         var tab = Open(Story).Type("genre", own);
         tab.Heard();
 
         Tap(tab, "Western");
 
-        Assert.Equal((own, tooLong, tooLong), (tab.Value("genre"), ErrorAt(tab, "genre"), tab.Heard()));
+        Assert.Equal((own, "", notAdded), (tab.Value("genre"), ErrorAt(tab, "genre"), tab.Heard()));
+        Assert.Contains(notAdded, tab.Page);
+        Assert.Equal("undefined", tab.Run("return named('genre').attributes['aria-invalid'];"));
         tab.Type("genre", "x");
-        Assert.Equal("", ErrorAt(tab, "genre"));
+        Assert.DoesNotContain("not added", tab.Page);
         Tap(tab, "Western");
         Assert.Equal("x, Western", tab.Value("genre"));
     }
@@ -466,6 +698,18 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_umlaut_typed_as_letter_and_mark_is_the_same_letter()
+    {
+        var id = (await _table.Alice.CreateAdventureOk("Second", "de")).Id;
+        var tab = Open($"#/adventures/{id}/setup/story");
+        // Without globalization data, as in these tests, .NET and so the script engine cannot do what every browser does here.
+        tab.Run("String.prototype.normalize = function (form) { return form === 'NFC' ? this.replace(/u\\u0308/g, 'ü') : String(this); };");
+        tab.Type("tone", "du\u0308ster");
+
+        Assert.True(IsTaken(tab, "Düster"));
+    }
+
+    [Fact]
     public void A_boundary_that_does_not_fit_is_not_added()
     {
         var own = new string('x', 1990);
@@ -473,7 +717,8 @@ public sealed class StoryIdeasTests : IAsyncLifetime
 
         Tap(tab, "Detailed gore");
 
-        Assert.Equal((own, "The veils are too long (at most 2,000 characters)."), (tab.Value("veils"), ErrorAt(tab, "veils")));
+        Assert.Equal((own, ""), (tab.Value("veils"), ErrorAt(tab, "veils")));
+        Assert.Contains("“Detailed gore” was not added: at most 2000 characters fit in here.", tab.Page);
     }
 
     // ---- The texts
