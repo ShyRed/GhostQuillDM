@@ -797,6 +797,91 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Equal(3600, await Deadline());
     }
 
+    // 99999 days are more seconds than any number the page sends (#117).
+    [Theory]
+    [InlineData("button", 3600)]
+    [InlineData("list", 3600)]
+    [InlineData("list", null)]
+    [InlineData("back link", 3600)]
+    [InlineData("checklist", 3600)]
+    [InlineData("checklist", null)]
+    [InlineData("reload and list", 3600)]
+    public async Task A_far_too_long_turn_deadline_is_never_saved_as_none(string how, int? saved)
+    {
+        (await _table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/turn-deadline", new { seconds = saved })).EnsureSuccessStatusCode();
+        var tab = Open(Step("rules")).Type("turnDeadline", "custom");
+        tab.Run("named('turnDeadline').dispatch('change');");
+        tab.Type("turnDeadlineAmount", "99999");
+        tab.Run("named('turnDeadlineUnit').value = 'day'; named('turnDeadlineUnit').dispatch('change');");
+        Assert.Equal(T("error.invalid_turn_deadline"), ErrorAt(tab, "turnDeadlineSeconds"));
+
+        switch (how)
+        {
+            case "button":
+                tab.Press(SaveNext("players"));
+                Assert.Equal(Step("rules"), tab.Hash);
+                break;
+            case "back link":
+                tab.Press(T("setup.back", ("name", T("setup.name.boundaries"))));
+                break;
+            case "checklist":
+                tab.Hash = "#/";
+                tab.Hash = Adventure;
+                tab.Press("Save changes");
+                break;
+            case "reload and list":
+                _tabs.Remove(tab);
+                tab = tab.Reload();
+                _tabs.Add(tab);
+                Assert.Equal(T("error.invalid_turn_deadline"), ErrorAt(tab, "turnDeadlineSeconds"));
+                GoTo(tab, "players");
+                break;
+            default:
+                GoTo(tab, "players");
+                break;
+        }
+
+        Assert.Equal(saved, await Deadline());
+        Assert.DoesNotContain("All changes saved", tab.Page);
+        Assert.Contains("not saved", StepLink(tab, "rules"));
+        if (how != "button")
+        {
+            Assert.Contains($"“Rules” was not saved. {T("error.invalid_turn_deadline")}", tab.Page);
+            GoTo(tab, "rules");
+        }
+        Assert.Equal((T("error.invalid_turn_deadline"), "99999"), (ErrorAt(tab, "turnDeadlineSeconds"), tab.Value("turnDeadlineAmount")));
+    }
+
+    // The other numbers of the setup have no "none", so the server refuses what the page cannot send.
+    [Theory]
+    [InlineData("maxHp")]
+    [InlineData("maxPlayers")]
+    public async Task A_far_too_large_number_is_refused_on_going_on_by_the_list(string name)
+    {
+        var before = await Saved();
+        var tab = Open(Step("rules")).Type(name, "99999999999");
+
+        GoTo(tab, "players");
+
+        var code = name == "maxHp" ? "error.invalid_max_hp" : "error.invalid_max_players";
+        Assert.Contains($"“Rules” was not saved. {T(code)}", tab.Page);
+        var after = await Saved();
+        Assert.Equal((before.MaxHp, before.MaxPlayers), (after.MaxHp, after.MaxPlayers));
+    }
+
+    [Theory]
+    [InlineData("attributeMin", "-99999999999")]
+    [InlineData("attributeMax", "99999999999")]
+    public async Task A_far_too_large_attribute_bound_is_refused_at_its_field(string name, string value)
+    {
+        var before = await Saved();
+        var tab = Open(Step("rules")).Press("Change attributes").Type(name, value).Press("Apply attributes");
+
+        Assert.Equal(T("error.invalid_attribute_range"), ErrorAt(tab, "attributeMin"));
+        var after = await Saved();
+        Assert.Equal((before.AttributeMin, before.AttributeMax), (after.AttributeMin, after.AttributeMax));
+    }
+
     private async Task<int?> Deadline() =>
         (await _table.Alice.GetFromJsonAsync<JsonElement>($"/api/adventures/{_table.Id}")).TryGetProperty("turnDeadlineSeconds", out var seconds) ? seconds.GetInt32() : null;
 
