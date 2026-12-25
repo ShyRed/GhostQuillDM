@@ -59,6 +59,13 @@ public sealed class JoiningTests : IAsyncLifetime
         return tab;
     }
 
+    private BrowserTab Reload(BrowserTab tab)
+    {
+        var fresh = tab.Reload();
+        _tabs.Add(fresh);
+        return fresh;
+    }
+
     private async Task<string> Code() => (await _table.Alice.GetAdventure(_table.Id)).InviteCode!;
 
     /// <summary>The address of the invite link, as the host's page shows it.</summary>
@@ -167,8 +174,7 @@ public sealed class JoiningTests : IAsyncLifetime
         var browser = new SimulatedBrowser(_app.Browser());
         var tab = Open(browser, $"{await Link()}/register");
         tab.Type("username", "carol").Type("password", Api.Password).Press(T("auth.register.submit"));
-        tab = tab.Reload();
-        _tabs.Add(tab);
+        tab = Reload(tab);
         Assert.Contains(T("pending.invited"), tab.Page);
         tab.Press(T("nav.logout"));
         Assert.Equal("#/login", tab.Hash);
@@ -178,9 +184,9 @@ public sealed class JoiningTests : IAsyncLifetime
         Assert.Equal("#/", tab.Hash);
         Assert.Contains(T("adventures.title"), tab.Page);
         tab.Press(T("nav.logout"));
-        tab.Dispose();
         await Unlock("carol");
 
+        // In a tab of its own, which knows nothing of the first one.
         var later = Open(browser, "#/");
         later.Type("username", "carol").Type("password", Api.Password).Press(T("auth.login.submit"));
         Assert.Equal(await Link(), later.Hash);
@@ -189,8 +195,7 @@ public sealed class JoiningTests : IAsyncLifetime
         // Whoever turns it down is not led there again.
         later.Press(T("common.cancel"));
         Assert.Equal("#/", later.Hash);
-        later = later.Reload();
-        _tabs.Add(later);
+        later = Reload(later);
         Assert.Equal("#/", later.Hash);
         Assert.DoesNotContain(browser.LocalStorage.Keys, key => key.StartsWith("gq.invite", StringComparison.Ordinal));
     }
@@ -198,8 +203,7 @@ public sealed class JoiningTests : IAsyncLifetime
     [Fact]
     public async Task Without_site_data_the_link_still_leads_through_waiting_for_an_admin()
     {
-        var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()) { KeepsNoSiteData = true }, $"{await Link()}/register");
-        _tabs.Add(tab);
+        var tab = Open(new SimulatedBrowser(_app.Browser()) { KeepsNoSiteData = true }, $"{await Link()}/register");
         tab.Type("username", "carol").Type("password", Api.Password).Press("Register");
         await Unlock("carol");
 
