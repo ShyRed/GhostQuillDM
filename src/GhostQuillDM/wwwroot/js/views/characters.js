@@ -53,7 +53,8 @@ function departureToggle(adventureId, character, run) {
 
 /**
  * The adventure page's list of characters, with the viewer's way into the character builder; a player whose character is dead builds a new
- * one (#14). A player without any is led there from the top of the page instead. <run> (the host's only) lets the host decide whether a departed player's character is written out or an NPC.
+ * one (#14). A player without any is led there from the top of the page instead. <run> (the host's only) lets the host decide whether a departed
+ * player's character is written out or an NPC.
  */
 export function charactersPanel(adventure, characters, me, run = null) {
   const mine = characters.find((c) => c.player?.id === me.id);

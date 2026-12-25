@@ -85,8 +85,8 @@ export async function setupView(app, id, step, loaded = null) {
         el('a', { href: `#/adventures/${id}/feed` }, t('setup.chat'))),
       status, content));
   let form = null;
-  // Shows the join requests anew, on the steps that have them.
-  let showRequests = () => {};
+  // On the steps that show the join requests: their `node`, and `update(adventure)`.
+  let requests = null;
   let unwatch = () => {};
   // The adventure's page, once it stands here instead.
   let instead = null;
@@ -139,7 +139,7 @@ export async function setupView(app, id, step, loaded = null) {
     title.textContent = t('setup.of', { title: page.adventure.title });
     const shown = VIEWS.get(step)(page);
     form = shown.form ?? null;
-    showRequests = shown.showRequests ?? (() => {});
+    requests = shown.requests ?? null;
     content.replaceChildren(...shown.nodes);
     page.changed();
   };
@@ -177,7 +177,7 @@ export async function setupView(app, id, step, loaded = null) {
     // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
     unwatch = watchRequests(id, () => page.adventure.joinRequests, (adventure) => {
       page.adventure = { ...page.adventure, joinRequests: adventure.joinRequests };
-      holdView(content, () => showRequests(adventure));
+      if (requests) holdView(requests.node, () => requests.update(adventure));
       page.changed();
     });
   };
@@ -538,7 +538,7 @@ function attributesBlock(page) {
 function playersStep(page) {
   const { app, adventure, characters, run, status } = page;
   const requests = requestsPanel(adventure, run);
-  return { showRequests: requests.update, nodes: [
+  return { requests, nodes: [
     el('section', { class: 'card' }, el('h1', {}, t('setup.playersTitle')), el('p', { class: 'muted' }, t('setup.playersIntro'))),
     charactersPanel(adventure, characters, app.me, run),
     invitePanel(adventure, run),
@@ -616,7 +616,7 @@ function startStep(page) {
   }
 
   showList();
-  return { showRequests: showList, nodes: [
+  return { requests: { node: list.node, update: showList }, nodes: [
     el('section', { class: 'card' },
       el('h1', {}, t('setup.startTitle')),
       el('p', { class: 'muted' }, t('setup.startIntro')),

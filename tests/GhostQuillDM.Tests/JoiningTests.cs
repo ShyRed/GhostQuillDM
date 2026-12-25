@@ -356,6 +356,34 @@ public sealed class JoiningTests : IAsyncLifetime
         Assert.Contains(T("adventures.approved", ("name", "dave")), tab.Page);
     }
 
+    [Theory]
+    [InlineData('n', 40)] // what the host is at, below the requests
+    [InlineData('o', 0)] // out of sight, and so are the requests' neighbours
+    [InlineData('p', 40)] // nothing focused, but scrolled past the requests
+    public async Task What_the_host_looks_at_stays_in_its_place_when_a_request_comes_in(char at, int scrolled)
+    {
+        var (carol, _) = await User("carol");
+        var tab = Open($"{Adventure}/setup/players");
+        // Each request makes the page 40 px longer below its row.
+        tab.Run($$"""
+            const root = document.getElementById('app');
+            const card = root.querySelectorAll('h2').find((h) => h.textContent === '{{T("adventures.requestsTitle")}}').parentNode;
+            const below = card.nextElementSibling;
+            const rows = () => card.querySelectorAll('.approve').length * 40;
+            const rect = (top) => ({ top, bottom: top + 20, height: 20 });
+            card.getBoundingClientRect = () => rect('{{at}}' === 'p' ? -100 : 200);
+            below.getBoundingClientRect = () => rect(300 + rows() - scrollY);
+            const box = below.querySelector('summary');
+            box.getBoundingClientRect = () => rect(('{{at}}' === 'o' ? 5000 : 320) + rows() - scrollY);
+            if ('{{at}}' !== 'p') box.focus();
+            """);
+
+        await Ask(carol);
+        tab.PassSeconds();
+
+        Assert.Equal(scrolled.ToString(System.Globalization.CultureInfo.InvariantCulture), tab.Run("return scrollY;"));
+    }
+
     [Fact]
     public async Task A_request_shows_up_in_the_checklist_and_leaves_the_focus_in_it()
     {
