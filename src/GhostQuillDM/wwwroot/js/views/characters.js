@@ -106,7 +106,7 @@ const ERROR_AT = {
 function detailFields() {
   const prefix = 'character';
   const fields = [
-    textField('name', t('characters.field.name'), 60, null, { prefix, wrong: wrongName }),
+    textField('name', t('characters.field.name'), 60, null, { prefix, wrong: wrongName, required: true }),
     textField('concept', t('characters.field.concept'), 120, t('characters.conceptHint'), { prefix, wrong: wrongText(120, 'concept_too_long', LINE) }),
     areaField('appearance', t('characters.field.appearance'), 1000, 3, t('characters.appearanceHint'),
       { prefix, wrong: wrongText(1000, 'appearance_too_long', LINES) }),
@@ -153,7 +153,7 @@ function attributeSteppers(adventure) {
   const write = (values) => { for (const s of steppers) s.set(values.find((v) => sameName(v.name, s.value().name))?.value ?? 0); };
   const list = el('div', { class: 'stepper-list' }, steppers.map((s) => s.node));
   const own = checkedField('attributes', t('characters.attributes'),
-    { node: list, input: { ...noInput, focus: () => list.querySelectorAll('button').find((b) => !b.disabled)?.focus() } },
+    { node: list, input: { ...noInput, focus: () => [...list.querySelectorAll('button')].find((b) => !b.disabled)?.focus() } },
     t('characters.attributesHint', { min: signed(adventure.attributeMin), max: signed(adventure.attributeMax) }),
     { group: true, prefix: 'character', value: read, set: write });
   return { field: own, node: own.node, read, write };

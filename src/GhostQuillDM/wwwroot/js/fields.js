@@ -8,10 +8,10 @@ export const noInput = { setAttribute() {}, removeAttribute() {} };
  * A field that says itself what is wrong with it (the setup's settings, a character's details): a label, the `control` (an input, or `{ node, input }`
  * around one), what is wrong with it, a hint, and above it the question when somebody else changed the same setting. `value()` and `set(value)` speak of its text, `display` words a value for people; `wrong(value)` gives
  * an error code for what the browser can tell itself. `point()` leads the user to what is wrong. `max` is the longest text allowed;
- * `prefix` begins the ids of its parts.
+ * `prefix` begins the ids of its parts. A `required` one is only said to be so: its message here says more than the browser's own would.
  */
 export function checkedField(name, label, control, hint, {
-  value, set, display = (v) => v, wrong = () => null, group = false, max, prefix = 'setting',
+  value, set, display = (v) => v, wrong = () => null, group = false, max, prefix = 'setting', required = false,
 } = {}) {
   const input = control.input ?? control;
   const id = `${prefix}-${name}`;
@@ -26,6 +26,7 @@ export function checkedField(name, label, control, hint, {
     input.setAttribute('id', id);
     input.setAttribute('aria-describedby', `${id}-error ${id}-hint`);
   }
+  if (required) input.setAttribute('aria-required', 'true');
   // Once for one press: Enter in a field is a change first and then sends the form.
   let told = false;
   // What the server refused: only it can tell whether that is right by now.
@@ -94,7 +95,10 @@ export function checkedField(name, label, control, hint, {
     if (refusedValue === JSON.stringify(own.value())) return;
     if (!own.check()) tell();
   });
-  node.addEventListener('input', () => { if (error.textContent) own.check(); });
+  // A click may be one on a button that changes the value.
+  for (const type of ['input', 'click']) {
+    node.addEventListener(type, () => { if (error.textContent && refusedValue !== JSON.stringify(own.value())) own.check(); });
+  }
   return own;
 }
 

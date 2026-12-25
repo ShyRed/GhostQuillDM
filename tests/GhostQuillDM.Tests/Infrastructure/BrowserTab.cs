@@ -78,7 +78,14 @@ public sealed class BrowserTab : IDisposable
           const own = name.startsWith('data-') ? node.dataset[name.slice(5)] : node.attributes[name];
           return own !== undefined && (value === undefined || own === value);
         });
-        elements.querySelectorAll = function (selector) { return all(this, (n) => matches(n, selector)); };
+        // As in a browser no array: it can be counted, indexed and gone through, but has no find, map or filter.
+        globalThis.NodeList = class {
+          constructor(nodes) { nodes.forEach((n, i) => { this[i] = n; }); Object.defineProperty(this, 'length', { value: nodes.length }); }
+          item(i) { return this[i] ?? null; }
+          forEach(callback) { for (let i = 0; i < this.length; i++) callback(this[i], i, this); }
+          * [Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i]; }
+        };
+        elements.querySelectorAll = function (selector) { return new NodeList(all(this, (n) => matches(n, selector))); };
         elements.querySelector = function (selector) { return this.querySelectorAll(selector)[0] ?? null; };
         Node.prototype.insertBefore = function (node, before) {
           if (before === null) return this.append(node);

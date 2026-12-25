@@ -139,7 +139,7 @@ public sealed class UnsentStoryTextTests : IAsyncLifetime
 
     /// <summary>The text of a kept form that can no longer be sent.</summary>
     private static string Kept(BrowserTab tab) =>
-        tab.Run("return document.getElementById('app').querySelectorAll('.kept-text').map((n) => n.querySelector('textarea').value).join(' | ');");
+        tab.Run("return [...document.getElementById('app').querySelectorAll('.kept-text')].map((n) => n.querySelector('textarea').value).join(' | ');");
 
     private static string LongAction(string start) => start + new string('x', 16_000);
 
