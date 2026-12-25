@@ -289,34 +289,36 @@ export async function adventureView(app, id, { loaded = null } = {}) {
 
     current = adventure;
     requests = isHost && adventure.state !== 'finished' ? requestsPanel(adventure, run) : null;
-    root.replaceChildren(head, status);
+    // Put in place only once it is complete: what a note says that is on the page already is not read out again.
+    const parts = [head, status];
     // First of all a player needs somebody to play (#116); the host may do without.
-    if (!isHost && adventure.state !== 'finished' && !characters.some((c) => c.player?.id === app.me.id)) root.append(buildFirst(id));
-    if (adventure.state === 'setup') root.append(message('info', t('setup.playerNote')));
+    if (!isHost && adventure.state !== 'finished' && !characters.some((c) => c.player?.id === app.me.id)) parts.push(buildFirst(id));
+    if (adventure.state === 'setup') parts.push(message('info', t('setup.playerNote')));
     // Your turn: the player phase is open and this user's character has not acted yet.
     // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
     if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
-      root.append(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
+      parts.push(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
         el('strong', {}, t('phase.yourTurn')), ' ',
         el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
     }
     const finished = adventure.state === 'finished';
     // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
-    if (isHost && finished) root.append(exportPanel(adventure));
+    if (isHost && finished) parts.push(exportPanel(adventure));
     if (isHost) {
-      if (!finished) root.append(contextWarning(id));
-      root.append(hostControls(adventure, run, providers), usagePanel(id));
-      if (!finished) root.append(deadlinePanel(adventure, round, run), chapterPanel(id));
-      root.append(biblePanel(adventure, reopenBible));
-      if (requests) root.append(invitePanel(adventure, run), requests.node);
+      if (!finished) parts.push(contextWarning(id));
+      parts.push(hostControls(adventure, run, providers), usagePanel(id));
+      if (!finished) parts.push(deadlinePanel(adventure, round, run), chapterPanel(id));
+      parts.push(biblePanel(adventure, reopenBible));
+      if (requests) parts.push(invitePanel(adventure, run), requests.node);
     }
-    if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
-    root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
-    root.append(settingsSummary(adventure, providers));
+    if (!isHost && !finished) parts.push(deadlinePanel(adventure, round, null));
+    parts.push(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
+    parts.push(settingsSummary(adventure, providers));
     if (isHost) {
-      if (!finished) root.append(exportPanel(adventure));
-      root.append(deletePanel(id, status));
+      if (!finished) parts.push(exportPanel(adventure));
+      parts.push(deletePanel(id, status));
     }
+    root.replaceChildren(...parts);
   }
 
   show(first);
