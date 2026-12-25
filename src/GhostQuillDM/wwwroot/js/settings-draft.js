@@ -43,11 +43,16 @@ const settingsOf = (adventure, part) => Object.fromEntries(PARTS[part].map((name
   return [name, Array.isArray(value) ? value : String(value ?? '')];
 }));
 
-/** What the server is sent for a field's text. A null has to be there, as responses leave it out; a number that is none is one the server refuses. */
+/**
+ * What the server is sent for a field's text. A null has to be there, as responses leave it out. A number that cannot be sent is one the server refuses:
+ * null, but for the deadline, where null means none (#117), it is 0.
+ */
 function sent(name, value) {
   if (!NUMBERS.has(name)) return value;
+  if (value === '') return null;
   const number = Number(value);
-  return value === '' || !Number.isInteger(number) || Math.abs(number) > 1e9 ? null : number;
+  if (Number.isInteger(number) && Math.abs(number) <= 1e9) return number;
+  return name === DEADLINE ? 0 : null;
 }
 
 /** Whether two values are the same to the server, which trims texts; a browser may write a line break differently. */
