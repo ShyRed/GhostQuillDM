@@ -6,7 +6,7 @@ It is made for small groups who know each other, not for a public service. It wo
 
 ## What it does
 
-- **Players** join an adventure with an invite code and build a character. In each round everyone writes what their character does, then the DM tells what happens. Nobody sees the others' actions before that. When the DM asks for a check, the player rolls and the server throws the dice.
+- **Players** join an adventure with an invite link or code and build a character. In each round everyone writes what their character does, then the DM tells what happens. Nobody sees the others' actions before that. When the DM asks for a check, the player rolls and the server throws the dice.
 - **The DM** writes in German or English, chosen per adventure. It changes hit points, conditions and inventory as the story goes, and voices everyone the players meet.
 - **Memory:** after each round the server has the model note down what happened, who and what appeared, and which threads are open. Later turns are written with the notes that fit. Players read the public part in the **Codex**; secrets are meant to stay with the DM.
 - **The host** of an adventure sets it up (premise, tone, limits on content, attributes, how deadly it is), invites and kicks players, can rewrite the DM's latest turn, pause, set a turn deadline, edit the Codex, and export the story as Markdown or all data as JSON.
@@ -80,7 +80,7 @@ An **embedding model** is optional. It helps the DM find memories that say the s
 
 1. **Let your friends in.** They open your server's address and register. You unlock them under **Users**. (You can close the registration under **Settings**.)
 2. **Create an adventure:** **New adventure** asks for a title and the language, which cannot be changed later. It is the first of six steps; story, boundaries, rules, players and a checklist follow. Everything but the title may stay as it is, and the Story step has four ready-made ideas to start from. If your server has more than one provider, **choose the provider** under Rules; a single one is already chosen.
-3. **Invite players:** the Players step shows an invite code. Your friends enter it under **Join with a code**, and you approve them on the same page.
+3. **Invite players:** the Players step shows an invite link to send, and an invite code to type under **Join with a code**. Your friends ask to join, their requests appear on your page, and you approve them there.
 4. **Build characters.** Each player builds one. If you want to play too, build your own; you can also play alone.
 5. **Start the adventure.** The checklist says what is still missing. The DM first writes a secret plan, the campaign bible, then the opening. This can take a few minutes on a local model. If it fails, the page says why, and you can start again.
 6. **Play in rounds.** The DM writes once everyone has acted, when the turn deadline passes, or when the host starts the turn. If nobody has acted by the deadline, the DM waits for the first action or the host. Until someone acts or rolls in the next round, the host can have the DM write the turn again, or edit it.

@@ -224,9 +224,9 @@ function stepList(page) {
       const missing = checks(page).filter((c) => c.kind === 'miss');
       STEPS.forEach((s, i) => {
         const open = missing.filter((c) => c.step === s).length;
-        const text = hasUnsaved(id, s) ? t('setup.notSaved')
-          : open > 0 ? t('setup.open', { count: open })
-            : s === 'players' && (page.adventure.joinRequests ?? []).length > 0 ? t('setup.waiting') : '';
+        const text = hasUnsaved(id, s) ? t('setup.notSaved') : [
+          open > 0 ? t('setup.open', { count: open }) : null,
+          s === 'players' && page.adventure.joinRequests.length > 0 ? t('setup.waiting') : null].filter(Boolean).join(' · ');
         if (marks[i].textContent !== text) marks[i].textContent = text;
       });
     },

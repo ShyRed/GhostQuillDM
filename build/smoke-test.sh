@@ -257,7 +257,10 @@ curl -fsS -b "$JAR" -X POST "$URL/api/admin/users/${PLAYER_ID}/unlock" >/dev/nul
 curl -fsS -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"code\":\"${CODE}\"}" "$URL/api/adventures/join" | tee "$WORK/join.json"
 echo
 grep -q '"status":"requested"' "$WORK/join.json" || fail "join request not created"
+curl -fsS -b "$JAR" "$URL/api/adventures" | grep_q '"newestJoinRequestAt":"20' || fail "the host's list does not say when the join request came"
 curl -fsS -b "$JAR" -X POST "$URL/api/adventures/${ADVENTURE_ID}/join-requests/${PLAYER_ID}/approve" >/dev/null
+curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures" | grep_q '"needsCharacter":true' || fail "the player's list does not say that a character is needed"
+curl -sS -b "$PLAYER_JAR" "${JSON[@]}" -d "{\"code\":\"${CODE}\"}" "$URL/api/adventures/join" | grep_q "\"error\":\"already_joined\",\"adventureId\":${ADVENTURE_ID}" || fail "asking again as a player does not name the adventure"
 curl -fsS -b "$PLAYER_JAR" "$URL/api/adventures" | tee "$WORK/list.json"
 echo
 grep -q '"role":"player"' "$WORK/list.json" || fail "approved player does not see the adventure"
