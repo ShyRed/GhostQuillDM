@@ -22,6 +22,7 @@ public sealed class ExportUiTests
         globalThis.clearTimeout = () => {};
         globalThis.setInterval = () => 0;
         globalThis.navigator = { language: 'en' };
+        globalThis.location = { origin: 'https://play.example', pathname: '/', hash: '' };
         globalThis.clearInterval = () => {};
         const proto = Object.getPrototypeOf(document.createElement('x'));
         proto.addEventListener = () => {};

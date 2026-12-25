@@ -313,7 +313,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     [Fact]
     public async Task A_character_refused_while_the_user_was_away_can_be_sent_again()
     {
-        var tab = Open(Builder).Type("name", "");
+        var tab = Open(Builder).Type("name", "Mira");
         tab.Type("background", "Born at sea.");
         tab.Run($"hold = 'POST /api/adventures/{_table.Id}/characters';");
         tab.Press("Create character");

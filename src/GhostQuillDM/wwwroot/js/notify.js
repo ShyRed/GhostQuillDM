@@ -6,6 +6,7 @@
 // nor tells it again.
 import { api } from './api.js';
 import { language, t } from './i18n.js';
+import { keepChecking } from './keep-checking.js';
 
 /** localStorage key prefix of the opt-in, per user: `gq.notifications.{userId}` is 'on' or 'off'. */
 export const STORAGE_KEY = 'gq.notifications';
@@ -26,6 +27,8 @@ const SOON_MS = 500;
 
 const tab = Math.random().toString(36).slice(2);
 const listeners = new Set();
+// Those of them that want the list asked for every minute.
+const everyMinute = new Set();
 // Notices that only another tab's screen holds back, by key: told once that tab no longer shows them, while the turn they are about stands.
 const heldBack = new Map();
 let user = null;
@@ -271,8 +274,8 @@ async function poll() {
 /** Polls while notifications are on or a screen watches the list; says what this tab shows while notifications are on. */
 function schedule() {
   const on = notificationState() === 'on';
-  if ((on || listeners.size > 0) && pollTimer === null) pollTimer = setInterval(poll, POLL_MS);
-  if (!on && listeners.size === 0 && pollTimer !== null) {
+  if ((on || everyMinute.size > 0) && pollTimer === null) pollTimer = setInterval(poll, POLL_MS);
+  if (!on && everyMinute.size === 0 && pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
@@ -289,10 +292,25 @@ function schedule() {
 /** Calls `listener` with every newer copy of the list until the returned function is called. The list is polled meanwhile. */
 export function watchList(listener) {
   listeners.add(listener);
+  everyMinute.add(listener);
   schedule();
   return () => {
     listeners.delete(listener);
+    everyMinute.delete(listener);
     schedule();
+  };
+}
+
+/**
+ * The same for a page that waits for somebody else (#116): the list is asked for every few seconds, but only while the tab can be seen; `failed`
+ * is told when that fails. The copies are the same ones, so nothing else has to ask meanwhile.
+ */
+export function watchClosely(listener, failed) {
+  listeners.add(listener);
+  const { stop } = keepChecking(fetchList, failed);
+  return () => {
+    listeners.delete(listener);
+    stop();
   };
 }
 

@@ -1,8 +1,10 @@
 import { api } from '../api.js';
-import { confirmButton, el, field, message } from '../dom.js';
+import { confirmButton, el, message } from '../dom.js';
 import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
+import { allRight, areaField, checkedField, noInput, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
 import { isHostsSetup, isUnsaved, setupUrl } from '../settings-draft.js';
+import { builderUrl } from './joining.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
 export const signed = (n) => (n > 0 ? `+${n}` : String(n).replace('-', '−'));
@@ -51,7 +53,7 @@ function departureToggle(adventureId, character, run) {
 
 /**
  * The adventure page's list of characters, with the viewer's way into the character builder; a player whose character is dead builds a new
- * one (#14). <run> (the host's only) lets the host decide whether a departed player's character is written out or an NPC.
+ * one (#14). A player without any is led there from the top of the page instead. <run> (the host's only) lets the host decide whether a departed player's character is written out or an NPC.
  */
 export function charactersPanel(adventure, characters, me, run = null) {
   const mine = characters.find((c) => c.player?.id === me.id);
@@ -59,7 +61,7 @@ export function charactersPanel(adventure, characters, me, run = null) {
   const full = adventure.players.length >= adventure.maxPlayers;
   const finished = adventure.state === 'finished';
   // The host takes a place with their first character only; a dead character's player keeps theirs.
-  const canBuild = (!mine || mine.dead) && !finished && !(isHost && !mine && full);
+  const canBuild = !finished && (mine ? mine.dead : isHost && !full);
   // Max players can only be raised in Setup, so only there does the "full" hint suggest it.
   const fullHint = adventure.state === 'setup' ? 'characters.hostFullHint' : 'characters.hostFullLaterHint';
   return el('section', { class: 'card' },
@@ -79,30 +81,43 @@ export function charactersPanel(adventure, characters, me, run = null) {
           isHost ? departureToggle(adventure.id, c, run) : null)))),
     isHost && characters.some((c) => c.departureOpen) ? el('small', { class: 'hint' }, t('characters.departureHint')) : null,
     canBuild ? el('div', { class: 'actions' },
-      el('a', { class: 'btn btn-primary', href: `#/adventures/${adventure.id}/characters/new` }, t(mine ? 'characters.buildNew' : 'characters.build'))) : null,
+      el('a', { class: 'btn btn-primary', href: builderUrl(adventure.id) }, t(mine ? 'characters.buildNew' : 'characters.build'))) : null,
     !mine && isHost && !finished ? el('small', { class: 'hint' }, t(full ? fullHint : 'characters.hostBuildHint')) : null);
 }
 
 const detailsOf = ({ name, concept, appearance, background }) => ({ name, concept, appearance, background });
 const NO_DETAILS = { name: '', concept: '', appearance: '', background: '' };
 
-/** The four fields that are the player's to write, as inputs; shared by the builder and the edit form. */
+// What the server refuses, as the browser can tell it before (CharacterRules); the server has the last word.
+const wrongName = (value) => (value.trim() === '' || value.trim().length > 60 || /\p{Cc}/u.test(value) ? 'invalid_character_name'
+  : /[[\]|<>"]/.test(value) ? 'character_name_reserved' : null);
+const wrongText = (max, tooLong, control) => (value) => (value.trim().length > max ? tooLong : control.test(value) ? 'invalid_characters' : null);
+const LINE = /\p{Cc}/u;
+const LINES = /(?![\n\r\t])\p{Cc}/u;
+
+// Where the server's refusals belong; the others stand above the buttons.
+const ERROR_AT = {
+  invalid_character_name: 'name', character_name_reserved: 'name', character_name_taken: 'name', concept_too_long: 'concept',
+  appearance_too_long: 'appearance', background_too_long: 'background', invalid_attribute_values: 'attributes',
+};
+
+/** The four fields that are the player's to write; shared by the builder and the edit form. */
 function detailFields() {
-  const name = el('input', { name: 'name', required: true, maxlength: 60, autocomplete: 'off' });
-  const concept = el('input', { name: 'concept', maxlength: 120, autocomplete: 'off' });
-  const appearance = el('textarea', { name: 'appearance', rows: 3, maxlength: 1000 });
-  const background = el('textarea', { name: 'background', rows: 5, maxlength: 4000 });
-  const inputs = { name, concept, appearance, background };
+  const prefix = 'character';
+  const fields = [
+    textField('name', t('characters.field.name'), 60, null, { prefix, wrong: wrongName }),
+    textField('concept', t('characters.field.concept'), 120, t('characters.conceptHint'), { prefix, wrong: wrongText(120, 'concept_too_long', LINE) }),
+    areaField('appearance', t('characters.field.appearance'), 1000, 3, t('characters.appearanceHint'),
+      { prefix, wrong: wrongText(1000, 'appearance_too_long', LINES) }),
+    areaField('background', t('characters.field.background'), 4000, 5, t('characters.backgroundHint'),
+      { prefix, wrong: wrongText(4000, 'background_too_long', LINES) }),
+  ];
   return {
-    inputs,
-    nodes: [
-      field(t('characters.field.name'), name),
-      field(t('characters.field.concept'), concept, t('characters.conceptHint')),
-      field(t('characters.field.appearance'), appearance, t('characters.appearanceHint')),
-      field(t('characters.field.background'), background, t('characters.backgroundHint')),
-    ],
-    read: () => ({ name: name.value, concept: concept.value, appearance: appearance.value, background: background.value }),
-    write: (values) => { for (const [key, input] of Object.entries(inputs)) input.value = values[key]; },
+    fields,
+    nodes: fields.map((f) => f.node),
+    focus: () => fields[0].focus(),
+    read: () => Object.fromEntries(fields.map((f) => [f.name, f.value()])),
+    write: (values) => { for (const f of fields) f.set(values[f.name]); },
   };
 }
 
@@ -133,14 +148,14 @@ function attributeStepper(name, min, max) {
 function attributeSteppers(adventure) {
   const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
   const steppers = adventure.attributes.map((name) => attributeStepper(name, adventure.attributeMin, adventure.attributeMax));
-  return {
-    node: el('fieldset', { class: 'fieldset' },
-      el('legend', { class: 'field-label' }, t('characters.attributes')),
-      el('small', { class: 'hint' }, t('characters.attributesHint', { min: signed(adventure.attributeMin), max: signed(adventure.attributeMax) })),
-      el('div', { class: 'stepper-list' }, steppers.map((s) => s.node))),
-    read: () => steppers.map((s) => s.value()),
-    write: (values) => { for (const s of steppers) s.set(values.find((v) => sameName(v.name, s.value().name))?.value ?? 0); },
-  };
+  const read = () => steppers.map((s) => s.value());
+  const write = (values) => { for (const s of steppers) s.set(values.find((v) => sameName(v.name, s.value().name))?.value ?? 0); };
+  const list = el('div', { class: 'stepper-list' }, steppers.map((s) => s.node));
+  const own = checkedField('attributes', t('characters.attributes'),
+    { node: list, input: { ...noInput, focus: () => list.querySelectorAll('button').find((b) => !b.disabled)?.focus() } },
+    t('characters.attributesHint', { min: signed(adventure.attributeMin), max: signed(adventure.attributeMax) }),
+    { group: true, prefix: 'character', value: read, set: write });
+  return { field: own, node: own.node, read, write };
 }
 
 /** In the builder: the attributes and rules have unsaved changes, which the new character does not use. */
@@ -184,10 +199,15 @@ export async function characterBuilderView(app, adventureId) {
     },
   });
   form.append(draft.note, el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: listUrl(adventure) }, t('common.back'))));
+  const fields = [...details.fields, steppers.field];
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    submit.disabled = true;
+    if (submit.disabled) return;
     status.replaceChildren();
+    if (!allRight(fields)) return;
+    // A disabled button loses the focus.
+    const focused = document.activeElement;
+    submit.disabled = true;
     try {
       const saved = await draft.save(async (values) => {
         const sheet = await api('POST', `/api/adventures/${adventureId}/characters`, values);
@@ -196,11 +216,12 @@ export async function characterBuilderView(app, adventureId) {
       // Still being built, from this page before it was rebuilt; if that fails, the user can try again.
       if (!saved) submit.disabled = false;
     } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
       submit.disabled = false;
+      if (form.contains(focused)) focused.focus();
+      if (!refusedAt(fields, error, ERROR_AT)) status.replaceChildren(message('error', errorText(error.code)));
     }
   });
-  setTimeout(() => details.inputs.name.focus()); // after the router has attached the view
+  setTimeout(() => details.focus()); // after the router has attached the view
   return form;
 }
 
@@ -251,7 +272,7 @@ export async function characterSheetView(app, adventureId, characterId) {
     })
     : null;
   const buildNew = isMine && sheet.dead && adventure.state !== 'finished'
-    ? el('a', { class: 'btn btn-primary', href: `#/adventures/${adventureId}/characters/new` }, t('characters.buildNew'))
+    ? el('a', { class: 'btn btn-primary', href: builderUrl(adventureId) }, t('characters.buildNew'))
     : null;
   const departed = sheet.status === 'npc' ? 'characters.npcHint' : sheet.status === 'written_out' ? 'characters.writtenOutHint' : null;
 
@@ -371,16 +392,23 @@ export async function characterSheetView(app, adventureId, characterId) {
     form.append(draft.note, el('div', { class: 'actions' }, save, backLink(form, draft)));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      save.disabled = true;
+      if (save.disabled) return;
       formStatus.replaceChildren();
+      if (!allRight(details.fields)) return;
+      const focused = document.activeElement;
+      save.disabled = true;
+      let failure = null;
       try {
         if (await draft.save(async (values) => detailsOf(await api('PUT', url, values)))) await showSaved(form, t('characters.saved'));
       } catch (error) {
-        formStatus.replaceChildren(message('error', errorText(error.code)));
+        failure = error;
       }
       save.disabled = false;
+      if (!failure) return;
+      if (form.contains(focused)) focused.focus();
+      if (!refusedAt(details.fields, failure, ERROR_AT)) formStatus.replaceChildren(message('error', errorText(failure.code)));
     });
-    setTimeout(() => details.inputs.name.focus());
+    setTimeout(() => details.focus());
     return form;
   }
 

@@ -110,7 +110,7 @@ public sealed class NavigationTests : IAsyncLifetime
         tab.Hash = $"{Adventure}/setup/players";
         tab.Heard();
 
-        tab.Press("Copy");
+        tab.Press("Copy code");
 
         Assert.Equal("Copied", tab.Heard());
     }

@@ -2,9 +2,11 @@
 // Setup state in parts; any of them can be opened at any time. What is unsaved, and how it is saved, is in ../settings-draft.js.
 import { api } from '../api.js';
 import { deadlineChoice, formatDuration } from '../deadline.js';
-import { announce, el, message } from '../dom.js';
+import { el, holdView, keyedRows, message } from '../dom.js';
 import { hasDraft, whileShown } from '../drafts.js';
+import { allRight, areaField, checkedField, noInput, numberField, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
+import { watchRequests } from '../join-requests.js';
 import { isHostsSetup, isUnsaved, keepFailure, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
 import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
@@ -35,11 +37,11 @@ const bibleUnsaved = (adventure) => bibleKept(adventure) && hasDraft(`${adventur
 
 /**
  * What there is to say before the start, as `{ kind, text, hint, step }`: `miss` keeps the adventure from starting (what the server would refuse, and
- * unsaved changes), `note` is only worth knowing, `ok` is done.
+ * unsaved changes), `note` is only worth knowing, `ok` is done. `about` names a line whose text changes while the page stands.
  */
 function checks({ id, adventure, characters, providers }) {
   const list = [];
-  const add = (kind, step, text, hint = null) => list.push({ kind, step, text, hint });
+  const add = (kind, step, text, hint = null, about = text) => list.push({ kind, step, text, hint, about });
   const unsaved = unsavedSteps(id);
   const cast = played(characters);
   const old = outdated(characters);
@@ -58,7 +60,7 @@ function checks({ id, adventure, characters, providers }) {
   else add('miss', 'players', t('setup.check.noCharacter'), t('setup.check.noCharacterHint'));
   if (old.length > 0) add('miss', 'players', t('setup.check.outdated', { names: names(old) }), t('setup.check.outdatedHint'));
   const requests = adventure.joinRequests ?? [];
-  if (requests.length > 0) add('note', 'players', t('setup.check.requests', { names: requests.map((r) => r.username).join(', ') }), t('setup.check.requestsHint'));
+  if (requests.length > 0) add('note', 'players', t('setup.check.requests', { names: requests.map((r) => r.username).join(', ') }), t('setup.check.requestsHint'), 'requests');
   const building = adventure.players.filter((p) => !cast.some((c) => c.player.id === p.id));
   if (building.length > 0) add('note', 'players', t('setup.check.building', { names: building.map((p) => p.username).join(', ') }), t('setup.check.buildingHint'));
   return list;
@@ -83,6 +85,11 @@ export async function setupView(app, id, step, loaded = null) {
         el('a', { href: `#/adventures/${id}/feed` }, t('setup.chat'))),
       status, content));
   let form = null;
+  // Shows the join requests anew, on the steps that have them.
+  let showRequests = () => {};
+  let unwatch = () => {};
+  // The adventure's page, once it stands here instead.
+  let instead = null;
   let saves = 0;
   let left = false;
 
@@ -111,8 +118,8 @@ export async function setupView(app, id, step, loaded = null) {
       page.changed();
     }
   };
-  /** The server sent a newer version while a step was saved. */
-  page.fresh = (adventure) => { page.adventure = adventure; };
+  /** The server sent a newer version while a step was saved. Its join requests may be older than the ones shown, which are looked after below. */
+  page.fresh = (adventure) => { page.adventure = { ...adventure, joinRequests: page.adventure.joinRequests }; };
   /** Asks the server again; false when the host has left, or this is no longer their setup and the adventure's page stands here instead. */
   page.load = async () => {
     const fresh = await loadAdventure(app, id);
@@ -120,14 +127,19 @@ export async function setupView(app, id, step, loaded = null) {
     Object.assign(page, fresh);
     if (isHostsSetup(fresh.adventure)) return true;
     form = null;
+    unwatch();
     document.title = 'GhostQuillDM';
-    view.replaceWith(await adventureView(app, id, { loaded: fresh }));
+    instead = await adventureView(app, id, { loaded: fresh });
+    if (left) return false;
+    view.replaceWith(instead);
+    instead.shown?.();
     return false;
   };
   page.show = () => {
     title.textContent = t('setup.of', { title: page.adventure.title });
     const shown = VIEWS.get(step)(page);
     form = shown.form ?? null;
+    showRequests = shown.showRequests ?? (() => {});
     content.replaceChildren(...shown.nodes);
     page.changed();
   };
@@ -162,9 +174,17 @@ export async function setupView(app, id, step, loaded = null) {
     const failed = takeFailure();
     if (failed?.id === id) status.append(notSaved(failed));
     document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
+    // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
+    unwatch = watchRequests(id, () => page.adventure.joinRequests, (adventure) => {
+      page.adventure = { ...page.adventure, joinRequests: adventure.joinRequests };
+      holdView(content, () => showRequests(adventure));
+      page.changed();
+    });
   };
   view.cleanup = () => {
     left = true;
+    unwatch();
+    instead?.cleanup?.();
     if (!onScreen) return;
     document.title = 'GhostQuillDM';
     // Going to another step saves this one, however the host went there; leaving the setup does not.
@@ -226,118 +246,9 @@ const nextStep = (step) => STEPS[STEPS.indexOf(step) + 1];
 
 // ---- Fields
 
-/**
- * One setting's field: a label, the `control` (an input, or `{ node, input }` around one), what is wrong with it, a hint, and above it the question
- * when somebody else changed the same setting. `value()` and `set(value)` speak of its text, `display` words a value for people; `wrong(value)` gives
- * an error code for what the browser can tell itself. `point()` leads the host to what is wrong. `max` is the longest text allowed.
- */
-function settingField(name, label, control, hint, { value, set, display = (v) => v, wrong = () => null, group = false, max } = {}) {
-  const input = control.input ?? control;
-  const id = `setting-${name}`;
-  const error = el('span', { class: 'field-error', id: `${id}-error` });
-  const question = el('div');
-  const hints = el('small', { class: 'hint', id: `${id}-hint` }, hint ?? '');
-  const parts = [question, control.node ?? control, error, hints];
-  const node = group
-    ? el('fieldset', { class: 'fieldset', 'aria-describedby': `${id}-error ${id}-hint` }, el('legend', { class: 'field-label' }, label), parts)
-    : el('div', { class: 'field' }, el('label', { class: 'field-label', for: id }, label), parts);
-  if (!group) {
-    input.setAttribute('id', id);
-    input.setAttribute('aria-describedby', `${id}-error ${id}-hint`);
-  }
-  // Once for one press: Enter in a field is a change first and then sends the form.
-  let told = false;
-  // What the server refused: only it can tell whether that is right by now.
-  let refusedValue = null;
-  const tell = () => {
-    if (told) return;
-    told = true;
-    setTimeout(() => { told = false; });
-    announce(error.textContent);
-  };
-  const say = (code) => {
-    refusedValue = null;
-    error.textContent = code ? errorText(code) : '';
-    if (code) input.setAttribute('aria-invalid', 'true');
-    else input.removeAttribute('aria-invalid');
-  };
-  const own = {
-    name,
-    label,
-    max,
-    node,
-    value: value ?? (() => input.value),
-    set(next) {
-      if (set) set(next);
-      else input.value = next;
-      if (error.textContent) own.check();
-    },
-    focus: () => input.focus(),
-    say,
-    /** Says what the server found wrong, until the value is another one. */
-    refuse(code) {
-      say(code);
-      refusedValue = JSON.stringify(own.value());
-    },
-    /** Puts the focus on the field, whose message is read out with it; if it is there already, nothing would be, so the message is told. */
-    point() {
-      if (node.contains(document.activeElement)) tell();
-      else own.focus();
-    },
-    /** Says what is wrong, if anything is; whether it is right. */
-    check() {
-      const code = wrong(own.value());
-      say(code);
-      return code === null;
-    },
-    ask(other, answer) {
-      if (other === null) {
-        question.replaceChildren();
-        return;
-      }
-      const choose = (mine) => () => {
-        answer(mine);
-        own.focus();
-      };
-      question.replaceChildren(el('div', { class: 'msg msg-error conflict', role: 'alert' },
-        el('p', {}, el('strong', {}, t('setup.conflict', { field: label }))),
-        el('p', {}, t('setup.other'), ' ', el('span', { class: 'conflict-other' }, display(other) || t('setup.empty'))),
-        el('div', { class: 'actions' },
-          el('button', { type: 'button', class: 'btn btn-small', onclick: choose(true) }, t('setup.mine')),
-          el('button', { type: 'button', class: 'btn btn-small', onclick: choose(false) }, t('setup.theirs')))));
-    },
-  };
-  // Wrong only once the host is done with the field, right again at once.
-  node.addEventListener('change', () => {
-    // Enter that sends a value need not be a change; leaving the field afterwards is one.
-    if (refusedValue === JSON.stringify(own.value())) return;
-    if (!own.check()) tell();
-  });
-  node.addEventListener('input', () => { if (error.textContent) own.check(); });
-  return own;
-}
-
-const textField = (name, label, max, hint, options) =>
-  settingField(name, label, el('input', { name, maxlength: max, autocomplete: 'off' }), hint, { max, ...options });
-const areaField = (name, label, max, rows, hint) => settingField(name, label, el('textarea', { name, rows, maxlength: max }), hint, { max });
-
-/** A whole number from `min` to `max`. */
-function numberField(name, label, min, max, hint, code) {
-  const wrong = (value) => (value.trim() !== '' && Number.isInteger(Number(value)) && Number(value) >= min && Number(value) <= max ? null : code);
-  return settingField(name, label, el('input', { name, type: 'number', inputmode: 'numeric', min, max, class: 'input-short' }), hint, { wrong });
-}
-
 const readAll = (fields) => () => Object.fromEntries(fields.map((f) => [f.name, f.value()]));
 const writeAll = (fields) => (values) => { for (const f of fields) if (f.name in values) f.set(values[f.name]); };
 const askAbout = (fields) => (name, other, answer) => fields.find((f) => f.name === name).ask(other, answer);
-/** Says what the server refused at the field it is about; false when it is about none of them. */
-function refused(fields, { code }) {
-  const at = fields.find((f) => f.name === ERROR_AT[code]);
-  at?.refuse(code);
-  at?.point();
-  return at !== undefined;
-}
-
 const focusQuestion = (node) => node.querySelector('.conflict')?.querySelector('button')?.focus();
 
 // Where the server's refusals belong; the others stand above the buttons.
@@ -387,11 +298,7 @@ function stepForm(page, title, intro, fields, body, { hold = () => false, helper
     event.preventDefault();
     if (sending) return;
     formStatus.replaceChildren();
-    const wrong = fields.filter((f) => !f.check());
-    if (wrong.length > 0) {
-      wrong[0].point();
-      return;
-    }
+    if (!allRight(fields)) return;
     if (hold()) return;
     sending = true;
     submit.textContent = t('setup.saving');
@@ -401,7 +308,7 @@ function stepForm(page, title, intro, fields, body, { hold = () => false, helper
       if (saved) location.hash = setupUrl(id, next);
       else focusQuestion(form);
     } catch (error) {
-      if (!page.isHere() || refused(fields, error)) return;
+      if (!page.isHere() || refusedAt(fields, error, ERROR_AT)) return;
       formStatus.replaceChildren(message('error', errorText(error.code)),
         error.code === 'not_in_setup' ? el('p', {}, el('a', { class: 'btn', href: `#/adventures/${id}/feed` }, t('feed.open'))) : '');
     } finally {
@@ -460,7 +367,7 @@ function deathModeField() {
       el('span', {}, el('strong', {}, t(`adventures.death.${mode}`)), el('small', {}, t(`setup.${mode}Hint`))));
   }));
   const chosen = () => radios.find((radio) => radio.checked) ?? radios[0];
-  return settingField('deathMode', t('setup.death'), { node, input: { ...noInput, focus: () => chosen().focus() } }, null, {
+  return checkedField('deathMode', t('setup.death'), { node, input: { ...noInput, focus: () => chosen().focus() } }, null, {
     group: true,
     value: () => chosen().getAttribute('value'),
     set: (mode) => { for (const radio of radios) radio.checked = radio.getAttribute('value') === mode; },
@@ -468,16 +375,13 @@ function deathModeField() {
   });
 }
 
-/** Stands in for the input of a group, which has several and none to mark as wrong. */
-const noInput = { setAttribute() {}, removeAttribute() {} };
-
 function providerField({ adventure, providers }) {
   const select = el('select', { name: 'providerId' },
     el('option', { value: '' }, t('adventures.noProvider')),
     providers.map((p) => el('option', { value: String(p.id) }, p.name)));
   const only = providers.length === 1 && adventure.providerId === providers[0].id;
   const hint = providers.length === 0 ? t('adventures.noProvidersHint') : only ? `${t('setup.providerHint')} ${t('setup.providerOnly')}` : t('setup.providerHint');
-  return settingField('providerId', t('adventures.field.provider'), select, hint, {
+  return checkedField('providerId', t('adventures.field.provider'), select, hint, {
     set(value) {
       select.value = value;
       // One that is no longer offered.
@@ -489,7 +393,7 @@ function providerField({ adventure, providers }) {
 
 function turnDeadlineField() {
   const choice = deadlineChoice('setting-turnDeadlineSeconds');
-  return settingField('turnDeadlineSeconds', t('deadline.field'), choice, t('setup.deadlineHint'), {
+  return checkedField('turnDeadlineSeconds', t('deadline.field'), choice, t('setup.deadlineHint'), {
     value: () => String(choice.value() ?? ''),
     set: (value) => choice.set(value === '' ? null : Number(value)),
     display: (value) => (value === '' ? t('deadline.none') : formatDuration(Number(value))),
@@ -549,7 +453,7 @@ function attributesBlock(page) {
     const add = el('button', { type: 'button', class: 'btn btn-small', onclick: () => addRow().focus() }, t('adventures.addAttribute'));
     const inputs = () => [...rows.querySelectorAll('input')];
     const fields = [
-      settingField('attributes', t('adventures.field.attributes'), { node: rows, input: { ...noInput, focus: () => (inputs()[0] ?? add).focus() } }, null, {
+      checkedField('attributes', t('adventures.field.attributes'), { node: rows, input: { ...noInput, focus: () => (inputs()[0] ?? add).focus() } }, null, {
         group: true,
         value: () => inputs().map((i) => i.value).filter((v) => v.trim() !== ''),
         set(values) {
@@ -558,8 +462,8 @@ function attributesBlock(page) {
         },
         display: (values) => values.join(', '),
       }),
-      settingField('attributeMin', t('adventures.field.attributeMin'), el('input', { name: 'attributeMin', type: 'number', min: -10, max: 10 })),
-      settingField('attributeMax', t('adventures.field.attributeMax'), el('input', { name: 'attributeMax', type: 'number', min: -10, max: 10 })),
+      checkedField('attributeMin', t('adventures.field.attributeMin'), el('input', { name: 'attributeMin', type: 'number', min: -10, max: 10 })),
+      checkedField('attributeMax', t('adventures.field.attributeMax'), el('input', { name: 'attributeMax', type: 'number', min: -10, max: 10 })),
     ];
     const status = el('div');
     const apply = el('button', { type: 'button', class: 'btn btn-primary', onclick: () => save() }, t('setup.attributesApply'));
@@ -611,7 +515,7 @@ function attributesBlock(page) {
         show(message('success', old.length > 0 ? t('setup.attributesOutdated', { names: names(old) }) : t('setup.attributesApplied'))).focus();
         page.changed();
       } catch (error) {
-        if (isLeft(true, error.code) || refused(fields, error)) return;
+        if (isLeft(true, error.code) || refusedAt(fields, error, ERROR_AT)) return;
         status.replaceChildren(message('error', errorText(error.code)));
       }
     }
@@ -633,11 +537,12 @@ function attributesBlock(page) {
 
 function playersStep(page) {
   const { app, adventure, characters, run, status } = page;
-  return { nodes: [
+  const requests = requestsPanel(adventure, run);
+  return { showRequests: requests.update, nodes: [
     el('section', { class: 'card' }, el('h1', {}, t('setup.playersTitle')), el('p', { class: 'muted' }, t('setup.playersIntro'))),
     charactersPanel(adventure, characters, app.me, run),
     invitePanel(adventure, run),
-    requestsPanel(adventure, run),
+    requests.node,
     playersPanel(adventure, characters, run, status),
     stepNav(page, el('a', { class: 'btn btn-primary', href: setupUrl(page.id, 'start') }, t('setup.next', { name: stepName('start') }))),
   ] };
@@ -645,21 +550,26 @@ function playersStep(page) {
 
 const MARKS = { ok: '✓', miss: '!', note: 'i' };
 
+/** The checklist: its `node`, and `update()` for what has changed since. */
 function checklist(page) {
-  return el('ul', { class: 'checklist' }, checks(page).map(({ kind, step, text, hint }) => el('li', { class: `check-${kind}` },
-    el('span', { class: 'check-mark', role: 'img', 'aria-label': t(`setup.mark.${kind}`) }, MARKS[kind]),
-    el('span', { class: 'check-text' }, el('strong', {}, text), hint ? el('small', {}, hint) : null),
-    el('a', { href: setupUrl(page.id, step), 'aria-label': t('setup.goTo', { name: stepName(step) }) }, stepName(step)))));
+  const node = el('ul', { class: 'checklist' });
+  const says = ({ text, hint }) => [el('strong', {}, text), hint ? el('small', {}, hint) : ''];
+  const rows = keyedRows(node, ({ kind, step, about }) => `${kind} ${step} ${about}`, (check) => el('li', { class: `check-${check.kind}` },
+    el('span', { class: 'check-mark', role: 'img', 'aria-label': t(`setup.mark.${check.kind}`) }, MARKS[check.kind]),
+    el('span', { class: 'check-text' }, says(check)),
+    el('a', { href: setupUrl(page.id, check.step), 'aria-label': t('setup.goTo', { name: stepName(check.step) }) }, stepName(check.step))),
+  (row, check) => row.querySelector('.check-text').replaceChildren(...says(check)));
+  return { node, update: () => rows(checks(page)) };
 }
 
 function startStep(page) {
   const { id, adventure } = page;
-  const list = el('div');
+  const list = checklist(page);
   const warning = el('div');
   const start = el('button', { type: 'button', class: 'btn btn-primary btn-start', onclick: begin }, t(adventure.startFailure ? 'lifecycle.startAgain' : 'lifecycle.start'));
   const save = el('button', { type: 'button', class: 'btn', onclick: saveAll }, t('setup.saveNow'));
   const showList = () => {
-    list.replaceChildren(checklist(page));
+    list.update();
     save.hidden = unsavedSteps(id).length === 0;
   };
 
@@ -706,12 +616,12 @@ function startStep(page) {
   }
 
   showList();
-  return { nodes: [
+  return { showRequests: showList, nodes: [
     el('section', { class: 'card' },
       el('h1', {}, t('setup.startTitle')),
       el('p', { class: 'muted' }, t('setup.startIntro')),
       adventure.startFailure ? message('error', t('setup.startFailed', { reason: errorText(adventure.startFailure.error) })) : null,
-      list,
+      list.node,
       el('div', { class: 'actions' }, save),
       contextWarning(id),
       el('p', { class: 'muted' }, t('setup.fixed')),

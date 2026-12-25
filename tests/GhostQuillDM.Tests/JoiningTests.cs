@@ -1,0 +1,740 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using GhostQuillDM.Tests.Infrastructure;
+using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
+
+namespace GhostQuillDM.Tests;
+
+/// <summary>
+/// The way into a friend's adventure (#116, spec §3 and §8): the invite link through signing in, registering and waiting for an admin; asking and waiting
+/// for the host; join requests that show up on the host's open page; what a player needs next; and errors at the field in the character builder.
+/// The real web UI in a <see cref="BrowserTab"/> against the real server. Alice hosts, bob plays Mira, carol is new.
+/// </summary>
+public sealed class JoiningTests : IAsyncLifetime
+{
+    private readonly TestApp _app = new();
+    private readonly List<BrowserTab> _tabs = [];
+    private Table _table = null!;
+    private Dictionary<string, string> _texts = null!;
+    private string _language = "en";
+
+    public async Task InitializeAsync()
+    {
+        _table = await Table.CreateAsync(_app, Sequence(Reply("The king never drowned."), Reply("The tide turns.")));
+        await Speak("en");
+    }
+
+    public async Task DisposeAsync()
+    {
+        _tabs.ForEach(tab => tab.Dispose());
+        await _table.DisposeAsync();
+        _app.Dispose();
+    }
+
+    private string Adventure => $"#/adventures/{_table.Id}";
+    private string Waiting => $"{Adventure}/waiting";
+    private string Builder => $"{Adventure}/characters/new";
+
+    /// <summary>Sets the UI language of alice, bob and every browser opened from now on, and the texts <see cref="T"/> looks up.</summary>
+    private async Task Speak(string language)
+    {
+        _language = language;
+        foreach (var user in new[] { _table.Alice, _table.Bob })
+        {
+            (await user.PutAsJsonAsync("/api/auth/me/language", new { language })).EnsureSuccessStatusCode();
+        }
+        _texts = (await _table.Alice.GetFromJsonAsync<Dictionary<string, string>>($"/i18n/{language}.json"))!;
+    }
+
+    private string T(string key, params (string Name, string Value)[] values) =>
+        values.Aggregate(_texts[key], (text, value) => text.Replace($"{{{value.Name}}}", value.Value, StringComparison.Ordinal));
+
+    private BrowserTab Open(string hash, HttpClient? who = null) => Open(new SimulatedBrowser(who ?? _table.Alice), hash);
+
+    private BrowserTab Open(SimulatedBrowser browser, string hash)
+    {
+        browser.LocalStorage.TryAdd("gq.lang", _language);
+        var tab = new BrowserTab(browser, hash);
+        _tabs.Add(tab);
+        return tab;
+    }
+
+    private async Task<string> Code() => (await _table.Alice.GetAdventure(_table.Id)).InviteCode!;
+
+    /// <summary>The address of the invite link, as the host's page shows it.</summary>
+    private async Task<string> Link() => $"#/join/{await Code()}";
+
+    private async Task<List<string>> Asking() => (await _table.Alice.GetAdventure(_table.Id)).JoinRequests!.ConvertAll(r => r.Username);
+
+    /// <summary>A new user the admin has unlocked, with the UI language of the test.</summary>
+    private async Task<(HttpClient Client, Me Me)> User(string name)
+    {
+        var user = await _app.ActiveUser(_table.Admin, name);
+        (await user.Client.PutAsJsonAsync("/api/auth/me/language", new { language = _language })).EnsureSuccessStatusCode();
+        return user;
+    }
+
+    private async Task Unlock(string name)
+    {
+        var id = (await _table.Admin.GetFromJsonAsync<List<UserRow>>("/api/admin/users"))!.Single(u => u.Username == name).Id;
+        (await _table.Admin.PostAsync($"/api/admin/users/{id}/unlock", null)).EnsureSuccessStatusCode();
+    }
+
+    private async Task Ask(HttpClient who) =>
+        (await who.PostAsJsonAsync("/api/adventures/join", new { code = await Code() })).EnsureSuccessStatusCode();
+
+    private async Task Decide(Me who, string answer) =>
+        (await _table.Alice.PostAsync($"/api/adventures/{_table.Id}/join-requests/{who.Id}/{answer}", null)).EnsureSuccessStatusCode();
+
+    private static int Requests(BrowserTab tab, string request) =>
+        int.Parse(tab.Run($"return requests.filter((r) => r === '{request}').length;"), System.Globalization.CultureInfo.InvariantCulture);
+
+    private const string AskedForTheList = "GET /api/adventures";
+
+    // ---- The invite link
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task An_invite_link_leads_a_new_person_from_registering_to_their_character(string language)
+    {
+        await Speak(language);
+        var host = Open($"{Adventure}/setup/players");
+        var link = host.Run("return document.getElementById('app').querySelector('.invite-link').value;");
+        Assert.Equal($"https://play.example/{await Link()}", link);
+
+        // The link leads to signing in first; the way to a new account keeps it.
+        var tab = Open(new SimulatedBrowser(_app.Browser()), link[link.IndexOf('#')..]);
+        Assert.Contains(T("auth.invited"), tab.Page);
+        tab.Press(T("auth.login.toRegister"));
+        Assert.Contains(T("auth.invited"), tab.Page);
+        tab.Type("username", "carol").Type("password", Api.Password).Press(T("auth.register.submit"));
+        Assert.Contains(T("pending.invited"), tab.Page);
+        Assert.Contains(T("pending.auto"), tab.Page);
+
+        // Still waiting; then an admin unlocks the account, and the page goes on by itself.
+        tab.PassSeconds();
+        Assert.Contains(T("pending.title"), tab.Page);
+        tab.Heard();
+        await Unlock("carol");
+        tab.PassSeconds();
+        Assert.Equal(await Link(), tab.Hash);
+        Assert.Equal(await Code(), tab.Value("code"));
+        Assert.Contains(T("join.linkIntro"), tab.Page);
+        Assert.Equal(T("pending.unlocked"), tab.Heard());
+        Assert.Equal($"h1: {T("adventures.join")}", tab.Focused);
+        // The link alone asks for nothing.
+        Assert.Empty(await Asking());
+
+        tab.Press(T("adventures.joinSubmit"));
+        Assert.Equal(["carol"], await Asking());
+        Assert.Equal(Waiting, tab.Hash);
+        Assert.Contains(T("join.waitingFor", ("title", "The Sunken Crown"), ("host", "alice")), tab.Page);
+        Assert.Equal($"h1: {T("join.waitingTitle")}", tab.Focused);
+
+        host.PassSeconds();
+        host.Press(T("adventures.approve"));
+        tab.Heard();
+        tab.PassSeconds();
+        Assert.Equal(Builder, tab.Hash);
+        Assert.Contains(T("join.letIn", ("title", "The Sunken Crown")), tab.Heard());
+        tab.Type("name", "Corin").Press(T("characters.create"));
+        Assert.Contains((await _table.Alice.Characters(_table.Id)), c => c is { Name: "Corin", Player.Username: "carol" });
+        // The code was in no address the server saw, and nothing of it stays in the browser.
+        var code = await Code();
+        Assert.DoesNotContain(code, tab.Run("return requests.join(' ');"));
+        Assert.DoesNotContain(tab.SessionStorage.Concat(tab.Browser.LocalStorage), kept => kept.Value.Contains(code, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_invite_link_waits_until_the_user_has_signed_in()
+    {
+        await User("carol");
+        var tab = Open(new SimulatedBrowser(_app.Browser()), $"{await Link()}/register");
+
+        // Also after having looked at the other form.
+        tab.Press(T("auth.register.toLogin")).Type("username", "carol").Type("password", Api.Password).Press(T("auth.login.submit"));
+
+        Assert.Equal(await Link(), tab.Hash);
+        Assert.Equal(await Code(), tab.Value("code"));
+        Assert.Empty(await Asking());
+    }
+
+    [Fact]
+    public async Task A_waiting_user_has_the_invite_after_a_reload_and_after_signing_in_again_later_and_nobody_else_gets_it()
+    {
+        await User("dave");
+        var browser = new SimulatedBrowser(_app.Browser());
+        var tab = Open(browser, $"{await Link()}/register");
+        tab.Type("username", "carol").Type("password", Api.Password).Press(T("auth.register.submit"));
+        tab = tab.Reload();
+        _tabs.Add(tab);
+        Assert.Contains(T("pending.invited"), tab.Page);
+        tab.Press(T("nav.logout"));
+        Assert.Equal("#/login", tab.Hash);
+
+        // Somebody else signs in at the same browser.
+        tab.Type("username", "dave").Type("password", Api.Password).Press(T("auth.login.submit"));
+        Assert.Equal("#/", tab.Hash);
+        Assert.Contains(T("adventures.title"), tab.Page);
+        tab.Press(T("nav.logout"));
+        tab.Dispose();
+        await Unlock("carol");
+
+        var later = Open(browser, "#/");
+        later.Type("username", "carol").Type("password", Api.Password).Press(T("auth.login.submit"));
+        Assert.Equal(await Link(), later.Hash);
+        Assert.Equal(await Code(), later.Value("code"));
+
+        // Whoever turns it down is not led there again.
+        later.Press(T("common.cancel"));
+        Assert.Equal("#/", later.Hash);
+        later = later.Reload();
+        _tabs.Add(later);
+        Assert.Equal("#/", later.Hash);
+        Assert.DoesNotContain(browser.LocalStorage.Keys, key => key.StartsWith("gq.invite", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Without_site_data_the_link_still_leads_through_waiting_for_an_admin()
+    {
+        var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()) { KeepsNoSiteData = true }, $"{await Link()}/register");
+        _tabs.Add(tab);
+        tab.Type("username", "carol").Type("password", Api.Password).Press("Register");
+        await Unlock("carol");
+
+        tab.PassSeconds();
+
+        Assert.Equal(await Code(), tab.Value("code"));
+    }
+
+    [Fact]
+    public async Task A_sign_out_in_another_tab_takes_the_invite_from_this_one()
+    {
+        var (carol, _) = await User("carol");
+        var browser = new SimulatedBrowser(carol);
+        var tab = Open(browser, await Link());
+        var other = Open(browser, "#/account");
+
+        other.Press(T("nav.logout"));
+        other.TellOtherTabs();
+
+        Assert.Equal("#/", tab.Hash);
+        Assert.DoesNotContain(T("auth.invited"), tab.Page);
+    }
+
+    [Fact]
+    public async Task A_new_code_makes_the_old_link_useless_and_the_page_says_so_in_plain_words()
+    {
+        var old = await Link();
+        var host = Open($"{Adventure}/setup/players");
+        host.Press(T("adventures.regenerate"));
+        Assert.Contains(T("adventures.regenerated"), host.Page);
+        Assert.Equal($"https://play.example/{await Link()}", host.Run("return document.getElementById('app').querySelector('.invite-link').value;"));
+        Assert.NotEqual(old, await Link());
+
+        var (carol, _) = await User("carol");
+        var tab = Open(old, carol);
+        tab.Press(T("adventures.joinSubmit"));
+        Assert.Contains(T("join.linkInvalid"), tab.Page);
+        Assert.Equal("input: ", tab.Focused);
+
+        // Another code can still be typed there by hand.
+        tab.Type("code", "ABCD-EFGH").Press(T("adventures.joinSubmit"));
+        Assert.Contains(T("error.invalid_invite_code"), tab.Page);
+        tab.Type("code", (await Code()).Replace("-", "", StringComparison.Ordinal).ToLowerInvariant()).Press(T("adventures.joinSubmit"));
+        Assert.Equal(Waiting, tab.Hash);
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("?fbclid=x1")]
+    public async Task What_a_chat_app_adds_to_a_link_is_no_part_of_the_code(string added)
+    {
+        var (carol, _) = await User("carol");
+
+        Assert.Equal(await Code(), Open(await Link() + added, carol).Value("code"));
+    }
+
+    [Fact]
+    public async Task Who_is_in_the_adventure_already_is_led_to_it()
+    {
+        var host = Open(await Link());
+        host.Press(T("adventures.joinSubmit"));
+        Assert.Contains(T("join.yours", ("title", "The Sunken Crown")), host.Page);
+        Assert.Contains(T("join.yours", ("title", "The Sunken Crown")), host.Heard());
+        host.Press(T("join.open"));
+        Assert.Equal(Adventure, host.Hash);
+
+        var bob = Open(await Link(), _table.Bob);
+        bob.Press(T("adventures.joinSubmit"));
+        Assert.Contains(T("join.already", ("title", "The Sunken Crown")), bob.Page);
+        Assert.False(bob.Offers(T("characters.build")));
+
+        // A player without a character has something to do there.
+        var (carol, carolMe) = await User("carol");
+        await carol.JoinOk(_table.Alice, await _table.Alice.GetAdventure(_table.Id), carolMe);
+        var tab = Open(await Link(), carol);
+        tab.Press(T("adventures.joinSubmit")).Press(T("characters.build"));
+        Assert.Equal(Builder, tab.Hash);
+    }
+
+    [Fact]
+    public async Task Who_has_asked_already_goes_on_waiting()
+    {
+        var (carol, _) = await User("carol");
+        await Ask(carol);
+
+        var tab = Open(await Link(), carol);
+        tab.Press(T("adventures.joinSubmit"));
+
+        Assert.Equal(Waiting, tab.Hash);
+        Assert.Equal(["carol"], await Asking());
+        // From the list, too.
+        tab.Hash = "#/";
+        tab.Press("The Sunken Crown");
+        Assert.Equal(Waiting, tab.Hash);
+    }
+
+    [Fact]
+    public async Task The_link_is_copied_with_the_clipboard_and_without_one()
+    {
+        var tab = Open("#/account");
+        tab.Run("navigator.clipboard = { writeText: async (text) => { globalThis.copied = text; } };");
+        tab.Hash = $"{Adventure}/setup/players";
+        tab.Heard();
+        tab.Press(T("invite.copyLink"));
+        Assert.Equal($"https://play.example/{await Link()}", tab.Run("return copied;"));
+        Assert.Equal(T("adventures.copied"), tab.Heard());
+
+        // Over plain HTTP there is none; the browser then copies what is selected.
+        tab.Run("navigator.clipboard = undefined; document.execCommand = () => { globalThis.copied = `selected ${document.selected.value}`; return true; };");
+        tab.Run($"pressable('{T("invite.copyLink")}')[0].focus();");
+        tab.Press(T("invite.copyLink"));
+        Assert.Equal($"selected https://play.example/{await Link()}", tab.Run("return copied;"));
+        Assert.Equal($"button: {T("invite.copyLink")}", tab.Focused);
+
+        // Refused altogether: the link is selected for the host to copy.
+        tab.Run("document.execCommand = () => false;");
+        tab.Press(T("invite.copyLink"));
+        Assert.Contains(T("kept.copyFailed"), tab.Page);
+        Assert.Equal($"https://play.example/{await Link()}", tab.Run("return document.activeElement.value;"));
+    }
+
+    // ---- Requests on the host's open page
+
+    [Fact]
+    public async Task A_request_shows_up_in_the_Players_step_without_touching_the_rest()
+    {
+        var (carol, _) = await User("carol");
+        var tab = Open($"{Adventure}/setup/players");
+        Assert.Contains(T("adventures.requestsNone"), tab.Page);
+        tab.Run("globalThis.kick = document.getElementById('app').querySelector('.kick-form'); pressable('Copy link')[0].focus();");
+        tab.Heard();
+        tab.PassSeconds();
+        Assert.Equal("", tab.Heard());
+
+        await Ask(carol);
+        tab.PassSeconds();
+
+        Assert.Contains("carol", tab.Page);
+        Assert.True(tab.Offers(T("adventures.approve")));
+        Assert.DoesNotContain(T("adventures.requestsNone"), tab.Page);
+        Assert.Contains(T("setup.waiting"), tab.Page);
+        Assert.Equal(T("setup.check.requests", ("names", "carol")), tab.Heard());
+        Assert.Equal("button: Copy link", tab.Focused);
+        Assert.Equal("true", tab.Run("return kick.isConnected;"));
+
+        // Another one: the first stays the row it is, with the focus in it.
+        tab.Run($"pressable('{T("adventures.approve")}')[0].focus(); globalThis.first = document.activeElement;");
+        await Ask((await User("dave")).Client);
+        tab.PassSeconds();
+        Assert.Equal("true", tab.Run("return document.activeElement === first;"));
+        Assert.Equal(T("setup.check.requests", ("names", "dave")), tab.Heard());
+        tab.Press(T("adventures.approve"), 1);
+        Assert.Equal(["carol"], await Asking());
+        Assert.Contains(T("adventures.approved", ("name", "dave")), tab.Page);
+    }
+
+    [Fact]
+    public async Task A_request_shows_up_in_the_checklist_and_leaves_the_focus_in_it()
+    {
+        var (carol, _) = await User("carol");
+        var tab = Open(Adventure);
+        tab.Run("globalThis.link = document.getElementById('app').querySelector('.checklist').querySelectorAll('a').at(-1); link.focus();");
+
+        await Ask(carol);
+        tab.PassSeconds();
+        Assert.Contains(T("setup.check.requests", ("names", "carol")), tab.Page);
+        Assert.Equal("true", tab.Run("return document.activeElement === link;"));
+
+        // The line about the requests changes in place.
+        tab.Run("globalThis.row = document.getElementById('app').querySelectorAll('li').find((li) => li.textContent.includes('carol')); row.querySelector('a').focus();");
+        await Ask((await User("dave")).Client);
+        tab.PassSeconds();
+        Assert.Contains(T("setup.check.requests", ("names", "carol, dave")), tab.Page);
+        Assert.Equal("true", tab.Run("return row.contains(document.activeElement);"));
+    }
+
+    [Fact]
+    public async Task A_request_that_arrives_while_the_host_is_typing_changes_nothing_they_are_at()
+    {
+        var (carol, _) = await User("carol");
+        var tab = Open($"{Adventure}/setup/story");
+        tab.Type("premise", "A caravan crosses");
+        tab.Run("named('premise').focus(); globalThis.box = document.activeElement; scrollTo(0, 400);");
+
+        await Ask(carol);
+        tab.PassSeconds();
+
+        Assert.Contains(T("setup.waiting"), tab.Page);
+        Assert.Equal("true|A caravan crosses|400", tab.Run("return [document.activeElement === box, box.value, scrollY].join('|');"));
+        Assert.Equal(Table.Premise, (await _table.Alice.GetAdventure(_table.Id)).Premise);
+    }
+
+    [Fact]
+    public async Task A_request_shows_up_on_the_page_of_a_running_adventure_while_the_host_edits_the_bible()
+    {
+        var (carol, carolMe) = await User("carol");
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        var tab = Open(Adventure);
+        tab.Press(T("bible.reveal")).Press(T("common.edit"));
+        tab.Type("bible", "The king never").Run("named('bible').focus(); globalThis.box = document.activeElement; scrollTo(0, 900);");
+        // A question that waits for its second click.
+        tab.Press(T("lifecycle.finish"));
+
+        await Ask(carol);
+        tab.PassSeconds();
+
+        Assert.Contains("carol", tab.Page);
+        Assert.Equal("true|The king never|900", tab.Run("return [document.activeElement === box, box.value, scrollY].join('|');"));
+        Assert.True(tab.Offers(T("lifecycle.confirmFinish")));
+
+        // Decided on another device: it goes again.
+        await Decide(carolMe, "reject");
+        tab.PassSeconds();
+        Assert.Contains(T("adventures.requestsNone"), tab.Page);
+        Assert.Equal("The king never", tab.Value("bible"));
+    }
+
+    [Fact]
+    public async Task A_refresh_under_way_does_not_bring_back_a_request_the_host_has_just_decided_on()
+    {
+        var (carol, _) = await User("carol");
+        var (dave, _) = await User("dave");
+        await Ask(carol);
+        var tab = Open($"{Adventure}/setup/players");
+        await Ask(dave);
+        // The answer is made before the decision and arrives after it.
+        tab.Run($$"""
+            const real = fetch;
+            globalThis.fetch = (url, init) => {
+              if (url !== '/api/adventures/{{_table.Id}}') return real(url, init);
+              globalThis.fetch = real;
+              const made = real(url, init);
+              return new Promise((resolve) => { globalThis.arrive = () => resolve(made); });
+            };
+            """);
+        tab.PassSeconds();
+
+        tab.Press(T("adventures.reject"));
+        Assert.Contains(T("adventures.rejected", ("name", "carol")), tab.Page);
+        tab.Run("arrive();");
+
+        Assert.Equal("dave", RequestNames(tab));
+        tab.PassSeconds();
+        Assert.Equal("dave", RequestNames(tab));
+    }
+
+    [Fact]
+    public async Task A_page_that_loaded_slowly_does_not_hide_a_request_that_a_newer_answer_brought()
+    {
+        await User("carol");
+        var tab = Open($"{Adventure}/setup/players");
+        Assert.Equal("new|new", tab.Run($$"""
+            const { askAdventure } = await import('./js/join-requests.js');
+            const waiting = [];
+            globalThis.fetch = () => new Promise((resolve) => waiting.push((name) => resolve({ status: 200, ok: true, headers: { get: () => 'json' },
+              json: async () => ({ id: {{_table.Id}}, role: 'host', joinRequests: [name] }) })));
+            const older = askAdventure({{_table.Id}});
+            const newer = askAdventure({{_table.Id}});
+            waiting[1]('new');
+            const second = await newer;
+            waiting[0]('old');
+            return [(await older).joinRequests[0], second.joinRequests[0]].join('|');
+            """));
+    }
+
+    private static string RequestNames(BrowserTab tab) =>
+        tab.Run("return document.getElementById('app').querySelectorAll('.approve').map((b) => b.parentNode.parentNode.querySelector('strong').textContent).join(', ');");
+
+    [Fact]
+    public async Task The_hosts_page_stops_asking_when_it_is_left_or_rebuilt()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        var tab = Open(Adventure);
+        tab.Press(T("lifecycle.pause"));
+        Assert.Contains(T("lifecycle.pausedNote"), tab.Page);
+        var before = Requests(tab, AskedForTheList);
+        tab.PassSeconds();
+        Assert.Equal(before + 1, Requests(tab, AskedForTheList));
+
+        tab.Hash = "#/account";
+        before = Requests(tab, AskedForTheList);
+        tab.PassSeconds();
+        Assert.Equal(before, Requests(tab, AskedForTheList));
+    }
+
+    // ---- Waiting for the host
+
+    [Fact]
+    public async Task A_rejection_is_said_in_plain_words_and_ends_the_waiting()
+    {
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var tab = Open("#/", carol);
+        tab.Press("The Sunken Crown");
+        tab.Heard();
+
+        await Decide(carolMe, "reject");
+        tab.PassSeconds();
+
+        Assert.Contains(T("join.declined", ("title", "The Sunken Crown")), tab.Page);
+        Assert.Equal(T("join.declined", ("title", "The Sunken Crown")), tab.Heard());
+        Assert.Equal($"h1: {T("join.overTitle")}", tab.Focused);
+        var asked = Requests(tab, AskedForTheList);
+        tab.PassSeconds();
+        Assert.Equal(asked, Requests(tab, AskedForTheList));
+        // They may ask again.
+        tab.Press(T("adventures.join"));
+        Assert.Equal("#/join", tab.Hash);
+    }
+
+    [Fact]
+    public async Task The_waiting_page_of_an_adventure_tells_an_outsider_nothing_not_even_that_it_exists()
+    {
+        var (carol, _) = await User("carol");
+
+        var there = Open(Waiting, carol).Page;
+        var nowhere = Open("#/adventures/4711/waiting", carol).Page;
+
+        Assert.Contains(T("join.notWaiting"), there);
+        Assert.Equal(nowhere, there);
+    }
+
+    [Fact]
+    public async Task A_full_adventure_is_said_while_asking_and_while_waiting()
+    {
+        var (carol, _) = await User("carol");
+        var (dave, _) = await User("dave");
+        await Ask(carol);
+        var tab = Open(Waiting, carol);
+        Assert.DoesNotContain("full", tab.Page);
+
+        await _table.Alice.ConfigureOk(_table.Id, maxPlayers: 1);
+        tab.PassSeconds();
+        Assert.Contains(T("join.full", ("count", "1"), ("max", "1")), tab.Page);
+
+        var late = Open(await Link(), dave);
+        late.Press(T("adventures.joinSubmit"));
+        Assert.Contains(T("error.adventure_full"), late.Page);
+    }
+
+    [Fact]
+    public async Task Waiting_pauses_in_a_hidden_tab_survives_a_lost_connection_and_ends_with_the_page()
+    {
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var tab = Open(Waiting, carol);
+        var asked = Requests(tab, AskedForTheList);
+
+        tab.Show(false);
+        tab.PassSeconds().PassMinute();
+        Assert.Equal(asked, Requests(tab, AskedForTheList));
+
+        // At once when it is seen again.
+        tab.Show(true);
+        Assert.Equal(asked + 1, Requests(tab, AskedForTheList));
+
+        tab.Run("offline = true;");
+        tab.PassSeconds();
+        Assert.Contains(T("waiting.offline"), tab.Page);
+        await Decide(carolMe, "approve");
+        tab.Run("offline = false; fire('online');");
+        Assert.Equal(Builder, tab.Hash);
+
+        asked = Requests(tab, AskedForTheList);
+        tab.PassSeconds();
+        Assert.Equal(asked, Requests(tab, AskedForTheList));
+    }
+
+    [Fact]
+    public async Task A_check_that_never_ends_does_not_end_the_checking()
+    {
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var tab = Open(Waiting, carol);
+        tab.Run($"hold = '{AskedForTheList}';");
+        tab.PassSeconds();
+        await Decide(carolMe, "approve");
+        tab.PassSeconds();
+        Assert.Equal(Waiting, tab.Hash);
+
+        tab.Run("const now = Date.now; Date.now = () => now() + 31000;");
+        tab.PassSeconds();
+
+        Assert.Equal(Builder, tab.Hash);
+    }
+
+    [Fact]
+    public async Task An_account_waits_for_the_admin_through_a_lost_connection_and_can_check_at_once()
+    {
+        var browser = new SimulatedBrowser(_app.Browser());
+        var tab = Open(browser, "#/register");
+        tab.Type("username", "carol").Type("password", Api.Password).Press(T("auth.register.submit"));
+        Assert.DoesNotContain(T("pending.invited"), tab.Page);
+        tab.Press(T("pending.check"));
+        Assert.Contains(T("pending.still"), tab.Page);
+        tab.Run("offline = true;");
+        tab.PassSeconds();
+        Assert.Contains(T("waiting.offline"), tab.Page);
+        tab.Run("offline = false;");
+        tab.PassSeconds();
+        Assert.DoesNotContain(T("waiting.offline"), tab.Page);
+
+        await Unlock("carol");
+        tab.Press(T("pending.check"));
+
+        Assert.Contains(T("adventures.title"), tab.Page);
+        var asked = Requests(tab, "GET /api/auth/me");
+        tab.PassSeconds();
+        Assert.Equal(asked, Requests(tab, "GET /api/auth/me"));
+    }
+
+    [Fact]
+    public async Task The_page_of_an_account_the_admin_has_deleted_goes_to_the_sign_in()
+    {
+        var tab = Open(new SimulatedBrowser(_app.Browser()), "#/register");
+        tab.Type("username", "carol").Type("password", Api.Password).Press(T("auth.register.submit"));
+        var id = (await _table.Admin.GetFromJsonAsync<List<UserRow>>("/api/admin/users"))!.Single(u => u.Username == "carol").Id;
+        (await _table.Admin.DeleteAsync($"/api/admin/users/{id}")).EnsureSuccessStatusCode();
+
+        tab.PassSeconds();
+
+        Assert.Equal($"h1: {T("auth.login.title")}", tab.Focused);
+    }
+
+    // ---- What a player needs next
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task A_player_without_a_character_is_told_so_in_the_list_and_at_the_top_of_the_adventures_page(string language)
+    {
+        await Speak(language);
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var tab = Open("#/", carol);
+        Assert.False(tab.Offers(T("adventures.needsCharacter")));
+        tab.Heard();
+
+        // Also when the approval comes while the list is open.
+        await Decide(carolMe, "approve");
+        tab.PassMinute();
+        Assert.Equal(T("join.letIn", ("title", "The Sunken Crown")), tab.Heard());
+        tab.Press(T("adventures.needsCharacter"));
+        Assert.Equal(Builder, tab.Hash);
+
+        tab.Hash = Adventure;
+        Assert.Equal(T("characters.buildFirstTitle"), tab.Run("return document.getElementById('app').querySelector('h2').textContent;"));
+        Assert.Equal("1", tab.Run($"return pressable('{T("characters.build")}').length;"));
+        tab.Press(T("characters.build")).Type("name", "Corin").Press(T("characters.create"));
+        tab.Hash = Adventure;
+        Assert.DoesNotContain(T("characters.buildFirstTitle"), tab.Page);
+        tab.Hash = "#/";
+        Assert.False(tab.Offers(T("adventures.needsCharacter")));
+    }
+
+    [Fact]
+    public void A_host_without_a_character_is_not_pressed_to_build_one()
+    {
+        Assert.False(Open("#/").Offers(T("adventures.needsCharacter")));
+        Assert.DoesNotContain(T("characters.buildFirstTitle"), Open($"{Adventure}/setup/players").Page);
+    }
+
+    // ---- Errors at the field
+
+    private static string ErrorAt(BrowserTab tab, string field) =>
+        tab.Run($"return document.getElementById('app').querySelector('[id=\"character-{field}-error\"]').textContent;");
+
+    private static string Marked(BrowserTab tab, string field) => tab.Run($"return String(named('{field}').attributes['aria-invalid'] === 'true');");
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task The_builder_says_at_the_field_what_is_wrong_until_it_is_right(string language)
+    {
+        await Speak(language);
+        var (carol, carolMe) = await User("carol");
+        await carol.JoinOk(_table.Alice, await _table.Alice.GetAdventure(_table.Id), carolMe);
+        var tab = Open(Builder, carol);
+        tab.Run("named('background').focus();");
+
+        tab.Press(T("characters.create"));
+        Assert.Equal((T("error.invalid_character_name"), "true"), (ErrorAt(tab, "name"), Marked(tab, "name")));
+        Assert.Equal("true", tab.Run("return document.activeElement === named('name');"));
+        Assert.Equal("character-name-error character-name-hint", tab.Run("return named('name').attributes['aria-describedby'];"));
+        Assert.Equal(0, Requests(tab, $"POST /api/adventures/{_table.Id}/characters"));
+
+        tab.Type("name", "M");
+        Assert.Equal(("", "false"), (ErrorAt(tab, "name"), Marked(tab, "name")));
+
+        // What only the server knows.
+        tab.Type("name", "mira").Run("named('background').focus();");
+        tab.Press(T("characters.create"));
+        Assert.Equal((T("error.character_name_taken"), "true"), (ErrorAt(tab, "name"), Marked(tab, "name")));
+        Assert.Equal("true", tab.Run("return document.activeElement === named('name');"));
+        Assert.Equal("1", tab.Run($"return String(page().split({JsonSerializer.Serialize(T("error.character_name_taken"))}).length - 1);"));
+        tab.Type("name", "mirabel");
+        Assert.Equal("", ErrorAt(tab, "name"));
+        tab.Press(T("characters.create"));
+        Assert.Contains("mirabel", tab.Page);
+    }
+
+    [Theory]
+    [InlineData("name", "Mira [1]", "character_name_reserved")]
+    [InlineData("concept", "one\u0007", "invalid_characters")]
+    [InlineData("background", "one\ttwo\n\u0007", "invalid_characters")]
+    public async Task Each_field_of_the_builder_and_of_the_sheets_form_has_its_own_error(string field, string text, string error)
+    {
+        var mira = (await _table.Bob.Characters(_table.Id)).Single();
+        var tab = Open($"{Adventure}/characters/{mira.Id}", _table.Bob);
+        tab.Press(T("characters.edit"));
+
+        tab.Type(field, text).Press(T("common.save"));
+
+        Assert.Equal((T($"error.{error}"), "true"), (ErrorAt(tab, field), Marked(tab, field)));
+        Assert.Equal("true", tab.Run($"return document.activeElement === named('{field}');"));
+        Assert.Equal(mira.Background, (await _table.Bob.Characters(_table.Id)).Single().Background);
+    }
+
+    [Fact]
+    public async Task Attribute_values_the_host_has_changed_meanwhile_are_an_error_at_the_attributes()
+    {
+        var (carol, carolMe) = await User("carol");
+        await carol.JoinOk(_table.Alice, await _table.Alice.GetAdventure(_table.Id), carolMe);
+        var tab = Open(Builder, carol);
+        tab.Type("name", "Corin");
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new
+        {
+            attributes = new { from = new[] { "Strength", "Agility", "Wits", "Charm" }, to = new[] { "Might" } },
+        })).EnsureSuccessStatusCode();
+
+        tab.Press(T("characters.create"));
+
+        Assert.Equal(T("error.invalid_attribute_values"), ErrorAt(tab, "attributes"));
+        Assert.StartsWith("button: ", tab.Focused, StringComparison.Ordinal);
+    }
+}

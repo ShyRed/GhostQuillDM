@@ -1,14 +1,15 @@
 export class ApiError extends Error {
   /**
    * `limit` is the limit a text broke, for error codes that name one (e.g. condensed_too_long); `fields` are the settings somebody else changed
-   * (settings_changed).
+   * (settings_changed); `adventureId` is the adventure the user is in already (already_joined).
    */
-  constructor(status, code, limit = null, fields = []) {
+  constructor(status, code, limit = null, fields = [], adventureId = null) {
     super(code);
     this.status = status;
     this.code = code;
     this.limit = limit;
     this.fields = fields;
+    this.adventureId = adventureId;
   }
 }
 
@@ -31,7 +32,8 @@ export async function api(method, url, body) {
   const isJson = (response.headers.get('content-type') || '').includes('json');
   const data = isJson ? await response.json() : null;
   if (!response.ok) {
-    throw new ApiError(response.status, data?.error ?? FALLBACK[response.status] ?? 'server_error', data?.limit ?? null, data?.fields ?? []);
+    throw new ApiError(response.status, data?.error ?? FALLBACK[response.status] ?? 'server_error', data?.limit ?? null, data?.fields ?? [],
+      data?.adventureId ?? null);
   }
   return data;
 }

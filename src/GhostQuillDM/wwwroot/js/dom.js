@@ -79,6 +79,43 @@ export function holdStill(anchor, change) {
   requestAnimationFrame(() => { style.overflowAnchor = ''; });
 }
 
+/**
+ * Changes `part` of the page by itself, while the user may be anywhere on it: what they are at (the control with the focus, if it can be seen), or
+ * else what stands below a part they have scrolled past, does not move on the screen.
+ */
+export function holdView(part, change) {
+  const seen = (node) => { const { top, bottom } = node.getBoundingClientRect(); return bottom > 0 && top < window.innerHeight; };
+  const focused = document.activeElement;
+  const at = focused && focused !== document.body && !part.contains(focused) && seen(focused) ? focused
+    : part.getBoundingClientRect().bottom <= 0 ? part.nextElementSibling : null;
+  if (at) holdStill(at, change);
+  else change();
+}
+
+/**
+ * The rows of `list`, one per item: call the returned function with the items to show. An item that is there already, by its `key`, keeps its row,
+ * and with it the focus and what was pressed in it; `change(row, item)` brings that up to date.
+ */
+export function keyedRows(list, key, make, change = () => {}) {
+  const rows = new Map();
+  return (items) => {
+    const keys = new Set(items.map(key));
+    for (const [k, row] of [...rows]) {
+      if (keys.has(k)) continue;
+      row.remove();
+      rows.delete(k);
+    }
+    items.forEach((item, i) => {
+      const k = key(item);
+      const row = rows.get(k) ?? make(item);
+      rows.set(k, row);
+      change(row, item);
+      const there = list.childNodes[i] ?? null;
+      if (there !== row) list.insertBefore(row, there);
+    });
+  };
+}
+
 /** Changes `part` of the page; the box the user is writing in, if it is another part, stays where it is on the screen. */
 export function holdWriting(part, change) {
   const box = document.activeElement;

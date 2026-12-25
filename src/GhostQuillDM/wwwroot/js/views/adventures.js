@@ -1,13 +1,17 @@
 import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
-import { announce, confirmButton, el, field, message } from '../dom.js';
+import { copyText } from '../copy.js';
+import { announce, confirmButton, el, field, focusLost, holdView, keyedRows, message } from '../dom.js';
 import { draftOpen, dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
+import { inviteLink } from '../invite.js';
+import { askAdventure, watchRequests } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
 import { failedJobsSection } from './jobs.js';
+import { builderUrl, waitingUrl } from './joining.js';
 import { rebuildButton } from './memory.js';
 import { firstStepHead, setupView, titleField } from './setup.js';
 import { usageDetails, usageFacts, usageLoader } from './usage.js';
@@ -24,13 +28,15 @@ function roleBadge(role) {
 
 /**
  * What an adventure waits for from this user (#28), as badges with text: their turn (a link to the feed), and for the host a failed DM turn
- * to retry or a deadline that passed with nobody acting. Join requests keep their own badge in the meta line.
+ * to retry or a deadline that passed with nobody acting. Join requests keep their own badge in the meta line. A player without a character is led
+ * to the builder (#116).
  */
 function attentionBadges(a) {
   const needs = (a.needs ?? []).filter((need) => need !== 'join_requests');
-  if (!a.yourTurn && needs.length === 0) return null;
+  if (!a.yourTurn && !a.needsCharacter && needs.length === 0) return null;
   const feed = `#/adventures/${a.id}/feed`;
   return el('div', { class: 'adventure-attention' },
+    a.needsCharacter ? el('a', { class: 'badge badge-turn', href: builderUrl(a.id) }, t('adventures.needsCharacter')) : null,
     a.yourTurn ? el('a', { class: 'badge badge-turn', href: feed }, t('adventures.yourTurn')) : null,
     needs.map((need) => el('a', { class: 'badge badge-needs', href: need === 'retry' ? feed : `#/adventures/${a.id}` },
       t(`adventures.needs.${need}`))));
@@ -48,10 +54,8 @@ export function adventureList(adventures) {
       a.joinRequestCount ? badge('pending', t('adventures.requestsWaiting', { count: a.joinRequestCount })) : null,
       // Informational only: the window closes by itself with the next round's first action.
       a.editWindow ? el('span', { class: 'edit-window-note' }, t('adventures.editWindow')) : null);
-    const title = a.role === 'requested'
-      ? el('span', { class: 'adventure-title' }, a.title)
-      : el('a', { class: 'adventure-title', href: `#/adventures/${a.id}` }, a.title);
-    const wanted = a.yourTurn || (a.needs ?? []).length > 0;
+    const title = el('a', { class: 'adventure-title', href: a.role === 'requested' ? waitingUrl(a.id) : `#/adventures/${a.id}` }, a.title);
+    const wanted = a.yourTurn || a.needsCharacter || (a.needs ?? []).length > 0;
     return el('li', { class: wanted ? 'card adventure-item wanted' : 'card adventure-item' }, title, attentionBadges(a), meta,
       a.role === 'requested' ? el('small', { class: 'hint' }, t('adventures.waitingHint')) : null,
       isHostsSetup(a) ? el('div', { class: 'actions' }, el('a', { class: 'btn btn-small', href: `#/adventures/${a.id}` }, t('setup.continue'))) : null);
@@ -90,6 +94,15 @@ export function notificationToggle() {
     note);
 }
 
+/** Tells screen readers what became of the user's join requests between two copies of the list. */
+function tellAnswers(before, after) {
+  for (const { id, title } of before.filter((a) => a.role === 'requested')) {
+    const now = after.find((a) => a.id === id);
+    if (!now) announce(t('join.declined', { title }));
+    else if (now.role === 'player') announce(t('join.letIn', { title }));
+  }
+}
+
 /**
  * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list comes from the notifications'
  * copy of it (notify.js), which is asked for every minute while it is shown and when the user comes back to the tab; an older answer
@@ -97,7 +110,12 @@ export function notificationToggle() {
  */
 export async function adventureListView(app) {
   const holder = el('div');
-  const unwatch = watchList((adventures) => holder.replaceChildren(adventureList(adventures)));
+  let shown = [];
+  const unwatch = watchList((adventures) => {
+    tellAnswers(shown, adventures);
+    shown = adventures;
+    holder.replaceChildren(adventureList(adventures));
+  });
   try {
     settleDraftsByList(await fetchList());
   } catch (error) {
@@ -188,41 +206,11 @@ export function newAdventureView() {
   return form;
 }
 
-/** Join by invite code: creates a request the host approves. */
-export function joinView() {
-  const status = el('div');
-  const code = el('input', { name: 'code', required: true, maxlength: 16, autocomplete: 'off', autocapitalize: 'characters',
-    spellcheck: 'false', placeholder: 'ABCD-EFGH', class: 'code-input' });
-  const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('adventures.joinSubmit'));
-  const form = el('form', { class: 'card narrow', novalidate: true },
-    el('h1', {}, t('adventures.join')),
-    el('p', { class: 'muted' }, t('adventures.joinIntro')),
-    field(t('adventures.field.code'), code),
-    status,
-    el('div', { class: 'actions' }, submit, el('a', { class: 'btn', href: '#/' }, t('common.cancel'))));
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    submit.disabled = true;
-    status.replaceChildren();
-    try {
-      const result = await api('POST', '/api/adventures/join', { code: code.value });
-      status.replaceChildren(message('success', t('adventures.joinRequested', { title: result.title })));
-      code.value = '';
-    } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
-    } finally {
-      submit.disabled = false;
-    }
-  });
-  setTimeout(() => code.focus());
-  return form;
-}
-
 /** What the adventure's page and the host's setup show, once what is being saved is saved; drops the drafts that can no longer be. */
 export async function loadAdventure(app, id) {
   await savesDone();
   const [adventure, providers, characters, round] = await Promise.all([
-    api('GET', `/api/adventures/${id}`),
+    askAdventure(id),
     api('GET', '/api/adventures/providers'),
     api('GET', `/api/adventures/${id}/characters`),
     api('GET', `/api/adventures/${id}/round`),
@@ -243,10 +231,18 @@ export async function adventureView(app, id, { reopenBible = false, loaded = nul
   const isHost = adventure.role === 'host';
   const root = el('div', { class: 'stack' });
   const status = el('div');
+  let unwatch = () => {};
+  // The page that stands here instead after a host action.
+  let next = null;
+  let left = false;
 
   async function reload(note) {
     const fresh = await adventureView(app, id, { reopenBible: draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null });
+    if (left) return;
+    unwatch();
+    next = fresh;
     root.replaceWith(fresh);
+    fresh.shown?.();
     if (note) fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
   }
 
@@ -275,6 +271,8 @@ export async function adventureView(app, id, { reopenBible = false, loaded = nul
 
   status.dataset.status = '';
   root.append(head, status);
+  // First of all a player needs somebody to play (#116); the host may do without.
+  if (!isHost && adventure.state !== 'finished' && !characters.some((c) => c.player?.id === app.me.id)) root.append(buildFirst(id));
   if (adventure.state === 'setup') root.append(message('info', t('setup.playerNote')));
   // Your turn: the player phase is open and this user's character has not acted yet.
   // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
@@ -291,7 +289,18 @@ export async function adventureView(app, id, { reopenBible = false, loaded = nul
     root.append(hostControls(adventure, run, providers), usagePanel(id));
     if (!finished) root.append(deadlinePanel(adventure, round, run), chapterPanel(id));
     root.append(biblePanel(adventure, reopenBible));
-    if (!finished) root.append(invitePanel(adventure, run), requestsPanel(adventure, run));
+    if (!finished) {
+      const requests = requestsPanel(adventure, run);
+      let shown = adventure.joinRequests;
+      root.append(invitePanel(adventure, run), requests.node);
+      // Only this card changes: what the host is typing, the focus and what they were asked stay.
+      root.shown = () => {
+        unwatch = watchRequests(id, () => shown, (fresh) => {
+          shown = fresh.joinRequests;
+          holdView(requests.node, () => requests.update(fresh));
+        });
+      };
+    }
   }
   if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
   root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
@@ -300,8 +309,19 @@ export async function adventureView(app, id, { reopenBible = false, loaded = nul
     if (!finished) root.append(exportPanel(adventure));
     root.append(deletePanel(id, status));
   }
+  root.cleanup = () => {
+    left = true;
+    unwatch();
+    next?.cleanup?.();
+  };
   return root;
 }
+
+/** What a player without a character does next, at the top of the adventure's page. */
+const buildFirst = (id) => el('section', { class: 'card build-first' },
+  el('h2', {}, t('characters.buildFirstTitle')),
+  el('p', {}, t('characters.buildFirst')),
+  el('div', { class: 'actions' }, el('a', { class: 'btn btn-primary', href: builderUrl(id) }, t('characters.build'))));
 
 /** Deletes the adventure for good, after a second click; a refusal is said in `status`. */
 export function deletePanel(id, status) {
@@ -641,43 +661,68 @@ export function biblePanel(adventure, reopen = false) {
   return section;
 }
 
+/**
+ * The host's invite (#116): a link with the invite code in it, and the code itself for typing. Both stop working when the host makes a new code. The
+ * link can be copied by hand too, where the browser does not do it.
+ */
 export function invitePanel(adventure, run) {
-  const code = el('code', { class: 'invite-code' }, adventure.inviteCode);
-  const copy = navigator.clipboard
-    ? el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
-      try {
-        await navigator.clipboard.writeText(adventure.inviteCode);
-        copy.textContent = t('adventures.copied');
-        announce(t('adventures.copied'));
-      } catch { /* clipboard refused; the code is still visible */ }
-    } }, t('adventures.copy'))
-    : null;
-  return el('section', { class: 'card' },
+  const link = el('input', { class: 'invite-link', readonly: true, id: 'invite-link', onfocus: () => link.select() });
+  link.value = inviteLink(adventure.inviteCode);
+  const status = el('p', { class: 'hint' });
+  const copy = (label, text, failed) => el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
+    const copied = await copyText(text);
+    if (!copied) failed();
+    status.textContent = t(copied ? 'adventures.copied' : 'kept.copyFailed');
+    announce(status.textContent);
+  } }, t(label));
+  return el('section', { class: 'card invite' },
     el('h2', {}, t('adventures.inviteTitle')),
     el('p', { class: 'muted' }, t('adventures.inviteHint')),
-    el('div', { class: 'invite-row' }, code, copy,
+    el('label', { class: 'field-label', for: 'invite-link' }, t('invite.link')),
+    el('div', { class: 'invite-row' }, link, copy('invite.copyLink', link.value, () => link.focus())),
+    el('p', { class: 'field-label' }, t('adventures.field.code')),
+    el('div', { class: 'invite-row' }, el('code', { class: 'invite-code' }, adventure.inviteCode),
+      copy('adventures.copy', adventure.inviteCode, () => {}),
       el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
         () => api('POST', `/api/adventures/${adventure.id}/invite-code`), t('adventures.regenerated')) },
-      t('adventures.regenerate'))));
+      t('adventures.regenerate'))),
+    status);
 }
 
+/** The join requests: the card's `node`, and `update(adventure)`, which changes only the rows that are new or gone. */
 export function requestsPanel(adventure, run) {
-  const requests = adventure.joinRequests ?? [];
-  const full = adventure.players.length >= adventure.maxPlayers;
-  return el('section', { class: 'card' },
-    el('h2', {}, t('adventures.requestsTitle')),
-    requests.length === 0
-      ? el('p', { class: 'muted' }, t('adventures.requestsNone'))
-      : el('ul', { class: 'people' }, requests.map((r) => el('li', {},
-        el('span', {}, el('strong', {}, r.username), el('small', { class: 'muted' }, ` · ${formatDate(r.requestedAt)}`)),
-        el('span', { class: 'row-actions' },
-          el('button', { type: 'button', class: 'btn btn-small btn-primary', disabled: full, onclick: () => run(
-            () => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/approve`), t('adventures.approved', { name: r.username })) },
-          t('adventures.approve')),
-          el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
-            () => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/reject`), t('adventures.rejected', { name: r.username })) },
-          t('adventures.reject')))))),
-    full && requests.length > 0 ? el('small', { class: 'hint' }, t('adventures.fullHint')) : null);
+  const decide = (r, answer, done) => run(() => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/${answer}`), t(done, { name: r.username }));
+  const heading = el('h2', {}, t('adventures.requestsTitle'));
+  const none = el('p', { class: 'muted' }, t('adventures.requestsNone'));
+  const list = el('ul', { class: 'people' });
+  const fullHint = el('small', { class: 'hint' }, t('adventures.fullHint'));
+  let full = false;
+  const rows = keyedRows(list, (r) => `${r.userId} ${r.requestedAt}`, (r) => el('li', {},
+    el('span', {}, el('strong', {}, r.username), el('small', { class: 'muted' }, ` · ${formatDate(r.requestedAt)}`)),
+    el('span', { class: 'row-actions' },
+      el('button', { type: 'button', class: 'btn btn-small btn-primary approve', onclick: () => decide(r, 'approve', 'adventures.approved') }, t('adventures.approve')),
+      el('button', { type: 'button', class: 'btn btn-small', onclick: () => decide(r, 'reject', 'adventures.rejected') }, t('adventures.reject')))),
+  (row) => { row.querySelector('.approve').disabled = full; });
+
+  function show({ joinRequests, players, maxPlayers }) {
+    full = players.length >= maxPlayers;
+    rows(joinRequests);
+    none.hidden = joinRequests.length > 0;
+    fullHint.hidden = !full || joinRequests.length === 0;
+  }
+
+  function update(fresh) {
+    const within = list.contains(document.activeElement);
+    show(fresh);
+    // Somebody else has decided on the request the host was at.
+    if (within && focusLost()) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }
+
+  show(adventure);
+  return { node: el('section', { class: 'card' }, heading, none, list, fullHint), update };
 }
 
 /**
