@@ -534,6 +534,52 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         Assert.Empty(tab.SessionStorage);
     }
 
+    // Neither what was sent nor what was there before is on the server any more, but the host has changed the premise twice.
+    [Theory]
+    [InlineData("undo", "save")]
+    [InlineData("typing", "save")]
+    [InlineData("undo", "checklist")]
+    [InlineData("undo", "reload")]
+    public async Task The_hosts_own_text_put_back_after_a_save_without_an_answer_is_not_replaced_without_a_question(string back, string how)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext);
+        if (back == "undo")
+        {
+            tab.Press(Undo);
+        }
+        else
+        {
+            tab.Type("premise", Own.Item1).Type("tone", Own.Item3);
+        }
+        await Elsewhere(("premise", SaltPremise, "From the phone."));
+
+        switch (how)
+        {
+            case "checklist":
+                tab.Hash = "#/";
+                tab.Hash = Adventure;
+                tab.Press("Save changes");
+                Assert.Contains("“Story” was not saved.", tab.Page);
+                tab.Hash = Story;
+                break;
+            case "reload":
+                tab = Reload(tab);
+                break;
+            default:
+                tab.Press(SaveNext);
+                break;
+        }
+
+        Assert.Contains("“Premise” was changed in another tab or on another device.", tab.Page);
+        Assert.Contains("The other version: From the phone.", tab.Page);
+        Assert.Equal((Own, "From the phone."), (Fields(tab), (await SavedStory()).Item1));
+        tab.Press("Keep mine").Press(SaveNext);
+        Assert.Equal(Own, await SavedStory());
+    }
+
     [Fact]
     public async Task After_a_save_that_failed_and_a_discard_nothing_the_host_typed_is_lost()
     {

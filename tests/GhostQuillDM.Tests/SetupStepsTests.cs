@@ -1037,6 +1037,112 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Empty(tab.SessionStorage);
     }
 
+    // The discarding fails while the host is on the way to another step, or before; the connection is back at once.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_the_host_wanted_to_discard_is_not_saved_on_going_to_another_step(bool sawIt)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("rules")).Type("lines", "Not for the players");
+        LoseNext(tab, "GET");
+        tab.Press("Discard changes").Press("Really discard?");
+        if (sawIt)
+        {
+            tab.Run("lose();");
+            Assert.Equal(T("draft.notLoaded"), Note(tab));
+            GoTo(tab, "rules");
+        }
+        else
+        {
+            GoTo(tab, "rules");
+            tab.Run("lose();");
+        }
+
+        Assert.Equal("No spiders", (await Saved()).Lines);
+        Assert.Contains($"“Boundaries” was not saved. {T("error.network")}", tab.Page);
+        Assert.Contains("not saved", StepLink(tab, "boundaries"));
+        GoTo(tab, "boundaries");
+        Assert.Equal("Not for the players", tab.Value("lines"));
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal("No spiders", tab.Value("lines"));
+    }
+
+    [Theory]
+    [InlineData("typing")]
+    [InlineData("saving")]
+    public async Task After_a_failed_discard_the_host_can_change_their_mind(string how)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("rules")).Type("lines", "No snakes");
+        FailNext(tab, "GET");
+        tab.Press("Discard changes").Press("Really discard?");
+        if (how == "typing")
+        {
+            tab.Type("lines", "No snakes, no spiders");
+        }
+        else
+        {
+            FailNext(tab, "GET");
+            tab.Press(SaveNext("rules"));
+        }
+
+        GoTo(tab, "players");
+
+        Assert.Equal(how == "typing" ? "No snakes, no spiders" : "No snakes", (await Saved()).Lines);
+        Assert.DoesNotContain("was not saved", tab.Page);
+    }
+
+    [Theory]
+    [InlineData("014", 14)]
+    [InlineData("15", 15)]
+    public async Task A_number_written_differently_is_the_same_after_a_save_without_an_answer(string then, int saved)
+    {
+        var tab = Open(Step("rules")).Type("maxHp", "014");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("players")).Type("maxHp", then);
+        Assert.Equal(14, (await Saved()).MaxHp);
+
+        tab.Press(SaveNext("players"));
+
+        Assert.Equal((Step("players"), saved), (tab.Hash, (await Saved()).MaxHp));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(502)]
+    public async Task An_error_of_a_proxy_or_a_crash_does_not_say_that_nothing_was_saved(int status)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method !== 'PATCH') return real(url, init); globalThis.fetch = real; return real(url, init).then(() => ({{ status: {status}, ok: false, headers: {{ get: () => 'text/html' }} }})); }};");
+        tab.Press(SaveNext("rules"));
+        Assert.Equal((Step("boundaries"), "No spiders"), (tab.Hash, (await Saved()).Lines));
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal("No spiders", tab.Value("lines"));
+    }
+
+    [Fact]
+    public async Task A_step_refused_from_the_checklist_can_be_discarded_without_a_connection()
+    {
+        await _table.HostPlaysAsync();
+        var tab = Open(Step("rules")).Type("maxPlayers", "1").Type("maxHp", "14");
+        tab.Hash = "#/";
+        tab.Hash = Adventure;
+        tab.Press("Save changes");
+        Assert.Contains("“Rules” was not saved.", tab.Page);
+        GoTo(tab, "rules");
+        tab.Run("offline = true;");
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal(("10", "Changes discarded."), (tab.Value("maxHp"), Note(tab)));
+        Assert.NotEqual("1", tab.Value("maxPlayers"));
+    }
+
     [Fact]
     public async Task Somebody_elses_change_after_a_save_without_an_answer_is_asked_about()
     {

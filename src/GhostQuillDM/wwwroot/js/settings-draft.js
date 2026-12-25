@@ -56,7 +56,10 @@ export function same(a, b) {
   return JSON.stringify(plain(a)) === JSON.stringify(plain(b));
 }
 
-const sameAll = (a, b) => Object.keys(b).every((name) => same(a[name], b[name]));
+/** Whether two texts of a setting's field are the same to the server, to which "014" is 14. */
+const sameSetting = (name, a, b) => same(sent(name, a), sent(name, b));
+
+const sameAll = (a, b) => Object.keys(b).every((name) => sameSetting(name, a[name], b[name]));
 
 /**
  * Brings unsaved `values`, which began from `base`, together with the version `now` on the server. A setting not changed here is taken over; one
@@ -66,8 +69,8 @@ const sameAll = (a, b) => Object.keys(b).every((name) => same(a[name], b[name]))
 function merge(base, values, now, refused = []) {
   const merged = { base: {}, values: {}, asked: [] };
   for (const name of Object.keys(now)) {
-    const untouched = same(values[name], base[name]);
-    const open = !untouched && !same(values[name], now[name]) && (refused.includes(name) || !same(base[name], now[name]));
+    const untouched = sameSetting(name, values[name], base[name]);
+    const open = !untouched && !sameSetting(name, values[name], now[name]) && (refused.includes(name) || !sameSetting(name, base[name], now[name]));
     merged.values[name] = untouched ? now[name] : values[name];
     merged.base[name] = open ? base[name] : now[name];
     if (open) merged.asked.push(name);
@@ -75,14 +78,21 @@ function merge(base, values, now, refused = []) {
   return merged;
 }
 
-/** What unsaved values began from, once the version `now` is known: what was sent without an answer, where the server has it, else `base`. */
-const begunFrom = (base, unanswered, now) => Object.fromEntries(Object.keys(now).map((name) =>
-  [name, unanswered?.[name] !== undefined && same(unanswered[name], now[name]) ? now[name] : base[name]]));
+/**
+ * What unsaved `values` began from, once the version `now` is known. A setting that no longer holds what was sent without an answer was changed after
+ * sending, so it began from that, unless the server still has the older `base`: then what was sent has not got there.
+ */
+const begunFrom = (base, unanswered, values, now) => Object.fromEntries(Object.keys(now).map((name) => {
+  const later = unanswered?.[name] !== undefined && !sameSetting(name, values[name], unanswered[name]);
+  return [name, later && !sameSetting(name, base[name], now[name]) ? unanswered[name] : base[name]];
+}));
 
 /** The draft of `part` beside the version on the server, or null without one. One that another version of the app kept may not fit. */
 function merged(id, part, now) {
   const draft = draftOf(draftKey(id, part));
-  return draft && merge(begunFrom(fitted(draft.base, now), draft.unanswered, now), fitted(draft.values, now), now);
+  if (!draft) return null;
+  const values = fitted(draft.values, now);
+  return merge(begunFrom(fitted(draft.base, now), draft.unanswered, values, now), values, now);
 }
 
 /** Whether a failed request was answered, so that the server has saved nothing. Without an answer, or with a proxy's or a crash's (5xx), it may have. */
@@ -93,7 +103,7 @@ const isRefusal = (error) => error.status >= 400 && error.status < 500;
  * changed one of the settings (`refused`: which ones). `stored(adventure)` is told when the settings are saved but the deadline is still to come.
  */
 async function send(id, part, base, values, stored = () => {}) {
-  const changed = PARTS[part].filter((name) => !same(values[name], base[name]));
+  const changed = PARTS[part].filter((name) => !sameSetting(name, values[name], base[name]));
   const changes = changed.filter((name) => name !== DEADLINE).map((name) => [name, { from: sent(name, base[name]), to: sent(name, values[name]) }]);
   let adventure;
   try {
@@ -106,8 +116,8 @@ async function send(id, part, base, values, stored = () => {}) {
   stored(adventure);
   // Its request knows no replaced value, so it is compared here, with the answer just received.
   const now = settingsOf(adventure, part)[DEADLINE];
-  if (same(now, values[DEADLINE])) return { adventure, saved: true };
-  if (!same(now, base[DEADLINE])) return { adventure, saved: false, refused: [DEADLINE] };
+  if (sameSetting(DEADLINE, now, values[DEADLINE])) return { adventure, saved: true };
+  if (!sameSetting(DEADLINE, now, base[DEADLINE])) return { adventure, saved: false, refused: [DEADLINE] };
   return { adventure: await api('PUT', `${url(id)}/turn-deadline`, { seconds: sent(DEADLINE, values[DEADLINE]) }), saved: true };
 }
 
@@ -149,27 +159,16 @@ export const saveSteps = (id, sending) => track((async () => {
     return failure;
   };
   for (const step of unsavedSteps(id)) {
-    const key = draftKey(id, step);
     try {
-      const { base, values, asked } = merged(id, step, settingsOf(await api('GET', url(id)), step));
-      if (asked.length > 0) return failed(step, null);
-      setDraft(key, { base, values, unanswered: values });
+      const now = merged(id, step, settingsOf(await api('GET', url(id)), step));
+      if (now.asked.length > 0) return failed(step, null);
+      // The draft need not remember what is sent: it cannot be changed before a page of the step has loaded what the server has.
       sending(step);
-      let saved = false;
-      try {
-        ({ saved } = await send(id, step, base, values));
-      } catch (error) {
-        if (isRefusal(error)) setDraft(key, { base, values });
-        throw error;
-      }
-      if (!saved) {
-        setDraft(key, { base, values });
-        return failed(step, null);
-      }
+      if (!(await send(id, step, now.base, now.values)).saved) return failed(step, null);
     } catch (error) {
       return failed(step, error.code);
     }
-    dropDrafts(key);
+    dropDrafts(draftKey(id, step));
   }
   return null;
 })());
@@ -200,6 +199,8 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
   let discarding = null;
   // Whether the host has changed something since "Discard changes".
   let typed = false;
+  // Why the changes could not be discarded, as long as that is still what the host wants.
+  let undiscarded = null;
 
   const { node, show, state } = draftNote(key, async () => {
     const done = await discard();
@@ -221,11 +222,13 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
 
   async function discardOnceKnown() {
     typed = false;
+    undiscarded = null;
     show('loading');
     await saving?.catch(() => {});
     try {
       if (unanswered) await settle();
-    } catch {
+    } catch (error) {
+      undiscarded = error;
       show('notLoaded');
       return false;
     }
@@ -240,7 +243,7 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
   /** Finds out what the server has after a save without an answer. */
   async function settle() {
     const version = await api('GET', url(id));
-    const from = begunFrom(base, unanswered, settingsOf(version, part));
+    const from = begunFrom(base, unanswered, read(), settingsOf(version, part));
     unanswered = null;
     take(version, from);
   }
@@ -254,7 +257,7 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
   /** Asks about the settings `names`, and no longer about others. A question that stands is asked anew only when the other version changed. */
   function question(names) {
     for (const name of asked.filter((n) => !names.includes(n))) ask(name, null);
-    const standing = names.filter((name) => asked.includes(name) && same(others[name], now[name]));
+    const standing = names.filter((name) => asked.includes(name) && sameSetting(name, others[name], now[name]));
     asked = names;
     others = Object.fromEntries(names.map((name) => [name, now[name]]));
     for (const name of names) {
@@ -279,7 +282,7 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
       if (state() !== 'discarded') show('');
       return;
     }
-    const settled = asked.filter((name) => same(values[name], now[name]));
+    const settled = asked.filter((name) => sameSetting(name, values[name], now[name]));
     if (settled.length > 0) {
       for (const name of settled) base = { ...base, [name]: now[name] };
       question(asked.filter((name) => !settled.includes(name)));
@@ -353,16 +356,26 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
     root.addEventListener(type, () => {
       const before = JSON.stringify(draftOf(key)?.values);
       update();
-      if (JSON.stringify(draftOf(key)?.values) !== before) typed = true;
+      if (JSON.stringify(draftOf(key)?.values) === before) return;
+      typed = true;
+      undiscarded = null;
     });
   }
 
   return {
     note: node,
-    save: () => track(save()),
+    save() {
+      undiscarded = null;
+      return track(save());
+    },
     leave: () => track((async () => {
       // "Save and continue" may be saving already. If that fails, so does this, and it is said then.
       await (discarding ?? saving)?.catch(() => {});
+      // What the host wanted to discard is kept, but not saved for them.
+      if (undiscarded) {
+        keepFailure(id, part, undiscarded.code);
+        return;
+      }
       try {
         // What is typed while a save is under way is sent after it; until the next step is there, the fields of this one are.
         for (let tries = 0; tries < 5 && isUnsaved(id, part) && asked.length === 0; tries++) await save();
