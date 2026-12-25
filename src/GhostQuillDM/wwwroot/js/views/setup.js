@@ -2,7 +2,7 @@
 // Setup state in parts; any of them can be opened at any time. What is unsaved, and how it is saved, is in ../settings-draft.js.
 import { api } from '../api.js';
 import { deadlineChoice, formatDuration } from '../deadline.js';
-import { el, holdView, keyedRows, message } from '../dom.js';
+import { el, holdFocus, holdView, keyedRows, message } from '../dom.js';
 import { hasDraft, whileShown } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, numberField, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
@@ -123,14 +123,16 @@ export async function setupView(app, id, step, loaded = null) {
   /** Asks the server again; false when the host has left, or this is no longer their setup and the adventure's page stands here instead. */
   page.load = async () => {
     const fresh = await loadAdventure(app, id);
-    if (!page.isHere()) return false;
+    // After two quick actions the adventure's page may stand here already.
+    if (!page.isHere() || instead) return false;
     Object.assign(page, fresh);
     if (isHostsSetup(fresh.adventure)) return true;
     form = null;
     unwatch();
     document.title = 'GhostQuillDM';
-    instead = await adventureView(app, id, { loaded: fresh });
-    if (left) return false;
+    const next = await adventureView(app, id, { loaded: fresh });
+    if (left || instead) return false;
+    instead = next;
     view.replaceWith(instead);
     instead.shown?.();
     return false;
@@ -175,11 +177,11 @@ export async function setupView(app, id, step, loaded = null) {
     if (failed?.id === id) status.append(notSaved(failed));
     document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
     // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
-    unwatch = watchRequests(id, () => page.adventure.joinRequests, (adventure) => {
-      page.adventure = { ...page.adventure, joinRequests: adventure.joinRequests };
-      if (requests) holdView(requests.node, () => requests.update(adventure));
+    unwatch = watchRequests(id, () => page.adventure, (changes) => {
+      page.adventure = { ...page.adventure, ...changes };
+      if (requests) holdView(requests.node, () => requests.update(page.adventure));
       page.changed();
-    });
+    }, (error) => holdView(status, () => status.replaceChildren(message('error', errorText(error.code)))));
   };
   view.cleanup = () => {
     left = true;
@@ -568,8 +570,10 @@ function startStep(page) {
   const warning = el('div');
   const start = el('button', { type: 'button', class: 'btn btn-primary btn-start', onclick: begin }, t(adventure.startFailure ? 'lifecycle.startAgain' : 'lifecycle.start'));
   const save = el('button', { type: 'button', class: 'btn', onclick: saveAll }, t('setup.saveNow'));
+  const title = el('h1', {}, t('setup.startTitle'));
   const showList = () => {
-    list.update();
+    // The line the host is at may be about a request somebody else has decided on.
+    holdFocus(list.node, title, list.update);
     save.hidden = unsavedSteps(id).length === 0;
   };
 
@@ -618,7 +622,7 @@ function startStep(page) {
   showList();
   return { requests: { node: list.node, update: showList }, nodes: [
     el('section', { class: 'card' },
-      el('h1', {}, t('setup.startTitle')),
+      title,
       el('p', { class: 'muted' }, t('setup.startIntro')),
       adventure.startFailure ? message('error', t('setup.startFailed', { reason: errorText(adventure.startFailure.error) })) : null,
       list.node,

@@ -1,11 +1,11 @@
 import { api, FALLBACK } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { copyText } from '../copy.js';
-import { announce, confirmButton, el, field, focusLost, holdView, keyedRows, message } from '../dom.js';
+import { announce, confirmButton, el, field, holdFocus, holdView, keyedRows, message } from '../dom.js';
 import { draftOpen, dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { inviteLink } from '../invite.js';
-import { askAdventure, watchRequests } from '../join-requests.js';
+import { askAdventure, newestOf, watchRequests } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
@@ -209,12 +209,14 @@ export function newAdventureView() {
 /** What the adventure's page and the host's setup show, once what is being saved is saved; drops the drafts that can no longer be. */
 export async function loadAdventure(app, id) {
   await savesDone();
-  const [adventure, providers, characters, round] = await Promise.all([
+  const [answer, providers, characters, round] = await Promise.all([
     askAdventure(id),
     api('GET', '/api/adventures/providers'),
     api('GET', `/api/adventures/${id}/characters`),
     api('GET', `/api/adventures/${id}/round`),
   ]).catch(dropIfGone(`${id}/`));
+  // The page may have learned of a new join request while the others were on their way.
+  const adventure = newestOf(answer);
   // The newest written DM turn: round 1 opens with the opening.
   settleDrafts({ ...adventure, turn: round.round > 0 || round.phase === 'done' ? round.round : null });
   settleCharacterDrafts(id, characters, app.me);
@@ -222,28 +224,41 @@ export async function loadAdventure(app, id) {
 }
 
 /**
- * One adventure: the host manages it, players see its settings; for the host of one in Setup its checklist. `reopenBible` is for a rebuild of the
- * page while the host was editing the campaign bible; `loaded` is what {@link loadAdventure} gave, if it was asked already.
+ * One adventure: the host manages it, players see its settings; for the host of one in Setup its checklist. `loaded` is what {@link loadAdventure}
+ * gave, if it was asked already. After a host action the same page is filled anew, so whatever belongs to it (the watch for join requests) is there
+ * once and ends with it.
  */
-export async function adventureView(app, id, { reopenBible = false, loaded = null } = {}) {
-  const { adventure, providers, characters, round } = loaded ?? await loadAdventure(app, id);
-  if (isHostsSetup(adventure)) return setupView(app, id, 'start', { adventure, providers, characters, round });
-  const isHost = adventure.role === 'host';
+export async function adventureView(app, id, { loaded = null } = {}) {
+  const first = loaded ?? await loadAdventure(app, id);
+  if (isHostsSetup(first.adventure)) return setupView(app, id, 'start', first);
   const root = el('div', { class: 'stack' });
   const status = el('div');
+  // The adventure as the page shows it, and the card with its join requests, if it has one.
+  let current = null;
+  let requests = null;
   let unwatch = () => {};
-  // The page that stands here instead after a host action.
-  let next = null;
+  let reloads = 0;
+  // The host's setup, once it stands here instead.
+  let instead = null;
   let left = false;
 
   async function reload(note) {
-    const fresh = await adventureView(app, id, { reopenBible: draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null });
-    if (left) return;
-    unwatch();
-    next = fresh;
-    root.replaceWith(fresh);
-    fresh.shown?.();
-    if (note) fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
+    const mine = ++reloads;
+    const fresh = await loadAdventure(app, id);
+    // After two quick actions the page shows what the second one brings.
+    if (left || instead || mine !== reloads) return;
+    if (isHostsSetup(fresh.adventure)) {
+      unwatch();
+      const setup = await setupView(app, id, 'start', fresh);
+      if (left || instead) return;
+      instead = setup;
+      root.replaceWith(instead);
+      instead.shown?.();
+      return;
+    }
+    show(fresh, draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null);
+    if (!requests) unwatch();
+    status.replaceChildren(note ? message('success', note) : '');
   }
 
   async function run(action, note) {
@@ -256,63 +271,67 @@ export async function adventureView(app, id, { reopenBible = false, loaded = nul
     }
   }
 
-  const head = el('div', { class: 'page-head' },
-    el('div', {},
-      el('h1', {}, adventure.title),
-      el('div', { class: 'adventure-meta' },
-        roleBadge(adventure.role),
-        badge('state', t(`adventures.state.${adventure.state}`)),
-        el('span', {}, t(`adventures.language.${adventure.language}`)),
-        el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })))),
-    el('div', { class: 'actions' },
-      el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/feed` }, t('feed.open')),
-      adventure.state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
-      el('a', { class: 'btn', href: '#/' }, t('adventures.back'))));
+  /** Fills the page; `reopenBible`: while the host was editing the campaign bible. */
+  function show({ adventure, providers, characters, round }, reopenBible = false) {
+    const isHost = adventure.role === 'host';
+    const head = el('div', { class: 'page-head' },
+      el('div', {},
+        el('h1', {}, adventure.title),
+        el('div', { class: 'adventure-meta' },
+          roleBadge(adventure.role),
+          badge('state', t(`adventures.state.${adventure.state}`)),
+          el('span', {}, t(`adventures.language.${adventure.language}`)),
+          el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })))),
+      el('div', { class: 'actions' },
+        el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/feed` }, t('feed.open')),
+        adventure.state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
+        el('a', { class: 'btn', href: '#/' }, t('adventures.back'))));
 
-  status.dataset.status = '';
-  root.append(head, status);
-  // First of all a player needs somebody to play (#116); the host may do without.
-  if (!isHost && adventure.state !== 'finished' && !characters.some((c) => c.player?.id === app.me.id)) root.append(buildFirst(id));
-  if (adventure.state === 'setup') root.append(message('info', t('setup.playerNote')));
-  // Your turn: the player phase is open and this user's character has not acted yet.
-  // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
-  if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
-    root.append(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
-      el('strong', {}, t('phase.yourTurn')), ' ',
-      el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
-  }
-  const finished = adventure.state === 'finished';
-  // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
-  if (isHost && finished) root.append(exportPanel(adventure));
-  if (isHost) {
-    if (!finished) root.append(contextWarning(id));
-    root.append(hostControls(adventure, run, providers), usagePanel(id));
-    if (!finished) root.append(deadlinePanel(adventure, round, run), chapterPanel(id));
-    root.append(biblePanel(adventure, reopenBible));
-    if (!finished) {
-      const requests = requestsPanel(adventure, run);
-      let shown = adventure.joinRequests;
-      root.append(invitePanel(adventure, run), requests.node);
-      // Only this card changes: what the host is typing, the focus and what they were asked stay.
-      root.shown = () => {
-        unwatch = watchRequests(id, () => shown, (fresh) => {
-          shown = fresh.joinRequests;
-          holdView(requests.node, () => requests.update(fresh));
-        });
-      };
+    current = adventure;
+    requests = isHost && adventure.state !== 'finished' ? requestsPanel(adventure, run) : null;
+    root.replaceChildren(head, status);
+    // First of all a player needs somebody to play (#116); the host may do without.
+    if (!isHost && adventure.state !== 'finished' && !characters.some((c) => c.player?.id === app.me.id)) root.append(buildFirst(id));
+    if (adventure.state === 'setup') root.append(message('info', t('setup.playerNote')));
+    // Your turn: the player phase is open and this user's character has not acted yet.
+    // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
+    if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
+      root.append(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
+        el('strong', {}, t('phase.yourTurn')), ' ',
+        el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
+    }
+    const finished = adventure.state === 'finished';
+    // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
+    if (isHost && finished) root.append(exportPanel(adventure));
+    if (isHost) {
+      if (!finished) root.append(contextWarning(id));
+      root.append(hostControls(adventure, run, providers), usagePanel(id));
+      if (!finished) root.append(deadlinePanel(adventure, round, run), chapterPanel(id));
+      root.append(biblePanel(adventure, reopenBible));
+      if (requests) root.append(invitePanel(adventure, run), requests.node);
+    }
+    if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
+    root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
+    root.append(settingsSummary(adventure, providers));
+    if (isHost) {
+      if (!finished) root.append(exportPanel(adventure));
+      root.append(deletePanel(id, status));
     }
   }
-  if (!isHost && !finished) root.append(deadlinePanel(adventure, round, null));
-  root.append(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
-  root.append(settingsSummary(adventure, providers));
-  if (isHost) {
-    if (!finished) root.append(exportPanel(adventure));
-    root.append(deletePanel(id, status));
-  }
+
+  show(first);
+  root.shown = () => {
+    if (!requests) return;
+    // Only the card with the requests changes: what the host is typing, the focus and what they were asked stay.
+    unwatch = watchRequests(id, () => current, (changes) => {
+      current = { ...current, ...changes };
+      holdView(requests.node, () => requests.update(current));
+    }, (error) => holdView(status, () => status.replaceChildren(message('error', errorText(error.code)))));
+  };
   root.cleanup = () => {
     left = true;
     unwatch();
-    next?.cleanup?.();
+    instead?.cleanup?.();
   };
   return root;
 }
@@ -669,20 +688,18 @@ export function invitePanel(adventure, run) {
   const link = el('input', { class: 'invite-link', readonly: true, id: 'invite-link', onfocus: () => link.select() });
   link.value = inviteLink(adventure.inviteCode);
   const status = el('p', { class: 'hint' });
-  const copy = (label, text, failed) => el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
-    const copied = await copyText(text);
-    if (!copied) failed();
-    status.textContent = t(copied ? 'adventures.copied' : 'kept.copyFailed');
+  const copy = (label, text, shownIn) => el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
+    status.textContent = t(await copyText(text, shownIn) ? 'adventures.copied' : 'kept.copyFailed');
     announce(status.textContent);
   } }, t(label));
   return el('section', { class: 'card invite' },
     el('h2', {}, t('adventures.inviteTitle')),
     el('p', { class: 'muted' }, t('adventures.inviteHint')),
     el('label', { class: 'field-label', for: 'invite-link' }, t('invite.link')),
-    el('div', { class: 'invite-row' }, link, copy('invite.copyLink', link.value, () => link.focus())),
+    el('div', { class: 'invite-row' }, link, copy('invite.copyLink', link.value, link)),
     el('p', { class: 'field-label' }, t('adventures.field.code')),
     el('div', { class: 'invite-row' }, el('code', { class: 'invite-code' }, adventure.inviteCode),
-      copy('adventures.copy', adventure.inviteCode, () => {}),
+      copy('adventures.copy', adventure.inviteCode),
       el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
         () => api('POST', `/api/adventures/${adventure.id}/invite-code`), t('adventures.regenerated')) },
       t('adventures.regenerate'))),
@@ -712,13 +729,8 @@ export function requestsPanel(adventure, run) {
   }
 
   function update(fresh) {
-    const within = list.contains(document.activeElement);
-    show(fresh);
-    // Somebody else has decided on the request the host was at.
-    if (within && focusLost()) {
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
-    }
+    // Somebody else may have decided on the request the host is at.
+    holdFocus(list, heading, () => show(fresh));
   }
 
   show(adventure);

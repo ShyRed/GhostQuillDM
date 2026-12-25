@@ -92,6 +92,15 @@ export function holdView(part, change) {
   else change();
 }
 
+/** Changes `part` of the page; if what has the focus in it goes away, the focus goes to `heading`. */
+export function holdFocus(part, heading, change) {
+  const within = part.contains(document.activeElement);
+  change();
+  if (!within || !focusLost()) return;
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+
 /**
  * The rows of `list`, one per item: call the returned function with the items to show. An item that is there already, by its `key`, keeps its row,
  * and with it the focus and what was pressed in it; `change(row, item)` brings that up to date.

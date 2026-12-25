@@ -4,8 +4,10 @@
 // admin is kept in localStorage too, for a later sign-in in this browser. It belongs to that user: nobody else who signs in here is led to it.
 
 const KEY = 'gq.invite';
-// Only what a code can hold is taken from the address: chat apps like to add a full stop, or a parameter of their own.
-const INVITE = /^\/join\/([\w-]{0,16})[^/]*(\/register)?$/;
+// What a user waits for an admin for is not what they want weeks later.
+const KEPT_MS = 14 * 24 * 60 * 60 * 1000;
+// Only what a code can hold is taken from the address: chat apps like to add a full stop, a slash, or a parameter of their own.
+const INVITE = /^\/join\/([\w-]{0,16})(?:(\/register)$)?/;
 
 /** The link's part behind the address of the app; `register`: with the form for a new account. */
 export const inviteUrl = (code, register = false) => `#/join/${code}${register ? '/register' : ''}`;
@@ -22,14 +24,20 @@ export function inviteAt(path) {
 // The name too: the id of a deleted user can be given to the next one who registers.
 const keyOf = ({ id, username }) => `${KEY}.${id}.${username}`;
 
-/** Keeps the code for `user`, who waits for an admin. Without site data only the address has it. */
+/** Keeps the code for `user`, who waits for an admin, for two weeks. Without site data only the address has it. */
 export function keepInvite(user, code) {
-  try { localStorage.setItem(keyOf(user), code); } catch { /* storage unavailable */ }
+  try { localStorage.setItem(keyOf(user), `${Date.now()} ${code}`); } catch { /* storage unavailable */ }
 }
 
-/** The code kept for `user`, or null. */
+/** The code kept for `user`, or null; one that is too old goes. */
 export function keptInvite(user) {
-  try { return localStorage.getItem(keyOf(user)); } catch { return null; }
+  let kept = null;
+  try { kept = localStorage.getItem(keyOf(user)); } catch { /* storage unavailable */ }
+  if (kept === null) return null;
+  const [at, code] = kept.split(' ');
+  if (Date.now() - Number(at) < KEPT_MS) return code;
+  forgetInvite(user);
+  return null;
 }
 
 export function forgetInvite(user) {

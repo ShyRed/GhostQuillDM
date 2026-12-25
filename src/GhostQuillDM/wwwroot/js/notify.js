@@ -1,9 +1,9 @@
 // Browser notifications while a tab of the app is open (#28, docs/spec.md §8, ADR-0024); Web Push comes later. The user opts in per
 // browser and user; the browser is never asked for permission on page load. What to tell is worked out from two copies of the user's
 // adventure list: the list says, per adventure, whether it is the user's turn, what needs the host, and the newest DM turn the DM wrote.
-// This module also keeps the list fresh for the list screen, so one request a minute serves both. Tabs of the app share, through
-// localStorage, what the user is looking at and which notices were already told, so a second tab neither tells what the first one shows
-// nor tells it again.
+// This module also keeps the list fresh for the list screen and for the pages that wait for somebody else (#116), so each copy serves them
+// all, however often it is asked for. Tabs of the app share, through localStorage, what the user is looking at and which notices were
+// already told, so a second tab neither tells what the first one shows nor tells it again.
 import { api } from './api.js';
 import { language, t } from './i18n.js';
 import { keepChecking } from './keep-checking.js';

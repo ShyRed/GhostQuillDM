@@ -35,13 +35,13 @@ function credentialsForm({ title, submitLabel, onSubmit, extra = [], footer }) {
 }
 
 /** What the forms say to somebody who came by an invite link; its code stays in the address, so each form leads to the other with it. */
-const invitation = (invite) => (invite ? [message('info', t('auth.invited'))] : []);
+const inviteNote = (invite) => (invite ? [message('info', t('auth.invited'))] : []);
 
 export function loginView(app, invite = null) {
   return credentialsForm({
     title: t('auth.login.title'),
     submitLabel: t('auth.login.submit'),
-    extra: invitation(invite),
+    extra: inviteNote(invite),
     onSubmit: async (username, password) => app.signedIn(await api('POST', '/api/auth/login', { username, password })),
     footer: el('p', { class: 'switch' }, el('a', { href: invite ? inviteUrl(invite.code, true) : '#/register' }, t('auth.login.toRegister'))),
   });
@@ -59,7 +59,7 @@ export async function registerView(app, invite = null) {
   return credentialsForm({
     title: t('auth.register.title'),
     submitLabel: t('auth.register.submit'),
-    extra: [...invitation(invite), message('info', info.firstUser ? t('auth.register.firstUser') : t('auth.register.hint'))],
+    extra: [...inviteNote(invite), message('info', info.firstUser ? t('auth.register.firstUser') : t('auth.register.hint'))],
     onSubmit: async (username, password) =>
       app.signedIn(await api('POST', '/api/auth/register', { username, password, uiLanguage: language() })),
     footer,
