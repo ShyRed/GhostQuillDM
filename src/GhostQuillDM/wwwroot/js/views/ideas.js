@@ -12,6 +12,38 @@ const sameStory = (a, b) => Object.keys(EMPTY).every((name) => same(a[name], b[n
 /** The language of texts that become part of the adventure, for an element of a page that may be in another one. */
 const langOf = (adventure) => (adventure.language === language() ? null : adventure.language);
 
+const keyOf = (id) => `${id}/settings/idea`;
+
+/** What the taps of an adventure replaced, as this tab kept it: `{ taps, saved }` as {@link storyIdeas} says. */
+function keptTaps(id) {
+  // Each tap is `{ title, before, filled }`, the last one at the end.
+  const known = [{ title: '', before: EMPTY, filled: EMPTY }];
+  const { taps, saved } = fitted(draftOf(keyOf(id)) ?? {}, { taps: known, saved: known });
+  // What another version of the app kept may not fit.
+  const real = (list) => list.filter((tap) => tap.title !== '');
+  return { taps: real(taps), saved: real(saved) };
+}
+
+function keepTaps(id, taps, saved) {
+  if (taps.length + saved.length > 0) setDraft(keyOf(id), { taps, saved });
+  else dropDrafts(keyOf(id));
+}
+
+/**
+ * The way back behind the saved version once `taps` are sent: until the answer is there, and if it gets lost, either version may be the saved one, so
+ * it stays behind both. By content: after a reload the same tap is another object in each list.
+ */
+function behindBoth(taps, saved) {
+  const inTaps = new Set(taps.map((tap) => JSON.stringify(tap)));
+  return [...saved.filter((tap) => !inTaps.has(JSON.stringify(tap))), ...taps];
+}
+
+/** The Story step is being saved without its page, from the checklist. */
+export function storySending(id) {
+  const { taps, saved } = keptTaps(id);
+  keepTaps(id, taps, behindBoth(taps, saved));
+}
+
 /**
  * The ideas as cards, over the `fields` premise, genre and tone. A tap replaces what they hold; the note below the cards says so and offers "Undo".
  *
@@ -23,21 +55,12 @@ const langOf = (adventure) => (adventure.language === language() ? null : advent
  * each change of the fields: `event` is 'start' once a new page has its values, 'discard' when the host has discarded the changes, and else left out.
  */
 export function storyIdeas(adventure, fields) {
-  const key = `${adventure.id}/settings/idea`;
   const { ideas } = STORY_IDEAS[adventure.language];
   const read = () => Object.fromEntries(fields.map((f) => [f.name, f.value()]));
   const write = (values) => { for (const f of fields) f.set(values[f.name]); };
 
-  // Each tap is `{ title, before, filled }`, the last one at the end.
-  const known = [{ title: '', before: EMPTY, filled: EMPTY }];
-  let { taps, saved } = fitted(draftOf(key) ?? {}, { taps: known, saved: known });
-  // What another version of the app kept may not fit.
-  [taps, saved] = [taps, saved].map((list) => list.filter((tap) => tap.title !== ''));
-
-  function store() {
-    if (taps.length + saved.length > 0) setDraft(key, { taps, saved });
-    else dropDrafts(key);
-  }
+  let { taps, saved } = keptTaps(adventure.id);
+  const store = () => keepTaps(adventure.id, taps, saved);
 
   const text = el('p');
   const undo = confirmButton(t('setup.undo'), t('setup.undoConfirm'), () => {
@@ -93,10 +116,7 @@ export function storyIdeas(adventure, fields) {
     update,
     sending() {
       const sent = taps;
-      // Until the answer is there, and if it gets lost, either version may be the saved one: the way back stays behind both.
-      // By content: after a reload the same tap is another object in each list.
-      const inSent = new Set(sent.map((tap) => JSON.stringify(tap)));
-      saved = [...saved.filter((tap) => !inSent.has(JSON.stringify(tap))), ...sent];
+      saved = behindBoth(taps, saved);
       store();
       return () => {
         saved = sent;

@@ -10,7 +10,7 @@ import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
 } from './adventures.js';
 import { charactersPanel, signed } from './characters.js';
-import { storyIdeas, suggestions } from './ideas.js';
+import { storyIdeas, storySending, suggestions } from './ideas.js';
 
 const stepName = (step) => t(`setup.name.${step}`);
 const stepLabel = (step) => t('setup.step', { number: STEPS.indexOf(step) + 1, all: STEPS.length, name: stepName(step) });
@@ -570,10 +570,17 @@ function attributesBlock(page) {
     const draft = keepSettings(editor, id, 'attributes', page.adventure, {
       read: readAll(fields), write: writeAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => apply.focus(),
       // The step has a note of its own a few lines below.
-      words: (state) => (state === 'discarded' ? state : `${state}Attributes`),
+      words: (state) => (state === 'unsaved' || state === 'restored' ? `${state}Attributes` : state),
     });
     editor.append(draft.note, status, el('div', { class: 'actions attributes-actions' }, apply,
-      el('button', { type: 'button', class: 'btn', onclick: () => { draft.drop(); show().focus(); page.changed(); } }, t('common.cancel'))));
+      el('button', { type: 'button', class: 'btn', onclick: cancel }, t('common.cancel'))));
+
+    async function cancel() {
+      if (!(await draft.drop())) return;
+      show().focus();
+      page.changed();
+    }
+
     // Enter would otherwise press the step's own button.
     editor.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' || event.target.type === 'button') return;
@@ -659,7 +666,7 @@ function startStep(page) {
   async function saveAll() {
     save.disabled = true;
     page.status.replaceChildren();
-    const failed = await page.saving(saveSteps(id));
+    const failed = await page.saving(saveSteps(id, (saved) => { if (saved === 'story') storySending(id); }));
     try {
       // Said here, so not on the next page.
       if (await page.reload(failed ? notSaved(failed) : message('success', t('setup.allSaved')))) takeFailure();

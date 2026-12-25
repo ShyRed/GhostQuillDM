@@ -457,6 +457,84 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Discarding_after_a_save_without_an_answer_shows_the_idea_the_server_has_with_the_way_back()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext);
+        Assert.Equal((Story, Salt), (tab.Hash, await SavedStory()));
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal(Salt, Fields(tab));
+        Assert.Contains(Filled, tab.Page);
+        Assert.False(tab.WarnsOnClosing);
+        tab.Press(Undo);
+        Assert.Equal(Own, Fields(tab));
+    }
+
+    [Fact]
+    public async Task An_idea_saved_from_the_checklist_without_an_answer_keeps_the_way_back_over_somebody_elses_change()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Hash = "#/";
+        tab.Hash = Adventure;
+        LoseTheAnswer(tab, told: true);
+        tab.Press("Save changes");
+        Assert.Equal(Salt, await SavedStory());
+        await Elsewhere(("tone", "Tense", "Grim"));
+
+        tab.Hash = Story;
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal((SaltPremise, "Fantasy", "Grim"), Fields(tab));
+        UndoesAll(tab, Own);
+    }
+
+    // The page last knew the host's own text as the saved one, but the server has the idea.
+    [Theory]
+    [InlineData("save")]
+    [InlineData("list")]
+    [InlineData("checklist")]
+    [InlineData("reload")]
+    public async Task Undo_after_a_save_without_an_answer_is_a_change_that_is_saved(string how)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext).Press(Undo);
+        Assert.Equal((Own, Salt), (Fields(tab), await SavedStory()));
+        Assert.True(tab.WarnsOnClosing);
+
+        switch (how)
+        {
+            case "list":
+                tab.Hash = $"{Adventure}/setup/rules";
+                break;
+            case "checklist":
+                tab.Hash = "#/";
+                tab.Hash = Adventure;
+                tab.Press("Save changes");
+                break;
+            case "reload":
+                tab = Reload(tab);
+                Assert.Equal(Own, Fields(tab));
+                tab.Press(SaveNext);
+                break;
+            default:
+                tab.Press(SaveNext);
+                break;
+        }
+
+        Assert.Equal(Own, await SavedStory());
+        tab.Hash = Story;
+        Assert.Equal(Own, Fields(tab));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
     public async Task After_a_save_that_failed_and_a_discard_nothing_the_host_typed_is_lost()
     {
         var tab = Open(Story).Type("premise", "Typed.");
