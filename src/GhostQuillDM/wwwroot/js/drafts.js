@@ -230,14 +230,15 @@ export function fitted(values, like) {
 
 /**
  * A form's note about its draft `key`: hidden without changes, else it says that there are unsaved changes and offers to discard them (a second
- * click confirms), which calls `discard`. `show(state)` changes it (a `draft.*` text, or '' for none), `state()` is the one it shows. The note
- * changes only with the state, never with each key press, and each state is announced. `newer(state)` makes the node that shows a newer version
- * below it, or null; `words(state)` names the text, if it is another one than the state's, alone or as `[name, values]`; null shows no note.
+ * click confirms), which calls `discard`; if that resolves to false, nothing was discarded and `discard` has said why. `show(state)` changes it (a
+ * `draft.*` text, or '' for none), `state()` is the one it shows. The note changes only with the state, never with each key press, and each state is
+ * announced. `newer(state)` makes the node that shows a newer version below it, or null; `words(state)` names the text, if it is another one than the
+ * state's, alone or as `[name, values]`; null shows no note.
  */
 export function draftNote(key, discard, { newer = () => null, words = (state) => state } = {}) {
   const text = el('p');
-  const button = confirmButton(t('draft.discard'), t('draft.discardConfirm'), () => {
-    discard();
+  const button = confirmButton(t('draft.discard'), t('draft.discardConfirm'), async () => {
+    if (await discard() === false) return;
     dropDrafts(key);
     show('discarded');
   });

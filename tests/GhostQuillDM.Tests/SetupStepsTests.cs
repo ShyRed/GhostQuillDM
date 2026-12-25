@@ -87,6 +87,10 @@ public sealed class SetupStepsTests : IAsyncLifetime
     private static void FailNext(BrowserTab tab, string method) =>
         tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method === '{method}') {{ globalThis.fetch = real; return Promise.reject(new TypeError('x')); }} return real(url, init); }};");
 
+    /// <summary>The next request with this method reaches the server, but its answer does not reach the page.</summary>
+    private static void LoseAnswer(BrowserTab tab, string method) =>
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method !== '{method}') return real(url, init); globalThis.fetch = real; return real(url, init).then(() => {{ throw new TypeError('x'); }}); }};");
+
     /// <summary>The next request with this method waits, and fails as without a connection when the script calls <c>lose()</c>.</summary>
     private static void LoseNext(BrowserTab tab, string method) =>
         tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method !== '{method}') return real(url, init); globalThis.fetch = real; return new Promise((_, reject) => {{ globalThis.lose = () => reject(new TypeError('x')); }}); }};");
@@ -897,6 +901,348 @@ public sealed class SetupStepsTests : IAsyncLifetime
         tab.Hash = Step("rules");
         Assert.Contains("Your unsaved changes to the attributes are back.", tab.Page);
         Assert.Contains("Your unsaved changes are back.", tab.Page);
+    }
+
+    // ---- A save without an answer (#114): the server may have it or not
+
+    private static string Note(BrowserTab tab) =>
+        tab.Run("return document.getElementById('app').querySelectorAll('.draft-note').filter((n) => shown(n)).map((n) => n.querySelector('p').textContent).join(' | ');");
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Discarding_after_a_save_without_an_answer_shows_what_the_server_has(bool reached)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        if (reached)
+        {
+            LoseAnswer(tab, "PATCH");
+        }
+        else
+        {
+            FailNext(tab, "PATCH");
+        }
+        tab.Press(SaveNext("rules")).Type("veils", "Gore");
+        Assert.Contains(T("error.network"), tab.Page);
+        Assert.Equal(reached ? "No spiders" : Table.Lines, (await Saved()).Lines);
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        var saved = await Saved();
+        Assert.Equal((saved.Lines, saved.Veils), (tab.Value("lines"), tab.Value("veils")));
+        Assert.Equal("Changes discarded.", Note(tab));
+        Assert.DoesNotContain("not saved", StepLink(tab, "boundaries"));
+        Assert.Equal($"button: {SaveNext("rules")}", tab.Focused);
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task When_the_saved_version_cannot_be_loaded_nothing_is_discarded_and_the_page_says_so(string language)
+    {
+        await Speak(language);
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("rules")).Type("lines", "No spiders, no snakes");
+        tab.Run("offline = true;");
+        tab.Heard();
+
+        tab.Press(T("draft.discard")).Press(T("draft.discardConfirm"));
+
+        Assert.Equal((T("draft.notLoaded"), "No spiders, no snakes"), (Note(tab), tab.Value("lines")));
+        Assert.Contains(T("draft.notLoaded"), tab.Heard());
+        Assert.True(tab.WarnsOnClosing);
+        tab.Run("offline = false;");
+        tab.Press(T("draft.discard")).Press(T("draft.discardConfirm"));
+        Assert.Equal((T("draft.discarded"), "No spiders"), (Note(tab), tab.Value("lines")));
+    }
+
+    [Fact]
+    public async Task A_refused_save_has_its_answer_so_discarding_needs_no_connection()
+    {
+        // Two players, so the server refuses fewer.
+        await _table.HostPlaysAsync();
+        var tab = Open(Step("rules")).Type("maxPlayers", "1").Press(SaveNext("players"));
+        Assert.Contains("Max players cannot be lower", tab.Page);
+        tab.Run("offline = true;");
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.NotEqual("1", tab.Value("maxPlayers"));
+        Assert.Equal("Changes discarded.", Note(tab));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Discarding_while_a_step_is_being_saved_waits_for_its_end(bool answered)
+    {
+        var tab = Open(Step("rules")).Type("maxHp", "14");
+        tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+        if (!answered)
+        {
+            tab.Run("const real = fetch; globalThis.fetch = (url, init) => init?.method === 'PATCH' ? real(url, init).then(() => { throw new TypeError('x'); }) : real(url, init);");
+        }
+        tab.Press(SaveNext("players")).Type("maxPlayers", "5").Press("Discard changes").Press("Really discard?");
+        Assert.Equal((T("draft.loading"), "14"), (Note(tab), tab.Value("maxHp")));
+
+        tab.Run("release();");
+
+        Assert.Equal((14, "14"), ((await Saved()).MaxHp, tab.Value("maxHp")));
+        Assert.NotEqual("5", tab.Value("maxPlayers"));
+        Assert.Equal("Changes discarded.", Note(tab));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    // While the page waits, whether for an answer that was lost or for one that is slow, nothing can be changed: what is typed then could not be told
+    // from what the host wanted to discard.
+    [Theory]
+    [InlineData("lost", false)]
+    [InlineData("lost", true)]
+    [InlineData("slow", false)]
+    [InlineData("slow", true)]
+    public async Task What_is_typed_while_a_discard_waits_never_brings_the_discarded_text_back(string answer, bool leavesFirst)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        if (answer == "lost")
+        {
+            LoseAnswer(tab, "PATCH");
+            tab.Press(SaveNext("rules"));
+            tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        }
+        else
+        {
+            tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+            tab.Press(SaveNext("rules"));
+        }
+        tab.Type("lines", "Not for the players");
+        tab.Press("Discard changes").Press("Really discard?").Type("veils", "Gore");
+        Assert.Equal(T("draft.loading"), Note(tab));
+
+        if (leavesFirst)
+        {
+            GoTo(tab, "players");
+            tab.Run("release();");
+        }
+        else
+        {
+            tab.Run("release();");
+            Assert.Equal(("No spiders", Table.Veils, "Changes discarded."), (tab.Value("lines"), tab.Value("veils"), Note(tab)));
+            GoTo(tab, "players");
+        }
+
+        Assert.Equal(("No spiders", Table.Veils), ((await Saved()).Lines, (await Saved()).Veils));
+        Assert.Contains("All changes saved", tab.Page);
+        GoTo(tab, "boundaries");
+        tab.Type("veils", "Gore").Press(SaveNext("rules"));
+        Assert.Equal(("No spiders", "Gore"), ((await Saved()).Lines, (await Saved()).Veils));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void After_a_discard_that_had_to_wait_the_step_can_be_used_again_and_has_the_focus(bool loaded)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("rules")).Type("lines", "No snakes");
+        if (loaded)
+        {
+            tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        }
+        else
+        {
+            LoseNext(tab, "GET");
+        }
+        tab.Run("press('Discard changes'); pressable('Really discard?')[0].focus(); press('Really discard?');");
+        Assert.False(tab.Offers(SaveNext("rules")));
+
+        tab.Run(loaded ? "release();" : "lose();");
+
+        Assert.Equal(loaded ? $"button: {SaveNext("rules")}" : "button: Discard changes", tab.Focused);
+        tab.Type("veils", "Gore");
+        Assert.Equal("Gore", tab.Value("veils"));
+    }
+
+    [Theory]
+    [InlineData("page", "First. Second.")]
+    [InlineData("reload", "First. Second.")]
+    [InlineData("page", Table.Premise)]
+    [InlineData("reload", Table.Premise)]
+    public async Task What_is_typed_after_a_save_without_an_answer_is_saved_without_a_question(string where, string then)
+    {
+        var tab = Open(Step("story")).Type("premise", "First.");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("boundaries")).Type("premise", then);
+        Assert.Contains("Not saved yet: Story", tab.Page);
+        if (where == "reload")
+        {
+            _tabs.Remove(tab);
+            tab = tab.Reload();
+            _tabs.Add(tab);
+            Assert.Equal(then, tab.Value("premise"));
+        }
+
+        tab.Press(SaveNext("boundaries"));
+
+        Assert.Equal((Step("boundaries"), then), (tab.Hash, (await Saved()).Premise));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    // The discarding fails while the host is on the way to another step, or before; the connection is back at once.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_the_host_wanted_to_discard_is_not_saved_on_going_to_another_step(bool sawIt)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("rules")).Type("lines", "Not for the players");
+        LoseNext(tab, "GET");
+        tab.Press("Discard changes").Press("Really discard?");
+        if (sawIt)
+        {
+            tab.Run("lose();");
+            Assert.Equal(T("draft.notLoaded"), Note(tab));
+            GoTo(tab, "rules");
+        }
+        else
+        {
+            GoTo(tab, "rules");
+            tab.Run("lose();");
+        }
+
+        Assert.Equal("No spiders", (await Saved()).Lines);
+        Assert.Contains($"“Boundaries” was not saved. {T("error.network")}", tab.Page);
+        Assert.Contains("not saved", StepLink(tab, "boundaries"));
+        GoTo(tab, "boundaries");
+        Assert.Equal("Not for the players", tab.Value("lines"));
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.Equal("No spiders", tab.Value("lines"));
+    }
+
+    [Theory]
+    [InlineData("typing")]
+    [InlineData("saving")]
+    public async Task After_a_failed_discard_the_host_can_change_their_mind(string how)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("rules")).Type("lines", "No snakes");
+        FailNext(tab, "GET");
+        tab.Press("Discard changes").Press("Really discard?");
+        if (how == "typing")
+        {
+            tab.Type("lines", "No snakes, no spiders");
+        }
+        else
+        {
+            FailNext(tab, "GET");
+            tab.Press(SaveNext("rules"));
+        }
+
+        GoTo(tab, "players");
+
+        Assert.Equal(how == "typing" ? "No snakes, no spiders" : "No snakes", (await Saved()).Lines);
+        Assert.DoesNotContain("was not saved", tab.Page);
+    }
+
+    [Theory]
+    [InlineData("014", 14)]
+    [InlineData("15", 15)]
+    public async Task A_number_written_differently_is_the_same_after_a_save_without_an_answer(string then, int saved)
+    {
+        var tab = Open(Step("rules")).Type("maxHp", "014");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("players")).Type("maxHp", then);
+        Assert.Equal(14, (await Saved()).MaxHp);
+
+        tab.Press(SaveNext("players"));
+
+        Assert.Equal((Step("players"), saved), (tab.Hash, (await Saved()).MaxHp));
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(502)]
+    public async Task An_error_of_a_proxy_or_a_crash_does_not_say_that_nothing_was_saved(int status)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => {{ if (init?.method !== 'PATCH') return real(url, init); globalThis.fetch = real; return real(url, init).then(() => ({{ status: {status}, ok: false, headers: {{ get: () => 'text/html' }} }})); }};");
+        tab.Press(SaveNext("rules"));
+        Assert.Equal((Step("boundaries"), "No spiders"), (tab.Hash, (await Saved()).Lines));
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal("No spiders", tab.Value("lines"));
+    }
+
+    [Fact]
+    public async Task A_step_refused_from_the_checklist_can_be_discarded_without_a_connection()
+    {
+        await _table.HostPlaysAsync();
+        var tab = Open(Step("rules")).Type("maxPlayers", "1").Type("maxHp", "14");
+        tab.Hash = "#/";
+        tab.Hash = Adventure;
+        tab.Press("Save changes");
+        Assert.Contains("“Rules” was not saved.", tab.Page);
+        GoTo(tab, "rules");
+        tab.Run("offline = true;");
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal(("10", "Changes discarded."), (tab.Value("maxHp"), Note(tab)));
+        Assert.NotEqual("1", tab.Value("maxPlayers"));
+    }
+
+    [Fact]
+    public async Task Somebody_elses_change_after_a_save_without_an_answer_is_asked_about()
+    {
+        var tab = Open(Step("story")).Type("premise", "First.");
+        LoseAnswer(tab, "PATCH");
+        tab.Press(SaveNext("boundaries")).Type("premise", "First. Second.");
+        await Elsewhere("premise", "First.", "From the phone.");
+
+        tab.Press(SaveNext("boundaries"));
+
+        Assert.Contains($"“Premise” {Asked}", tab.Page);
+        Assert.Equal((Step("story"), "First. Second.", "From the phone."), (tab.Hash, tab.Value("premise"), (await Saved()).Premise));
+    }
+
+    [Fact]
+    public async Task Discarding_after_a_turn_deadline_saved_without_an_answer_shows_it()
+    {
+        var tab = Open(Step("rules")).Type("maxHp", "20").Type("turnDeadline", "3600");
+        LoseAnswer(tab, "PUT");
+        tab.Press(SaveNext("players"));
+        Assert.Equal(3600, await Deadline());
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal(("20", "3600"), (tab.Value("maxHp"), tab.Value("turnDeadline")));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    [Fact]
+    public async Task Cancelling_attributes_applied_without_an_answer_shows_what_the_server_has()
+    {
+        var tab = Open(Step("rules")).Press("Change attributes");
+        TypeAttribute(tab, 0, "Might");
+        LoseAnswer(tab, "PATCH");
+        tab.Press("Apply attributes");
+        Assert.Contains("Might", (await Saved()).Attributes);
+        tab.Run("offline = true;");
+        tab.Press("Cancel");
+        Assert.Equal((T("draft.notLoaded"), "Might,Agility,Wits,Charm"), (Note(tab), AttributeNames(tab)));
+        tab.Run("offline = false;");
+
+        tab.Press("Cancel");
+
+        Assert.True(tab.Offers("Change attributes"));
+        Assert.Contains("Might, Agility, Wits, Charm", tab.Page);
+        Assert.Empty(tab.SessionStorage);
     }
 
     // ---- The checklist

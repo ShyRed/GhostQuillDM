@@ -51,6 +51,8 @@
   "draft.discard": "Änderungen verwerfen",
   "draft.discardConfirm": "Wirklich verwerfen?",
   "draft.discarded": "Änderungen verworfen.",
+  "draft.loading": "Die gespeicherte Fassung wird geladen …",
+  "draft.notLoaded": "Es wurde nichts verworfen, weil die gespeicherte Fassung nicht geladen werden konnte. Deine Änderungen sind noch hier.",
   "draft.waiting": "Hier gibt es ungespeicherte Änderungen.",
   "draft.waitingFor": "Ungespeicherte Änderungen: {name}",
   "draft.continue": "Weiter bearbeiten",

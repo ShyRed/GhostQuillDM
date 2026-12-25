@@ -457,6 +457,151 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Discarding_after_a_save_without_an_answer_shows_the_idea_the_server_has_with_the_way_back()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext);
+        Assert.Equal((Story, Salt), (tab.Hash, await SavedStory()));
+
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal(Salt, Fields(tab));
+        Assert.Contains(Filled, tab.Page);
+        Assert.False(tab.WarnsOnClosing);
+        tab.Press(Undo);
+        Assert.Equal(Own, Fields(tab));
+    }
+
+    [Fact]
+    public async Task An_idea_saved_from_the_checklist_without_an_answer_keeps_the_way_back_over_somebody_elses_change()
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        tab.Hash = "#/";
+        tab.Hash = Adventure;
+        LoseTheAnswer(tab, told: true);
+        tab.Press("Save changes");
+        Assert.Equal(Salt, await SavedStory());
+        await Elsewhere(("tone", "Tense", "Grim"));
+
+        tab.Hash = Story;
+        tab.Press("Discard changes").Press("Really discard?");
+
+        Assert.Equal((SaltPremise, "Fantasy", "Grim"), Fields(tab));
+        UndoesAll(tab, Own);
+    }
+
+    [Theory]
+    [InlineData(NightShift)]
+    [InlineData(Undo)]
+    public async Task No_idea_and_no_undo_can_be_tapped_while_a_discard_waits(string what)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext).Type("tone", "Not for the players");
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.False(tab.Offers(what));
+
+        tab.Run("release();");
+
+        Assert.Equal((Salt, Salt), (Fields(tab), await SavedStory()));
+        Assert.True(tab.Offers(what));
+        tab.Press(Undo);
+        Assert.Equal(Own, Fields(tab));
+    }
+
+    // The page last knew the host's own text as the saved one, but the server has the idea.
+    [Theory]
+    [InlineData("save")]
+    [InlineData("list")]
+    [InlineData("checklist")]
+    [InlineData("reload")]
+    public async Task Undo_after_a_save_without_an_answer_is_a_change_that_is_saved(string how)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext).Press(Undo);
+        Assert.Equal((Own, Salt), (Fields(tab), await SavedStory()));
+        Assert.True(tab.WarnsOnClosing);
+
+        switch (how)
+        {
+            case "list":
+                tab.Hash = $"{Adventure}/setup/rules";
+                break;
+            case "checklist":
+                tab.Hash = "#/";
+                tab.Hash = Adventure;
+                tab.Press("Save changes");
+                break;
+            case "reload":
+                tab = Reload(tab);
+                Assert.Equal(Own, Fields(tab));
+                tab.Press(SaveNext);
+                break;
+            default:
+                tab.Press(SaveNext);
+                break;
+        }
+
+        Assert.Equal(Own, await SavedStory());
+        tab.Hash = Story;
+        Assert.Equal(Own, Fields(tab));
+        Assert.Empty(tab.SessionStorage);
+    }
+
+    // Neither what was sent nor what was there before is on the server any more, but the host has changed the premise twice.
+    [Theory]
+    [InlineData("undo", "save")]
+    [InlineData("typing", "save")]
+    [InlineData("undo", "checklist")]
+    [InlineData("undo", "reload")]
+    public async Task The_hosts_own_text_put_back_after_a_save_without_an_answer_is_not_replaced_without_a_question(string back, string how)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext);
+        if (back == "undo")
+        {
+            tab.Press(Undo);
+        }
+        else
+        {
+            tab.Type("premise", Own.Item1).Type("tone", Own.Item3);
+        }
+        await Elsewhere(("premise", SaltPremise, "From the phone."));
+
+        switch (how)
+        {
+            case "checklist":
+                tab.Hash = "#/";
+                tab.Hash = Adventure;
+                tab.Press("Save changes");
+                Assert.Contains("“Story” was not saved.", tab.Page);
+                tab.Hash = Story;
+                break;
+            case "reload":
+                tab = Reload(tab);
+                break;
+            default:
+                tab.Press(SaveNext);
+                break;
+        }
+
+        Assert.Contains("“Premise” was changed in another tab or on another device.", tab.Page);
+        Assert.Contains("The other version: From the phone.", tab.Page);
+        Assert.Equal((Own, "From the phone."), (Fields(tab), (await SavedStory()).Item1));
+        tab.Press("Keep mine").Press(SaveNext);
+        Assert.Equal(Own, await SavedStory());
+    }
+
+    [Fact]
     public async Task After_a_save_that_failed_and_a_discard_nothing_the_host_typed_is_lost()
     {
         var tab = Open(Story).Type("premise", "Typed.");

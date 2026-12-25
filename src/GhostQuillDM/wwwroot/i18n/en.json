@@ -51,6 +51,8 @@
   "draft.discard": "Discard changes",
   "draft.discardConfirm": "Really discard?",
   "draft.discarded": "Changes discarded.",
+  "draft.loading": "Loading the saved version…",
+  "draft.notLoaded": "Nothing was discarded, because the saved version could not be loaded. Your changes are still here.",
   "draft.waiting": "There are unsaved changes here.",
   "draft.waitingFor": "Unsaved changes: {name}",
   "draft.continue": "Continue editing",
