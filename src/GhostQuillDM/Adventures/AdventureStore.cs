@@ -191,7 +191,9 @@ public sealed class AdventureStore(Db db)
                              AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.character_id = c.id)),
                    cur.deadline_passed_at IS NOT NULL AND a.turn_deadline_seconds IS NOT NULL
                      AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.kind = 'action'),
-                   tr.number, td.attempt, td.id IS NOT NULL AND tr.final_dm_turn_id IS NULL, cur.id
+                   tr.number, td.attempt, td.id IS NOT NULL AND tr.final_dm_turn_id IS NULL, cur.id,
+                   (SELECT MAX(r.requested_at) FROM join_requests r WHERE r.adventure_id = a.id),
+                   EXISTS (SELECT 1 FROM characters c WHERE c.adventure_id = a.id AND c.user_id = $user)
             FROM adventures a JOIN users u ON u.id = a.host_id
             LEFT JOIN rounds cur ON cur.id = (SELECT n.id FROM rounds n WHERE n.adventure_id = a.id ORDER BY n.number DESC LIMIT 1)
             LEFT JOIN dm_turns td ON td.id = (SELECT d.id FROM rounds r JOIN dm_turns d ON d.round_id = r.id
@@ -216,6 +218,8 @@ public sealed class AdventureStore(Db db)
                 PlayerCount: reader.GetInt32(6),
                 MaxPlayers: reader.GetInt32(7),
                 JoinRequestCount: reader.GetInt32(8),
+                NewestJoinRequestAt: reader.GetNullableString(18) is { } newest ? ParseTime(newest) : null,
+                HasCharacter: reader.GetBoolean(19),
                 CreatedAt: ParseTime(reader.GetString(9)),
                 Attention: Attention(reader, state)));
         }

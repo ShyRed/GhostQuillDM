@@ -22,7 +22,7 @@ public sealed class SimulatedBrowser(HttpClient client)
 /// <summary>
 /// The whole web UI in one browser tab: the real <c>app.js</c> and its modules in Jint against the real test server, on a small DOM with
 /// bubbling events, form values as a browser keeps them, hash navigation and the tab's own <c>sessionStorage</c>. Timers never run by
-/// themselves (<see cref="PassMinute"/> runs what the page repeats every minute, <see cref="Heard"/> what it does right after it was shown). A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
+/// themselves (<see cref="PassMinute"/> runs what the page repeats every minute, <see cref="PassSeconds"/> what it repeats every few seconds, <see cref="Heard"/> what it does right after it was shown). A reload is a new tab with the <see cref="SessionStorage"/> of the old one.
 /// </summary>
 public sealed class BrowserTab : IDisposable
 {
@@ -78,8 +78,24 @@ public sealed class BrowserTab : IDisposable
           const own = name.startsWith('data-') ? node.dataset[name.slice(5)] : node.attributes[name];
           return own !== undefined && (value === undefined || own === value);
         });
-        elements.querySelectorAll = function (selector) { return all(this, (n) => matches(n, selector)); };
+        // As in a browser no array: it can be counted, indexed and gone through, but has no find, map or filter.
+        globalThis.NodeList = class {
+          constructor(nodes) { nodes.forEach((n, i) => { this[i] = n; }); Object.defineProperty(this, 'length', { value: nodes.length }); }
+          item(i) { return this[i] ?? null; }
+          forEach(callback) { for (let i = 0; i < this.length; i++) callback(this[i], i, this); }
+          * [Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this[i]; }
+        };
+        elements.querySelectorAll = function (selector) { return new NodeList(all(this, (n) => matches(n, selector))); };
         elements.querySelector = function (selector) { return this.querySelectorAll(selector)[0] ?? null; };
+        Node.prototype.insertBefore = function (node, before) {
+          if (before === null) return this.append(node);
+          domChanges++;
+          node.remove();
+          this.childNodes.splice(this.childNodes.indexOf(before), 0, node);
+          node.parentNode = this;
+        };
+        Object.defineProperty(elements, 'nextElementSibling', { get() { const all = this.parentNode?.childNodes ?? []; return all.slice(all.indexOf(this) + 1).find((n) => n instanceof Element) ?? null; } });
+        elements.select = function () { document.selected = this; };
         elements.removeEventListener = function (type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((l) => l !== listener); };
         elements.dispatch = function (type, details = {}) {
           const event = { type, target: this, button: 0, ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
@@ -100,8 +116,11 @@ public sealed class BrowserTab : IDisposable
         document.documentElement = document.createElement('html');
         document.visibilityState = 'visible';
         document.hasFocus = () => true;
-        document.addEventListener = () => {};
-        document.removeEventListener = () => {};
+        const documentListeners = {};
+        document.addEventListener = (type, fn) => { (documentListeners[type] ??= []).push(fn); };
+        document.removeEventListener = (type, fn) => { documentListeners[type] = (documentListeners[type] ?? []).filter((l) => l !== fn); };
+        // The tab goes to the back, or comes to the front again.
+        globalThis.show = (seen) => { document.visibilityState = seen ? 'visible' : 'hidden'; for (const fn of [...(documentListeners.visibilitychange ?? [])]) fn({}); };
         const byId = {};
         for (const [tag, id] of [['main', 'app'], ['nav', 'nav'], ['select', 'lang'], ['button', 'theme'], ['div', 'announcer']]) {
           byId[id] = document.createElement(tag);
@@ -120,7 +139,7 @@ public sealed class BrowserTab : IDisposable
         globalThis.history = {
           scrollRestoration: 'auto',
           get state() { return entries.at(-1).state; },
-          replaceState(state) { entries.at(-1).state = state; },
+          replaceState(state, title, url) { entries.at(-1).state = state; if (url !== undefined) { hash = url; entries.at(-1).hash = url; } },
           back() { entries.pop(); hash = entries.at(-1).hash; Promise.resolve().then(() => fire('hashchange')); },
         };
         globalThis.scrollY = 0;
@@ -133,6 +152,7 @@ public sealed class BrowserTab : IDisposable
         globalThis.scrollTo = (x, y) => { globalThis.scrollY = y; };
         let hash = '';
         globalThis.location = {
+          origin: 'https://play.example', pathname: '/',
           get hash() { return hash; },
           set hash(value) { const next = value.startsWith('#') ? value : `#${value}`; if (next === hash) return; hash = next; entries.push({ hash, state: null }); Promise.resolve().then(() => fire('hashchange')); },
           replace(value) { hash = value; entries[entries.length - 1] = { hash, state: null }; Promise.resolve().then(() => fire('hashchange')); },
@@ -147,14 +167,16 @@ public sealed class BrowserTab : IDisposable
         // Timers never run by themselves; the tests run the ones of a minute.
         let timers = 0;
         const minutes = new Map();
+        const often = new Map();
         let soon = [];
         const short = new Map();
         globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else if (ms <= 1500) short.set(timers, callback); return timers; };
         globalThis.passSecond = () => { const due = [...short.values()]; short.clear(); for (const callback of due) callback(); };
         globalThis.passMoment = () => { const due = soon; soon = []; for (const callback of due) callback(); };
         globalThis.clearTimeout = (id) => { short.delete(id); };
-        globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); return timers; };
-        globalThis.clearInterval = (id) => { minutes.delete(id); };
+        globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); else if (ms === 10000) often.set(timers, callback); return timers; };
+        globalThis.clearInterval = (id) => { minutes.delete(id); often.delete(id); };
+        globalThis.passSeconds = () => { for (const callback of [...often.values()]) callback(); };
         globalThis.passMinute = () => { for (const callback of [...minutes.values()]) callback(); };
         globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
         globalThis.AbortController ??= class { abort() {} };
@@ -234,6 +256,8 @@ public sealed class BrowserTab : IDisposable
 
     public Dictionary<string, string> SessionStorage { get; }
 
+    public SimulatedBrowser Browser => _browser;
+
     /// <summary>The address: setting it is what following a link does.</summary>
     public string Hash
     {
@@ -303,6 +327,16 @@ public sealed class BrowserTab : IDisposable
 
     /// <summary>A minute passes: runs what the page repeats every minute, such as asking for the adventure list.</summary>
     public void PassMinute() => Run("passMinute();");
+
+    /// <summary>Some seconds pass: runs what a page that waits for somebody else (an admin, a host, a player) repeats every few seconds.</summary>
+    public BrowserTab PassSeconds()
+    {
+        Run("passSeconds();");
+        return this;
+    }
+
+    /// <summary>The tab goes to the back (<paramref name="seen"/> false), or comes to the front again.</summary>
+    public void Show(bool seen) => Run($"show({(seen ? "true" : "false")});");
 
     /// <summary>
     /// The page's stream brings these events (type, data, id), and a second passes: the page asks for the round again. Events it has already are

@@ -209,7 +209,8 @@ public sealed class AdventureService(AdventureStore store, SettingsStore setting
         return result switch
         {
             AdventureStore.JoinResult.Requested or AdventureStore.JoinResult.AlreadyRequested => Outcome<(long, string)>.Ok((id, title)),
-            AdventureStore.JoinResult.AlreadyPlayer => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AlreadyJoined),
+            // With its id: they may open it.
+            AdventureStore.JoinResult.AlreadyPlayer => new Outcome<(long, string)>((id, title), Failure.Conflict, AdventureErrors.AlreadyJoined),
             AdventureStore.JoinResult.Full => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFull),
             AdventureStore.JoinResult.Finished => Outcome<(long, string)>.Fail(Failure.Conflict, AdventureErrors.AdventureFinished),
             AdventureStore.JoinResult.Blocked => Outcome<(long, string)>.Fail(Failure.Forbidden, AdventureErrors.JoinBlocked),

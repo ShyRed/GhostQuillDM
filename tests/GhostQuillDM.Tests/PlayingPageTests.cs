@@ -132,7 +132,7 @@ public sealed class PlayingPageTests : IAsyncLifetime
         }
         Assert.Contains("The tide turns.", tab.Page);
         // Only the newest round has the edit window's badge.
-        Assert.Equal(1, Count(tab, ".turn-window") - int.Parse(tab.Run("return document.getElementById('app').querySelectorAll('.turn-window').filter((n) => n.hidden).length;"), CultureInfo.InvariantCulture));
+        Assert.Equal(1, Count(tab, ".turn-window") - int.Parse(tab.Run("return [...document.getElementById('app').querySelectorAll('.turn-window')].filter((n) => n.hidden).length;"), CultureInfo.InvariantCulture));
     }
 
     [Fact]

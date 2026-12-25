@@ -311,7 +311,57 @@ public sealed class AdventureTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
         Assert.Single((await admin.GetAdventure(adventure.Id)).JoinRequests!);
         Assert.Equal(HttpStatusCode.Conflict, host.StatusCode);
-        Assert.Equal("already_joined", await host.ErrorCode());
+        // They may open it, so the answer says which adventure it is.
+        Assert.Equal(new ErrorBody("already_joined", adventure.Id), await host.Content.ReadFromJsonAsync<ErrorBody>());
+    }
+
+    [Fact]
+    public async Task The_list_tells_a_player_that_a_character_is_needed_until_there_is_one()
+    {
+        var (admin, _) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var adventure = await admin.CreateAdventureOk();
+        async Task<bool?> Needed(HttpClient who) => (await who.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!.Single().NeedsCharacter;
+
+        (await Join(bob, adventure.InviteCode)).EnsureSuccessStatusCode();
+        // Who only asked cannot build one yet; a host need not play.
+        Assert.Null(await Needed(bob));
+        (await admin.PostAsync($"/api/adventures/{adventure.Id}/join-requests/{bobMe.Id}/approve", null)).EnsureSuccessStatusCode();
+        Assert.True(await Needed(bob));
+        Assert.Null(await Needed(admin));
+
+        await bob.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        Assert.False(await Needed(bob));
+    }
+
+    [Fact]
+    public async Task Nobody_needs_a_character_in_a_finished_adventure()
+    {
+        var (admin, _) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var adventure = await admin.CreateAdventureOk();
+        await bob.JoinOk(admin, adventure, bobMe);
+        _app.SetState(adventure.Id, "finished");
+
+        Assert.False((await bob.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!.Single().NeedsCharacter);
+    }
+
+    [Fact]
+    public async Task The_list_tells_only_the_host_when_the_newest_join_request_came()
+    {
+        var (admin, _) = await _app.Admin();
+        var (bob, _) = await _app.ActiveUser(admin, "bob");
+        var (carol, _) = await _app.ActiveUser(admin, "carol");
+        var adventure = await admin.CreateAdventureOk();
+        async Task<AdventureListItem> Item(HttpClient who) => (await who.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!.Single();
+        Assert.Null((await Item(admin)).NewestJoinRequestAt);
+
+        await Join(bob, adventure.InviteCode);
+        await Join(carol, adventure.InviteCode);
+
+        var requests = (await admin.GetAdventure(adventure.Id)).JoinRequests!;
+        Assert.Equal((2, requests[1].RequestedAt), ((await Item(admin)).JoinRequestCount, (await Item(admin)).NewestJoinRequestAt));
+        Assert.Null((await Item(bob)).NewestJoinRequestAt);
     }
 
     [Theory]

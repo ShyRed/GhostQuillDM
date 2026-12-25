@@ -197,8 +197,8 @@ public sealed class StoryIdeasTests : IAsyncLifetime
     {
         var tab = Open(Story);
 
-        Assert.Equal("4 button", tab.Run("const ideas = document.getElementById('app').querySelectorAll('.idea'); return `${ideas.length} ${[...new Set(ideas.map((b) => b.attributes.type))]}`;"));
-        Assert.Equal("10 button", tab.Run("const all = document.getElementById('app').querySelectorAll('.suggestion'); return `${all.length} ${[...new Set(all.map((b) => b.attributes.type))]}`;"));
+        Assert.Equal("4 button", tab.Run("const ideas = [...document.getElementById('app').querySelectorAll('.idea')]; return `${ideas.length} ${[...new Set(ideas.map((b) => b.attributes.type))]}`;"));
+        Assert.Equal("10 button", tab.Run("const all = [...document.getElementById('app').querySelectorAll('.suggestion')]; return `${all.length} ${[...new Set(all.map((b) => b.attributes.type))]}`;"));
     }
 
     // ---- Undo

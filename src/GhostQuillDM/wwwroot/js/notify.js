@@ -1,11 +1,12 @@
 // Browser notifications while a tab of the app is open (#28, docs/spec.md §8, ADR-0024); Web Push comes later. The user opts in per
 // browser and user; the browser is never asked for permission on page load. What to tell is worked out from two copies of the user's
 // adventure list: the list says, per adventure, whether it is the user's turn, what needs the host, and the newest DM turn the DM wrote.
-// This module also keeps the list fresh for the list screen, so one request a minute serves both. Tabs of the app share, through
-// localStorage, what the user is looking at and which notices were already told, so a second tab neither tells what the first one shows
-// nor tells it again.
+// This module also keeps the list fresh for the list screen and for the pages that wait for somebody else (#116), so each copy serves them
+// all, however often it is asked for. Tabs of the app share, through localStorage, what the user is looking at and which notices were
+// already told, so a second tab neither tells what the first one shows nor tells it again.
 import { api } from './api.js';
 import { language, t } from './i18n.js';
+import { keepChecking } from './keep-checking.js';
 
 /** localStorage key prefix of the opt-in, per user: `gq.notifications.{userId}` is 'on' or 'off'. */
 export const STORAGE_KEY = 'gq.notifications';
@@ -26,6 +27,8 @@ const SOON_MS = 500;
 
 const tab = Math.random().toString(36).slice(2);
 const listeners = new Set();
+// Those of them that want the list asked for every minute.
+const everyMinute = new Set();
 // Notices that only another tab's screen holds back, by key: told once that tab no longer shows them, while the turn they are about stands.
 const heldBack = new Map();
 let user = null;
@@ -271,8 +274,8 @@ async function poll() {
 /** Polls while notifications are on or a screen watches the list; says what this tab shows while notifications are on. */
 function schedule() {
   const on = notificationState() === 'on';
-  if ((on || listeners.size > 0) && pollTimer === null) pollTimer = setInterval(poll, POLL_MS);
-  if (!on && listeners.size === 0 && pollTimer !== null) {
+  if ((on || everyMinute.size > 0) && pollTimer === null) pollTimer = setInterval(poll, POLL_MS);
+  if (!on && everyMinute.size === 0 && pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
@@ -289,10 +292,25 @@ function schedule() {
 /** Calls `listener` with every newer copy of the list until the returned function is called. The list is polled meanwhile. */
 export function watchList(listener) {
   listeners.add(listener);
+  everyMinute.add(listener);
   schedule();
   return () => {
     listeners.delete(listener);
+    everyMinute.delete(listener);
     schedule();
+  };
+}
+
+/**
+ * The same for a page that waits for somebody else (#116): the list is asked for every few seconds, but only while the tab can be seen; `failed`
+ * is told when that fails. The copies are the same ones, so nothing else has to ask meanwhile.
+ */
+export function watchClosely(listener, failed) {
+  listeners.add(listener);
+  const { stop } = keepChecking(fetchList, failed);
+  return () => {
+    listeners.delete(listener);
+    stop();
   };
 }
 

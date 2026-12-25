@@ -1,6 +1,8 @@
 import { api } from '../api.js';
-import { el, field, message } from '../dom.js';
+import { announce, el, field, message } from '../dom.js';
 import { errorText, language, t } from '../i18n.js';
+import { inviteUrl } from '../invite.js';
+import { keepChecking } from '../keep-checking.js';
 
 function credentialsForm({ title, submitLabel, onSubmit, extra = [], footer }) {
   const status = el('div');
@@ -32,40 +34,81 @@ function credentialsForm({ title, submitLabel, onSubmit, extra = [], footer }) {
   return form;
 }
 
-export function loginView(app) {
+/** What the forms say to somebody who came by an invite link; its code stays in the address, so each form leads to the other with it. */
+const inviteNote = (invite) => (invite ? [message('info', t('auth.invited'))] : []);
+
+export function loginView(app, invite = null) {
   return credentialsForm({
     title: t('auth.login.title'),
     submitLabel: t('auth.login.submit'),
+    extra: inviteNote(invite),
     onSubmit: async (username, password) => app.signedIn(await api('POST', '/api/auth/login', { username, password })),
-    footer: el('p', { class: 'switch' }, el('a', { href: '#/register' }, t('auth.login.toRegister'))),
+    footer: el('p', { class: 'switch' }, el('a', { href: invite ? inviteUrl(invite.code, true) : '#/register' }, t('auth.login.toRegister'))),
   });
 }
 
-export async function registerView(app) {
+export async function registerView(app, invite = null) {
   const info = await api('GET', '/api/auth/registration');
+  const footer = el('p', { class: 'switch' }, el('a', { href: invite ? inviteUrl(invite.code) : '#/login' }, t('auth.register.toLogin')));
   if (!info.open) {
     return el('section', { class: 'card narrow' },
       el('h1', {}, t('auth.register.title')),
       message('info', t('auth.register.closed')),
-      el('p', { class: 'switch' }, el('a', { href: '#/login' }, t('auth.register.toLogin'))));
+      footer);
   }
   return credentialsForm({
     title: t('auth.register.title'),
     submitLabel: t('auth.register.submit'),
-    extra: [message('info', info.firstUser ? t('auth.register.firstUser') : t('auth.register.hint'))],
+    extra: [...inviteNote(invite), message('info', info.firstUser ? t('auth.register.firstUser') : t('auth.register.hint'))],
     onSubmit: async (username, password) =>
       app.signedIn(await api('POST', '/api/auth/register', { username, password, uiLanguage: language() })),
-    footer: el('p', { class: 'switch' }, el('a', { href: '#/login' }, t('auth.register.toLogin'))),
+    footer,
   });
 }
 
-export function pendingView(app) {
-  return el('section', { class: 'card narrow' },
+/** The page of a user who waits for an admin: it asks by itself and goes on once they are unlocked. `invited`: to the invite they came with. */
+export function pendingView(app, invited = false) {
+  // There from the start, so screen readers hear what changes in it.
+  const note = el('p', { class: 'waiting-note', role: 'status' });
+  const say = (text) => { if (note.textContent !== text) note.textContent = text; };
+  let left = false;
+
+  async function check() {
+    const me = await api('GET', '/api/auth/me');
+    if (left) return;
+    say('');
+    if (me.status !== 'active') return;
+    left = true;
+    announce(t('pending.unlocked'));
+    await app.signedIn(me);
+  }
+
+  const failed = (error) => {
+    if (left) return;
+    // The session has ended, or the account is gone.
+    if (error.status === 401) app.refresh();
+    else say(t('waiting.offline'));
+  };
+  let checks = { check: () => {}, stop: () => {} };
+  const now = el('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
+    say('');
+    await checks.check();
+    if (!left && !note.textContent) say(t('pending.still'));
+  } }, t('pending.check'));
+  const view = el('section', { class: 'card narrow waiting' },
     el('h1', {}, t('pending.title')),
     el('p', {}, t('pending.body', { name: app.me.username })),
-    el('div', { class: 'actions' },
-      el('button', { type: 'button', class: 'btn btn-primary', onclick: () => app.refresh() }, t('pending.check')),
+    invited ? el('p', {}, t('pending.invited')) : null,
+    note,
+    el('p', { class: 'hint' }, t('pending.auto')),
+    el('div', { class: 'actions' }, now,
       el('button', { type: 'button', class: 'btn', onclick: () => app.logout() }, t('nav.logout'))));
+  view.shown = () => { checks = keepChecking(check, failed); };
+  view.cleanup = () => {
+    left = true;
+    checks.stop();
+  };
+  return view;
 }
 
 export function passwordForm(app, { forced = false } = {}) {

@@ -67,10 +67,10 @@ public sealed class SetupStepsTests : IAsyncLifetime
 
     /// <summary>Clicks the step's link in the list of steps.</summary>
     private static void GoTo(BrowserTab tab, string step) =>
-        tab.Run($"const link = document.getElementById('app').querySelector('.steps').querySelectorAll('a').find((a) => a.attributes.href.endsWith('/{step}')); location.hash = link.attributes.href;");
+        tab.Run($"const link = [...document.getElementById('app').querySelector('.steps').querySelectorAll('a')].find((a) => a.attributes.href.endsWith('/{step}')); location.hash = link.attributes.href;");
 
     private static string StepLink(BrowserTab tab, string step) =>
-        tab.Run($"return document.getElementById('app').querySelector('.steps').querySelectorAll('a').find((a) => a.attributes.href.endsWith('/{step}')).textContent;");
+        tab.Run($"return [...document.getElementById('app').querySelector('.steps').querySelectorAll('a')].find((a) => a.attributes.href.endsWith('/{step}')).textContent;");
 
     /// <summary>Enter in a field: the browser first tells the change, then submits its form.</summary>
     private static void PressEnter(BrowserTab tab, string name) =>
@@ -81,7 +81,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         tab.Run($"return document.getElementById('app').querySelector('[id=\"setting-{setting}-error\"]').textContent;");
 
     private static string AttributeNames(BrowserTab tab) =>
-        tab.Run("return document.getElementById('app').querySelectorAll('[name=\"attribute\"]').map((i) => i.value).join(',');");
+        tab.Run("return [...document.getElementById('app').querySelectorAll('[name=\"attribute\"]')].map((i) => i.value).join(',');");
 
     /// <summary>The next request with this method fails as without a connection.</summary>
     private static void FailNext(BrowserTab tab, string method) =>
@@ -97,7 +97,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
 
     /// <summary>The checklist's lines of one kind: ok, miss or note.</summary>
     private static string Lines(BrowserTab tab, string kind) =>
-        tab.Run($"return document.getElementById('app').querySelectorAll('li').filter((li) => li.classes.has('check-{kind}')).map((li) => li.textContent).join(' | ');");
+        tab.Run($"return [...document.getElementById('app').querySelectorAll('li')].filter((li) => li.classes.has('check-{kind}')).map((li) => li.textContent).join(' | ');");
 
     // ---- Through the steps
 
@@ -886,7 +886,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         (await _table.Alice.GetFromJsonAsync<JsonElement>($"/api/adventures/{_table.Id}")).TryGetProperty("turnDeadlineSeconds", out var seconds) ? seconds.GetInt32() : null;
 
     private static void TypeAttribute(BrowserTab tab, int index, string name) =>
-        tab.Run($"const rows = document.getElementById('app').querySelectorAll('[name=\"attribute\"]'); const row = rows.at({index}); row.value = '{name}'; row.dispatch('input');");
+        tab.Run($"const rows = [...document.getElementById('app').querySelectorAll('[name=\"attribute\"]')]; const row = rows.at({index}); row.value = '{name}'; row.dispatch('input');");
 
     [Fact]
     public async Task Attributes_are_changed_only_by_applying_them_and_the_page_names_who_needs_new_values()
@@ -991,7 +991,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
     // ---- A save without an answer (#114): the server may have it or not
 
     private static string Note(BrowserTab tab) =>
-        tab.Run("return document.getElementById('app').querySelectorAll('.draft-note').filter((n) => shown(n)).map((n) => n.querySelector('p').textContent).join(' | ');");
+        tab.Run("return [...document.getElementById('app').querySelectorAll('.draft-note')].filter((n) => shown(n)).map((n) => n.querySelector('p').textContent).join(' | ');");
 
     [Theory]
     [InlineData(true)]
@@ -1334,7 +1334,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
 
     /// <summary>What "Start" says is missing.</summary>
     private static string Missing(BrowserTab tab) =>
-        tab.Run("const box = document.getElementById('app').querySelector('.missing'); return box.querySelector('p').textContent + box.querySelectorAll('li').map((li) => `${li.textContent} `).join('');");
+        tab.Run("const box = document.getElementById('app').querySelector('.missing'); return box.querySelector('p').textContent + [...box.querySelectorAll('li')].map((li) => `${li.textContent} `).join('');");
 
     [Fact]
     public async Task The_checklist_says_what_is_missing_and_start_says_so_instead_of_trying()
@@ -1355,7 +1355,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         tab.Press("Start the adventure");
         Assert.Equal("Not yet. This is still open:No provider No character yet ", Missing(tab));
         Assert.Equal($"#/adventures/{fresh.Id}/setup/rules #/adventures/{fresh.Id}/setup/players",
-            tab.Run("return document.getElementById('app').querySelector('.missing').querySelectorAll('a').map((a) => a.attributes.href).join(' ');"));
+            tab.Run("return [...document.getElementById('app').querySelector('.missing').querySelectorAll('a')].map((a) => a.attributes.href).join(' ');"));
         Assert.Equal("0", tab.Run("return requests.filter((r) => r.startsWith('POST')).length;"));
 
         // Approved, but without a character: a hint.

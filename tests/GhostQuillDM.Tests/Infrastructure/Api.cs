@@ -6,7 +6,7 @@ namespace GhostQuillDM.Tests.Infrastructure;
 
 public sealed record Me(long Id, string Username, bool IsAdmin, string Status, bool MustChangePassword, string UiLanguage);
 public sealed record UserRow(long Id, string Username, bool IsAdmin, string Status, bool MustChangePassword);
-public sealed record ErrorBody(string Error);
+public sealed record ErrorBody(string Error, long? AdventureId = null);
 public sealed record TempPassword(string TemporaryPassword);
 public sealed record ProviderRow(long Id, string Name, string BaseUrl, bool HasApiKey, string NarrationModel, string? UtilityModel, int ContextSize, int MaxParallel,
     int? UtilityContextSize = null, int DmContextMinimum = 0, int DmMaxTokens = 0, List<CalibrationRow>? Calibrations = null);
@@ -88,9 +88,9 @@ public sealed record AdventureView(
     string Premise, string Genre, string Tone, string Lines, string Veils, long? ProviderId, string DeathMode,
     List<string> Attributes, int AttributeMin, int AttributeMax, int MaxPlayers, int MaxHp, string? InviteCode,
     List<UserRef> Players, List<JoinRequestRow>? JoinRequests);
-public sealed record JoinRequestRow(long UserId, string Username);
+public sealed record JoinRequestRow(long UserId, string Username, DateTimeOffset RequestedAt = default);
 public sealed record AdventureListItem(long Id, string Title, string State, string Language, string Role, string HostName, int PlayerCount, int MaxPlayers, int? JoinRequestCount,
-    bool? YourTurn = null, List<string>? Needs = null, bool? EditWindow = null, TurnMarkerRow? Turn = null);
+    bool? YourTurn = null, List<string>? Needs = null, bool? EditWindow = null, TurnMarkerRow? Turn = null, bool? NeedsCharacter = null, DateTimeOffset? NewestJoinRequestAt = null);
 public sealed record TurnMarkerRow(int Round, int Attempt);
 public sealed record AdminAdventureRow(long Id, string Title, string State, string HostName, int PlayerCount);
 public sealed record JoinResult(long AdventureId, string Title, string Status);

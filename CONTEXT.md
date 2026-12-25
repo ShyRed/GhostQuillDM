@@ -49,8 +49,12 @@ The AI Dungeon Master that narrates the world, voices NPCs and resolves the play
 _Avoid_: GM, narrator, bot, AI
 
 **Invite code**:
-The code a host shares so others can ask to join an adventure. Each adventure has one; the host can replace it, and the old one stops working.
-_Avoid_: Join link, password
+The code a host shares so others can ask to join an adventure, typed or inside an invite link. Each adventure has one; the host can replace it, and the old one stops working.
+_Avoid_: Password, join code
+
+**Invite link**:
+The address of the app with an adventure's invite code in it, for the host to send. It only saves typing the code: it leads to the form for a join request, lets nobody in by itself, and stops working together with its code.
+_Avoid_: Join link, invitation
 
 **Join request**:
 A user's request, made with an invite code, to become a player in an adventure; it waits until the host approves or rejects it.

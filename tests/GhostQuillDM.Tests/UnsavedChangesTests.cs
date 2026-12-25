@@ -120,12 +120,12 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
 
     /// <summary>The names in the editor of the attributes.</summary>
     private static string AttributeRows(BrowserTab tab) =>
-        tab.Run("return document.getElementById('app').querySelectorAll('[name=\"attribute\"]').map((i) => i.value).join(',');");
+        tab.Run("return [...document.getElementById('app').querySelectorAll('[name=\"attribute\"]')].map((i) => i.value).join(',');");
 
     private static BrowserTab AddAttribute(BrowserTab tab, string name)
     {
         tab.Press("Add attribute");
-        tab.Run($"const rows = document.getElementById('app').querySelectorAll('[name=\"attribute\"]'); rows.at(-1).value = '{name}'; rows.at(-1).dispatch('input');");
+        tab.Run($"const rows = [...document.getElementById('app').querySelectorAll('[name=\"attribute\"]')]; rows.at(-1).value = '{name}'; rows.at(-1).dispatch('input');");
         return tab;
     }
 
@@ -277,7 +277,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         tab = await Rebuild(tab, how);
 
         Assert.Equal(("14", "Strength,Wits,Charm,Lore"), (tab.Value("maxHp"), AttributeRows(tab)));
-        Assert.Equal("deadly", tab.Run("return document.getElementById('app').querySelectorAll('[name=\"deathMode\"]').find((r) => r.checked).value;"));
+        Assert.Equal("deadly", tab.Run("return [...document.getElementById('app').querySelectorAll('[name=\"deathMode\"]')].find((r) => r.checked).value;"));
         var before = await _table.Alice.GetAdventure(_table.Id);
         Assert.Equal((10, "heroic", 4), (before.MaxHp, before.DeathMode, before.Attributes.Count(a => a != "Lore")));
         tab.Press("Apply attributes").Press("Save and continue: Players");
@@ -313,7 +313,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     [Fact]
     public async Task A_character_refused_while_the_user_was_away_can_be_sent_again()
     {
-        var tab = Open(Builder).Type("name", "");
+        var tab = Open(Builder).Type("name", "Mira");
         tab.Type("background", "Born at sea.");
         tab.Run($"hold = 'POST /api/adventures/{_table.Id}/characters';");
         tab.Press("Create character");

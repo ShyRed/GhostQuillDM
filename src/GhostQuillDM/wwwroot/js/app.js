@@ -3,7 +3,8 @@ import { el, message } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { accountView } from './views/home.js';
-import { adminAdventuresView, adventureListView, adventureView, joinView, newAdventureView } from './views/adventures.js';
+import { adminAdventuresView, adventureListView, adventureView, newAdventureView } from './views/adventures.js';
+import { joinView, waitingView } from './views/joining.js';
 import { feedView } from './views/feed.js';
 import { characterBuilderView, characterSheetView } from './views/characters.js';
 import { usersView } from './views/users.js';
@@ -14,6 +15,7 @@ import { memoryView } from './views/memory.js';
 import { codexView } from './views/codex.js';
 import { settingsView } from './views/settings.js';
 import { setupView } from './views/setup.js';
+import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
 import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, settleDrafts, startDrafts } from './drafts.js';
 import { STEPS } from './settings-draft.js';
@@ -26,7 +28,7 @@ const themeButton = document.getElementById('theme');
 const ROUTES = {
   '/': adventureListView,
   '/adventures/new': newAdventureView,
-  '/join': joinView,
+  '/join': (app) => joinView(app),
   '/account': accountView,
   '/admin/users': usersView,
   '/admin/settings': settingsView,
@@ -50,6 +52,8 @@ function paramRoute(path) {
   const setup = /^\/adventures\/(\d+)\/setup(?:\/(.*))?$/.exec(path);
   // A step that does not exist leads to the checklist, which has the way to every step.
   if (setup) return (app) => setupView(app, Number(setup[1]), STEPS.find((step) => step === setup[2]) ?? 'start');
+  const waiting = /^\/adventures\/(\d+)\/waiting$/.exec(path);
+  if (waiting) return (app) => waitingView(app, Number(waiting[1]));
   const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
   if (feed) return (app) => feedView(app, Number(feed[1]));
   const codex = /^\/adventures\/(\d+)\/codex$/.exec(path);
@@ -75,6 +79,7 @@ const app = {
     }
     if (this.me) startDrafts(this.me);
     else dropEndedDrafts();
+    followInvite();
     if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
     await render(navigated);
   },
@@ -83,6 +88,7 @@ const app = {
     this.me = me;
     startDrafts(me);
     if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
+    followInvite();
     if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
     await render(true);
   },
@@ -101,9 +107,25 @@ function route() {
   return path;
 }
 
+const isIn = (me) => me?.status === 'active' && !me.mustChangePassword;
+
+/** Changes the address in place: the page is shown anyway. */
+const setAddress = (hash) => history.replaceState(history.state, '', hash);
+
+/**
+ * Where an invite link leads somebody who is signed in: to the join form, also from the form for a new account, and from the start page when they
+ * had to wait for an admin first and have signed in again since.
+ */
+function followInvite() {
+  if (!app.me) return;
+  const invite = inviteAt(route());
+  const code = invite?.register ? invite.code : isIn(app.me) && route() === '/' ? keptInvite(app.me) : null;
+  if (code !== null) setAddress(inviteUrl(code));
+}
+
 function renderNav() {
   const me = app.me;
-  if (!me || me.status !== 'active' || me.mustChangePassword) {
+  if (!isIn(me)) {
     nav.replaceChildren(me ? el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')) : '');
     return;
   }
@@ -159,16 +181,22 @@ async function render(navigated = false, fromTop = false) {
   app.current = null;
   renderNav();
   // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
-  if (app.me?.status === 'active' && !app.me.mustChangePassword) startNotifications(app.me.id);
+  if (isIn(app.me)) startNotifications(app.me.id);
   else stopNotifications();
   watchStarts();
   const path = route();
+  const invite = inviteAt(path);
   let view;
   try {
-    if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
-    else if (app.me.status !== 'active') view = pendingView(app);
+    if (!app.me && invite) view = await (invite.register ? registerView : loginView)(app, invite);
+    else if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
+    else if (app.me.status !== 'active') {
+      if (invite) keepInvite(app.me, invite.code);
+      view = pendingView(app, invite !== null || keptInvite(app.me) !== null);
+    }
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
     else if ((ADMIN_ROUTES.has(path) || path.startsWith('/admin/')) && !app.me.isAdmin) view = await adventureListView(app);
+    else if (invite) view = joinView(app, invite.code);
     else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
   } catch (error) {
     if (seq !== renderSeq) return;
@@ -220,7 +248,11 @@ function updateThemeButton() {
 themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
 window.addEventListener('hashchange', () => render(true, newlyVisited()));
-onSessionChange(() => app.refresh());
+onSessionChange(() => {
+  // The invite was for whoever was signed in here, not for the next user of this browser.
+  if (app.me && inviteAt(route())) setAddress('#/');
+  app.refresh();
+});
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);
