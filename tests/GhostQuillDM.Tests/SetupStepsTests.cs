@@ -959,8 +959,10 @@ public sealed class SetupStepsTests : IAsyncLifetime
     }
 
     [Fact]
-    public void A_refused_save_has_its_answer_so_discarding_needs_no_connection()
+    public async Task A_refused_save_has_its_answer_so_discarding_needs_no_connection()
     {
+        // Two players, so the server refuses fewer.
+        await _table.HostPlaysAsync();
         var tab = Open(Step("rules")).Type("maxPlayers", "1").Press(SaveNext("players"));
         Assert.Contains("Max players cannot be lower", tab.Page);
         tab.Run("offline = true;");
