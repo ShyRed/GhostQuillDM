@@ -493,6 +493,27 @@ public sealed class StoryIdeasTests : IAsyncLifetime
         UndoesAll(tab, Own);
     }
 
+    [Theory]
+    [InlineData(NightShift)]
+    [InlineData(Undo)]
+    public async Task No_idea_and_no_undo_can_be_tapped_while_a_discard_waits(string what)
+    {
+        var tab = Open(Story);
+        Tap(tab, SaltRoad);
+        LoseTheAnswer(tab, told: true);
+        tab.Press(SaveNext).Type("tone", "Not for the players");
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        tab.Press("Discard changes").Press("Really discard?");
+        Assert.False(tab.Offers(what));
+
+        tab.Run("release();");
+
+        Assert.Equal((Salt, Salt), (Fields(tab), await SavedStory()));
+        Assert.True(tab.Offers(what));
+        tab.Press(Undo);
+        Assert.Equal(Own, Fields(tab));
+    }
+
     // The page last knew the host's own text as the saved one, but the server has the idea.
     [Theory]
     [InlineData("save")]

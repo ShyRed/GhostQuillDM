@@ -726,6 +726,8 @@ input[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--d
 .field-error { color: var(--danger); font-size: 0.88rem; font-weight: 600; }
 .field-error:empty, .field > div:empty, .fieldset > div:empty, .hint:empty { display: none; }
 input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
+/* While a discard waits for the server; its note stays readable. */
+.setup-step[inert] .field, .setup-step[inert] .ideas, .attributes-editor[inert] .field { opacity: 0.6; }
 .setup-step .input-short { max-width: 8rem; }
 .conflict { margin-bottom: 0.5rem; }
 .conflict p { margin: 0 0 0.4rem; }

@@ -88,10 +88,10 @@ public sealed class BrowserTab : IDisposable
           for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
           return event;
         };
-        elements.focus = function () { if (this.isConnected && shown(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page or hidden
-        // A browser takes the focus from what is hidden or gone.
+        elements.focus = function () { if (this.isConnected && usable(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page, hidden or inert
+        // A browser takes the focus from what is hidden, inert or gone.
         let active = null;
-        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && shown(active) ? active : null), set: (node) => { active = node; } });
+        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && usable(active) ? active : null), set: (node) => { active = node; } });
         elements.contains = function (node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; };
         const create = document.createElement;
         document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
@@ -192,10 +192,12 @@ public sealed class BrowserTab : IDisposable
         // The user: what they see, type and press on the page.
         globalThis.page = () => visible(byId.app).replace(/\s+/g, ' ');
         globalThis.named = (name) => byId.app.querySelector(`[name="${name}"]`) ?? byId.app.querySelector(`[id="${name}"]`) ?? (() => { throw new Error(`no field ${name} on: ${page()}`); })();
-        globalThis.type = (name, text) => { const input = named(name); input.value = text; input.dispatch('input'); };
+        globalThis.type = (name, text) => { const input = named(name); if (!usable(input)) return; input.value = text; input.dispatch('input'); };
         globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
+        // Not hidden, and not within something inert, which takes no key and no click.
+        globalThis.usable = (node) => { for (let n = node; n; n = n.parentNode) if (n.inert) return false; return shown(node); };
         globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
-        globalThis.pressable = (label) => all(document.body, (n) => ['button', 'a'].includes(n.tag) && shown(n) && !n.disabled
+        globalThis.pressable = (label) => all(document.body, (n) => ['button', 'a'].includes(n.tag) && usable(n) && !n.disabled
           && (n.attributes['aria-label'] ?? n.textContent) === label);
         globalThis.press = (label, index = 0, clicks = 1) => {
           const node = pressable(label)[index];

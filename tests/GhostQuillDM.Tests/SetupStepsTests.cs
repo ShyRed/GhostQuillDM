@@ -996,20 +996,74 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Empty(tab.SessionStorage);
     }
 
-    [Fact]
-    public void What_is_typed_while_the_saved_version_is_loaded_is_not_discarded()
+    // While the page waits, whether for an answer that was lost or for one that is slow, nothing can be changed: what is typed then could not be told
+    // from what the host wanted to discard.
+    [Theory]
+    [InlineData("lost", false)]
+    [InlineData("lost", true)]
+    [InlineData("slow", false)]
+    [InlineData("slow", true)]
+    public async Task What_is_typed_while_a_discard_waits_never_brings_the_discarded_text_back(string answer, bool leavesFirst)
+    {
+        var tab = Open(Step("boundaries")).Type("lines", "No spiders");
+        if (answer == "lost")
+        {
+            LoseAnswer(tab, "PATCH");
+            tab.Press(SaveNext("rules"));
+            tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        }
+        else
+        {
+            tab.Run($"hold = 'PATCH /api/adventures/{_table.Id}';");
+            tab.Press(SaveNext("rules"));
+        }
+        tab.Type("lines", "Not for the players");
+        tab.Press("Discard changes").Press("Really discard?").Type("veils", "Gore");
+        Assert.Equal(T("draft.loading"), Note(tab));
+
+        if (leavesFirst)
+        {
+            GoTo(tab, "players");
+            tab.Run("release();");
+        }
+        else
+        {
+            tab.Run("release();");
+            Assert.Equal(("No spiders", Table.Veils, "Changes discarded."), (tab.Value("lines"), tab.Value("veils"), Note(tab)));
+            GoTo(tab, "players");
+        }
+
+        Assert.Equal(("No spiders", Table.Veils), ((await Saved()).Lines, (await Saved()).Veils));
+        Assert.Contains("All changes saved", tab.Page);
+        GoTo(tab, "boundaries");
+        tab.Type("veils", "Gore").Press(SaveNext("rules"));
+        Assert.Equal(("No spiders", "Gore"), ((await Saved()).Lines, (await Saved()).Veils));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void After_a_discard_that_had_to_wait_the_step_can_be_used_again_and_has_the_focus(bool loaded)
     {
         var tab = Open(Step("boundaries")).Type("lines", "No spiders");
         LoseAnswer(tab, "PATCH");
-        tab.Press(SaveNext("rules"));
-        tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
-        tab.Press("Discard changes").Press("Really discard?").Type("veils", "Gore");
+        tab.Press(SaveNext("rules")).Type("lines", "No snakes");
+        if (loaded)
+        {
+            tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        }
+        else
+        {
+            LoseNext(tab, "GET");
+        }
+        tab.Run("press('Discard changes'); pressable('Really discard?')[0].focus(); press('Really discard?');");
+        Assert.False(tab.Offers(SaveNext("rules")));
 
-        tab.Run("release();");
+        tab.Run(loaded ? "release();" : "lose();");
 
-        Assert.Equal(("No spiders", "Gore"), (tab.Value("lines"), tab.Value("veils")));
-        Assert.Equal("You have unsaved changes.", Note(tab));
-        Assert.True(tab.WarnsOnClosing);
+        Assert.Equal(loaded ? $"button: {SaveNext("rules")}" : "button: Discard changes", tab.Focused);
+        tab.Type("veils", "Gore");
+        Assert.Equal("Gore", tab.Value("veils"));
     }
 
     [Theory]

@@ -197,8 +197,6 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
   // The save under way, if there is one, and the discarding that waits for the server.
   let saving = null;
   let discarding = null;
-  // Whether the host has changed something since "Discard changes".
-  let typed = false;
   // Why the changes could not be discarded, as long as that is still what the host wants.
   let undiscarded = null;
 
@@ -209,19 +207,25 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
     return done;
   }, { words });
 
-  /** Shows the saved version; resolves to false when it cannot be loaded, or when the host has typed on meanwhile. */
+  /** Shows the saved version; resolves to false when it cannot be loaded. */
   function discard() {
     if (discarding) return discarding;
     if (!saving && !unanswered) {
       reset();
       return Promise.resolve(true);
     }
-    discarding = track(discardOnceKnown()).finally(() => { discarding = null; });
+    // Nothing can be changed until then: it could not be told from what the host wants to discard, and would go or be saved with it.
+    const focused = document.activeElement;
+    root.inert = true;
+    discarding = track(discardOnceKnown()).finally(() => {
+      discarding = null;
+      root.inert = false;
+      if (focusLost()) focused?.focus();
+    });
     return discarding;
   }
 
   async function discardOnceKnown() {
-    typed = false;
     undiscarded = null;
     show('loading');
     await saving?.catch(() => {});
@@ -230,10 +234,6 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
     } catch (error) {
       undiscarded = error;
       show('notLoaded');
-      return false;
-    }
-    if (typed && isUnsaved(id, part)) {
-      show('unsaved');
       return false;
     }
     reset();
@@ -356,9 +356,7 @@ export function keepSettings(root, id, part, adventure, { read, write, ask, fres
     root.addEventListener(type, () => {
       const before = JSON.stringify(draftOf(key)?.values);
       update();
-      if (JSON.stringify(draftOf(key)?.values) === before) return;
-      typed = true;
-      undiscarded = null;
+      if (JSON.stringify(draftOf(key)?.values) !== before) undiscarded = null;
     });
   }
 
