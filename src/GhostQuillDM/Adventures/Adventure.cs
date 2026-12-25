@@ -49,7 +49,10 @@ public sealed record Player(long UserId, string Username, DateTimeOffset JoinedA
 /// <summary>A join request waiting for the host.</summary>
 public sealed record JoinRequest(long UserId, string Username, DateTimeOffset RequestedAt);
 
-/// <summary>An adventure as one user sees it in their adventure list.</summary>
+/// <summary>
+/// An adventure as one user sees it in their adventure list. <see cref="NewestJoinRequestAt"/> and <see cref="JoinRequestCount"/> together tell
+/// that the waiting join requests changed. <see cref="HasCharacter"/>: the user has a character in it, also a dead one.
+/// </summary>
 public sealed record AdventureSummary(
     long Id,
     string Title,
@@ -60,6 +63,8 @@ public sealed record AdventureSummary(
     int PlayerCount,
     int MaxPlayers,
     int JoinRequestCount,
+    DateTimeOffset? NewestJoinRequestAt,
+    bool HasCharacter,
     DateTimeOffset CreatedAt,
     AdventureAttention Attention);
 

@@ -100,6 +100,11 @@ public static class AdventureEndpoints
         JoinByCodeRequest request, HttpContext http, AdventureService service, CancellationToken ct)
     {
         var outcome = await service.JoinAsync(UserId(http), request.Code, ct);
+        if (outcome.Error == AdventureErrors.AlreadyJoined)
+        {
+            return TypedResults.Json(new ApiError(outcome.Error, AdventureId: outcome.Value.AdventureId), AppJsonContext.Default.ApiError,
+                statusCode: StatusCodes.Status409Conflict);
+        }
         return outcome.Failure == Failure.None
             ? TypedResults.Ok(new JoinResponse(outcome.Value.AdventureId, outcome.Value.Title, AdventureRole.Requested.ToApi()))
             : Problem(outcome);

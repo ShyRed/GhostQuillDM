@@ -3,9 +3,9 @@ namespace GhostQuillDM;
 /// <summary>
 /// Error body returned by the API. The browser translates <see cref="Error"/> (ADR-0009). <see cref="Limit"/> carries the limit a
 /// text broke, for codes that name one (e.g. <c>condensed_too_long</c>). <see cref="Fields"/> names the request's fields a code is about
-/// (<c>settings_changed</c>).
+/// (<c>settings_changed</c>). <see cref="AdventureId"/>: the adventure the user is in already (<c>already_joined</c>).
 /// </summary>
-public sealed record ApiError(string Error, int? Limit = null, IReadOnlyList<string>? Fields = null);
+public sealed record ApiError(string Error, int? Limit = null, IReadOnlyList<string>? Fields = null, long? AdventureId = null);
 
 public static class ErrorCodes
 {
