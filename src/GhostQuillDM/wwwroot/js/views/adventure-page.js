@@ -1,8 +1,9 @@
 // The page of an adventure (docs/spec.md §8): for the host once it has started, for its players in any state. It is sorted by what matters now (#126):
 // what waits for the user, playing on, the group, and the rest folded. The host's setup is in setup.js, what both pages show in adventures.js.
+import { answerBar } from '../answers.js';
 import { api } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
-import { announce, confirmButton, el, field, focusLost, holdFocus, holdOneOf, holdView, message, place } from '../dom.js';
+import { announce, confirmButton, el, field, focusLost, headerEdge, holdFocus, holdOneOf, holdView, keptParts, message, place } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { putInPlace, titled } from '../page-title.js';
@@ -28,10 +29,10 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   if (isHostsSetup(first.adventure)) return setupView(app, id, 'start', first);
   const isHost = first.adventure.role === 'host';
   const root = el('div', { class: 'adventure-page' });
-  const status = el('div');
+  const answers = answerBar();
   const waiting = el('div', { class: 'waiting' });
   const playing = el('section', { class: 'card playing' });
-  const group = groupPanel(app.me, run, status);
+  const group = groupPanel(app.me, run, answers);
   const folded = foldedParts(app, id, part);
   // What the page shows, its parts by name in their order, the host's warning about the context and open chapter, which
   // fill themselves, and the card with the join requests, while there can be any.
@@ -42,39 +43,62 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   let requests = null;
   let watch = null;
   let reloads = 0;
+  // Host actions under way, and whether the group has changed elsewhere meanwhile.
+  let acting = 0;
+  let behind = false;
   // The host's setup, once it stands here instead.
   let instead = null;
   let left = false;
 
-  async function reload(note) {
+  /** Asks for everything the page shows and brings it up to date, or puts the host's setup in its place; whether the page shows the answer. */
+  async function reload() {
     const mine = ++reloads;
     const fresh = await loadAdventure(app, id);
     // After two quick actions the page shows what the second one brings.
-    if (left || instead || mine !== reloads) return;
+    if (left || instead || mine !== reloads) return false;
     if (isHostsSetup(fresh.adventure)) {
       watch?.stop();
       const setup = await setupView(app, id, 'start', fresh);
-      if (left || instead) return;
+      if (left || instead) return false;
       instead = setup;
       putInPlace(root, instead);
-      return;
+      return false;
     }
-    change(() => {
-      show(fresh);
-      status.replaceChildren(...(note ? [message('success', note)] : []));
-    });
+    change(() => show(fresh));
     if (requests) watch?.goOn();
     else watch?.stop();
+    return true;
   }
 
   async function run(action, note) {
-    change(() => status.replaceChildren());
+    const answer = answers.begin();
+    acting++;
     try {
       await action();
-      await reload(note);
+      if (await reload()) answer.worked(note);
     } catch (error) {
-      change(() => status.replaceChildren(message('error', errorText(error.code))));
+      answer.refused(error);
     }
+    acting--;
+    if (behind) followGroup();
+  }
+
+  /**
+   * Somebody came, went or built a character elsewhere (#130): the group and what waits are others too. An action under way comes first, as its answer
+   * would take the place of this one. If this fails, the page still has the old group, so the next copy of the adventure list leads here again.
+   */
+  async function followGroup() {
+    behind = acting > 0;
+    if (behind || left || instead) return;
+    const who = () => JSON.stringify(data.adventure.players);
+    const before = who();
+    try {
+      if (!(await reload()) || who() === before) return;
+    } catch {
+      return;
+    }
+    const { players, maxPlayers } = data.adventure;
+    announce(t('group.title', { count: players.length, max: maxPlayers }));
   }
 
   /**
@@ -101,17 +125,20 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   }
 
   /**
-   * Changes the page while the user may be anywhere on it. What they are at stays where it is on the screen, or else the first part they can see. When
-   * the control with the focus goes away, the focus goes to the one that has taken its place, or to the heading of its part.
+   * Changes the page while the user may be anywhere on it. What they are at stays where it is on the screen, or else the first part they can see below
+   * the header; the page's own head only while it is there in full, so at the top of the page what is new comes into view. When the control with the
+   * focus goes away, the focus goes to the one that has taken its place, or to the heading of its part.
    */
   function change(alter) {
     const nodeOf = (name) => parts.find((p) => p.name === name)?.node;
     const top = (node) => node.getBoundingClientRect().top;
     const bottom = (node) => node.getBoundingClientRect().bottom;
+    const edge = headerEdge();
+    const isInView = ({ name, node }) => (name === 'head' ? top(node) >= edge : bottom(node) > edge && bottom(node) > top(node));
     const focused = document.activeElement;
     const at = focused ? parts.find((p) => p.node.contains(focused))?.name : undefined;
-    const isSeen = at !== undefined && bottom(focused) > 0 && top(focused) < window.innerHeight;
-    const inView = parts.find((p) => bottom(p.node) > 0)?.name;
+    const isSeen = at !== undefined && bottom(focused) > edge && top(focused) < window.innerHeight;
+    const inView = parts.find(isInView)?.name;
     const name = at && focused.getAttribute('name');
     const same = () => (name ? root.querySelector(`[name="${name}"]`) : null);
     holdOneOf([...(isSeen ? [() => focused, same, () => nodeOf(at)] : []), () => nodeOf(inView)], alter);
@@ -125,19 +152,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     }
   }
 
-  const made = new Map();
-  /** The part `name`, made anew only when what it `shows` has changed; else `again(node)` brings it up to date. */
-  function once(name, shows, make, again = () => {}) {
-    const now = JSON.stringify(shows);
-    const known = made.get(name);
-    if (known?.shows === now) {
-      again(known.node);
-      return known.node;
-    }
-    const node = make();
-    made.set(name, { shows: now, node });
-    return node;
-  }
+  const once = keptParts();
 
   /** The way to the provider among the settings. */
   const chooseProvider = () => el('button', { type: 'button', class: 'link', onclick: () => folded.show('settings') }, t('waits.chooseProvider'));
@@ -199,13 +214,16 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     }
     if (state !== 'finished') {
       // In Setup no round is under way.
-      const deadline = state === 'setup' ? null : round.deadline ?? null;
-      list.push(once('deadline', [adventure.turnDeadlineSeconds, state === 'setup'], () => deadlinePart(adventure, deadline, isHost ? run : null, askRound),
-        (node) => node.show(deadline)));
+      const part = once('deadline', state === 'setup', () => deadlinePart(id, state === 'setup', isHost ? run : null, askRound));
+      part.show(adventure.turnDeadlineSeconds ?? null, state === 'setup' ? null : round.deadline ?? null);
+      list.push(part);
     }
-    if (isHost && state !== 'finished') list.push(chapter ??= chapterPart(id));
+    if (isHost && state !== 'finished') list.push(chapter ??= chapterPart(id, answers));
     place(playing, list);
   }
+
+  // The form for the provider that is on the page.
+  let provider = null;
 
   /** What is needed now and then, each part folded behind its heading. */
   function rest({ adventure, providers }) {
@@ -214,19 +232,19 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     const settings = { name: 'settings', node: once('settings', [providerId, providers, turnDeadlineSeconds, finished], () => folded.fold('settings',
       el('section', { class: 'card' },
         el('h2', {}, t('part.settings')),
-        isHost && !finished ? once('provider', [providerId, providers], () => providerForm(app, adventure, providers, run)) : null,
+        isHost && !finished ? once('provider', [providerId, providers], () => (provider = providerForm(app, adventure, providers, run, provider?.chosen()))) : null,
         settingsSummary(adventure, providers)),
       isHost ? t('part.settingsHost', { name: providerName(providers, providerId) }) : t('part.settingsLine'),
       // While the host is still preparing it, this is what there is to see.
       { unfolded: state === 'setup' })) };
     if (!isHost) return [settings];
     return [
-      { name: 'bible', node: once('bible', finished, () => folded.fold('bible', biblePanel(adventure), t('part.bible'), { draft: `${id}/bible` })) },
+      { name: 'bible', node: once('bible', finished, () => folded.fold('bible', biblePanel(adventure, answers), t('part.bible'), { draft: `${id}/bible` })) },
       ...(finished ? [] : [{ name: 'invite', node: once('invite', inviteCode, () => folded.fold('invite', invitePanel(adventure, run), t('part.invite'))) }]),
       settings,
       { name: 'usage', node: once('usage', null, () => foldedUsage(id, folded), (node) => node.refresh()) },
-      ...(finished ? [] : [{ name: 'export', node: once('export', finished, () => folded.fold('export', exportPanel(adventure), t('part.export'))) }]),
-      { name: 'end', node: once('end', finished, () => folded.fold('end', endPanel(id, finished, run, status), t(finished ? 'part.delete' : 'part.end'))) },
+      ...(finished ? [] : [{ name: 'export', node: once('export', finished, () => folded.fold('export', exportPanel(adventure, answers), t('part.export'))) }]),
+      { name: 'end', node: once('end', finished, () => folded.fold('end', endPanel(id, finished, run, answers), t(finished ? 'part.delete' : 'part.end'))) },
     ];
   }
 
@@ -240,22 +258,22 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     else requests = requestsPanel(adventure, run);
     if (!isHost || finished) context = null;
     else if (context) context.check();
-    else context = contextWarning(id, chooseProvider);
+    else context = contextWarning(id, chooseProvider, change);
     chapter?.refresh();
     place(waiting, waits(data));
     play(data);
     group.update(adventure, characters);
     parts = [
       { name: 'head', node: once('head', [adventure.title, adventure.state], () => pageHead(adventure)) },
-      { name: 'status', node: status },
       { name: 'waiting', node: waiting },
       // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
-      ...(isHost && finished ? [{ name: 'export', node: once('export', finished, () => exportPanel(adventure)) }] : []),
+      ...(isHost && finished ? [{ name: 'export', node: once('export', finished, () => exportPanel(adventure, answers)) }] : []),
       { name: 'playing', node: playing },
       { name: 'group', node: group.node },
       ...rest(data),
     ];
-    place(root, parts.map((p) => p.node));
+    // The bar is no part: it stands on the screen, not on the page.
+    place(root, [...parts.map((p) => p.node), answers.node]);
     titled(root, t('page.adventure'), adventure.title);
   }
 
@@ -263,18 +281,21 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   if (part && folded.has(part)) root.firstField = { focus: () => folded.show(part) };
   root.shown = () => {
     if (!requests) return;
-    // Only what waits changes: what the host is typing, the focus and what they were asked stay.
-    watch = watchRequests(app, id, () => data.adventure, (changes) => {
+    // What waits changes, and the group; what the host is typing, the focus and what they were asked stay. The page has the new players only once it has
+    // their characters too.
+    watch = watchRequests(app, id, () => ({ ...data.adventure, characters: data.characters }), ({ players, ...changes }, group) => {
       data = { ...data, adventure: { ...data.adventure, ...changes } };
       change(() => {
-        requests.update(data.adventure);
+        requests.update({ ...data.adventure, players });
         place(waiting, waits(data));
       });
-    }, status);
+      if (group) followGroup();
+    }, answers);
   };
   root.cleanup = () => {
     left = true;
     watch?.stop();
+    answers.stop();
     instead?.cleanup?.();
   };
   return root;
@@ -302,14 +323,20 @@ function pauseButton(id, paused, run) {
     t(`lifecycle.${action}`));
 }
 
-/** The provider is, beside the turn deadline, the one setting the host may change after the start, e.g. when an admin deleted the one in use. */
-function providerForm(app, adventure, providers, run) {
+/**
+ * The provider is, beside the turn deadline, the one setting the host may change after the start, e.g. when an admin deleted the one in use. `begun` is
+ * what the form before this one had `chosen()`: a choice not saved yet.
+ */
+function providerForm(app, adventure, providers, run, begun) {
   const provider = el('select', { name: 'providerId', 'aria-label': t('adventures.field.provider') },
     adventure.providerId == null ? el('option', { value: '', selected: true }, t('adventures.noProvider')) : null,
     providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
   const form = el('form', { class: 'inline-form provider-form', novalidate: true },
     field(t('adventures.field.provider'), provider, providers.length === 0 ? noProviderLine(app, t('noProvider.running')) : t('lifecycle.providerHint')),
     el('button', { type: 'submit', class: 'btn', name: 'saveProvider' }, t('common.save')));
+  const saved = provider.value;
+  if (providers.some((p) => String(p.id) === begun)) provider.value = begun;
+  form.chosen = () => (provider.value === saved ? null : provider.value);
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     run(() => api('PUT', `/api/adventures/${adventure.id}/provider`, { providerId: provider.value ? Number(provider.value) : null }),
@@ -320,22 +347,23 @@ function providerForm(app, adventure, providers, run) {
 
 /**
  * The turn deadline (#12): the host's setting, which they may change here once it has started (run is null for players, who only see
- * it), and the time left in the round's player phase, counting down live. `show(deadline)` shows another round's.
+ * it), and the time left in the round's player phase, counting down live. `show(seconds, deadline)` brings both up to date.
  */
-function deadlinePart(adventure, deadline, run, askRound) {
+function deadlinePart(id, isSetup, run, askRound) {
   // The page has no feed: when the countdown reaches zero, and every minute, it asks for the round again (the turn may have started, or the
   // deadline found nobody acting), until the page is left.
   const line = deadlineLine(() => setTimeout(() => { if (node.isConnected) askRound(); }, 2000));
+  const hint = el('p', { class: 'muted' });
+  const form = run ? deadlineForm(id, run) : null;
   const node = el('div', { class: 'play-part deadline-panel' },
     el('h3', {}, t('deadline.title')),
-    el('p', { class: 'muted' }, adventure.turnDeadlineSeconds == null
-      ? t('deadline.noneHint')
-      : t('deadline.setHint', { duration: formatDuration(adventure.turnDeadlineSeconds) })),
-    line.node,
-    run ? deadlineForm(adventure, run) : null);
-  node.show = line.update;
-  line.update(deadline);
-  if (adventure.state !== 'setup') {
+    hint, line.node, form);
+  node.show = (seconds, deadline) => {
+    hint.textContent = seconds === null ? t('deadline.noneHint') : t('deadline.setHint', { duration: formatDuration(seconds) });
+    line.update(deadline);
+    form?.show(seconds);
+  };
+  if (!isSetup) {
     const poll = setInterval(() => (node.isConnected ? askRound() : clearInterval(poll)), 60_000);
   }
   return node;
@@ -344,21 +372,25 @@ function deadlinePart(adventure, deadline, run, askRound) {
 /**
  * The host's chapter control (#21, ADR-0027): the open chapter (its number, where it began, its rounds so far) and "end chapter", which closes it
  * with the next round to become final; the summary and the synopsis are written in the background then. Players see none of it. It fills
- * itself, so the rest of the page neither waits for it nor breaks when it fails; `refresh()` asks again.
+ * itself, so the rest of the page neither waits for it nor breaks when it fails; `refresh()` asks again. What comes of ending it stands here, so nothing
+ * older stays in the page's `answers`.
  */
-function chapterPart(id) {
+function chapterPart(id, answers) {
   const heading = el('h3', {}, t('chapter.title'));
   const body = el('div', { 'aria-live': 'polite' });
   const status = el('div');
   let shown = null;
+  let asked = 0;
   const show = (chapter) => {
     status.replaceChildren();
     if (JSON.stringify(chapter) === shown) return;
     shown = JSON.stringify(chapter);
     const facts = chapterFacts(chapter, async () => {
+      answers.begin();
       status.replaceChildren();
       try {
-        show(await api('POST', `/api/adventures/${id}/chapter/end`));
+        // An answer about the chapter that was asked for before this one is there may still have it open.
+        show(await api('POST', `/api/adventures/${id}/chapter/end`).finally(() => { asked++; }));
       } catch (error) {
         status.replaceChildren(message('error', errorText(error.code)));
       }
@@ -367,7 +399,15 @@ function chapterPart(id) {
     holdView(body, () => holdFocus(body, heading, () => body.replaceChildren(...facts)));
   };
   const node = el('div', { class: 'play-part chapter-panel' }, heading, body, status);
-  node.refresh = () => api('GET', `/api/adventures/${id}/chapter`).then(show).catch((error) => status.replaceChildren(message('error', errorText(error.code))));
+  node.refresh = async () => {
+    const mine = ++asked;
+    try {
+      const chapter = await api('GET', `/api/adventures/${id}/chapter`);
+      if (mine === asked) show(chapter);
+    } catch (error) {
+      if (mine === asked) status.replaceChildren(message('error', errorText(error.code)));
+    }
+  };
   node.refresh();
   return node;
 }
@@ -396,13 +436,13 @@ function foldedUsage(id, folded) {
 }
 
 /** What ends the adventure: the host finishes it, and deletes it. Once it is finished only the second is left. */
-function endPanel(id, finished, run, status) {
-  if (finished) return el('section', { class: 'card danger-zone' }, deleteParts(id, status, 'h2'));
+function endPanel(id, finished, run, answers) {
+  if (finished) return el('section', { class: 'card danger-zone' }, deleteParts(id, answers, 'h2'));
   return el('section', { class: 'card danger-zone' },
     el('h2', {}, t('part.endTitle')),
     el('p', { class: 'muted' }, t('lifecycle.finishHint')),
     confirmButton(t('lifecycle.finish'), t('lifecycle.confirmFinish'), () => run(() => api('POST', `/api/adventures/${id}/finish`), t('lifecycle.finishedNote'))),
-    deleteParts(id, status, 'h3'));
+    deleteParts(id, answers, 'h3'));
 }
 
 function providerName(providers, id) {

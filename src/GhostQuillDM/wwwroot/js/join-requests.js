@@ -1,8 +1,8 @@
 // The join requests on the host's open page (#116, docs/spec.md §8). The adventure list, which the app asks for anyway, tells that they changed (how
 // many wait, and since when the newest) or that a place was taken or given up; only then is the adventure itself asked for.
 import { api } from './api.js';
-import { announce, holdView, message } from './dom.js';
-import { errorText, t } from './i18n.js';
+import { announce } from './dom.js';
+import { t } from './i18n.js';
 import { watchClosely } from './notify.js';
 
 let asked = 0;
@@ -23,21 +23,27 @@ export async function askAdventure(id) {
   return newestOf(adventure);
 }
 
-/** Whether the list's `item` says the same of the join requests and the places as the page's `adventure`. */
-const upToDate = ({ joinRequests, players, maxPlayers }, item) => joinRequests.length === (item.joinRequestCount ?? 0)
+/** Whether the list's `item` says the same of the join requests and the places as the page. */
+const upToDate = ({ joinRequests, maxPlayers }, item) => joinRequests.length === (item.joinRequestCount ?? 0)
   && (joinRequests.length === 0 || joinRequests.at(-1).requestedAt === item.newestJoinRequestAt)
-  && players.length === item.playerCount && maxPlayers === item.maxPlayers;
+  && maxPlayers === item.maxPlayers;
+
+/** Whether the list's `item` has the same players as the page, and, on a page that shows them, with the same characters. */
+function sameGroup({ players, characters }, item) {
+  const group = (list, characterOf) => JSON.stringify(list.map((p) => [p.id, characters ? characterOf(p) ?? null : null]).sort(([a], [b]) => a - b));
+  return group(players, (p) => characters.find((c) => c.player?.id === p.id)?.id) === group(item.players, (p) => p.characterId);
+}
 
 /**
- * Looks after the join requests on a page of the host's adventure `id` until `stop()`. `shown()` is the adventure as the page has it; when its join
- * requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. When the session has ended, `status` says
- * so and nothing is asked any more, until the app finds the host signed in again (#120) or the server has answered the page: `goOn()`, which does
- * nothing while the page is looking.
+ * Looks after the join requests on a page of the host's adventure `id` until `stop()`. `shown()` is the adventure as the page has it, with its
+ * `characters` if they are shown; when its join requests, players or characters are others by now, `take(changes, group)` gets the requests and
+ * players, and whether the `group` is another, and screen readers are told who is new. When the session has ended, the page's `answers`
+ * ({@link answerBar}) say so and nothing is asked any more, until the app finds the host signed in again (#120) or the server has answered the page:
+ * `goOn()`, which does nothing while the page is looking.
  */
-export function watchRequests(app, id, shown, take, status) {
+export function watchRequests(app, id, shown, take, answers) {
   let watching = false;
   let unwatch = () => {};
-  let note = null;
   // The adventure is not the host's in the list: deleted, or it is another user's list.
   let missing = false;
 
@@ -50,8 +56,8 @@ export function watchRequests(app, id, shown, take, status) {
       return;
     }
     missing = false;
-    sayIsIn();
-    if (upToDate(shown(), item)) return;
+    answers.signedIn();
+    if (upToDate(shown(), item) && sameGroup(shown(), item)) return;
     let adventure;
     try {
       adventure = await askAdventure(id);
@@ -62,22 +68,15 @@ export function watchRequests(app, id, shown, take, status) {
     const { joinRequests, players, maxPlayers } = adventure;
     const known = new Set(shown().joinRequests.map((r) => r.userId));
     const names = joinRequests.filter((r) => !known.has(r.userId)).map((r) => r.username);
-    take({ joinRequests, players, maxPlayers });
+    take({ joinRequests, players, maxPlayers }, !sameGroup(shown(), item));
     if (names.length > 0) announce(t('setup.check.requests', { names: names.join(', ') }));
-  }
-
-  /** Takes away what `status` says about the session: the note, or a host action's own words, if it was refused before a check was. */
-  function sayIsIn() {
-    const over = [...status.childNodes].filter((said) => said === note || said.textContent === errorText('unauthorized'));
-    if (over.length > 0) holdView(status, () => over.forEach((said) => said.remove()));
   }
 
   function failed(error) {
     if (error.status !== 401 && error.status !== 403) return;
     pause();
     app.ended = true;
-    note = message('error', errorText(error.code));
-    holdView(status, () => status.replaceChildren(note));
+    answers.signedOut(error);
   }
 
   function start(atOnce) {
@@ -102,7 +101,7 @@ export function watchRequests(app, id, shown, take, status) {
   function resume() {
     pause();
     app.ended = false;
-    sayIsIn();
+    answers.signedIn();
     start(true);
   }
 

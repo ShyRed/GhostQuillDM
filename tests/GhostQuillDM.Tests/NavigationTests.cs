@@ -205,6 +205,67 @@ public sealed class NavigationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_join_request_that_comes_in_while_the_user_is_held_at_their_place_is_not_made_up_for_twice()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure, before: Layout);
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+        // It makes the page 120 px longer above "playing on", which is what the host sees first.
+        tab.Run("""
+            const root = document.getElementById('app').childNodes[0];
+            const waiting = root.querySelector('.waiting');
+            const rect = (top, height) => ({ top, bottom: top + height, height });
+            globalThis.grown = () => (waiting.textContent ? 120 : 0);
+            root.childNodes[0].getBoundingClientRect = () => rect(100 - scrollY, 100);
+            root.querySelector('.playing').getBoundingClientRect = () => rect(200 + grown() - scrollY, 900);
+            """);
+        var (carol, _) = await _app.ActiveUser(_table.Admin, "carol");
+        (await carol.PostAsJsonAsync("/api/adventures/join", new { code = (await _table.Alice.GetAdventure(_table.Id)).InviteCode })).EnsureSuccessStatusCode();
+
+        tab.PassSeconds();
+
+        Assert.Contains("carol", tab.Page);
+        // The hold brings them to their place itself, once the browser tells that the page has grown; until then it keeps the browser's own correction off.
+        Assert.Equal("700|none", tab.Run("return `${scrollY}|${document.documentElement.style.overflowAnchor}`;"));
+        tab.Run("grow(grown());");
+        Assert.Equal("700", Scrolled(tab));
+
+        // Afterwards the page makes up for it, and the browser may again.
+        tab.Run("over();");
+        (await _table.Alice.PostAsync($"/api/adventures/{_table.Id}/join-requests/{(await _table.Alice.GetAdventure(_table.Id)).JoinRequests![0].UserId}/reject", null)).EnsureSuccessStatusCode();
+        tab.PassSeconds();
+        Assert.Equal("580|", tab.Run("return `${scrollY}|${document.documentElement.style.overflowAnchor}`;"));
+    }
+
+    [Fact]
+    public async Task A_part_that_came_in_right_before_the_user_was_brought_to_their_place_leaves_the_browsers_correction_off()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        // The next frame comes when the test says so.
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure,
+            before: Layout + "\nglobalThis.frames = []; globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return 1; };");
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        // A last change of the page they leave: its frame is still to come when they are back.
+        tab.Hash = Adventure;
+        tab.Press("Pause");
+        Assert.NotEqual("0", tab.Run("return frames.length;"));
+        tab.Run("history.back();");
+        tab.Run("history.back();");
+        Assert.Equal("none", tab.Run("return document.documentElement.style.overflowAnchor;"));
+
+        tab.Run("for (const frame of frames.splice(0)) frame();");
+
+        Assert.Equal("none", tab.Run("return document.documentElement.style.overflowAnchor;"));
+        tab.Run("over();");
+        Assert.Equal("", tab.Run("return document.documentElement.style.overflowAnchor;"));
+    }
+
+    [Fact]
     public async Task An_address_of_a_part_leads_there_past_the_sign_in_and_so_does_going_back()
     {
         await _table.StartOk();
@@ -282,6 +343,8 @@ public sealed class NavigationTests : IAsyncLifetime
         (await _table.Bob.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
         using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure);
         tab.Run("scrollTo(0, 700);");
+        // The place of the page on the screen is only known once they have gone on.
+        tab.Hash = "#/account";
 
         tab.Press("Sign out");
 
@@ -349,8 +412,8 @@ public sealed class NavigationTests : IAsyncLifetime
             """);
 
         Assert.Contains("“Boundaries” was not saved.", tab.Page);
-        // Its words stand at the top, not where the host was.
-        Assert.Equal("0", Scrolled(tab));
+        // It stands in the bar on the screen (#130), so the host comes to where they were.
+        Assert.Equal("800", Scrolled(tab));
     }
 
     [Fact]

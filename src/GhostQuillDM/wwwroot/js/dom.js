@@ -69,6 +69,9 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
 /** Whether the keyboard has no place on the page any more: what had the focus is gone. */
 export const focusLost = () => !document.activeElement?.isConnected || document.activeElement === document.body;
 
+/** Where the part of the screen begins that the page's header leaves free: what stands above that is not seen. */
+export const headerEdge = () => Math.max(0, document.querySelector?.('.topbar')?.getBoundingClientRect().bottom ?? 0);
+
 // Whether the page is held where it is by other means now. Then what comes in must not be made up for here as well.
 let isHeld = () => false;
 
@@ -95,8 +98,8 @@ export function holdStill(anchor, change) {
 }
 
 /**
- * Changes the page around the user: the first of `anchors` that stands on the page before and after stays where it is on the screen. Each is a function
- * that gives the node, as the change may put another one in its place.
+ * Changes the page around the user: the first of `anchors` that can be seen on the page before and after stays where it is on the screen. Each is a
+ * function that gives the node, as the change may put another one in its place.
  */
 export function holdOneOf(anchors, change) {
   if (isHeld()) {
@@ -105,9 +108,11 @@ export function holdOneOf(anchors, change) {
   }
   const { style } = document.documentElement;
   style.overflowAnchor = 'none';
-  const before = anchors.map((node) => node()?.getBoundingClientRect().top);
+  // What is hidden has no place.
+  const placeOf = (node) => (node?.isConnected && node.getClientRects().length > 0 ? node.getBoundingClientRect().top : undefined);
+  const before = anchors.map((node) => placeOf(node()));
   change();
-  const held = anchors.findIndex((node, i) => before[i] !== undefined && node()?.isConnected);
+  const held = anchors.findIndex((node, i) => before[i] !== undefined && placeOf(node()) !== undefined);
   if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
   letAnchor();
 }
@@ -126,10 +131,11 @@ export function place(parent, nodes) {
  * else what stands below a part they have scrolled past, does not move on the screen.
  */
 export function holdView(part, change) {
-  const seen = (node) => { const { top, bottom } = node.getBoundingClientRect(); return bottom > 0 && top < window.innerHeight; };
+  const edge = headerEdge();
+  const seen = (node) => { const { top, bottom } = node.getBoundingClientRect(); return bottom > edge && top < window.innerHeight; };
   const focused = document.activeElement;
   const at = focused && focused !== document.body && !part.contains(focused) && seen(focused) ? focused
-    : part.getBoundingClientRect().bottom <= 0 ? part.nextElementSibling : null;
+    : part.getBoundingClientRect().bottom <= edge ? part.nextElementSibling : null;
   if (at) holdStill(at, change);
   else change();
 }
@@ -159,6 +165,25 @@ export function keyedRows(list, key, make, change = () => {}) {
       change(row, item);
       return row;
     }));
+  };
+}
+
+/**
+ * The parts of something that is brought up to date: the returned function gives the part `name`, made anew only when what it `shows` has changed; else
+ * `again(node)` brings it up to date.
+ */
+export function keptParts() {
+  const made = new Map();
+  return (name, shows, make, again = () => {}) => {
+    const now = JSON.stringify(shows);
+    const known = made.get(name);
+    if (known && known.shows === now) {
+      again(known.node);
+      return known.node;
+    }
+    const node = make();
+    made.set(name, { shows: now, node });
+    return node;
   };
 }
 

@@ -141,6 +141,8 @@ public sealed class BrowserTab : IDisposable
 
         document.body = document.createElement('body');
         document.documentElement = document.createElement('html');
+        // The style of the whole page can hold values for the style sheet.
+        Object.assign(document.documentElement.style, { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } });
         document.visibilityState = 'visible';
         document.hasFocus = () => true;
         const documentListeners = {};
@@ -175,6 +177,8 @@ public sealed class BrowserTab : IDisposable
         globalThis.scrollBy = (x, y) => { globalThis.scrollY += y; };
         // Nothing has a size here: where the text stands is what FeedViewTests looks at.
         elements.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
+        // What is hidden has no box.
+        elements.getClientRects = function () { return this.isConnected && shown(this) ? [this.getBoundingClientRect()] : []; };
         document.querySelector = (selector) => document.body.querySelector(selector);
         globalThis.scrollTo = (x, y) => { globalThis.scrollY = y; };
         let hash = '';
@@ -197,10 +201,12 @@ public sealed class BrowserTab : IDisposable
         const often = new Map();
         let soon = [];
         const short = new Map();
-        globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else if (ms <= 1500) short.set(timers, callback); return timers; };
+        const long = new Map();
+        globalThis.setTimeout = (callback, ms) => { timers++; if (!ms) soon.push(callback); else (ms <= 1500 ? short : long).set(timers, callback); return timers; };
+        globalThis.passWhile = () => { const due = [...long.values()]; long.clear(); for (const callback of due) callback(); };
         globalThis.passSecond = () => { const due = [...short.values()]; short.clear(); for (const callback of due) callback(); };
         globalThis.passMoment = () => { const due = soon; soon = []; for (const callback of due) callback(); };
-        globalThis.clearTimeout = (id) => { short.delete(id); };
+        globalThis.clearTimeout = (id) => { short.delete(id); long.delete(id); };
         globalThis.setInterval = (callback, ms) => { timers++; if (ms === 60000) minutes.set(timers, callback); else if (ms === 10000) often.set(timers, callback); return timers; };
         globalThis.clearInterval = (id) => { minutes.delete(id); often.delete(id); };
         globalThis.passSeconds = () => { for (const callback of [...often.values()]) callback(); };
@@ -377,6 +383,13 @@ public sealed class BrowserTab : IDisposable
     public BrowserTab PassSecond()
     {
         Run("passSecond();");
+        return this;
+    }
+
+    /// <summary>A while passes, less than a minute: a line that stands on the page for some seconds is gone, and no button waits for its second click any more.</summary>
+    public BrowserTab PassWhile()
+    {
+        Run("passWhile();");
         return this;
     }
 

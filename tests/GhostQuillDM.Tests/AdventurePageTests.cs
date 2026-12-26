@@ -140,6 +140,13 @@ public sealed class AdventurePageTests : IAsyncLifetime
     private void DeadlinePasses() => _app.Execute(
         "UPDATE rounds SET created_at = '2026-12-01T10:00:00.0000000Z', deadline_passed_at = '2026-12-01T10:10:00.0000000Z' WHERE adventure_id = $id AND number = 1", _table.Id);
 
+    /// <summary>The provider's context is that many tokens larger than the least the adventure needs.</summary>
+    private async Task ContextFits(int beyondTheMinimum)
+    {
+        var needed = (await _table.Alice.GetFromJsonAsync<System.Text.Json.JsonElement>($"/api/adventures/{_table.Id}/dm-context")).GetProperty("minimum").GetInt32();
+        _app.Execute($"UPDATE providers SET context_size = {needed + beyondTheMinimum} WHERE id = $id", _table.ProviderId);
+    }
+
     private Task SetDeadline(int? seconds) => OkAsync(_table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/turn-deadline", new { seconds }));
 
     /// <summary>Clicks a button as most browsers do it: it gets the focus as well.</summary>
@@ -405,8 +412,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
     {
         await Speak(language);
         await StartedAsync();
-        var needed = (await _table.Alice.GetFromJsonAsync<System.Text.Json.JsonElement>($"/api/adventures/{_table.Id}/dm-context")).GetProperty("minimum").GetInt32();
-        _app.Execute($"UPDATE providers SET context_size = {needed + beyondTheMinimum} WHERE id = $id", _table.ProviderId);
+        await ContextFits(beyondTheMinimum);
 
         var tab = Open(Adventure);
 
@@ -669,7 +675,657 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.StartsWith(T("waits.noProvider"), waiting, StringComparison.Ordinal);
     }
 
+    [Theory]
+    // At the page's top, where its title is in full, the warning comes into view.
+    [InlineData(0, 0, "en")]
+    [InlineData(15, 0, "de")]
+    // From then on nothing the host can see moves: with the title half gone, with everything above "playing on" behind the header, and further down.
+    [InlineData(60, 250, "en")]
+    [InlineData(120, 250, "de")]
+    [InlineData(150, 250, "en")]
+    [InlineData(200, 250, "en")]
+    [InlineData(240, 250, "de")]
+    [InlineData(400, 250, "en")]
+    public async Task A_warning_about_the_context_that_comes_late_moves_nothing_the_host_sees(int scrolled, int moved, string language)
+    {
+        await Speak(language);
+        await StartedAsync();
+        await ContextFits(language == "en" ? -100 : 100);
+        var tab = Open(Adventure, before: $"hold = 'GET /api/adventures/{_table.Id}/dm-context';");
+        // As on a phone: the header covers the upper 129 px. Nothing waits, so "playing on" follows the page's head; the focus is nowhere.
+        tab.Run($$"""
+            {{Header}}
+            const root = document.getElementById('app').childNodes[0];
+            const waiting = root.querySelector('.waiting');
+            const grown = () => (waiting.textContent ? 250 : 0);
+            for (const node of root.childNodes) node.getBoundingClientRect = () => rect(1100 + grown() - scrollY, 100);
+            root.childNodes[0].getBoundingClientRect = () => rect(149 - scrollY, 113);
+            waiting.getBoundingClientRect = () => rect(262 - scrollY, grown());
+            root.querySelector('.playing').getBoundingClientRect = () => rect(278 + grown() - scrollY, 800);
+            document.activeElement = null;
+            scrollTo(0, {{scrolled}});
+            """);
+        Assert.Equal("", Waiting(tab));
+
+        tab.Run("release();");
+
+        Assert.StartsWith(T(language == "en" ? "adventures.contextTooSmall" : "adventures.contextCramped").Split('{')[0], Waiting(tab), StringComparison.Ordinal);
+        Assert.Equal($"{scrolled + moved}", tab.Run("return scrollY;"));
+    }
+
+    /// <summary>A script: `rect`, and the page's header as on a phone.</summary>
+    private const string Header = """
+        const rect = (top, height) => ({ top, bottom: top + height, height });
+        const header = document.createElement('header');
+        header.className = 'topbar';
+        header.getBoundingClientRect = () => rect(0, 129);
+        document.body.append(header);
+        """;
+
+    // ---- The answer to an action
+
+    /// <summary>What the bar at the lower edge of the screen says.</summary>
+    private static string Said(BrowserTab tab) => tab.Run("return visible(document.getElementById('app').querySelector('.answer')).trim();");
+
+    /// <summary>The server refuses this request from now on.</summary>
+    private static void Refuse(BrowserTab tab, string request, string code) => tab.Run($$"""
+        const real = fetch;
+        globalThis.fetch = (url, init) => (`${init?.method ?? 'GET'} ${url}`.startsWith('{{request}}')
+          ? Promise.resolve({ status: 409, ok: false, headers: { get: () => 'application/json' }, json: async () => ({ error: '{{code}}' }) }) : real(url, init));
+        """);
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task The_answer_to_every_action_stands_in_a_bar_on_the_screen_and_is_announced_once(string language)
+    {
+        await Speak(language);
+        await BusyAsync();
+        var tab = Open(Adventure).UnfoldAll();
+        List<(string Says, Action Act)> actions =
+        [
+            (T("deadline.saved"), () => tab.Type("turnDeadline", "3600").PressIn("turnDeadline", T("common.save"))),
+            (T("lifecycle.providerSaved"), () => tab.PressIn("providerId", T("common.save"))),
+            (T("adventures.regenerated"), () => tab.Press(T("adventures.regenerate"))),
+            (T("characters.madeNpc", ("name", "Ivo")), () => tab.Press(T("characters.makeNpc"))),
+            (T("bible.saved"), () => tab.Press(T("bible.reveal")).Press(T("common.edit")).PressIn("bible", T("common.save"))),
+            (T("lifecycle.pausedNote"), () => tab.Press(T("lifecycle.pause"))),
+            (T("lifecycle.resumed"), () => tab.Press(T("lifecycle.resume"))),
+            // Here what was pressed goes with the action.
+            (T("adventures.approved", ("name", "frank")), () => tab.Press(T("adventures.approve"))),
+            (T("adventures.unblocked", ("name", "erin")), () => tab.Press(T("adventures.unblock"))),
+            (T("adventures.kicked", ("name", "bob")), () => { tab.Press(T("adventures.kick")).Heard(); tab.Press(T("adventures.kickConfirm", ("name", "bob"))); }),
+            (T("lifecycle.finishedNote"), () => { tab.Press(T("lifecycle.finish")).Heard(); tab.Press(T("lifecycle.confirmFinish")); }),
+        ];
+        tab.Heard();
+        foreach (var (says, act) in actions)
+        {
+            act();
+            Assert.Equal(says, Said(tab));
+            Assert.Equal(says, tab.Heard());
+            Assert.Equal("undefined", tab.Run("return document.getElementById('app').querySelector('.answer').childNodes[0].getAttribute('role');"));
+        }
+    }
+
+    [Fact]
+    public async Task What_a_success_says_goes_by_itself_and_a_refusal_stays_until_the_next_action_or_until_it_is_closed()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).UnfoldAll();
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal(T("lifecycle.pausedNote"), Said(tab));
+        Assert.Equal("", Said(tab.PassWhile()));
+
+        Refuse(tab, $"POST /api/adventures/{_table.Id}/invite-code", "too_many_requests");
+        Refuse(tab, $"PUT /api/adventures/{_table.Id}/provider", "unknown_provider");
+        Refuse(tab, $"POST /api/adventures/{_table.Id}/players", "not_found");
+        Refuse(tab, $"DELETE /api/adventures/{_table.Id}", "not_found");
+        tab.Heard();
+        tab.Press(T("adventures.regenerate"));
+        Assert.Equal(T("error.too_many_requests"), Said(tab.PassWhile()));
+        // An alert is read out by itself.
+        Assert.Equal("alert|", tab.Run("return document.getElementById('app').querySelector('.answer').childNodes[0].getAttribute('role') + '|';") + tab.Heard());
+        tab.PressIn("providerId", T("common.save"));
+        Assert.Equal(T("error.unknown_provider"), Said(tab));
+        tab.Press(T("adventures.kick")).Press(T("adventures.kickConfirm", ("name", "bob")));
+        Assert.Equal(T("error.not_found"), Said(tab));
+        tab.Press(T("common.close"));
+        Assert.Equal("", Said(tab));
+        tab.Press(T("adventures.delete")).Press(T("common.confirmDelete"));
+        Assert.Equal(T("error.not_found"), Said(tab));
+        tab.Press(T("lifecycle.resume"));
+        Assert.Equal(T("lifecycle.resumed"), Said(tab));
+
+        // The time of an older line does not end a newer one.
+        Refuse(tab, $"POST /api/adventures/{_table.Id}/pause", "not_active");
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal(T("error.not_active"), Said(tab.PassWhile()));
+    }
+
+    [Fact]
+    public async Task Why_a_player_cannot_leave_stands_in_the_bar_too()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, _table.Bob);
+        Refuse(tab, $"POST /api/adventures/{_table.Id}/leave", "server_error");
+        tab.Press(T("adventures.leave")).Press(T("adventures.leaveConfirm"));
+        Assert.Equal(T("error.server_error"), Said(tab));
+    }
+
+    [Fact]
+    public async Task In_the_setup_an_answer_stands_in_the_bar_as_well()
+    {
+        var tab = Open($"{Adventure}/setup/players").UnfoldAll();
+        tab.Heard();
+        tab.Press(T("adventures.regenerate"));
+        Assert.Equal(T("adventures.regenerated"), Said(tab));
+        Assert.Equal(T("adventures.regenerated"), tab.Heard());
+        Assert.Equal("", Said(tab.PassWhile()));
+
+        Refuse(tab, $"POST /api/adventures/{_table.Id}/players", "not_found");
+        tab.UnfoldAll().Press(T("adventures.kick")).Press(T("adventures.kickConfirm", ("name", "bob")));
+        Assert.Equal(T("error.not_found"), Said(tab.PassWhile()));
+        tab.Press(T("common.close"));
+        Assert.Equal("", Said(tab));
+    }
+
+    [Fact]
+    public async Task The_page_gives_the_bar_the_room_it_needs_and_a_long_answer_scrolls_within_it()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, before: "globalThis.innerHeight = 256;");
+        tab.Run($$"""
+            {{Header}}
+            globalThis.bar = document.getElementById('app').querySelector('.answer-bar');
+            globalThis.said = bar.querySelector('.answer');
+            globalThis.tall = 120;
+            bar.getBoundingClientRect = () => rect(256 - tall, tall);
+            Object.defineProperty(said, 'scrollHeight', { get: () => tall - 26 });
+            Object.defineProperty(said, 'clientHeight', { get: () => Math.min(tall - 26, parseInt(said.style.maxHeight, 10)) });
+            """);
+        string Room() => tab.Run("return `${document.documentElement.style['--answer-room']}|${said.style.maxHeight}|${said.tabIndex ?? said.attributes.tabindex}`;");
+
+        // Between the header and the bar a button has room; what does not fit can be scrolled, by keyboard too.
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal("120px|56px|0", Room());
+        // The room stays while the page does: it would move with it.
+        tab.Run("tall = 50;");
+        tab.Press(T("lifecycle.resume"));
+        Assert.StartsWith("120px|", Room(), StringComparison.Ordinal);
+        Assert.Equal("false|", tab.Run("return `${bar.classes.has('answer-bar-over')}|${bar.style.top}`;"));
+
+        // A header that takes most of the screen: no room for both below it.
+        tab.Run("document.body.querySelector('.topbar').getBoundingClientRect = () => ({ top: 0, bottom: 190, height: 190 });");
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal("true|0px|auto|164px", tab.Run("return `${bar.classes.has('answer-bar-over')}|${bar.style.top}|${bar.style.bottom}|${said.style.maxHeight}`;"));
+
+        tab.Hash = "#/account";
+        Assert.Equal("undefined", tab.Run("return document.documentElement.style['--answer-room'];"));
+    }
+
+    [Fact]
+    public async Task Looking_at_the_bible_takes_nothing_away_from_the_bar_but_what_the_bible_has_said()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).UnfoldAll().Press(T("bible.reveal"));
+        Refuse(tab, $"DELETE /api/adventures/{_table.Id}", "server_error");
+        tab.Press(T("adventures.delete")).Press(T("common.confirmDelete"));
+        Assert.Equal(T("error.server_error"), Said(tab));
+        tab.Press(T("bible.hide")).Press(T("bible.reveal")).Press(T("common.edit")).Press(T("common.back"));
+        Assert.Contains("SECRET-BIBLE", tab.Page);
+        Assert.Equal(T("error.server_error"), Said(tab));
+
+        await OkAsync(_table.Alice.PostAsync("/api/auth/logout", null));
+        tab.PassSeconds();
+        tab.Press(T("bible.hide"));
+        Assert.StartsWith(T("error.unauthorized"), Said(tab), StringComparison.Ordinal);
+        // Also when the next action is refused for the same reason: it is said once.
+        tab.Press(T("bible.reveal"));
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal(T("error.unauthorized"), Said(tab));
+        await OkAsync(_table.Alice.PostAsJsonAsync("/api/auth/login", new { username = "alice", password = Api.Password }));
+        tab.Run("fire('focus');");
+        Assert.Equal("", Said(tab));
+
+        tab.Run("offline = true;");
+        tab.Press(T("bible.reveal"));
+        Assert.Equal(T("error.network"), Said(tab));
+        tab.Run("offline = false;");
+        tab.Press(T("bible.reveal"));
+        Assert.Contains("SECRET-BIBLE", tab.Page);
+        Assert.Equal("", Said(tab));
+    }
+
+    [Fact]
+    public async Task An_action_that_answers_beside_its_control_leaves_no_older_error_in_the_bar()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, before: Altered("chapter", "Object.assign(body, method === 'POST' ? { endsWith: 1, canEnd: false } : { canEnd: true });")).UnfoldAll();
+        Refuse(tab, $"DELETE /api/adventures/{_table.Id}", "server_error");
+        void IsRefused()
+        {
+            tab.Press(T("adventures.delete")).Press(T("common.confirmDelete"));
+            Assert.Equal(T("error.server_error"), Said(tab));
+        }
+
+        IsRefused();
+        tab.Press(T("chapter.end")).Press(T("chapter.endConfirm"));
+        Assert.Contains(T("chapter.ending", ("round", "1")), tab.Page);
+        Assert.Equal("", Said(tab));
+
+        IsRefused();
+        Refuse(tab, $"GET /api/adventures/{_table.Id}/export", "server_error");
+        tab.Run("globalThis.fetch = ((plain) => async (url, init) => (url.includes('/export/') ? { ok: false, status: 404, headers: { get: () => 'text/plain' } } : plain(url, init)))(fetch);");
+        tab.Press(T("export.story"));
+        Assert.Contains(T("error.not_found"), tab.Page);
+        Assert.Equal("", Said(tab));
+    }
+
+    [Fact]
+    public void In_the_setup_a_start_that_is_not_ready_leaves_no_older_error_in_the_bar()
+    {
+        _app.Execute("UPDATE adventures SET provider_id = NULL WHERE id = $id", _table.Id);
+        var tab = Open(Adventure).UnfoldAll();
+        Refuse(tab, $"DELETE /api/adventures/{_table.Id}", "server_error");
+        tab.Press(T("adventures.delete")).Press(T("common.confirmDelete"));
+        Assert.Equal(T("error.server_error"), Said(tab));
+
+        tab.Press(T("lifecycle.start"));
+
+        Assert.Contains(T("setup.missing"), tab.Page);
+        Assert.Equal("", Said(tab));
+    }
+
+    [Fact]
+    public void That_a_step_was_not_saved_stays_in_the_bar_until_it_is()
+    {
+        var tab = Open($"{Adventure}/setup/boundaries").Type("lines", "No spiders");
+        tab.Run("""
+            globalThis.real = fetch;
+            globalThis.fetch = (url, init) => (init?.method === 'PATCH' ? Promise.reject(new TypeError('Failed to fetch')) : real(url, init));
+            """);
+        tab.Hash = $"{Adventure}/setup/start";
+        var note = T("setup.saveFailed", ("name", T("setup.name.boundaries")), ("reason", T("error.network")));
+        Assert.Equal(note, Said(tab));
+
+        // Something else that is refused and something that works stand below it.
+        tab.UnfoldAll();
+        Refuse(tab, $"DELETE /api/adventures/{_table.Id}", "server_error");
+        tab.Press(T("adventures.delete")).Press(T("common.confirmDelete"));
+        Assert.Equal($"{note} {T("error.server_error")}", Said(tab));
+        tab.Press(T("lifecycle.start"));
+        Assert.Equal(note, Said(tab));
+
+        tab.Run("globalThis.fetch = real;");
+        tab.Press(T("setup.saveNow"));
+        Assert.Equal(T("setup.allSaved"), Said(tab));
+    }
+
+    [Fact]
+    public async Task An_older_success_does_not_take_the_place_of_a_newer_error()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).UnfoldAll();
+        Refuse(tab, $"PUT /api/adventures/{_table.Id}/provider", "unknown_provider");
+        HoldAnswer(tab, "/round", "late");
+        tab.Press(T("lifecycle.pause"));
+        tab.PressIn("providerId", T("common.save"));
+        tab.Heard();
+
+        tab.Run("late();");
+
+        Assert.True(tab.Offers(T("lifecycle.resume")));
+        Assert.Equal(T("error.unknown_provider"), Said(tab));
+        Assert.Equal(T("lifecycle.pausedNote"), tab.Heard());
+        // The next action is a newer one.
+        tab.Press(T("lifecycle.resume"));
+        Assert.Equal(T("lifecycle.resumed"), Said(tab));
+    }
+
+    [Fact]
+    public async Task Closing_the_answer_gives_the_keyboard_back_its_place()
+    {
+        await StartedAsync();
+        var tab = Click(Open(Adventure), T("lifecycle.pause"));
+        tab.Run($$"""
+            const from = document.activeElement;
+            const close = pressable('{{T("common.close")}}')[0];
+            close.focus();
+            close.dispatch('focus', { relatedTarget: from });
+            """);
+        // It is not taken away from under the keyboard, but goes with it.
+        Assert.Equal(T("lifecycle.pausedNote"), Said(tab.PassWhile()));
+        tab.Run("document.getElementById('app').querySelector('.answer-box').querySelector('button').dispatch('focusout');");
+        Assert.Equal("", Said(tab));
+
+        // Back to where the host was when it came, however they got to the bar; from anywhere else on the page the key leaves the focus alone.
+        foreach (var (label, says) in new[] { (T("lifecycle.resume"), T("lifecycle.resumed")), (T("lifecycle.pause"), T("lifecycle.pausedNote")) })
+        {
+            Click(tab, label);
+            var at = tab.Focused;
+            tab.Run($$"""
+                const close = pressable('{{T("common.close")}}')[0];
+                close.focus();
+                close.dispatch('focus', { relatedTarget: pressable('{{T("feed.open")}}')[0] });
+                """);
+            Assert.Equal(says, Said(tab));
+            tab.Run("fire('keydown', { key: 'a' });");
+            Assert.Equal(says, Said(tab));
+            tab.Run("fire('keydown', { key: 'Escape' });");
+            Assert.Equal("", Said(tab));
+            Assert.Equal(at, tab.Focused);
+        }
+        Click(tab, T("lifecycle.resume"));
+        tab.Run("named('turnDeadline').focus(); fire('keydown', { key: 'Escape', defaultPrevented: true });");
+        Assert.Equal(T("lifecycle.resumed"), Said(tab));
+        tab.Run("fire('keydown', { key: 'Escape' });");
+        Assert.Equal("", Said(tab));
+        Assert.Equal("true", tab.Run("return document.activeElement === named('turnDeadline');"));
+        // The press of a mouse or a finger does not take the focus, so what the host types into keeps it, and the phone its keyboard.
+        Assert.Equal("true", tab.Run("return document.getElementById('app').querySelector('.answer-box').querySelector('button').dispatch('mousedown').defaultPrevented;"));
+    }
+
+    [Fact]
+    public async Task The_bar_moves_nothing_and_stands_above_the_phones_keyboard()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, before: """
+            const listeners = {};
+            globalThis.visualViewport = {
+              offsetTop: 0, height: 800,
+              addEventListener: (type, fn) => { (listeners[type] ??= []).push(fn); },
+              removeEventListener: (type, fn) => { listeners[type] = listeners[type].filter((l) => l !== fn); },
+            };
+            globalThis.keyboard = (height, offsetTop = 0) => { Object.assign(visualViewport, { height: 800 - height, offsetTop }); (listeners.resize ?? []).forEach((fn) => fn()); };
+            globalThis.watched = () => Object.values(listeners).flat().length;
+            """);
+        tab.Run("""
+            globalThis.bar = document.getElementById('app').querySelector('.answer-bar');
+            bar.getBoundingClientRect = () => { const bottom = 800 - parseInt(bar.style.bottom ?? '0', 10); return { top: bottom - 50, bottom, height: 50 }; };
+            scrollTo(0, 700);
+            """);
+        string Above() => tab.Run("return `${bar.style.bottom}|${scrollY}`;");
+
+        tab.Run("keyboard(300);");
+        Assert.Equal("300px|700", Above());
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal("300px|700", Above());
+        // The screen shows a lower part of the page, as iOS does it for a field that the keyboard would cover.
+        tab.Run("keyboard(300, 120);");
+        Assert.Equal("180px|700", Above());
+        tab.Run("keyboard(0);");
+        Assert.Equal("0px|700", Above());
+
+        tab.Hash = "#/account";
+        Assert.Equal("0", tab.Run("return watched();"));
+    }
+
+    [Fact]
+    public async Task That_the_host_has_to_sign_in_again_stands_in_the_bar_until_they_have()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure);
+        await OkAsync(_table.Alice.PostAsync("/api/auth/logout", null));
+        tab.PassSeconds();
+        Assert.Equal(T("error.unauthorized"), Said(tab.PassWhile()));
+
+        await OkAsync(_table.Alice.PostAsJsonAsync("/api/auth/login", new { username = "alice", password = Api.Password }));
+        tab.Run("fire('focus');");
+
+        Assert.Equal("", Said(tab));
+    }
+
+    // ---- The chapter
+
+    /// <summary>Holds the answer to the page's next request for <paramref name="path"/> back, once the server has given it, until `<paramref name="name"/>()`.</summary>
+    private static void HoldAnswer(BrowserTab tab, string path, string name) => tab.Run($$"""
+        const real = fetch;
+        let held = false;
+        globalThis.fetch = (url, init) => {
+          const made = real(url, init);
+          if (held || !url.endsWith('{{path}}')) return made;
+          held = true;
+          return new Promise((resolve) => { globalThis.{{name}} = () => resolve(made); });
+        };
+        """);
+
+    [Theory]
+    [InlineData(false)] // it comes right after the one that says the chapter ends
+    [InlineData(true)] // it comes long after that
+    public async Task An_older_answer_about_the_chapter_does_not_bring_back_the_way_to_end_it(bool later)
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, before: "globalThis.asks = 0;"
+            + Altered("chapter", "Object.assign(body, method === 'POST' ? { endsWith: 1, canEnd: false } : { canEnd: true, rounds: ++globalThis.asks });"));
+        HoldAnswer(tab, "/chapter", "late");
+        tab.Press(T("lifecycle.pause"));
+        HoldAnswer(tab, "/chapter/end", "ended");
+        tab.Press(T("chapter.end")).Press(T("chapter.endConfirm"));
+
+        tab.Run(later ? "ended();" : "ended(); late();");
+        tab.Run("late();");
+
+        Assert.Contains(T("chapter.ending", ("round", "1")), tab.Page);
+        Assert.False(tab.Offers(T("chapter.end")));
+    }
+
     // ---- The group
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task The_group_follows_when_a_place_is_taken_or_given_up_elsewhere_and_leaves_what_the_host_is_at(string language)
+    {
+        await Speak(language);
+        await StartedAsync();
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var kick = $"kick-{_table.BobMe.Id}";
+        var tab = Open(Adventure).Unfold(T("adventures.kickOpen")).Tick($"{kick}-block");
+        Deadline(tab, "45");
+        tab.Run($$"""
+            for (const radio of document.getElementById('app').querySelectorAll('[name="{{kick}}"]')) radio.checked = radio.attributes.value === 'npc';
+            globalThis.box = named('turnDeadlineAmount'); box.focus(); scrollTo(0, 300);
+            """);
+        string Names() => tab.Run("return [...document.getElementById('app').querySelector('.group').childNodes].map((row) => visible(row.querySelector('.character-name')).trim()).join(', ');");
+        void IsAsLeft() => Assert.Equal("true|45|300|true|npc|true", tab.Run($$"""
+            const kick = document.getElementById('app').querySelector('.kick');
+            const choice = [...kick.querySelectorAll('[name="{{kick}}"]')].find((r) => r.checked)?.attributes.value;
+            return [document.activeElement === box, box.value, scrollY, kick.open, choice, named('{{kick}}-block').checked].join('|');
+            """));
+        IsAsLeft();
+        tab.Heard();
+
+        // On the host's phone.
+        await OkAsync(_table.Alice.PostAsync($"/api/adventures/{_table.Id}/join-requests/{carolMe.Id}/approve", null));
+        tab.PassSeconds();
+        Assert.Contains(Group(2), tab.Page);
+        Assert.Contains($"carol {T("group.noCharacter")}", tab.Page);
+        Assert.Equal("", Waiting(tab));
+        Assert.Equal(Group(2), tab.Heard());
+        IsAsLeft();
+
+        // By the time somebody else comes she has a character, and Mira is down: what the host has begun with either of them stays.
+        await carol.CreateCharacterOk(_table.Id, CharacterApi.Mira("Nell"));
+        _app.Execute("UPDATE characters SET hp = 0 WHERE adventure_id = $id AND name = 'Mira'", _table.Id);
+        tab.Run("globalThis.carols = document.getElementById('app').querySelectorAll('.kick')[1]; carols.open = true;");
+        var dave = await Join("dave", "Ivo");
+        tab.PassSeconds();
+        Assert.Contains(Group(3), tab.Page);
+        Assert.Equal("Mira, Nell, Ivo", Names());
+        Assert.Contains(T("characters.down"), tab.Page);
+        Assert.Contains(T("adventures.kickCharacter", ("name", "Nell")), tab.Page);
+        Assert.Equal("true", tab.Run("return carols.isConnected && carols.open;"));
+        IsAsLeft();
+
+        // Somebody who goes leaves their character behind.
+        await Kick(dave);
+        tab.Heard();
+        tab.PassSeconds();
+        Assert.Contains(Group(2), tab.Page);
+        Assert.Contains(T("characters.formerlyPlayedBy", ("name", "dave")), tab.Page);
+        Assert.Equal("Mira, Nell, Ivo", Names());
+        Assert.Equal(Group(2), tab.Heard());
+        IsAsLeft();
+
+        // While nothing changes, the page asks for no more than the list.
+        tab.Run("requests.length = 0;");
+        tab.PassSeconds();
+        Assert.Equal("GET /api/adventures", Asked(tab));
+    }
+
+    [Fact]
+    public async Task The_group_follows_when_one_player_takes_the_place_of_another()
+    {
+        await StartedAsync();
+        var carol = await Join("carol");
+        var tab = Open(Adventure);
+        tab.Heard();
+
+        // As many as before.
+        await Kick(carol);
+        await Join("dave");
+        tab.PassSeconds();
+
+        Assert.Contains($"dave {T("group.noCharacter")}", tab.Page);
+        Assert.DoesNotContain("carol", tab.Page);
+        Assert.Equal(Group(2), tab.Heard());
+    }
+
+    [Fact]
+    public async Task The_group_follows_when_a_player_has_built_their_character()
+    {
+        await StartedAsync();
+        var (carol, me) = await User("carol");
+        await carol.JoinOk(_table.Alice, await _table.Alice.GetAdventure(_table.Id), me);
+        var tab = Open(Adventure).UnfoldAll();
+        tab.Heard();
+
+        await carol.CreateCharacterOk(_table.Id, CharacterApi.Mira("Nell"));
+        tab.PassSeconds();
+
+        Assert.Contains(T("adventures.kickCharacter", ("name", "Nell")), tab.Page);
+        Assert.DoesNotContain(T("group.noCharacter"), tab.Page);
+        // Nobody came or went.
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task What_the_host_has_chosen_for_a_player_stays_when_they_have_another_character()
+    {
+        await StartedAsync();
+        var kick = $"kick-{_table.BobMe.Id}";
+        _app.Execute("UPDATE characters SET dead = 1, hp = 0 WHERE adventure_id = $id AND name = 'Mira'", _table.Id);
+        var tab = Open(Adventure).Unfold(T("adventures.kickOpen")).Tick($"{kick}-block");
+        tab.Run($$"""
+            globalThis.chosen = () => [...document.getElementById('app').querySelectorAll('[name="{{kick}}"]')].find((r) => r.checked)?.attributes.value;
+            for (const radio of document.getElementById('app').querySelectorAll('[name="{{kick}}"]')) radio.checked = radio.attributes.value === 'npc';
+            """);
+
+        await _table.Bob.CreateCharacterOk(_table.Id, CharacterApi.Mira("Tobin"));
+        await Join("carol");
+        tab.PassSeconds();
+
+        Assert.Contains(T("adventures.kickCharacter", ("name", "Tobin")), tab.Page);
+        Assert.Equal("npc|true", tab.Run($"return `${{chosen()}}|${{named('{kick}-block').checked}}`;"));
+    }
+
+    [Fact]
+    public async Task What_the_host_has_chosen_and_not_saved_stays_when_something_else_was_saved_elsewhere()
+    {
+        await StartedAsync();
+        await OkAsync(_table.Admin.PostAsJsonAsync("/api/admin/providers", new { name = "second", baseUrl = "http://127.0.0.1:9/v1", narrationModel = "m" }));
+        var other = (await _table.Alice.GetFromJsonAsync<List<ProviderChoiceRow>>("/api/adventures/providers"))!.Single(p => p.Name == "second").Id;
+        var tab = Open(Adventure).UnfoldAll();
+        Deadline(tab, "45");
+        tab.Type("providerId", $"{other}");
+        tab.Run("globalThis.box = named('turnDeadlineAmount'); box.focus(); scrollTo(0, 250);");
+
+        await SetDeadline(3600);
+        await OkAsync(_table.Admin.PostAsJsonAsync("/api/admin/providers", new { name = "third", baseUrl = "http://127.0.0.1:9/v1", narrationModel = "m" }));
+        await Join("carol");
+        tab.PassSeconds();
+
+        Assert.Contains(Group(2), tab.Page);
+        Assert.Contains(T("deadline.setHint", ("duration", "1")), tab.Page);
+        Assert.Equal($"true|45|custom|250|{other}", tab.Run("return [document.activeElement === box, box.value, named('turnDeadline').value, scrollY, named('providerId').value].join('|');"));
+        Assert.Contains("third", tab.Run("return named('providerId').textContent;"));
+
+        // What was saved is no choice of the host's any more, and follows.
+        tab.PressIn("turnDeadline", T("common.save"));
+        await SetDeadline(null);
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal("", tab.Value("turnDeadline"));
+    }
+
+    [Fact]
+    public async Task What_is_hidden_after_an_action_does_not_move_the_page()
+    {
+        await StartedAsync();
+        await SetDeadline(45 * 60);
+        var tab = Open(Adventure);
+        // The host is in the field for the minutes, which goes when the deadline is one of the usual ones.
+        tab.Run("""
+            const rect = (top, height) => ({ top, bottom: top + height, height });
+            const amount = named('turnDeadlineAmount');
+            amount.getBoundingClientRect = () => (shown(amount) ? rect(500 - scrollY, 40) : rect(0, 0));
+            amount.focus();
+            scrollTo(0, 250);
+            """);
+
+        await SetDeadline(3600);
+        tab.Press(T("lifecycle.pause"));
+
+        Assert.Equal("3600", tab.Value("turnDeadline"));
+        Assert.Equal("250", tab.Run("return scrollY;"));
+    }
+
+    [Fact]
+    public async Task Somebody_who_comes_or_goes_elsewhere_takes_neither_the_focus_nor_a_question_from_the_host()
+    {
+        await BusyAsync();
+        var tab = Open(Adventure);
+        tab.Run($"globalThis.at = pressable('{T("adventures.unblock")}')[0]; at.focus();");
+        var gina = await Join("gina");
+        tab.PassSeconds();
+        Assert.Contains(Group(3), tab.Page);
+        Assert.Equal("true", tab.Run("return document.activeElement === at;"));
+
+        tab.Unfold(T("adventures.kickOpen")).Press(T("adventures.kick"));
+        await Kick(gina);
+        tab.PassSeconds();
+        Assert.Contains(Group(2), tab.Page);
+        Assert.True(tab.Offers(T("adventures.kickConfirm", ("name", "bob"))));
+    }
+
+    [Fact]
+    public async Task The_group_is_asked_for_again_when_a_try_fails_and_an_action_still_says_what_it_did()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure);
+        await Join("carol");
+        tab.Run("""
+            const real = fetch;
+            globalThis.fetch = (url, init) => {
+              if (!url.endsWith('/characters')) return real(url, init);
+              globalThis.fetch = real;
+              return Promise.reject(new TypeError('Failed to fetch'));
+            };
+            """);
+        tab.PassSeconds();
+        Assert.Contains(Group(1), tab.Page);
+        Assert.Equal("", Said(tab));
+        Assert.Contains(Group(2), tab.PassSeconds().Page);
+
+        // The page learns of somebody new while an action is under way.
+        HoldAnswer(tab, "/round", "late");
+        tab.Press(T("lifecycle.pause"));
+        await Join("dave");
+        tab.PassSeconds();
+        tab.Run("late();");
+        Assert.Equal(T("lifecycle.pausedNote"), Said(tab));
+        Assert.Contains(Group(3), tab.Page);
+    }
 
     [Fact]
     public async Task The_group_is_one_list_of_people_with_their_characters()
@@ -798,13 +1454,14 @@ public sealed class AdventurePageTests : IAsyncLifetime
     {
         await StartedAsync();
         var tab = Open(Adventure).Type("turnDeadline", "3600");
-        // The new button stands 70 px further down: the deadline's explanation and its clock need more room.
+        // The button stands 70 px further down then: the deadline's explanation and its clock need more room.
         tab.Run("""
             const first = named('saveDeadline');
+            const [, , clock] = document.getElementById('app').querySelector('.deadline-panel').childNodes;
             const plain = Element.prototype.getBoundingClientRect;
             Element.prototype.getBoundingClientRect = function () {
               if (this.attributes?.name !== 'saveDeadline') return plain.call(this);
-              const top = (this === first ? 500 : 570) - scrollY;
+              const top = (clock.hidden ? 500 : 570) - scrollY;
               return { top, bottom: top + 40, height: 40 };
             };
             first.focus();
@@ -856,8 +1513,6 @@ public sealed class AdventurePageTests : IAsyncLifetime
             const at = {{playingAt}};
             for (const node of root.childNodes) node.getBoundingClientRect = () => rect(5000, 100);
             root.childNodes[0].getBoundingClientRect = () => rect(at - 200 - scrollY, 100);
-            root.childNodes[1].getBoundingClientRect = () => rect(at - 100 - scrollY, 0);
-            root.childNodes[3].getBoundingClientRect = () => rect(at - 100 + grown() - scrollY, 0);
             waiting.getBoundingClientRect = () => rect(at - 100 - scrollY, grown());
             const playing = root.querySelector('.playing');
             playing.getBoundingClientRect = () => rect(at + grown() - scrollY, 500);
@@ -884,6 +1539,18 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.Equal("", Waiting(tab));
         Assert.Equal("h1: The Sunken Crown", tab.Focused);
         Assert.Contains($"carol {T("group.noCharacter")}", tab.Page);
+    }
+
+    [Fact]
+    public async Task When_the_setup_turns_into_the_adventures_page_the_focus_goes_to_its_heading()
+    {
+        var tab = Open($"{Adventure}/setup/players");
+        await StartedAsync();
+
+        Click(tab, T("adventures.regenerate"));
+
+        Assert.Contains(T("play.title"), tab.Page);
+        Assert.Equal("h1: The Sunken Crown", tab.Focused);
     }
 
     // ---- The address of a part
@@ -969,6 +1636,16 @@ public sealed class AdventurePageTests : IAsyncLifetime
     }
 
     // ---- The style
+
+    [Fact]
+    public void An_answer_lies_over_the_page_and_can_be_seen_only_while_there_is_one()
+    {
+        // The browser of these tests has no style, so it is read here.
+        var css = File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "css", "app.css"));
+        Assert.Contains(".answer-bar { position: fixed;", css, StringComparison.Ordinal);
+        Assert.Contains(".answer-box:has(> .answer:empty) { display: none; }", css, StringComparison.Ordinal);
+        Assert.Contains(".adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void The_style_of_what_waits_stays_on_this_page()

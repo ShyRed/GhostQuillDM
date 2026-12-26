@@ -130,19 +130,24 @@ export function deadlineChoice(id = null) {
 
 /**
  * The host's turn deadline setting once the adventure has started (Active and Paused). run(action, note) saves it the way the adventure page saves
- * its other host actions.
+ * its other host actions. `show(seconds)` tells what is saved by now; what the host has chosen and not saved yet stays.
  */
-export function deadlineForm(adventure, run) {
+export function deadlineForm(id, run) {
   const choice = deadlineChoice();
-  choice.set(adventure.turnDeadlineSeconds ?? null);
+  let saved;
   const form = el('form', { class: 'inline-form deadline-form', novalidate: true },
     field(t('deadline.field'), choice.node, t('deadline.hint')),
     el('button', { type: 'submit', class: 'btn', name: 'saveDeadline' }, t('common.save')));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const seconds = choice.value();
-    run(() => api('PUT', `/api/adventures/${adventure.id}/turn-deadline`, { seconds }),
+    run(() => api('PUT', `/api/adventures/${id}/turn-deadline`, { seconds }),
       seconds === null ? t('deadline.cleared') : t('deadline.saved'));
   });
+  form.show = (seconds) => {
+    if (seconds === saved) return;
+    if (saved === undefined || choice.value() === saved) choice.set(seconds);
+    saved = seconds;
+  };
   return form;
 }
