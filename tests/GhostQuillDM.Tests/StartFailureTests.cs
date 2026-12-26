@@ -13,12 +13,16 @@ namespace GhostQuillDM.Tests;
 /// </summary>
 public sealed class StartFailureTests : IAsyncDisposable
 {
-    private readonly TestApp _app = new(settings: new Dictionary<string, string>
+    /// <summary>The app's settings, read when it starts (with its first client): no reply goes silent long enough to stall, unless a test says so first.</summary>
+    private readonly Dictionary<string, string> _settings = new()
     {
-        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        ["GhostQuill:LlmIdleTimeout"] = "00:01:00",
         ["GhostQuill:LlmCallTimeout"] = "00:00:03",
-    });
+    };
+    private readonly TestApp _app;
     private Table? _table;
+
+    public StartFailureTests() => _app = new TestApp(settings: _settings);
 
     public async ValueTask DisposeAsync()
     {
@@ -48,6 +52,7 @@ public sealed class StartFailureTests : IAsyncDisposable
     [MemberData(nameof(Failures))]
     public async Task A_failed_bible_returns_the_adventure_to_setup_with_the_error_and_the_host_can_start_again(string how, string code)
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor(how);
         var table = await Table(Sequence(Failing(how), Failing(how), Reply("The bible."), Reply("The tide turns.")));
         await using var bob = await table.Stream(table.Bob);
 
@@ -73,6 +78,7 @@ public sealed class StartFailureTests : IAsyncDisposable
     [MemberData(nameof(Failures))]
     public async Task A_failed_opening_discards_its_streamed_text_keeps_the_failed_attempt_and_the_host_can_start_again(string how, string code)
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor(how);
         var table = await Table(Sequence(Reply("The bible."), Failing(how), Failing(how), Reply("The tide turns.")));
         await using var bob = await table.Stream(table.Bob);
 
@@ -139,13 +145,14 @@ public sealed class StartFailureTests : IAsyncDisposable
     [Fact]
     public async Task A_call_that_runs_past_its_time_cap_ends_as_timeout_and_returns_the_start_to_setup()
     {
-        // A piece every 200 ms keeps the idle timeout (1 s) quiet; the call cap (3 s) ends it.
-        var table = await Table(Endless(TimeSpan.FromMilliseconds(200)));
+        // The provider keeps writing, so only the call cap (3 s) ends the call, and it is not tried again.
+        var table = await Table(Failing("past_the_call_cap"));
 
         await table.StartOk();
         var settled = await table.WaitForOpeningAsync();
 
         Assert.Equal(("setup", new StartFailureRow("bible", "timeout")), (settled.State, settled.StartFailure));
+        Assert.Single(table.Llm.Requests);
     }
 
     [Fact]

@@ -103,6 +103,26 @@ public sealed class FeedTests : IDisposable
             < long.Parse(events[1].Id!, System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    /// <summary>The tests' own reading of the stream: an event that never comes must leave a trace of what did (#138).</summary>
+    [Fact]
+    public async Task A_test_that_waits_in_vain_for_an_event_says_which_events_came_before()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var first = await PostOk(alice, id, "one");
+        await PostOk(alice, id, "two" + new string('x', 500) + "THE-END");
+        await using var whole = await FeedStream.OpenAsync(alice, id);
+        await using var newest = await FeedStream.OpenAsync(alice, id, lastEventId: Id(first));
+
+        var two = await Assert.ThrowsAsync<TimeoutException>(() => whole.UntilAsync("dm_turn", TimeSpan.FromMilliseconds(200)));
+        var one = await Assert.ThrowsAsync<TimeoutException>(() => newest.UntilAsync("dm_turn", TimeSpan.FromMilliseconds(200)));
+
+        // A run of one type is one entry; a single event shows the start of its data.
+        const string At = @"\+\d+\.\d\ds";
+        Assert.Matches($@"^Waited in vain for dm_turn\. No event for 0\.2 s\. The stream brought {At} ping; {At} to {At} 2 x ooc; now it is {At}\.$", two.Message);
+        Assert.Matches($@" The stream brought {At} ping; {At} ooc \{{.*""two.*…; now it is {At}\.$", one.Message);
+        Assert.DoesNotContain("THE-END", one.Message);
+    }
+
     [Fact]
     public async Task A_new_connection_can_resume_with_after_and_the_Last_Event_ID_header_wins_over_it()
     {

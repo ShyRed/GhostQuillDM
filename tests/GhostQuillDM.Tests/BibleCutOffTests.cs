@@ -35,10 +35,13 @@ public sealed class BibleCutOffTests : IAsyncDisposable
         _app?.Dispose();
     }
 
+    /// <summary>How long a reply may be silent, for the app <see cref="Table(int, Func{HttpContext, Task}[])"/> starts.</summary>
+    private string _idleTimeout = IdleTimeoutFor("stalls");
+
     private Task<Table> Table(int dmMaxTokens, params Func<HttpContext, Task>[] script) => Table(new Dictionary<string, string>
     {
         ["GhostQuill:DmMaxTokens"] = $"{dmMaxTokens}",
-        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        ["GhostQuill:LlmIdleTimeout"] = _idleTimeout,
         ["GhostQuill:LlmCallTimeout"] = "00:00:04",
         ["GhostQuill:LlmRetryDelay"] = "00:00:00.100",
     }, "en", script);
@@ -191,6 +194,7 @@ public sealed class BibleCutOffTests : IAsyncDisposable
     [MemberData(nameof(DeterministicFailures), MemberType = typeof(FakeLlmServer))]
     public async Task If_the_larger_call_fails_it_is_not_retried_and_the_first_text_is_kept(string how, string code)
     {
+        _idleTimeout = IdleTimeoutFor(how);
         var table = await Table(CutOff(Half), Failing(how), Reply("The tide turns."));
 
         await Begins(table);

@@ -20,12 +20,15 @@ public sealed class DmRetryTests : IAsyncDisposable
     private readonly TestApp _app;
     private Table? _table;
 
-    public DmRetryTests() => _app = new TestApp(services: s => s.AddSingleton<ITurnFinalHook>(_hook), settings: new Dictionary<string, string>
+    /// <summary>The app's settings, read when it starts (with its first client): no reply goes silent long enough to stall, unless a test says so first.</summary>
+    private readonly Dictionary<string, string> _settings = new()
     {
-        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        ["GhostQuill:LlmIdleTimeout"] = "00:01:00",
         ["GhostQuill:LlmCallTimeout"] = "00:00:05",
         ["GhostQuill:LlmRetryDelay"] = "00:00:00.300",
-    });
+    };
+
+    public DmRetryTests() => _app = new TestApp(services: s => s.AddSingleton<ITurnFinalHook>(_hook), settings: _settings);
 
     public async ValueTask DisposeAsync()
     {
@@ -67,6 +70,7 @@ public sealed class DmRetryTests : IAsyncDisposable
     [MemberData(nameof(TransientFailures), MemberType = typeof(FakeLlmServer))]
     public async Task A_turn_that_fails_once_is_retried_by_itself_and_players_see_one_normal_turn(string how, string code)
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor(how);
         var table = await Round1(Failing(how), Reply("Second ", "try."));
         await using var bob = await table.Stream(table.Bob);
 
@@ -92,6 +96,7 @@ public sealed class DmRetryTests : IAsyncDisposable
     [MemberData(nameof(TransientFailures), MemberType = typeof(FakeLlmServer))]
     public async Task A_turn_that_fails_twice_is_marked_failed_without_its_partial_text_and_the_host_can_retry_it(string how, string code)
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor(how);
         var table = await Round1(Failing(how), Failing(how), Reply("Third time lucky."));
         await using var bob = await table.Stream(table.Bob);
 
@@ -129,6 +134,7 @@ public sealed class DmRetryTests : IAsyncDisposable
     [MemberData(nameof(DeterministicFailures), MemberType = typeof(FakeLlmServer))]
     public async Task A_deterministic_failure_is_not_retried(string how, string code)
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor(how);
         var table = await Round1(Failing(how), Reply("Never asked for."));
         await using var bob = await table.Stream(table.Bob);
 
@@ -458,6 +464,7 @@ public sealed class DmRetryTests : IAsyncDisposable
     [Fact]
     public async Task An_opening_that_fails_once_is_retried_by_itself_and_the_adventure_begins()
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor("stalls");
         var table = _table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), Failing("stalls"), Reply("The opening.")));
         await using var bob = await table.Stream(table.Bob);
 

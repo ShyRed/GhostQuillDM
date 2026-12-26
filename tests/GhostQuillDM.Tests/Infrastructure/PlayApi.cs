@@ -243,13 +243,25 @@ public static class PlayEvents
 
     public static T Data<T>(this SseEvent e) => JsonSerializer.Deserialize<T>(e.Data, Web)!;
 
-    /// <summary>Reads events until one of type <paramref name="type"/> arrives, returning it with the events skipped on the way.</summary>
-    public static async Task<(SseEvent Event, List<SseEvent> Before)> UntilAsync(this FeedStream stream, string type)
+    /// <summary>
+    /// Reads events until one of type <paramref name="type"/> arrives, returning it with the events skipped on the way. Fails when the stream ends
+    /// or brings no event for 10 seconds (or <paramref name="silence"/>), and then says what it brought before.
+    /// </summary>
+    public static async Task<(SseEvent Event, List<SseEvent> Before)> UntilAsync(this FeedStream stream, string type, TimeSpan? silence = null)
     {
         var before = new List<SseEvent>();
         while (true)
         {
-            var next = await stream.NextAsync() ?? throw new InvalidOperationException($"The stream ended before a {type} event.");
+            SseEvent next;
+            try
+            {
+                next = await stream.NextAsync(silence)
+                    ?? throw new InvalidOperationException($"The stream ended before a {type} event. {stream.History}");
+            }
+            catch (TimeoutException ex)
+            {
+                throw new TimeoutException($"Waited in vain for {type}. {ex.Message}");
+            }
             if (next.Type == type)
             {
                 return (next, before);
