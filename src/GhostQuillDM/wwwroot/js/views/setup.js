@@ -8,11 +8,13 @@ import { allRight, areaField, checkedField, noInput, numberField, refusedAt, tex
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { isHostsSetup, isUnsaved, keepFailure, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
+import { adventureView } from './adventure-page.js';
 import {
-  adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
+  biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, requestsPanel, usagePanel,
 } from './adventures.js';
 import { charactersPanel, signed } from './characters.js';
 import { noProviderLine, whoAddsProvider } from './first-steps.js';
+import { playersPanel } from './group.js';
 import { storyIdeas, storySending, suggestions } from './ideas.js';
 
 const stepName = (step) => t(`setup.name.${step}`);
@@ -542,14 +544,14 @@ function attributesBlock(page) {
 }
 
 function playersStep(page) {
-  const { app, adventure, characters, run, status } = page;
+  const { app, adventure, characters, run } = page;
   const requests = requestsPanel(adventure, run);
   return { requests, nodes: [
     el('section', { class: 'card' }, el('h1', {}, t('setup.playersTitle')), el('p', { class: 'muted' }, t('setup.playersIntro'))),
     charactersPanel(adventure, characters, app.me, run),
     invitePanel(adventure, run),
     requests.node,
-    playersPanel(adventure, characters, run, status),
+    playersPanel(adventure, characters, run),
     stepNav(page, el('a', { class: 'btn btn-primary', href: setupUrl(page.id, 'start') }, t('setup.next', { name: stepName('start') }))),
   ] };
 }

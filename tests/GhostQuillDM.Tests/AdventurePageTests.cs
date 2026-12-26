@@ -19,7 +19,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _table = await Table.CreateAsync(_app, Sequence(Reply("The king never drowned. SECRET-BIBLE."), Reply("The tide turns.")));
+        _table = await Table.CreateAsync(_app, Sequence(Reply("The king never drowned. SECRET-BIBLE."), Reply("The tide turns."), HttpError(400, "{\"error\":\"bad request\"}")));
         await Speak("en");
     }
 
@@ -108,6 +108,20 @@ public sealed class AdventurePageTests : IAsyncLifetime
 
     private static string Field(BrowserTab tab, string name) =>
         tab.Run($"const f = document.getElementById('app').querySelector('[name=\"{name}\"]'); return f ? usable(f) : false;");
+
+    /// <summary>Chooses a turn deadline of its own, in hours, without saving it.</summary>
+    private static void Deadline(BrowserTab tab, string hours)
+    {
+        tab.Type("turnDeadline", "custom").Run("named('turnDeadline').dispatch('change');");
+        tab.Type("turnDeadlineAmount", hours);
+    }
+
+    /// <summary>Clicks a button as most browsers do it: it gets the focus as well.</summary>
+    private static BrowserTab Click(BrowserTab tab, string label)
+    {
+        tab.Run($"pressable({System.Text.Json.JsonSerializer.Serialize(label)})[0].focus();");
+        return tab.Press(label);
+    }
 
     // ---- Everything is still there
 
@@ -205,5 +219,372 @@ public sealed class AdventurePageTests : IAsyncLifetime
             Assert.True(tab.Offers(T("bible.hide")));
             Assert.Equal(open, tab.Offers(T("common.edit")));
         }
+    }
+
+    // ---- The order
+
+    /// <summary>The headings of the page's cards in their order, each folded one with a "+" before it.</summary>
+    private static string Cards(BrowserTab tab) => tab.Run(
+        "return [...document.getElementById('app').querySelectorAll('h2')].filter(shown).map((h) => (h.parentNode.tag === 'summary' && !h.parentNode.parentNode.open ? '+' : '') + h.textContent).join(', ');");
+
+    private static string Waiting(BrowserTab tab) => tab.Run("return visible(document.getElementById('app').querySelector('.waiting')).replace(/\\s+/g, ' ').trim();");
+
+    private string Group(int count) => T("group.title", ("count", $"{count}"), ("max", "4"));
+
+    [Theory]
+    [InlineData("active", "en")]
+    [InlineData("paused", "de")]
+    public async Task The_host_finds_what_waits_first_then_playing_on_then_the_group_and_the_rest_folded(string state, string language)
+    {
+        await Speak(language);
+        await StartedAsync();
+        if (state == "paused")
+        {
+            await OkAsync(_table.Lifecycle("pause"));
+        }
+        string[] rest = [T("play.title"), Group(1), $"+{T("bible.title")}", $"+{T("adventures.inviteTitle")}", $"+{T("part.settings")}", $"+{T("usage.title")}", $"+{T("export.title")}",
+            $"+{T("part.endTitle")}"];
+
+        // Nothing waits: nothing is said about it.
+        var tab = Open(Adventure);
+        Assert.Equal(string.Join(", ", rest), Cards(tab));
+        Assert.Equal("", Waiting(tab));
+
+        await Ask((await User("carol")).Client);
+        tab.PassSeconds();
+        Assert.Equal(string.Join(", ", rest.Prepend(T("adventures.requestsTitle"))), Cards(tab));
+
+        // Beside a heading stands what is inside, and in plain words what it is.
+        foreach (var text in new[] { T("part.bible"), T("part.usage"), T("part.settingsHost", ("name", "fake")) })
+        {
+            Assert.Contains(text, tab.Page);
+        }
+        Assert.DoesNotContain(T("bible.hint"), tab.Page);
+    }
+
+    [Fact]
+    public async Task A_finished_adventure_starts_with_taking_the_story_along()
+    {
+        await StartedAsync();
+        await OkAsync(_table.Lifecycle("finish"));
+
+        Assert.Equal($"{T("export.title")}, {T("play.story")}, {Group(1)}, +{T("bible.title")}, +{T("part.settings")}, +{T("usage.title")}, +{T("adventures.deleteTitle")}", Cards(Open(Adventure)));
+        Assert.Equal($"{T("play.story")}, {Group(1)}, +{T("part.settings")}", Cards(Open(Adventure, _table.Bob)));
+    }
+
+    [Fact]
+    public async Task Finishing_it_brings_the_export_to_the_top()
+    {
+        await StartedAsync();
+        var tab = Click(Open(Adventure).Unfold(T("part.endTitle")), T("lifecycle.finish")).Press(T("lifecycle.confirmFinish"));
+
+        Assert.StartsWith($"{T("export.title")}, {T("play.story")}", Cards(tab), StringComparison.Ordinal);
+        Assert.Contains(T("lifecycle.finishedNote"), tab.Page);
+        Assert.True(tab.Offers(T("adventures.delete")));
+        Assert.False(tab.Offers(T("lifecycle.pause")));
+        Assert.Equal($"summary: {T("adventures.deleteTitle")} {T("part.delete")}", tab.Focused);
+    }
+
+    [Fact]
+    public async Task A_player_finds_the_same_order_with_what_concerns_them()
+    {
+        // While the host is still preparing it, the settings are what there is to see.
+        var tab = Open(Adventure, _table.Bob);
+        Assert.Equal($"{T("play.story")}, {Group(1)}, {T("part.settings")}", Cards(tab));
+        Assert.Equal(T("setup.playerNote"), Waiting(tab));
+
+        await StartedAsync();
+        tab = Open(Adventure, _table.Bob);
+        Assert.Equal($"{T("play.title")}, {Group(1)}, +{T("part.settings")}", Cards(tab));
+        Assert.Equal($"{T("phase.yourTurn")} {T("phase.goWrite", ("number", "1"))}", Waiting(tab));
+        Assert.Equal($"{Adventure}/feed", tab.Press(T("phase.goWrite", ("number", "1"))).Hash);
+
+        var (carol, carolMe) = await User("carol");
+        await carol.JoinOk(_table.Alice, await _table.Alice.GetAdventure(_table.Id), carolMe);
+        Assert.StartsWith($"{T("characters.buildFirstTitle")}, {T("play.title")}", Cards(Open(Adventure, carol)), StringComparison.Ordinal);
+
+        _app.Execute("UPDATE characters SET dead = 1 WHERE adventure_id = $id", _table.Id);
+        tab = Open(Adventure, _table.Bob);
+        Assert.Contains(T("phase.dead", ("name", "Mira")), Waiting(tab));
+        Assert.Equal($"{Adventure}/characters/new", tab.Press(T("characters.buildNew")).Hash);
+    }
+
+    // ---- What waits for the host
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task A_dm_turn_that_failed_waits_for_the_host_alone(string language)
+    {
+        await Speak(language);
+        await StartedAsync();
+        await _table.ActOk(_table.Bob, 1, "Mira climbs the tower.");
+        await _table.WaitForPhaseAsync(1, "failed");
+
+        var tab = Open(Adventure);
+        Assert.StartsWith(T("phase.failedHost", ("reason", T("error.http_error"))), Waiting(tab), StringComparison.Ordinal);
+        Assert.Equal($"{Adventure}/feed", tab.Press(T("waits.retry")).Hash);
+        Assert.Equal("", Waiting(Open(Adventure, _table.Bob)));
+
+        await OkAsync(_table.Lifecycle("pause"));
+        Assert.Equal("", Waiting(Open(Adventure)));
+    }
+
+    [Fact]
+    public async Task A_missing_provider_waits_for_the_host_and_leads_to_where_it_is_chosen()
+    {
+        await StartedAsync();
+        _app.Execute("UPDATE adventures SET provider_id = NULL WHERE id = $id", _table.Id);
+        Assert.DoesNotContain(T("waits.noProvider"), Open(Adventure, _table.Bob).Page);
+
+        var tab = Open(Adventure).Press(T("waits.chooseProvider"));
+
+        Assert.True(tab.IsUnfolded(T("part.settings")));
+        Assert.StartsWith($"summary: {T("part.settings")}", tab.Focused, StringComparison.Ordinal);
+        tab.Type("providerId", $"{_table.ProviderId}").Run("named('saveProvider').focus();");
+        tab.PressIn("providerId", T("common.save"));
+        Assert.Equal("", Waiting(tab));
+        Assert.True(tab.IsUnfolded(T("part.settings")));
+        Assert.Contains(T("part.settingsHost", ("name", "fake")), tab.Page);
+        Assert.Equal($"button: {T("common.save")}", tab.Focused);
+    }
+
+    [Fact]
+    public async Task A_turn_deadline_that_passed_with_nobody_acting_waits_for_the_host()
+    {
+        await StartedAsync();
+        await OkAsync(_table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/turn-deadline", new { seconds = 600 }));
+        _app.Execute("UPDATE rounds SET created_at = '2026-12-01T10:00:00.0000000Z', deadline_passed_at = '2026-12-01T10:10:00.0000000Z' WHERE adventure_id = $id AND number = 1", _table.Id);
+
+        Assert.Equal($"{T("waits.deadline")} {T("waits.start")}", Waiting(Open(Adventure)));
+        Assert.DoesNotContain(T("waits.deadline"), Open(Adventure, _table.Bob).Page);
+    }
+
+    // ---- The group
+
+    [Fact]
+    public async Task The_group_is_one_list_of_people_with_their_characters()
+    {
+        await _table.HostPlaysAsync();
+        await BusyAsync();
+        var rows = (BrowserTab tab) => tab.Run("return [...document.getElementById('app').querySelector('.group').childNodes].map((row) => visible(row).replace(/\\s+/g, ' ').trim()).join(' | ');");
+
+        var played = (string name) => T("characters.playedBy", ("name", name));
+        var departed = (string name) => $"Exiled cartographer {T("characters.writtenOut")} {T("characters.formerlyPlayedBy", ("name", name))}";
+        Assert.Equal(
+            $"Mira Exiled cartographer {played("bob")} {T("adventures.kickOpen")} | Corin Exiled cartographer {T("characters.yours")} {played("alice")} {T("adventures.role.host")}"
+            + $" | carol {T("group.noCharacter")} {T("adventures.kickOpen")} | Ivo {departed("dave")} {T("characters.makeNpc")} | Nell {departed("erin")} {T("characters.makeNpc")}",
+            rows(Open(Adventure)));
+        Assert.Equal(
+            $"Mira Exiled cartographer {T("characters.yours")} {played("bob")} | Corin Exiled cartographer {played("alice")} {T("adventures.role.host")} | carol {T("group.noCharacter")}"
+            + $" | Ivo {departed("dave")} | Nell {departed("erin")}",
+            rows(Open(Adventure, _table.Bob)));
+    }
+
+    [Fact]
+    public async Task What_the_host_does_to_somebody_leaves_the_others_and_the_keyboard_has_a_place()
+    {
+        await BusyAsync();
+        var tab = Open(Adventure).UnfoldAll();
+        tab.Run("globalThis.miras = document.getElementById('app').querySelector('.kick'); pressable('Keep as NPC')[0].focus();");
+
+        tab.Press(T("characters.makeNpc"));
+        Assert.Equal($"button: {T("characters.writeOut")}", tab.Focused);
+        Assert.Equal("true", tab.Run("return miras.isConnected && miras.open;"));
+
+        tab.Run($"pressable('{T("adventures.kick")}')[1].focus();");
+        tab.Press(T("adventures.kick"), 1).Press(T("adventures.kickConfirm", ("name", "carol")));
+        Assert.Contains(T("adventures.kicked", ("name", "carol")), tab.Page);
+        Assert.Equal($"h2: {Group(1)}", tab.Focused);
+        Assert.Equal("true", tab.Run("return miras.isConnected && miras.open;"));
+    }
+
+    // ---- Folded parts stay as the user left them
+
+    [Fact]
+    public async Task Folded_parts_stay_as_the_host_left_them_through_an_action_a_visit_elsewhere_and_a_change_of_the_language()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).Unfold(T("adventures.inviteTitle")).Unfold(T("usage.title"));
+        var asLeft = Cards(tab);
+
+        Click(tab, T("adventures.regenerate"));
+        Assert.Equal(asLeft, Cards(tab));
+        Assert.Equal($"button: {T("adventures.regenerate")}", tab.Focused);
+        Assert.Equal((await _table.Alice.GetAdventure(_table.Id)).InviteCode, tab.Run("return document.getElementById('app').querySelector('.invite-code').textContent;"));
+
+        Click(tab, T("lifecycle.pause"));
+        Assert.Equal(asLeft, Cards(tab));
+        Assert.Equal($"button: {T("lifecycle.resume")}", tab.Focused);
+
+        tab.Hash = "#/account";
+        tab.Hash = Adventure;
+        Assert.Equal(asLeft, Cards(tab));
+        tab.Fold(T("usage.title"));
+        tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+        await Speak("de");
+        Assert.True(tab.IsUnfolded(T("adventures.inviteTitle")));
+        Assert.False(tab.IsUnfolded(T("usage.title")));
+    }
+
+    [Fact]
+    public async Task What_the_host_is_writing_survives_an_action_as_it_stands()
+    {
+        await StartedAsync();
+        await Ask((await User("carol")).Client);
+        var tab = Open(Adventure).Unfold(T("bible.title")).Press(T("bible.reveal")).Press(T("common.edit")).Type("bible", "The king drowned twice.");
+        Deadline(tab, "45");
+        tab.Run("globalThis.box = named('bible'); box.focus(); scrollTo(0, 900);");
+
+        // By a click, which some browsers leave the focus alone for.
+        tab.Press(T("adventures.approve"));
+
+        Assert.Contains(T("adventures.approved", ("name", "carol")), tab.Page);
+        Assert.Equal("true|The king drowned twice.|900|45", tab.Run("return [document.activeElement === box, box.value, scrollY, named('turnDeadlineAmount').value].join('|');"));
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal("true|The king drowned twice.|45", tab.Run("return [document.activeElement === box, box.value, named('turnDeadlineAmount').value].join('|');"));
+        tab.PressIn("bible", T("common.save"));
+        Assert.Contains(T("bible.saved"), tab.Page);
+        Assert.Contains("The king drowned twice.", tab.Page);
+    }
+
+    [Fact]
+    public async Task A_part_with_unsaved_text_never_comes_folded_and_says_so_when_the_host_folds_it()
+    {
+        await StartedAsync();
+        var tab = Open(Adventure).Unfold(T("bible.title")).Press(T("bible.reveal")).Press(T("common.edit"));
+        Assert.DoesNotContain(T("part.unsaved"), tab.Page);
+        tab.Type("bible", "The king drowned twice.").Fold(T("bible.title"));
+        Assert.Contains(T("part.unsaved"), tab.Page);
+        Assert.DoesNotContain(T("draft.unsaved"), tab.Page);
+
+        // Folded by the host, not by an action.
+        tab.Unfold(T("bible.title")).Press(T("lifecycle.pause"));
+        Assert.True(tab.IsUnfolded(T("bible.title")));
+        Assert.Equal("The king drowned twice.", tab.Value("bible"));
+        tab.Fold(T("bible.title"));
+
+        tab.Hash = "#/account";
+        tab.Hash = Adventure;
+        Assert.True(tab.IsUnfolded(T("bible.title")));
+        Assert.Contains(T("draft.waiting"), tab.Page);
+        Assert.DoesNotContain("drowned", tab.Page);
+        tab.Press(T("draft.continue")).Press(T("draft.discard")).Press(T("draft.discardConfirm"));
+        Assert.DoesNotContain(T("part.unsaved"), tab.Page);
+    }
+
+    // ---- A join request that appears by itself
+
+    [Fact]
+    public async Task A_join_request_that_appears_by_itself_leaves_everything_the_host_is_at()
+    {
+        await StartedAsync();
+        var (carol, _) = await User("carol");
+        var tab = Open(Adventure).Unfold(T("usage.title")).Unfold(T("adventures.kickOpen")).Tick($"kick-{_table.BobMe.Id}-block");
+        Deadline(tab, "45");
+        tab.Run("globalThis.box = named('turnDeadlineAmount'); box.focus();");
+        var before = Cards(tab);
+        tab.Heard();
+
+        await Ask(carol);
+        tab.PassSeconds();
+
+        Assert.Contains("carol", Waiting(tab));
+        Assert.Equal($"{T("adventures.requestsTitle")}, {before}", Cards(tab));
+        Assert.Equal(T("setup.check.requests", ("names", "carol")), tab.Heard());
+        Assert.Equal("true|45|true", tab.Run($"return [document.activeElement === box, box.value, named('kick-{_table.BobMe.Id}-block').checked].join('|');"));
+    }
+
+    [Theory]
+    [InlineData(300, 1, 120)] // at a control below what waits
+    [InlineData(300, 0, 0)] // at the page's top, nothing focused: the request comes into view
+    [InlineData(-100, 0, 120)] // scrolled past what waits
+    public async Task What_the_host_looks_at_stays_in_its_place_when_a_request_appears(int playingAt, int focused, int scrolled)
+    {
+        await StartedAsync();
+        var (carol, _) = await User("carol");
+        var tab = Open(Adventure);
+        // The request makes the page 120 px longer above "playing on".
+        tab.Run($$"""
+            const root = document.getElementById('app').childNodes[0];
+            const waiting = root.querySelector('.waiting');
+            const grown = () => waiting.childNodes.length * 120;
+            const rect = (top, height) => ({ top, bottom: top + height, height });
+            const at = {{playingAt}};
+            for (const node of root.childNodes) node.getBoundingClientRect = () => rect(5000, 100);
+            root.childNodes[0].getBoundingClientRect = () => rect(at - 200 - scrollY, 100);
+            root.childNodes[1].getBoundingClientRect = () => rect(at - 100 - scrollY, 0);
+            root.childNodes[3].getBoundingClientRect = () => rect(at - 100 + grown() - scrollY, 0);
+            waiting.getBoundingClientRect = () => rect(at - 100 - scrollY, grown());
+            const playing = root.querySelector('.playing');
+            playing.getBoundingClientRect = () => rect(at + grown() - scrollY, 500);
+            const button = pressable('Pause')[0];
+            button.getBoundingClientRect = () => rect(at + 50 + grown() - scrollY, 40);
+            if ({{focused}}) button.focus();
+            """);
+
+        await Ask(carol);
+        tab.PassSeconds();
+
+        Assert.Equal($"{scrolled}", tab.Run("return scrollY;"));
+    }
+
+    [Fact]
+    public async Task When_the_last_request_is_decided_on_its_card_goes_and_the_focus_goes_to_the_pages_heading()
+    {
+        await StartedAsync();
+        await Ask((await User("carol")).Client);
+        var tab = Open(Adventure);
+
+        Click(tab, T("adventures.approve"));
+
+        Assert.Equal("", Waiting(tab));
+        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        Assert.Contains($"carol {T("group.noCharacter")}", tab.Page);
+    }
+
+    // ---- The address of a part
+
+    [Fact]
+    public async Task An_address_leads_to_the_open_part_and_going_back_behaves()
+    {
+        await StartedAsync();
+        var tab = Open("#/");
+        tab.Hash = $"{Adventure}/invite";
+
+        Assert.True(tab.IsUnfolded(T("adventures.inviteTitle")));
+        Assert.StartsWith($"summary: {T("adventures.inviteTitle")}", tab.Focused, StringComparison.Ordinal);
+        Assert.True(tab.Offers(T("invite.copyLink")));
+        // From then on it is the page's own address, so the same link works again on the open page.
+        Assert.Equal(Adventure, tab.Hash);
+        tab.Fold(T("adventures.inviteTitle"));
+        tab.Hash = $"{Adventure}/invite";
+        Assert.True(tab.IsUnfolded(T("adventures.inviteTitle")));
+        Assert.StartsWith($"summary: {T("adventures.inviteTitle")}", tab.Focused, StringComparison.Ordinal);
+
+        // Coming back is no new visit to the part.
+        tab.Fold(T("adventures.inviteTitle"));
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+        Assert.Equal(Adventure, tab.Hash);
+        Assert.False(tab.IsUnfolded(T("adventures.inviteTitle")));
+        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        tab.Run("history.back(); history.back();");
+        Assert.Equal("#/", tab.Hash);
+    }
+
+    [Fact]
+    public async Task An_address_of_a_part_that_is_not_there_leads_to_the_page()
+    {
+        // In Setup the host has a step for it, which the checklist leads to.
+        Assert.Contains(T("setup.startTitle"), Open($"{Adventure}/invite").Page);
+        await StartedAsync();
+        var tab = Open("#/", _table.Bob);
+        tab.Hash = $"{Adventure}/invite";
+        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        Assert.DoesNotContain(T("adventures.inviteTitle"), tab.Page);
+
+        await OkAsync(_table.Lifecycle("finish"));
+        Assert.DoesNotContain(T("adventures.inviteTitle"), Open($"{Adventure}/invite").Page);
     }
 }

@@ -208,7 +208,7 @@ public sealed class AdminFirstStepsTests : IDisposable
         _app.SetState(running.Id, "active");
         _app.SetState(finished.Id, "finished");
         tab = Reload(tab);
-        Assert.Equal($"#/adventures/{running.Id}", LinkTo(tab, T("firstSteps.toInvite")));
+        Assert.Equal($"#/adventures/{running.Id}/invite", LinkTo(tab, T("firstSteps.toInvite")));
     }
 
     [Fact]
@@ -391,7 +391,7 @@ public sealed class AdminFirstStepsTests : IDisposable
         tab.Hash = $"#/adventures/{adventure.Id}/setup/players";
         Assert.Equal(onlyHere, tab.Page.Contains(T("invite.onlyHere"), StringComparison.Ordinal));
         _app.SetState(adventure.Id, "active");
-        Assert.Equal(onlyHere, Open(browser, $"#/adventures/{adventure.Id}").Page.Contains(T("invite.onlyHere"), StringComparison.Ordinal));
+        Assert.Equal(onlyHere, Open(browser, $"#/adventures/{adventure.Id}/invite").Page.Contains(T("invite.onlyHere"), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -647,7 +647,7 @@ public sealed class AdminFirstStepsTests : IDisposable
 
     [Theory]
     [InlineData("setup", "/setup/rules")]
-    [InlineData("active", "")]
+    [InlineData("active", "/settings")]
     public async Task The_first_provider_leads_to_the_adventure_that_waits_for_one(string state, string page)
     {
         await SignUpAdmin();

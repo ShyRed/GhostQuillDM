@@ -42,7 +42,7 @@ public sealed class ChapterUiTests
             $$"""
             import { setLanguage } from './js/i18n.js';
             import { el } from './js/dom.js';
-            import { chapterFacts } from './js/views/adventures.js';
+            import { chapterFacts } from './js/views/adventure-page.js';
             import { memoryView } from './js/views/memory.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);

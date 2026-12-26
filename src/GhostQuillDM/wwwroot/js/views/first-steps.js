@@ -62,7 +62,7 @@ async function lookAtSteps(app, adventures) {
 /** The steps in their order, each with whether it is `done`, what it is for and where it is done: `links` as [address, label], the main one first. */
 function stepsOf(done, adventures) {
   const [mine] = hosted(adventures);
-  const invite = mine && [isHostsSetup(mine) ? setupUrl(mine.id, 'players') : `#/adventures/${mine.id}`, t('firstSteps.toInvite')];
+  const invite = mine && [isHostsSetup(mine) ? setupUrl(mine.id, 'players') : `#/adventures/${mine.id}/invite`, t('firstSteps.toInvite')];
   const onlyHere = onlyHereText();
   const register = !done.open ? t('firstSteps.people.closed')
     : onlyHere ? t('firstSteps.people.serverHere') : t('firstSteps.people.server', { address: `${location.origin}${location.pathname}` });
@@ -197,7 +197,7 @@ export async function afterFirstProvider(app) {
     const next = mine || isHidden(app.me) ? undefined : nextOf(stepsOf(await lookAtSteps(app, adventures), adventures));
     if (mine) {
       says = t('firstSteps.savedChoose', { title: mine.title });
-      links = [el('a', { class: 'btn btn-primary', href: isHostsSetup(mine) ? setupUrl(mine.id, 'rules') : `#/adventures/${mine.id}` }, t('firstSteps.choose'))];
+      links = [el('a', { class: 'btn btn-primary', href: isHostsSetup(mine) ? setupUrl(mine.id, 'rules') : `#/adventures/${mine.id}/settings` }, t('firstSteps.choose'))];
     } else if (next) {
       says = t('firstSteps.savedNext', { step: titleOf(next) });
       links = linksOf(next, true);

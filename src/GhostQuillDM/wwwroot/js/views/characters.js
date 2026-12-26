@@ -25,7 +25,7 @@ export function settleCharacterDrafts(adventureId, characters, me) {
 }
 
 /** Who plays the character: "Yours", "Played by …", or who played it before it lost its player (#14), if that user still exists. */
-function playerLabel(character, me) {
+export function playerLabel(character, me) {
   if (character.player?.id === me.id) return el('span', { class: 'badge badge-active' }, t('characters.yours'));
   if (character.player) return el('span', {}, t('characters.playedBy', { name: character.player.username }));
   return el('span', {}, character.formerPlayer ? t('characters.formerlyPlayedBy', { name: character.formerPlayer.username }) : t('characters.noPlayer'));
@@ -40,50 +40,48 @@ function statusBadge(character) {
 
 /**
  * The host's choice for a character whose player left or was kicked (#14): written out or kept as an NPC, until the DM's next turn starts
- * (departureOpen). Null for everyone else and once it is settled.
+ * (departureOpen). Null once it is settled.
  */
-function departureToggle(adventureId, character, run) {
-  if (!run || !character.departureOpen) return null;
+export function departureToggle(adventureId, character, run) {
+  if (!character.departureOpen) return null;
   const next = character.status === 'npc' ? 'written_out' : 'npc';
-  return el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
+  return el('button', { type: 'button', class: 'btn btn-small', name: `departure-${character.id}`, onclick: () => run(
     () => api('PUT', `/api/adventures/${adventureId}/characters/${character.id}/status`, { status: next }),
     t(next === 'npc' ? 'characters.madeNpc' : 'characters.madeWrittenOut', { name: character.name })) },
   t(next === 'npc' ? 'characters.makeNpc' : 'characters.writeOut'));
 }
 
+/** The character's name, which leads to its sheet, and its concept. */
+export const characterLine = (adventureId, character) => el('span', { class: 'character-line' },
+  el('a', { class: 'character-name', href: sheetUrl(adventureId, character.id) }, character.name),
+  character.concept ? el('span', { class: 'muted' }, character.concept) : null);
+
+/** What there is to know about the character at a glance. */
+export const characterBadges = (character) => [
+  character.attributesNeedUpdating ? el('span', { class: 'badge badge-warning' }, t('characters.needsUpdatingBadge')) : null,
+  character.dead ? el('span', { class: 'badge badge-warning' }, t('characters.dead')) : null,
+  character.down ? el('span', { class: 'badge badge-warning' }, t('characters.down')) : null,
+  statusBadge(character),
+];
+
 /**
- * The adventure page's list of characters, with the viewer's way into the character builder; a player whose character is dead builds a new
- * one (#14). A player without any is led there from the top of the page instead. <run> (the host's only) lets the host decide whether a departed
- * player's character is written out or an NPC.
+ * The setup's list of characters, with the host's way into the character builder; once the adventure has started, group.js shows them with their
+ * players. <run> lets the host decide whether a departed player's character is written out or an NPC (#14).
  */
-export function charactersPanel(adventure, characters, me, run = null) {
-  const mine = characters.find((c) => c.player?.id === me.id);
-  const isHost = adventure.role === 'host';
+export function charactersPanel(adventure, characters, me, run) {
+  const mine = characters.some((c) => c.player?.id === me.id);
+  // The host takes a place with their character.
   const full = adventure.players.length >= adventure.maxPlayers;
-  const finished = adventure.state === 'finished';
-  // The host takes a place with their first character only; a dead character's player keeps theirs.
-  const canBuild = !finished && (mine ? mine.dead : isHost && !full);
-  // Max players can only be raised in Setup, so only there does the "full" hint suggest it.
-  const fullHint = adventure.state === 'setup' ? 'characters.hostFullHint' : 'characters.hostFullLaterHint';
   return el('section', { class: 'card' },
     el('h2', {}, t('characters.title')),
     characters.length === 0
       ? el('p', { class: 'muted' }, t('characters.none'))
       : el('ul', { class: 'people character-list' }, characters.map((c) => el('li', {},
-        el('span', { class: 'character-line' },
-          el('a', { class: 'character-name', href: sheetUrl(adventure.id, c.id) }, c.name),
-          c.concept ? el('span', { class: 'muted' }, c.concept) : null),
-        el('span', { class: 'adventure-meta' },
-          c.attributesNeedUpdating ? el('span', { class: 'badge badge-warning' }, t('characters.needsUpdatingBadge')) : null,
-          c.dead ? el('span', { class: 'badge badge-warning' }, t('characters.dead')) : null,
-          c.down ? el('span', { class: 'badge badge-warning' }, t('characters.down')) : null,
-          statusBadge(c),
-          playerLabel(c, me),
-          isHost ? departureToggle(adventure.id, c, run) : null)))),
-    isHost && characters.some((c) => c.departureOpen) ? el('small', { class: 'hint' }, t('characters.departureHint')) : null,
-    canBuild ? el('div', { class: 'actions' },
-      el('a', { class: 'btn btn-primary', href: builderUrl(adventure.id) }, t(mine ? 'characters.buildNew' : 'characters.build'))) : null,
-    !mine && isHost && !finished ? el('small', { class: 'hint' }, t(full ? fullHint : 'characters.hostBuildHint')) : null);
+        characterLine(adventure.id, c),
+        el('span', { class: 'adventure-meta' }, ...characterBadges(c), playerLabel(c, me), departureToggle(adventure.id, c, run))))),
+    characters.some((c) => c.departureOpen) ? el('small', { class: 'hint' }, t('characters.departureHint')) : null,
+    mine || full ? null : el('div', { class: 'actions' }, el('a', { class: 'btn btn-primary', href: builderUrl(adventure.id) }, t('characters.build'))),
+    mine ? null : el('small', { class: 'hint' }, t(full ? 'characters.hostFullHint' : 'characters.hostBuildHint')));
 }
 
 const detailsOf = ({ name, concept, appearance, background }) => ({ name, concept, appearance, background });
