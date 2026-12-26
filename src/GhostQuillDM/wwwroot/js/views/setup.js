@@ -78,7 +78,6 @@ export async function setupView(app, id, step, loaded = null) {
   const page = { app, id, step, ...(loaded ?? await loadAdventure(app, id)) };
   if (!isHostsSetup(page.adventure)) return adventureView(app, id, { loaded: page });
   const answers = answerBar();
-  const { status } = answers;
   const content = el('div', { class: 'stack' });
   const list = stepList(page);
   const title = el('p', { class: 'setup-title' });
@@ -97,10 +96,15 @@ export async function setupView(app, id, step, loaded = null) {
   // The adventure's page, once it stands here instead.
   let instead = null;
   let saves = 0;
+  // The note about a step that was not saved, `{ step, take }`, while it is not.
+  let missed = null;
   let left = false;
 
   page.answers = answers;
-  page.status = status;
+  page.tellNotSaved = (failed) => {
+    missed?.take();
+    missed = { step: failed.step, take: answers.keep(notSaved(failed)) };
+  };
   /** Whether the host is still on this page. While the next one loads this one stands, but what an answer brings is no longer for here. */
   page.isHere = () => {
     const at = stepAt(location.hash);
@@ -113,6 +117,9 @@ export async function setupView(app, id, step, loaded = null) {
     if (bibleUnsaved(page.adventure)) unsaved.push(t('bible.title'));
     const text = saves > 0 ? t('setup.saving') : unsaved.length === 0 ? t('setup.allSaved') : t('setup.unsaved', { names: unsaved.join(', ') });
     if (saveState.textContent !== text) saveState.textContent = text;
+    if (saves > 0 || !missed || hasUnsaved(id, missed.step)) return;
+    missed.take();
+    missed = null;
   };
   /** Says that something is being saved until `save` is done, and returns it. */
   page.saving = async (save) => {
@@ -156,24 +163,24 @@ export async function setupView(app, id, step, loaded = null) {
     page.changed();
   };
   /**
-   * Shows the step again as it is now, and says what was done; false as `page.load`. The button that did it may be gone, so the focus goes to the
+   * Shows the step again as it is now, and lets `say` tell what was done; false as `page.load`. The button that did it may be gone, so the focus goes to the
    * heading.
    */
-  page.reload = async (note = null) => {
+  page.reload = async (say = () => {}) => {
     if (!(await page.load())) return false;
     page.show();
-    if (note) answers.show(note);
+    say();
     focusHeading(content);
     return true;
   };
   /** Runs a host action of the panels shared with the adventure's page. */
   page.run = async (action, note) => {
-    status.replaceChildren();
+    const answer = answers.begin();
     try {
       await action();
-      await page.reload(message('success', note));
+      await page.reload(() => answer.worked(note));
     } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
+      answer.refused(error);
     }
   };
 
@@ -184,14 +191,14 @@ export async function setupView(app, id, step, loaded = null) {
   view.shown = () => {
     onScreen = true;
     const failed = takeFailure();
-    if (failed?.id === id) status.append(notSaved(failed));
+    if (failed?.id === id) page.tellNotSaved(failed);
     document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
     // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
     watch = watchRequests(app, id, () => page.adventure, (changes) => {
       page.adventure = { ...page.adventure, ...changes };
       if (requests) holdView(requests.node, () => requests.update(page.adventure));
       page.changed();
-    }, status);
+    }, answers);
   };
   view.cleanup = () => {
     left = true;
@@ -310,6 +317,7 @@ function stepForm(page, title, intro, fields, body, { hold = () => false, helper
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (sending) return;
+    page.answers.begin();
     formStatus.replaceChildren();
     if (!allRight(fields)) return;
     if (hold()) return;
@@ -513,6 +521,7 @@ function attributesBlock(page) {
     }
 
     async function save() {
+      page.answers.begin();
       status.replaceChildren();
       fields.forEach((f) => f.say(null));
       try {
@@ -595,14 +604,14 @@ function startStep(page) {
 
   async function saveAll() {
     save.disabled = true;
-    page.status.replaceChildren();
+    const answer = page.answers.begin();
     const failed = await page.saving(saveSteps(id, (saved) => { if (saved === 'story') storySending(id); }));
     try {
       // Said here, so not on the next page.
-      if (await page.reload(failed ? notSaved(failed) : message('success', t('setup.allSaved')))) takeFailure();
+      if (await page.reload(() => (failed ? page.tellNotSaved(failed) : answer.worked(t('setup.allSaved'))))) takeFailure();
     } catch (error) {
       save.disabled = false;
-      page.status.replaceChildren(message('error', errorText(error.code)));
+      answer.refused(error);
     }
   }
 
@@ -610,6 +619,7 @@ function startStep(page) {
   async function begin() {
     if (start.disabled) return;
     start.disabled = true;
+    page.answers.begin();
     warning.replaceChildren();
     try {
       if (!(await page.load())) return;
@@ -649,7 +659,7 @@ function startStep(page) {
       el('div', { class: 'actions' }, start)),
     stepNav(page),
     el('details', { class: 'setup-more' }, el('summary', {}, t('setup.more')),
-      el('div', { class: 'stack' }, usagePanel(id), exportPanel(adventure), deletePanel(id, page.status))),
+      el('div', { class: 'stack' }, usagePanel(id), exportPanel(adventure, page.answers), deletePanel(id, page.answers))),
   ] };
 }
 

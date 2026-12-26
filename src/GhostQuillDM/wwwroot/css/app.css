@@ -327,20 +327,20 @@ a.adventure-title:hover { color: var(--accent); }
 .part > details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* How an action went (#130, answers.js): a bar at the lower edge of the screen, so that it is seen wherever the user is. It lies over the page and moves
-   nothing; the page has free room at its end, where the bar covers nothing. */
-.adventure-page, .setup { padding-bottom: 3rem; }
+   nothing. At its end the page has as much free room as the bar needs (--answer-room, set there), so what is last can be scrolled free of it. */
+.adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }
 .answer-bar { position: fixed; z-index: 9; inset: auto 0 0; padding: 0 1rem; pointer-events: none; }
 .answer-box {
   pointer-events: auto; display: flex; align-items: center; gap: 0.5rem; max-width: 40rem; margin: 0 auto calc(0.6rem + env(safe-area-inset-bottom, 0px));
   padding: 0.35rem 0.5rem 0.35rem 0.35rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 2px 14px rgb(0 0 0 / 25%);
 }
 .answer-box:has(> .answer:empty) { display: none; }
-.answer { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.answer { flex: 1; min-width: 0; display: grid; gap: 0.35rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .answer .msg { margin: 0; }
 .answer-box .icon-btn { flex: none; }
 .answer-box .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* What gets the focus must not end up under it. */
-html:has(.answer .msg) { scroll-padding-bottom: 6rem; }
+html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 0.75rem); }
 
 .code-input { font-family: var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
 

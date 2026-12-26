@@ -141,6 +141,8 @@ public sealed class BrowserTab : IDisposable
 
         document.body = document.createElement('body');
         document.documentElement = document.createElement('html');
+        // The style of the whole page can hold values for the style sheet.
+        Object.assign(document.documentElement.style, { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } });
         document.visibilityState = 'visible';
         document.hasFocus = () => true;
         const documentListeners = {};
@@ -175,6 +177,8 @@ public sealed class BrowserTab : IDisposable
         globalThis.scrollBy = (x, y) => { globalThis.scrollY += y; };
         // Nothing has a size here: where the text stands is what FeedViewTests looks at.
         elements.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
+        // What is hidden has no box.
+        elements.getClientRects = function () { return this.isConnected && shown(this) ? [this.getBoundingClientRect()] : []; };
         document.querySelector = (selector) => document.body.querySelector(selector);
         globalThis.scrollTo = (x, y) => { globalThis.scrollY = y; };
         let hash = '';

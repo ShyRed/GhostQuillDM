@@ -193,7 +193,11 @@ public sealed class AdventureStore(Db db)
                      AND NOT EXISTS (SELECT 1 FROM actions x WHERE x.round_id = cur.id AND x.kind = 'action'),
                    tr.number, td.attempt, td.id IS NOT NULL AND tr.final_dm_turn_id IS NULL, cur.id,
                    (SELECT MAX(r.requested_at) FROM join_requests r WHERE r.adventure_id = a.id),
-                   EXISTS (SELECT 1 FROM characters c WHERE c.adventure_id = a.id AND c.user_id = $user)
+                   EXISTS (SELECT 1 FROM characters c WHERE c.adventure_id = a.id AND c.user_id = $user),
+                   CASE WHEN a.host_id = $user THEN
+                     (SELECT GROUP_CONCAT(p.user_id || ':' || COALESCE(c.id, ''))
+                      FROM adventure_players p LEFT JOIN characters c ON c.adventure_id = p.adventure_id AND c.user_id = p.user_id
+                      WHERE p.adventure_id = a.id) END
             FROM adventures a JOIN users u ON u.id = a.host_id
             LEFT JOIN rounds cur ON cur.id = (SELECT n.id FROM rounds n WHERE n.adventure_id = a.id ORDER BY n.number DESC LIMIT 1)
             LEFT JOIN dm_turns td ON td.id = (SELECT d.id FROM rounds r JOIN dm_turns d ON d.round_id = r.id
@@ -221,10 +225,16 @@ public sealed class AdventureStore(Db db)
                 NewestJoinRequestAt: reader.GetNullableString(18) is { } newest ? ParseTime(newest) : null,
                 HasCharacter: reader.GetBoolean(19),
                 CreatedAt: ParseTime(reader.GetString(9)),
-                Attention: Attention(reader, state)));
+                Attention: Attention(reader, state),
+                Players: AdventureText.ParseRole(reader.GetString(4)) == AdventureRole.Host ? PlayerMarks(reader.GetNullableString(20)) : null));
         }
         return list;
     }
+
+    /// <summary>Reads the players of <see cref="ListForUserAsync"/>, <c>player:character</c> each, the second empty for one without a character.</summary>
+    private static List<PlayerMark> PlayerMarks(string? marks) =>
+        [.. (marks ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Select(mark => mark.Split(':')).Select(ids =>
+            new PlayerMark(long.Parse(ids[0], CultureInfo.InvariantCulture), ids[1] == "" ? null : long.Parse(ids[1], CultureInfo.InvariantCulture))).OrderBy(mark => mark.Id)];
 
     /// <summary>
     /// Reads <see cref="AdventureAttention"/> from the columns of <see cref="ListForUserAsync"/>, from 10 on. The player phase is open when the
