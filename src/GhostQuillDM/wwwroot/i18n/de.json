@@ -1199,5 +1199,5 @@
   "firstSteps.people.newcomers": "Wer neu ist, kann sich mit diesem Link auch registrieren. Erst schaltet ihn ein Admin frei, dann bestätigt ihn der Host.",
   "firstSteps.toSettings": "Zu den Einstellungen",
   "firstSteps.toStart": "Zur Startseite",
-  "invite.onlyHere": "Du hast die App unter einer Adresse geöffnet, die nur auf diesem Computer funktioniert. Öffne sie unter dem Namen oder der IP-Adresse dieses Computers, bevor du andere einlädst."
+  "invite.onlyHere": "Die App ist unter einer Adresse geöffnet, die nur auf diesem Computer funktioniert. Öffne sie zum Einladen unter dem Namen oder der IP-Adresse dieses Computers."
 }
