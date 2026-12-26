@@ -1742,6 +1742,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.Contains(".answer-bar { position: fixed;", css, StringComparison.Ordinal);
         Assert.Contains(".answer-box:has(> .answer:empty) { display: none; }", css, StringComparison.Ordinal);
         Assert.Contains(".adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
+        Assert.Contains(".topbar:has(> .menu-button[aria-expanded=\"true\"]) { z-index: 12; }", css, StringComparison.Ordinal);
         // Lying over the header, it stands at the very top: the gap between the parts of the page is not for it.
         Assert.Contains(".adventure-page > :not(:first-child, :empty, .answer-bar) { margin-top: 1rem; }", css, StringComparison.Ordinal);
     }
