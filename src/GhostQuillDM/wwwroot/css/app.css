@@ -125,6 +125,8 @@ a { color: var(--accent); }
 .menu { display: contents; }
 .menu-button { display: none; }
 @media (max-width: 960px) {
+  /* What is in the header and the menu never has to be scrolled to: without this the browser would move the page below it. */
+  html:has(.topbar:focus-within) { scroll-padding-top: 0; }
   .topbar { padding-block: calc(0.35rem + env(safe-area-inset-top, 0px)) 0.35rem; }
   .brand { padding-block: 0.8rem; }
   .menu-button {
