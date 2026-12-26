@@ -2,7 +2,7 @@ import { api, FALLBACK } from '../api.js';
 import { copyText } from '../copy.js';
 import { announce, confirmButton, el, field, holdFocus, holdView, keyedRows, message } from '../dom.js';
 import { dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
-import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, language, plural, t } from '../i18n.js';
 import { inviteLink, onlyHereText } from '../invite.js';
 import { askAdventure, newestOf } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
@@ -50,9 +50,9 @@ export function adventureList(adventures) {
       roleBadge(a.role),
       badge('state', t(`adventures.state.${a.state}`)),
       el('span', {}, t(`adventures.language.${a.language}`)),
-      el('span', {}, t('adventures.players', { count: a.playerCount, max: a.maxPlayers })),
+      el('span', {}, plural('adventures.players', a.maxPlayers, { count: a.playerCount, max: a.maxPlayers })),
       a.role !== 'host' ? el('span', {}, t('adventures.hostedBy', { name: a.hostName })) : null,
-      a.joinRequestCount ? badge('pending', t('adventures.requestsWaiting', { count: a.joinRequestCount })) : null,
+      a.joinRequestCount ? badge('pending', plural('adventures.requestsWaiting', a.joinRequestCount, { count: a.joinRequestCount })) : null,
       // Informational only: the window closes by itself with the next round's first action.
       a.editWindow ? el('span', { class: 'edit-window-note' }, t('adventures.editWindow')) : null);
     const title = el('a', { class: 'adventure-title', href: a.role === 'requested' ? waitingUrl(a.id) : `#/adventures/${a.id}` }, a.title);
@@ -539,7 +539,7 @@ export function requestsPanel(adventure, run) {
   const heading = el('h2', {}, t('adventures.requestsTitle'));
   const none = el('p', { class: 'muted' }, t('adventures.requestsNone'));
   const list = el('ul', { class: 'people' });
-  const fullHint = el('small', { class: 'hint' }, t('adventures.fullHint'));
+  const fullHint = el('small', { class: 'hint' }, t(adventure.state === 'setup' ? 'adventures.fullHint' : 'adventures.fullRunning'));
   let full = false;
   const rows = keyedRows(list, (r) => `${r.userId} ${r.requestedAt}`, (r) => el('li', {},
     el('span', {}, el('strong', {}, r.username), el('small', { class: 'muted' }, ` · ${formatDate(r.requestedAt)}`)),

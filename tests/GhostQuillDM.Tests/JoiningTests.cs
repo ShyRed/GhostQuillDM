@@ -666,14 +666,17 @@ public sealed class JoiningTests : IAsyncLifetime
         var max = (await _table.Alice.GetAdventure(_table.Id)).MaxPlayers;
         (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { maxPlayers = new { from = max, to = 1 } })).EnsureSuccessStatusCode();
         var tab = await OpenHosts(started);
-        Assert.Contains(T("adventures.fullHint"), tab.Page);
+        // Only the setup can still raise the number of players.
+        var full = T(started ? "adventures.fullRunning" : "adventures.fullHint");
+        Assert.Contains(full, tab.Page);
+        Assert.DoesNotContain(T(started ? "adventures.fullHint" : "adventures.fullRunning"), tab.Page);
         Assert.False(tab.Offers(T("adventures.approve")));
 
         (await _table.Bob.PostAsync($"/api/adventures/{_table.Id}/leave", null)).EnsureSuccessStatusCode();
         tab.PassSeconds();
 
         Assert.True(tab.Offers(T("adventures.approve")));
-        Assert.DoesNotContain(T("adventures.fullHint"), tab.Page);
+        Assert.DoesNotContain(full, tab.Page);
         // Then the page knows it, and asks for the list only.
         var asked = Requests(tab, $"GET /api/adventures/{_table.Id}");
         tab.PassSeconds();
@@ -1315,7 +1318,7 @@ public sealed class JoiningTests : IAsyncLifetime
 
         await _table.Alice.ConfigureOk(_table.Id, maxPlayers: 1);
         tab.PassSeconds();
-        Assert.Contains(T("join.full", ("count", "1"), ("max", "1")), tab.Page);
+        Assert.Contains(T("join.full.one", ("count", "1"), ("max", "1")), tab.Page);
 
         var late = Open(await Link(), dave);
         late.Press(T("adventures.joinSubmit"));

@@ -2,7 +2,7 @@ import { api, ApiError } from '../api.js';
 import { deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, focusLost, holdStill, holdWriting, message } from '../dom.js';
 import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
-import { errorText, formatTime, t } from '../i18n.js';
+import { errorText, formatTime, plural, t } from '../i18n.js';
 import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
@@ -975,7 +975,7 @@ export function storyPanel(adventure, tell = () => {}) {
   function codexText(data) {
     switch (data.entry) {
       case 'card': return t('story.codexCard', { name: data.name });
-      case 'chapter': return t('story.codexChapter', { first: data.firstRound, last: data.lastRound });
+      case 'chapter': return plural('story.codexChapter', data.lastRound - data.firstRound + 1, { first: data.firstRound, last: data.lastRound });
       case 'synopsis': return t('story.codexSynopsis');
       default: return t('story.codexChanged');
     }
@@ -1491,7 +1491,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     function updateCount() {
       const limit = round?.actionReadLimit;
       const used = length(area.value);
-      count.textContent = limit != null ? t('phase.counter', { count: used, max: limit }) : t('phase.condensed.length', { count: used });
+      count.textContent = limit != null ? t('phase.counter', { count: used, max: limit }) : plural('phase.condensed.length', used, { count: used });
       count.classList.toggle('over', limit != null && used > limit);
     }
     const editor = { round: round.round, form: node, known: shorterOf(round), updateCount, busy: () => save.disabled };

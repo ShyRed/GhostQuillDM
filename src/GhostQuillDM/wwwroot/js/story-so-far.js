@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { el, message } from './dom.js';
-import { errorText, t } from './i18n.js';
+import { chapterRounds, errorText, t } from './i18n.js';
 
 // With fewer rounds above the page's own, the story's button for earlier rounds is enough.
 const MANY_ROUNDS = 10;
@@ -66,7 +66,7 @@ export function storySoFar(adventureId, { showFrom, change }) {
         codex.synopsis ? el('p', { class: 'so-far-synopsis' }, codex.synopsis.text) : '',
         ...readFrom(0, t('soFar.beginning')),
         el('ul', { class: 'so-far-chapters' }, story.chapters.toReversed().map((c) => el('li', {},
-          el('p', { class: 'so-far-chapter' }, name(c), ' ', el('span', { class: 'muted' }, t('codex.chapterRounds', { first: c.firstRound, last: c.lastRound }))),
+          el('p', { class: 'so-far-chapter' }, name(c), ' ', el('span', { class: 'muted' }, chapterRounds(c.firstRound, c.lastRound))),
           c.closed && summaries.get(c.firstRound) ? el('p', { class: 'so-far-summary' }, summaries.get(c.firstRound)) : null,
           readFrom(c.firstRound, c.firstRound === 0 ? t('soFar.fromOpening') : t('soFar.from', { round: c.firstRound }))))));
     } catch (error) {

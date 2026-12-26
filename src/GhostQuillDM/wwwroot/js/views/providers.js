@@ -1,7 +1,7 @@
 import { api, ApiError } from '../api.js';
 import { announce, confirmButton, el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, dropDrafts, hasDraft, keepDraft, waitingDrafts } from '../drafts.js';
-import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
 import { afterFirstProvider } from './first-steps.js';
 import { usageLoader, usageTotal } from './usage.js';
@@ -478,7 +478,7 @@ function providerName(row) {
 function providerUsage(report) {
   const num = (value) => el('td', { class: 'num' }, formatNumber(value));
   const intro = el('p', { class: 'muted' },
-    t('usage.providersIntro', { days: formatNumber(report.retentionDays), since: formatDate(report.since) }));
+    plural('usage.providersIntro', report.retentionDays, { days: formatNumber(report.retentionDays), since: formatDate(report.since) }));
   const table = report.providers.length === 0
     ? el('p', { class: 'muted' }, t('usage.providersNone'))
     : el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
@@ -517,8 +517,8 @@ export function calibrationLines(provider) {
   const list = provider.calibrations ?? [];
   if (list.length === 0) return el('p', { class: 'muted' }, t('providers.calibrationNone'));
   return el('ul', { class: 'plain-list' }, list.map((c) => el('li', { class: 'muted' }, c.promptCharsPerToken == null
-    ? t('providers.calibrationReset', { model: c.model, language: t(`adventures.language.${c.language}`), overflows: formatNumber(c.overflows) })
-    : t('providers.calibrationLine', {
+    ? plural('providers.calibrationReset', c.overflows, { model: c.model, language: t(`adventures.language.${c.language}`), overflows: formatNumber(c.overflows) })
+    : plural('providers.calibrationLine', c.promptSamples, {
       model: c.model, language: t(`adventures.language.${c.language}`), ratio: formatNumber(Math.round(c.promptCharsPerToken * 100) / 100),
       calls: formatNumber(c.promptSamples),
     }))));

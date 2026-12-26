@@ -67,7 +67,7 @@ public sealed class AdminToolingUiTests
 
     [Theory]
     [InlineData("en", "Chapter after at most (rounds)", "(2–100; default 10)", "Keep call log entries for (days)")]
-    [InlineData("de", "Kapitel nach spätestens (Runden)", "(2–100; Standard 10)", "Aufrufprotokoll aufbewahren (Tage)")]
+    [InlineData("de", "Kapitel endet spätestens nach (Runden)", "(2–100; Standard 10)", "Aufrufprotokoll aufbewahren (Tage)")]
     public void The_settings_screen_shows_every_setting_with_its_value_and_description(string language, string chapter, string chapterRange, string retention)
     {
         var html = Run(language, "return (await settingsView()).html();", SettingsReply);

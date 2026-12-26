@@ -4,7 +4,7 @@
 // is model or player text, so it is set as text, never as Markdown or HTML.
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { chapterRounds, errorText, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
 
 /** A translated label for a value the server sends, or the value itself if the UI has no text for it. */
@@ -19,7 +19,7 @@ export function rebuildButton(adventureId, status, done) {
   return confirmButton(t('memory.rebuild'), t('memory.rebuildConfirm'), async () => {
     try {
       const result = await api('POST', `/api/admin/adventures/${adventureId}/memory/rebuild`, {});
-      status.replaceChildren(message('success', t('memory.rebuiltFrom', { rounds: result.rounds, from: result.fromRound })));
+      status.replaceChildren(message('success', plural('memory.rebuiltFrom', result.rounds, { rounds: result.rounds, from: result.fromRound })));
       await done?.();
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
@@ -69,7 +69,7 @@ function chaptersCard(memory, opened) {
       [...memory.chapters].reverse().map((c) => el('li', { class: 'memory-chapter' },
         el('div', { class: 'memory-head' },
           el('strong', {}, t('memory.chapter', { number: c.number })),
-          el('span', { class: 'muted' }, t('memory.chapterRounds', { first: c.firstRound, last: c.lastRound })),
+          el('span', { class: 'muted' }, chapterRounds(c.firstRound, c.lastRound)),
           el('span', { class: 'badge badge-state' }, label('memory.closedBy', c.closedBy)),
           pinnedBadge(c.pinned)),
         c.summary ? el('p', {}, c.summary) : el('p', { class: 'muted' }, t('memory.chapterNoSummary'))))));
@@ -151,7 +151,7 @@ function cardItem(card, facts, opened) {
       card.pinned.length > 0 ? [' · ', t('memory.card.pinnedFields', { fields: card.pinned.map((f) => label('memory.field', f)).join(', ') })] : null),
     card.notes.length === 0 ? null : el('ol', { class: 'memory-history' }, card.notes.map((note) => el('li', {},
       el('span', { class: 'muted' }, `${t('memory.round', { round: note.round })}: `), note.text, ' ', visibilityBadge(note.visibility)))),
-    folding(opened, `history-${card.id}`, t('memory.card.history', { count: card.history.length }),
+    folding(opened, `history-${card.id}`, plural('memory.card.history', card.history.length, { count: card.history.length }),
       el('ol', { class: 'memory-history' }, card.history.map(historyItem))),
     about.length === 0 ? null : folding(opened, `facts-${card.id}`, t('memory.card.facts', { count: about.length }),
       el('ul', { class: 'memory-history' }, about.map((f) => el('li', {},
@@ -173,7 +173,7 @@ function roundCard(round, memories, cards) {
     el('div', { class: 'memory-head' },
       el('h3', {}, t('memory.round', { round: round.round })),
       round.sceneEnded ? el('span', { class: 'badge badge-state' }, t('memory.sceneEnded')) : null,
-      round.dropped > 0 ? el('span', { class: 'badge badge-warning' }, t('memory.dropped', { count: round.dropped })) : null),
+      round.dropped > 0 ? el('span', { class: 'badge badge-warning' }, plural('memory.dropped', round.dropped, { count: round.dropped })) : null),
     summary ? el('p', {}, summary.text, ' ', el('span', { class: 'badge' }, t('memory.importance', { importance: summary.importance }))) : null,
     facts.length > 0 ? el('ul', { class: 'memory-list' }, facts.map((fact) => factItem(fact, cards))) : null);
 }

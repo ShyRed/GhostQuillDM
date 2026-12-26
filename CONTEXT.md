@@ -417,3 +417,28 @@ _Avoid_: Backup (that is the whole server's database), dump, download
 **Backup**:
 A consistent copy of the server's database that an admin takes with "Backup now" while the server keeps running, kept in the backups folder of the data directory. It does not include the keys folder that decrypts stored API keys.
 _Avoid_: Snapshot, dump, export (an export is one adventure's story or data)
+
+## German words
+
+The words the German UI and the export use for these things, one per thing. A test (`GermanWordingTests`) reads the last column and fails when a German text has a word that begins like one of them; a text that means something else by it is named there as an exception. The DM's prompt templates have words of their own.
+
+| Thing | German | Given up |
+| --- | --- | --- |
+| DM | DM; "Dungeon Master (DM)" where the app introduces it | Spielleiter |
+| Character | Charakter; "Spielercharakter" only beside an NPC | Figur, Spielerfigur, Nichtspielerfigur |
+| NPC | "Nichtspielercharakter (NSC)" in a sentence that explains; NSC on badges, in lists and on buttons | Nichtspielerfigur |
+| Player | Spieler | Spielerin, Spielende, spielende Person |
+| Max players | maximale Spielerzahl, short "Max. Spieler" | Höchstzahl |
+| User | Benutzer | Nutzer |
+| Group | Gruppe; "Runde" is only a round | Spielrunde |
+| Faction | Fraktion, never "Gruppe" | |
+| Action | Handlung | Aktion, Spieleraktion |
+| Condensed action | kürzere Fassung, kürzen | verdicht |
+| Down | kampfunfähig | zu Boden |
+| Written out | aus der Geschichte geschrieben | ausgeschrieben, ausschreiben |
+| Final | endgültig | final |
+| Mechanics | Spielmechanik; "mechanische Tags" for the tags | Mechanik |
+| Lines, veils | "Kommt nie vor (Lines)", "Nur abseits der Szene (Veils)"; "Grenzen" for both together | Schleier |
+| Join request | Beitrittsanfrage, den Beitritt anfragen | um Beitritt |
+| Provider | Anbieter | Provider |
+| Token cap | Token-Grenze | Token-Limit |

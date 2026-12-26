@@ -4,7 +4,7 @@ import { answerBar } from '../answers.js';
 import { api } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, field, focusLost, headerEdge, holdFocus, holdOneOf, holdView, keptParts, message, place } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, plural, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup } from '../settings-draft.js';
@@ -418,7 +418,7 @@ function chapterPart(id, answers) {
  */
 export function chapterFacts(chapter, end) {
   return [
-    el('p', {}, t('chapter.open', { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
+    el('p', {}, plural('chapter.open', chapter.rounds, { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
     el('p', { class: 'muted' }, t('chapter.hint', { fallback: chapter.fallbackRounds })),
     chapter.endsWith != null
       ? message('info', t('chapter.ending', { round: chapter.endsWith }))
