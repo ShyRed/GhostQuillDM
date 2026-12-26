@@ -125,7 +125,7 @@ public sealed record AdventureResponse(
 /// join gets neither: the adventure's progress is none of their business yet. For the host only: <see cref="JoinRequestCount"/>,
 /// <see cref="Needs"/> (what waits for them, <see cref="HostNeeds"/>) and <see cref="EditWindow"/> (the latest DM turn may still be regenerated
 /// or edited; shown quietly, it needs nobody), and <see cref="NewestJoinRequestAt"/>, which with the count tells an open page that the requests
-/// changed. For a player only: <see cref="NeedsCharacter"/>, they have none yet and can still build one (the host need not play).
+/// changed, and <see cref="Players"/>, from which it sees that somebody came, went or built a character. For a player only: <see cref="NeedsCharacter"/>, they have none yet and can still build one (the host need not play).
 /// </summary>
 public sealed record AdventureListItem(
     long Id,
@@ -143,7 +143,8 @@ public sealed record AdventureListItem(
     bool? EditWindow,
     TurnMarker? Turn,
     bool? NeedsCharacter,
-    DateTimeOffset? NewestJoinRequestAt)
+    DateTimeOffset? NewestJoinRequestAt,
+    List<PlayerMark>? Players)
 {
     public static AdventureListItem From(AdventureSummary s)
     {
@@ -158,7 +159,8 @@ public sealed record AdventureListItem(
             isHost ? attention.EditWindow : null,
             plays ? attention.Turn : null,
             s.Role == AdventureRole.Player ? !s.HasCharacter && s.State != AdventureState.Finished : null,
-            isHost ? s.NewestJoinRequestAt : null);
+            isHost ? s.NewestJoinRequestAt : null,
+            isHost ? s.Players : null);
     }
 }
 

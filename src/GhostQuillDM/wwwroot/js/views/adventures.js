@@ -239,23 +239,24 @@ export async function loadAdventure(app, id) {
   return { adventure, providers, characters, round };
 }
 
-/** Deletes the adventure for good, after a second click; a refusal is said in `status`. `heading` names it. */
-export function deleteParts(id, status, heading) {
+/** Deletes the adventure for good, after a second click; a refusal is said in the page's `answers`. `heading` names it. */
+export function deleteParts(id, answers, heading) {
   return [
     el(heading, {}, t('adventures.deleteTitle')),
     el('p', { class: 'muted' }, t('adventures.deleteHint')),
     confirmButton(t('adventures.delete'), t('common.confirmDelete'), async () => {
+      const answer = answers.begin();
       try {
         await api('DELETE', `/api/adventures/${id}`);
         location.hash = '#/';
       } catch (error) {
-        status.replaceChildren(message('error', errorText(error.code)));
+        answer.refused(error);
       }
     }),
   ];
 }
 
-export const deletePanel = (id, status) => el('section', { class: 'card danger-zone' }, deleteParts(id, status, 'h2'));
+export const deletePanel = (id, answers) => el('section', { class: 'card danger-zone' }, deleteParts(id, answers, 'h2'));
 
 // The object URL of the newest export handed to the browser. iOS Safari reads it only once the user confirms the download, so it is revoked a
 // minute later, or when the next export starts, whichever comes first.
@@ -312,9 +313,9 @@ const ownClick = (event) => event.button !== 0 || ['ctrlKey', 'metaKey', 'shiftK
 
 /**
  * A link to an export: it works as a plain download (a long press, a modified click), and a plain click fetches it first to say why when it is
- * refused; a second click while that runs does nothing.
+ * refused; a second click while that runs does nothing. The answer stands in `note`, so nothing older stays in the page's `answers`.
  */
-function exportLink(className, href, label, note) {
+function exportLink(className, href, label, note, answers) {
   let running = false;
   return el('a', {
     class: className, href, download: true,
@@ -323,6 +324,7 @@ function exportLink(className, href, label, note) {
       event.preventDefault();
       if (running) return;
       running = true;
+      answers.begin();
       try {
         await saveExport(href, note);
       } finally {
@@ -337,7 +339,7 @@ function exportLink(className, href, label, note) {
  * holds everything, the campaign bible and every secret included (so the hint says so to a host who stays surprised). In any state; once the
  * adventure is finished the card stands first and the story is the primary download.
  */
-export function exportPanel(adventure) {
+export function exportPanel(adventure, answers) {
   const finished = adventure.state === 'finished';
   const base = `/api/adventures/${adventure.id}/export`;
   const note = el('div', { 'aria-live': 'polite' });
@@ -345,8 +347,8 @@ export function exportPanel(adventure) {
     el('h2', {}, t('export.title')),
     el('p', { class: 'muted' }, t(finished ? 'export.finishedIntro' : 'export.intro')),
     el('div', { class: 'actions' },
-      exportLink(finished ? 'btn btn-primary' : 'btn', `${base}/markdown`, t('export.story'), note),
-      exportLink('btn', `${base}/json`, t('export.data'), note)),
+      exportLink(finished ? 'btn btn-primary' : 'btn', `${base}/markdown`, t('export.story'), note, answers),
+      exportLink('btn', `${base}/json`, t('export.data'), note, answers)),
     el('small', { class: 'hint' }, t('export.hint')),
     note);
 }
@@ -354,9 +356,9 @@ export function exportPanel(adventure) {
 /**
  * The host's early warning (#19): when this adventure, as it is (its settings, characters and NPCs, its bible at its full share), needs more context
  * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is. `way()` makes the
- * way to where the provider is chosen, if the page has one.
+ * way to where the provider is chosen, if the page has one; `change(alter)` changes the page without moving what the user is at.
  */
-export function contextWarning(id, way = () => null) {
+export function contextWarning(id, way = () => null, change = null) {
   const node = el('div', { 'aria-live': 'polite' });
   let asked = 0;
   let shown = '';
@@ -379,7 +381,9 @@ export function contextWarning(id, way = () => null) {
     const said = kind && message(kind, text);
     const link = kind && way();
     if (link) said.append(' ', link);
-    holdView(node, () => node.replaceChildren(...(said ? [said] : [])));
+    const put = () => node.replaceChildren(...(said ? [said] : []));
+    if (change) change(put);
+    else holdView(node, put);
   };
   node.check();
   return node;
@@ -407,24 +411,27 @@ export function usagePanel(id, told = () => {}) {
 /**
  * The campaign bible, the DM's secret plan. Hidden until the host asks for it, so a host who plays can stay surprised; nothing is
  * loaded before that. The same goes for unsaved changes to it: the panel only says that there are some. In Setup
- * there is one only after a start that failed at the opening: it is kept for the next one.
+ * there is one only after a start that failed at the opening: it is kept for the next one. What goes wrong is said in
+ * the page's `answers`; opening and hiding it takes nothing away there but what the bible itself has said.
  */
-export function biblePanel(adventure) {
+export function biblePanel(adventure, answers) {
   const url = `/api/adventures/${adventure.id}/bible`;
   const key = `${adventure.id}/bible`;
   const body = el('div', { class: 'bible-body' });
-  const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
   const waiting = waitingDraft(key, () => load(edit));
   const section = el('section', { class: 'card bible' },
     el('h2', {}, t('bible.title')),
     el('p', { class: 'muted' }, t('bible.hint')),
-    waiting.node, status, body,
+    waiting.node, body,
     el('div', { class: 'actions' }, reveal));
 
+  // Takes away why the bible could not be shown.
+  let unsay = () => {};
+
   function hide() {
+    unsay();
     body.replaceChildren();
-    status.replaceChildren();
     reveal.textContent = t('bible.reveal');
     reveal.onclick = () => load();
     waiting.update();
@@ -432,12 +439,13 @@ export function biblePanel(adventure) {
 
   /** Asks for the bible and shows it, or opens the editor with it (`then`). */
   async function load(then = show) {
-    status.replaceChildren();
+    unsay();
+    const answer = answers.begin(false);
     try {
       const bible = await api('GET', url);
       (bible.status === 'done' ? then : show)(bible);
     } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
+      unsay = answer.refused(error);
     }
   }
 
@@ -477,17 +485,17 @@ export function biblePanel(adventure) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       save.disabled = true;
-      status.replaceChildren();
+      const answer = answers.begin();
       let saved = null;
       try {
         await draft.save(async (values) => { saved = await api('PUT', url, values); return { text: saved.text }; });
       } catch (error) {
-        status.replaceChildren(message('error', errorText(error.code)));
+        answer.refused(error);
       }
       save.disabled = false;
       if (!saved) return;
       show(saved);
-      status.replaceChildren(message('success', t('bible.saved')));
+      answer.worked(t('bible.saved'));
     });
     body.replaceChildren(form);
     waiting.hide();

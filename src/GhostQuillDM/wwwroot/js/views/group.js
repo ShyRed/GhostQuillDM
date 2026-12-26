@@ -1,8 +1,8 @@
 // The people of an adventure and their characters (docs/spec.md §3 and §8): the players on their own, as the setup shows them beside the list of
 // characters, and both in one list on the page of an adventure that has started (#126).
 import { api } from '../api.js';
-import { confirmButton, el, keyedRows, message } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { confirmButton, el, keptParts, keyedRows, place } from '../dom.js';
+import { t } from '../i18n.js';
 import { roleBadge } from './adventures.js';
 import { characterBadges, characterLine, departureToggle, playerLabel } from './characters.js';
 import { builderUrl } from './joining.js';
@@ -23,24 +23,34 @@ export function playersPanel(adventure, characters, run) {
     ...blockedList(adventure, run));
 }
 
-/** The host's kick for one player, folded away until opened: written out (the default) or NPC, an optional block, and a confirmation. */
+/**
+ * The host's kick for one player, folded away until opened: written out (the default) or NPC, an optional block, and a confirmation. `update(character)`
+ * tells which character they have by now; what the host has begun stays.
+ */
 function kickForm(adventure, player, character, run) {
   const name = `kick-${player.id}`;
   const choice = (value, label, checked) => el('label', { class: 'check' },
     el('input', { type: 'radio', name, value, checked }), el('span', {}, label));
+  const legend = el('legend', { class: 'field-label' });
+  const becomes = el('fieldset', { class: 'fieldset' }, legend,
+    choice('written_out', t('adventures.kickWrittenOut'), true), choice('npc', t('adventures.kickNpc'), false));
+  const update = (now) => {
+    becomes.hidden = !now;
+    legend.textContent = now ? t('adventures.kickCharacter', { name: now.name }) : '';
+  };
+  update(character);
   const block = el('input', { type: 'checkbox', name: `${name}-block` });
   const form = el('div', { class: 'kick-form' },
-    character ? el('fieldset', { class: 'fieldset' },
-      el('legend', { class: 'field-label' }, t('adventures.kickCharacter', { name: character.name })),
-      choice('written_out', t('adventures.kickWrittenOut'), true),
-      choice('npc', t('adventures.kickNpc'), false)) : null,
+    becomes,
     el('label', { class: 'check' }, block, el('span', {}, t('adventures.kickBlock'))),
     el('div', { class: 'actions' }, confirmButton(t('adventures.kick'), t('adventures.kickConfirm', { name: player.username }), () => {
-      const npc = form.querySelector(`input[name="${name}"]:checked`)?.value === 'npc';
+      const npc = !becomes.hidden && form.querySelector(`input[name="${name}"]:checked`)?.value === 'npc';
       run(() => api('POST', `/api/adventures/${adventure.id}/players/${player.id}/kick`, { npc, block: block.checked }),
         t('adventures.kicked', { name: player.username }));
     })));
-  return el('details', { class: 'kick' }, el('summary', {}, t('adventures.kickOpen')), form);
+  const node = el('details', { class: 'kick' }, el('summary', {}, t('adventures.kickOpen')), form);
+  node.update = update;
+  return node;
 }
 
 /** The users the host has blocked, each with the way back in; nothing while there are none. */
@@ -52,53 +62,65 @@ function blockedList(adventure, run) {
     el('p', { class: 'muted' }, t('adventures.blockedHint')),
     el('ul', { class: 'people' }, blocked.map((b) => el('li', {},
       el('span', {}, b.username),
-      el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
+      el('button', { type: 'button', class: 'btn btn-small', name: `unblock-${b.id}`, onclick: () => run(
         () => api('DELETE', `/api/adventures/${adventure.id}/blocks/${b.id}`), t('adventures.unblocked', { name: b.username })) },
       t('adventures.unblock'))))),
   ];
 }
 
-/** A player leaves the adventure, after a second click; a refusal is said in `status`. */
-function leaveBox(adventure, status) {
+/** A player leaves the adventure, after a second click; a refusal is said in the page's `answers`. */
+function leaveBox(adventure, answers) {
   return el('div', { class: 'leave-box' },
     el('p', { class: 'muted' }, t('adventures.leaveHint')),
     confirmButton(t('adventures.leave'), t('adventures.leaveConfirm'), async () => {
-      status.replaceChildren();
+      const answer = answers.begin();
       try {
         await api('POST', `/api/adventures/${adventure.id}/leave`);
         location.hash = '#/';
       } catch (error) {
-        status.replaceChildren(message('error', errorText(error.code)));
+        answer.refused(error);
       }
     }));
 }
 
 /**
  * The group (#126): everybody who plays with their character, then the characters without a player, with what the host and the user can do about each.
- * `update(adventure, characters)` brings it up to date; whoever is the same as before keeps their row, and with it what the host has begun there.
+ * `update(adventure, characters)` brings it up to date, also when somebody comes or goes elsewhere: only what is different is made anew, so what the
+ * host has begun and the focus stay.
  */
-export function groupPanel(me, run, status) {
+export function groupPanel(me, run, answers) {
   const heading = el('h2');
   const list = el('ul', { class: 'people group' });
   const none = el('p', { class: 'muted' }, t('adventures.playersNone'));
   const foot = el('div');
   let adventure = null;
-  let footShows = null;
 
-  const rows = keyedRows(list, (row) => JSON.stringify(row), ({ player, character, isHost, open }) => {
-    const hosted = adventure.role === 'host';
-    return el('li', {},
-      character ? characterLine(adventure.id, character)
-        : el('span', { class: 'character-line' }, el('span', { class: 'character-name' }, player.username), el('span', { class: 'muted' }, t('group.noCharacter'))),
-      el('span', { class: 'adventure-meta' },
+  /** One person's row, or that of a character without a player: who it is, what there is to know, and the host's kick, each as long as it is the same. */
+  function personRow() {
+    const row = el('li');
+    const once = keptParts();
+    row.update = ({ player, character, isHost, open }) => {
+      const hosted = adventure.role === 'host';
+      const line = once('line', character && [character.id, character.name, character.concept], () => (character ? characterLine(adventure.id, character)
+        : el('span', { class: 'character-line' }, el('span', { class: 'character-name' }, player.username), el('span', { class: 'muted' }, t('group.noCharacter')))));
+      const meta = once('meta', [character, isHost], () => el('span', { class: 'adventure-meta' },
         character ? [
           ...characterBadges(character), player?.id === me.id ? playerLabel(character, me) : null,
           player ? el('span', {}, t('characters.playedBy', { name: player.username })) : playerLabel(character, me),
         ] : null,
         isHost ? roleBadge('host') : null,
-        hosted && character ? departureToggle(adventure.id, character, run) : null),
-      hosted && open && player && !isHost ? kickForm(adventure, player, character, run) : null);
-  });
+        hosted && character ? departureToggle(adventure.id, character, run) : null));
+      const kick = hosted && open && player && !isHost
+        ? once('kick', null, () => kickForm(adventure, player, character, run), (node) => node.update(character)) : null;
+      place(row, [line, meta, kick].filter(Boolean));
+    };
+    return row;
+  }
+
+  // The id of a deleted user can be given to somebody else.
+  const rows = keyedRows(list, ({ player, character }) => (player ? `${player.id} ${player.username}` : `character ${character.id}`), personRow,
+    (row, item) => row.update(item));
+  const once = keptParts();
 
   /** What stands below the list: the way to the user's character, what may still be decided, who is blocked, and leaving. */
   function footNodes(mine, departing) {
@@ -107,21 +129,22 @@ export function groupPanel(me, run, status) {
     const full = adventure.players.length >= adventure.maxPlayers;
     // The host takes a place with their first character only; a dead character's player keeps theirs. A player without any is led on from the top.
     const canBuild = open && (mine ? mine.dead : isHost && !full);
-    const hint = (key) => el('small', { class: 'hint' }, t(key));
+    const blocked = isHost ? adventure.blocked ?? [] : [];
+    const build = mine ? 'characters.buildNew' : 'characters.build';
+    const hint = (key) => once(key, null, () => el('small', { class: 'hint' }, t(key)));
     return [
       isHost && departing ? hint('characters.departureHint') : null,
-      canBuild ? el('div', { class: 'actions' },
-        el('a', { class: 'btn', href: builderUrl(adventure.id) }, t(mine ? 'characters.buildNew' : 'characters.build'))) : null,
+      canBuild ? once('build', build, () => el('div', { class: 'actions' }, el('a', { class: 'btn', href: builderUrl(adventure.id) }, t(build)))) : null,
       !mine && isHost && open ? hint(full ? 'characters.hostFullLaterHint' : 'characters.hostBuildHint') : null,
       adventure.players.some((p) => p.id === adventure.host.id) ? null : hint('adventures.hostPlaysHint'),
-      ...(isHost ? blockedList(adventure, run) : []),
-      !isHost && open ? leaveBox(adventure, status) : null,
+      blocked.length > 0 ? once('blocked', blocked, () => el('div', {}, blockedList(adventure, run))) : null,
+      !isHost && open ? once('leave', null, () => leaveBox(adventure, answers)) : null,
     ].filter(Boolean);
   }
 
   function update(now, characters) {
     adventure = now;
-    const { players, maxPlayers, state, blocked, host } = adventure;
+    const { players, maxPlayers, state, host } = adventure;
     heading.textContent = t('group.title', { count: players.length, max: maxPlayers });
     none.hidden = players.length > 0;
     const open = state !== 'finished';
@@ -130,11 +153,7 @@ export function groupPanel(me, run, status) {
       ...characters.filter((c) => !c.player).map((character) => ({ player: null, character, isHost: false, open })),
     ]);
     const mine = characters.find((c) => c.player?.id === me.id);
-    const departing = characters.some((c) => c.departureOpen);
-    const shows = JSON.stringify([players, maxPlayers, open, blocked, mine?.dead, departing]);
-    if (shows === footShows) return;
-    footShows = shows;
-    foot.replaceChildren(...footNodes(mine, departing));
+    place(foot, footNodes(mine, characters.some((c) => c.departureOpen)));
   }
 
   return { node: el('section', { class: 'card' }, heading, none, list, foot), update };

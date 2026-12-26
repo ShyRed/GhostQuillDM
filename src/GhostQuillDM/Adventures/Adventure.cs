@@ -51,7 +51,8 @@ public sealed record JoinRequest(long UserId, string Username, DateTimeOffset Re
 
 /// <summary>
 /// An adventure as one user sees it in their adventure list. <see cref="NewestJoinRequestAt"/> and <see cref="JoinRequestCount"/> together tell
-/// that the waiting join requests changed. <see cref="HasCharacter"/>: the user has a character in it, also a dead one.
+/// that the waiting join requests changed. <see cref="HasCharacter"/>: the user has a character in it, also a dead one. <see cref="Players"/>: for the
+/// host only, else null.
 /// </summary>
 public sealed record AdventureSummary(
     long Id,
@@ -66,7 +67,11 @@ public sealed record AdventureSummary(
     DateTimeOffset? NewestJoinRequestAt,
     bool HasCharacter,
     DateTimeOffset CreatedAt,
-    AdventureAttention Attention);
+    AdventureAttention Attention,
+    List<PlayerMark>? Players);
+
+/// <summary>A player and the character they have now, by their ids: from these the host's open page sees that somebody came, went or built one.</summary>
+public sealed record PlayerMark(long Id, long? CharacterId);
 
 /// <summary>
 /// What one user's adventure list says about an adventure's newest round (#28): whether the user's character can act now and has not

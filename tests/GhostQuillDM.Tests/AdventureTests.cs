@@ -364,6 +364,39 @@ public sealed class AdventureTests : IDisposable
         Assert.Null((await Item(bob)).NewestJoinRequestAt);
     }
 
+    [Fact]
+    public async Task The_list_tells_only_the_host_who_is_in_the_group_with_which_character()
+    {
+        var (admin, adminMe) = await _app.Admin();
+        var (bob, bobMe) = await _app.ActiveUser(admin, "bob");
+        var (carol, carolMe) = await _app.ActiveUser(admin, "carol");
+        var (dave, _) = await _app.ActiveUser(admin, "dave");
+        var adventure = await admin.CreateAdventureOk();
+        async Task<AdventureListItem> Item(HttpClient who) => (await who.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!.Single();
+        Assert.Empty((await Item(admin)).Players!);
+
+        await carol.JoinOk(admin, adventure, carolMe);
+        await bob.JoinOk(admin, adventure, bobMe);
+        await Join(dave, adventure.InviteCode);
+        var mira = await bob.CreateCharacterOk(adventure.Id, CharacterApi.Mira());
+        Assert.Equal([new(bobMe.Id, mira.Id), new(carolMe.Id, null)], (await Item(admin)).Players!);
+        var corin = await admin.CreateCharacterOk(adventure.Id, CharacterApi.Mira("Corin"));
+        Assert.Equal([new(adminMe.Id, corin.Id), new(bobMe.Id, mira.Id), new(carolMe.Id, null)], (await Item(admin)).Players!.OrderBy(p => p.Id));
+
+        // Neither the players nor who only asks learns it, not even that there is something.
+        foreach (var who in new[] { bob, carol, dave })
+        {
+            Assert.DoesNotContain("\"players\"", await who.GetStringAsync("/api/adventures"));
+        }
+        // An admin who does not host sees it nowhere either.
+        var theirs = await bob.CreateAdventureOk("Embers");
+        await admin.JoinOk(bob, theirs, adminMe);
+        Assert.Null((await admin.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!.Single(a => a.Id == theirs.Id).Players);
+        // Somebody whose character lost its player is out.
+        (await admin.PostAsJsonAsync($"/api/adventures/{adventure.Id}/players/{bobMe.Id}/kick", new { npc = true, block = false })).EnsureSuccessStatusCode();
+        Assert.Equal([adminMe.Id, carolMe.Id], (await admin.GetFromJsonAsync<List<AdventureListItem>>("/api/adventures"))!.Single(a => a.Id == adventure.Id).Players!.Select(p => p.Id));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
