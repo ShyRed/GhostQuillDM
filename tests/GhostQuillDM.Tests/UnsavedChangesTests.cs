@@ -89,7 +89,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
                 var (_, carol) = (0, await _app.ActiveUser(_table.Admin, "carol"));
                 (await carol.Client.PostAsJsonAsync("/api/adventures/join", new { code = (await _table.Alice.GetAdventure(_table.Id)).InviteCode })).EnsureSuccessStatusCode();
                 // Another host action first, so the page shows the request; both rebuild it.
-                tab.Press("New code").Press("Approve");
+                tab.Unfold("Invite players").Press("New code").Press("Approve");
                 Assert.Contains("carol", tab.Page);
                 Assert.DoesNotContain("Approve", tab.Page);
                 return tab;
@@ -174,13 +174,13 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     public async Task A_note_is_not_read_out_again_when_the_page_is_rebuilt()
     {
         await StartedAsync();
-        var tab = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
+        var tab = Open(Adventure).Unfold("Campaign bible").Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
         tab.Heard();
         tab.Hash = "#/account";
         tab.Hash = Adventure;
         Assert.Equal(Waiting, tab.Heard());
 
-        tab.Press("New code");
+        tab.Unfold("Invite players").Press("New code");
 
         Assert.Equal((await _table.Alice.GetAdventure(_table.Id)).InviteCode, tab.Run("return document.getElementById('app').querySelector('.invite-code').textContent;"));
         Assert.DoesNotContain("unsaved", tab.Heard());
@@ -216,16 +216,13 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     public async Task The_bibles_note_is_read_out_only_while_its_editor_is_closed()
     {
         await StartedAsync();
-        var tab = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
+        var tab = Open(Adventure).Unfold("Campaign bible").Press("Show the campaign bible").Press("Edit").Type("bible", "The king drowned twice.");
         Assert.Equal(Unsaved, tab.Heard());
 
-        // The page is rebuilt under the open editor, which is there again once the server has sent the bible.
-        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/bible';");
+        // A host action leaves the open editor as it is.
         tab.Press("Pause");
-        Assert.DoesNotContain(Waiting, tab.Heard());
-        tab.Run("release();");
+        Assert.Equal("The adventure is paused.", tab.Heard());
         Assert.Equal("The king drowned twice.", tab.Value("bible"));
-        Assert.Equal(Back, tab.Heard());
 
         tab.PressIn("bible", "Back");
         Assert.Equal(Waiting, tab.Heard());
@@ -382,7 +379,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
     public async Task The_bibles_text_is_kept_and_stays_hidden_until_the_host_asks_for_it(string how)
     {
         await StartedAsync();
-        var tab = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "SECRET-EDIT: the king drowned twice.");
+        var tab = Open(Adventure).Unfold("Campaign bible").Press("Show the campaign bible").Press("Edit").Type("bible", "SECRET-EDIT: the king drowned twice.");
 
         tab = await Rebuild(tab, how);
 
@@ -395,11 +392,11 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         }
         else
         {
-            // Rebuilt under the open editor by something else on the page: the editor is there again, but does not take the focus.
-            Assert.Equal("undefined", tab.Run("return document.activeElement?.attributes.name === 'bible' && document.activeElement.isConnected || undefined;"));
+            // Something else on the page: the open editor stays as it is, with the focus in it.
+            Assert.Equal("bible", tab.Run("return document.activeElement?.attributes.name;"));
         }
         Assert.Equal("SECRET-EDIT: the king drowned twice.", tab.Value("bible"));
-        Assert.Contains(Back, tab.Page);
+        Assert.Contains(how == "host action" ? Unsaved : Back, tab.Page);
         Assert.DoesNotContain(Waiting, tab.Page);
         Assert.Equal(Bible, (await BibleAsync()).Text);
 
@@ -463,7 +460,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         Assert.Empty(sheet.SessionStorage);
 
         await StartedAsync();
-        var bible = Open(Adventure).Press("Show the campaign bible").Press("Edit");
+        var bible = Open(Adventure).Unfold("Campaign bible").Press("Show the campaign bible").Press("Edit");
         DiscardIn(bible.Type("bible", "Nothing."));
         Assert.Equal(Bible, bible.Value("bible"));
         Assert.Empty(bible.SessionStorage);
@@ -801,7 +798,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
         Assert.Equal(0, Assert.Single(await _table.Bob.Characters(_table.Id)).Attributes[2].Value);
 
         await StartedAsync();
-        var bible = Open(Adventure).Press("Show the campaign bible").Press("Edit").Type("bible", "Typed here.");
+        var bible = Open(Adventure).Unfold("Campaign bible").Press("Show the campaign bible").Press("Edit").Type("bible", "Typed here.");
         (await _table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/bible", new { text = "Saved on the phone." })).EnsureSuccessStatusCode();
         bible.PressIn("bible", "Save");
         Assert.Contains(Newer, bible.Page);

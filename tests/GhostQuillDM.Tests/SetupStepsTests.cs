@@ -1500,14 +1500,14 @@ public sealed class SetupStepsTests : IAsyncLifetime
     [Fact]
     public void Everything_the_host_could_do_in_setup_is_still_there()
     {
-        var tab = Open(Adventure);
+        var tab = Open(Adventure).UnfoldAll();
         Assert.Contains("Token usage", tab.Page);
         Assert.True(tab.Offers("All data (JSON)"));
         Assert.True(tab.Offers("Delete adventure"));
         Assert.True(tab.Offers("Chat with the players"));
         GoTo(tab, "players");
         Assert.True(tab.Offers("New code"));
-        Assert.True(tab.Offers("Kick"));
+        Assert.True(tab.UnfoldAll().Offers("Kick"));
         Assert.True(tab.Offers("Build your character"));
         Assert.Contains("Join requests", tab.Page);
     }

@@ -134,7 +134,7 @@ public sealed class JoiningTests : IAsyncLifetime
             return Open($"{Adventure}/setup/players");
         }
         await StartAsync();
-        return Open(Adventure);
+        return Open(Adventure).Unfold(T("adventures.inviteTitle"));
     }
 
     private async Task StartAsync()
@@ -496,10 +496,10 @@ public sealed class JoiningTests : IAsyncLifetime
         await _table.StartOk();
         await _table.WaitForOpeningAsync();
         var tab = Open(Adventure);
-        tab.Press(T("bible.reveal")).Press(T("common.edit"));
+        tab.Unfold(T("bible.title")).Press(T("bible.reveal")).Press(T("common.edit"));
         tab.Type("bible", "The king never").Run("named('bible').focus(); globalThis.box = document.activeElement; scrollTo(0, 900);");
         // A question that waits for its second click.
-        tab.Press(T("lifecycle.finish"));
+        tab.Unfold(T("part.endTitle")).Press(T("lifecycle.finish"));
 
         await Ask(carol);
         tab.PassSeconds();
@@ -511,7 +511,7 @@ public sealed class JoiningTests : IAsyncLifetime
         // Decided on another device: it goes again.
         await Decide(carolMe, "reject");
         tab.PassSeconds();
-        Assert.Contains(T("adventures.requestsNone"), tab.Page);
+        Assert.DoesNotContain(T("adventures.requestsTitle"), tab.Page);
         Assert.Equal("The king never", tab.Value("bible"));
     }
 
@@ -693,7 +693,8 @@ public sealed class JoiningTests : IAsyncLifetime
         await Decide(carolMe, "reject");
         tab.PassSeconds();
 
-        Assert.Equal($"h2: {T("adventures.requestsTitle")}", tab.Focused);
+        // On the page of a running adventure the card goes with its last request.
+        Assert.Equal(started ? "h1: The Sunken Crown" : $"h2: {T("adventures.requestsTitle")}", tab.Focused);
     }
 
     [Fact]
@@ -719,7 +720,7 @@ public sealed class JoiningTests : IAsyncLifetime
         var typed = started ? "bible" : "premise";
         if (started)
         {
-            tab.Press(T("bible.reveal")).Press(T("common.edit"));
+            tab.Unfold(T("bible.title")).Press(T("bible.reveal")).Press(T("common.edit"));
         }
         else
         {
@@ -754,7 +755,7 @@ public sealed class JoiningTests : IAsyncLifetime
         var tab = Open(browser, started ? Adventure : $"{Adventure}/setup/story");
         if (started)
         {
-            tab.Press(T("bible.reveal")).Press(T("common.edit"));
+            tab.Unfold(T("bible.title")).Press(T("bible.reveal")).Press(T("common.edit"));
         }
         tab.Type(started ? "bible" : "premise", "A caravan crosses");
         tab.Run($"named('{(started ? "bible" : "premise")}').focus(); globalThis.box = document.activeElement; scrollTo(0, 400);");
@@ -934,7 +935,7 @@ public sealed class JoiningTests : IAsyncLifetime
             await StartAsync();
         }
         var browser = new SimulatedBrowser(_table.Alice) { KeepsNoSiteData = noSiteData };
-        var tab = Open(browser, started ? Adventure : $"{Adventure}/setup/players");
+        var tab = Open(browser, started ? $"{Adventure}/invite" : $"{Adventure}/setup/players");
         await EndSession(_table.Alice);
         tab.Press(T("adventures.regenerate"));
         Assert.Contains(T("error.unauthorized"), tab.Page);
