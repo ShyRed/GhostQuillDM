@@ -3,6 +3,7 @@
 import { api } from '../api.js';
 import { el, message } from '../dom.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 import { usageFacts } from './usage.js';
 
 /** A translated label for a value the server sends (purpose, outcome), or the value itself if the UI has no text for it. */
@@ -91,14 +92,14 @@ export async function callLogView(app, adventureId) {
 
   append(first);
   const usage = first.usage;
-  return el('div', { class: 'stack' },
+  return titled(el('div', { class: 'stack' },
     el('p', {}, el('a', { href: adventureId == null ? '#/admin/system' : '#/admin/adventures' }, t('calls.back'))),
     el('h1', {}, adventureId == null ? t('calls.otherTitle') : t('calls.title', { title: first.adventureTitle })),
     storedNotice(first.retentionDays),
     usage ? el('section', { class: 'card stack' }, usageFacts(usage), el('small', { class: 'hint' }, t('calls.totalsHint'))) : null,
     first.calls.length === 0 ? el('p', { class: 'muted' }, t('calls.none')) : list,
     more,
-    status);
+    status), adventureId == null ? t('calls.otherTitle') : t('calls.open'), first.adventureTitle);
 }
 
 /** A block of model or player text, shown verbatim as text. */
@@ -125,7 +126,7 @@ export async function callDetailView(app, id) {
     detail.finishReason ? [t('calls.finishReason'), el('span', { class: 'mono' }, detail.finishReason)] : null,
     detail.httpStatus != null ? [t('calls.httpStatus'), String(detail.httpStatus)] : null,
   ].filter(Boolean);
-  return el('div', { class: 'stack' },
+  const view = el('div', { class: 'stack' },
     el('p', {}, el('a', { href: back }, t('calls.backToList'))),
     el('h1', {}, t('calls.detailTitle', { id: call.id })),
     el('dl', { class: 'facts call-facts card' }, facts.flatMap(([name, value]) => [el('dt', {}, name), el('dd', {}, value)])),
@@ -141,6 +142,8 @@ export async function callDetailView(app, id) {
     el('section', { class: 'stack' },
       el('h2', {}, t('calls.response')),
       detail.response ? el('div', { class: 'card call-message' }, textBlock(detail.response)) : el('p', { class: 'muted' }, t('calls.noResponse'))));
+  view.area = detail.adventureId == null ? '/admin/system' : '/admin/adventures';
+  return titled(view, t('calls.detailTitle', { id: call.id }), detail.adventureTitle);
 }
 
 /** The call log section of the System page: what is stored, the retention setting, and the provider tests' calls. */

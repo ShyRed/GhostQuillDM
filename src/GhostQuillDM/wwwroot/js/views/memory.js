@@ -5,6 +5,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 
 /** A translated label for a value the server sends, or the value itself if the UI has no text for it. */
 function label(prefix, value) {
@@ -194,6 +195,7 @@ export async function memoryView(app, adventureId) {
   const status = el('div');
   const body = el('div', { class: 'stack' });
   const heading = el('h1', {});
+  const view = el('div', { class: 'stack' });
 
   let timer = null;
   let stopped = false;
@@ -204,6 +206,7 @@ export async function memoryView(app, adventureId) {
     clearTimeout(timer);
     const memory = await api('GET', `/api/admin/adventures/${adventureId}/memory`);
     heading.textContent = t('memory.title', { title: memory.title });
+    titled(view, t('memory.open'), memory.title);
     const rounds = [...memory.rounds].reverse();
     const cards = new Map(memory.cards.map((card) => [card.id, card]));
     body.replaceChildren(
@@ -226,7 +229,7 @@ export async function memoryView(app, adventureId) {
   }
 
   await load();
-  const view = el('div', { class: 'stack' },
+  view.append(
     el('p', {}, el('a', { href: '#/admin/adventures' }, t('calls.back'))),
     heading,
     message('info', t('memory.intro')),

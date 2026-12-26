@@ -5,6 +5,7 @@ import { announce, el, field, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 import { forgetInvite, inviteAt } from '../invite.js';
 import { fetchList, watchClosely } from '../notify.js';
+import { titled } from '../page-title.js';
 
 /** The page of a user who has asked to join an adventure. */
 export const waitingUrl = (id) => `#/adventures/${id}/waiting`;
@@ -73,7 +74,7 @@ export function joinView(app, invited = '') {
   form.cleanup = () => { if (app.me?.id === user.id && !inviteAt(location.hash.slice(1))) forgetInvite(user); };
   // With the code from a link there is nothing to type: the page starts at its heading.
   if (!invited) form.firstField = code;
-  return form;
+  return titled(form, t('adventures.join'));
 }
 
 /**
@@ -88,7 +89,8 @@ export async function waitingView(app, id) {
   // There from the start, so screen readers hear what changes in it.
   const note = el('p', { class: 'waiting-note', role: 'status' });
   const actions = el('div', { class: 'actions' }, el('a', { class: 'btn', href: '#/' }, t('adventures.back')));
-  const view = el('section', { class: 'card narrow waiting' }, heading, body, note, el('p', { class: 'hint' }, t('join.waitingHint')), actions);
+  const view = titled(el('section', { class: 'card narrow waiting' }, heading, body, note, el('p', { class: 'hint' }, t('join.waitingHint')), actions),
+    t('join.waitingTitle'));
   let title = null;
   let over = false;
   let stop = () => {};
@@ -105,6 +107,7 @@ export async function waitingView(app, id) {
     const item = adventures.find((a) => a.id === id);
     if (item?.role === 'requested') {
       title = item.title;
+      titled(view, t('join.waitingTitle'), title);
       body.textContent = t('join.waitingFor', { title, host: item.hostName });
       say(item.playerCount >= item.maxPlayers ? t('join.full', { count: item.playerCount, max: item.maxPlayers }) : '');
       return;
@@ -117,6 +120,7 @@ export async function waitingView(app, id) {
     }
     // The heading stays the element it is: the focus may be on it.
     heading.textContent = t('join.overTitle');
+    titled(view, t('join.overTitle'));
     body.textContent = title === null ? t('join.notWaiting') : t('join.declined', { title });
     announce(body.textContent);
     note.remove();

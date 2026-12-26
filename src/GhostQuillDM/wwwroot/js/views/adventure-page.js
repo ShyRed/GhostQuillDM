@@ -6,6 +6,7 @@ import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, field, focusLost, headerEdge, holdFocus, holdOneOf, holdView, keptParts, message, place } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
+import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup } from '../settings-draft.js';
 import {
   badge, biblePanel, contextWarning, deleteParts, exportPanel, invitePanel, loadAdventure, requestsPanel, roleBadge, usagePanel,
@@ -60,8 +61,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       const setup = await setupView(app, id, 'start', fresh);
       if (left || instead) return false;
       instead = setup;
-      root.replaceWith(instead);
-      instead.shown?.();
+      putInPlace(root, instead);
       return false;
     }
     change(() => show(fresh));
@@ -274,6 +274,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     ];
     // The bar is no part: it stands on the screen, not on the page.
     place(root, [...parts.map((p) => p.node), answers.node]);
+    titled(root, t('page.adventure'), adventure.title);
   }
 
   show(first);

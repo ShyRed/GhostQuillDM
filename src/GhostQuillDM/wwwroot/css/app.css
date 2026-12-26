@@ -5,12 +5,14 @@
   --surface-2: #efeae2;
   --text: #221d2b;
   --muted: #6b6475;
+  /* Cards and dividers are quiet; --control is the border of what can be filled in, at least 3 to 1 against every background here. */
   --border: #ddd5c8;
+  --control: #857d8f;
   --accent: #6b3fa0;
   --accent-text: #ffffff;
   --accent-soft: #ece3f6;
   --danger: #b3261e;
-  --success: #1e7a46;
+  --success: #1d7543;
   --info: #285f8f;
   --radius: 10px;
   --shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 4px 16px rgb(0 0 0 / 5%);
@@ -28,6 +30,7 @@
     --text: #ece7f2;
     --muted: #a69fb2;
     --border: #3a3345;
+    --control: #837895;
     --accent: #b392e0;
     --accent-text: #1b1424;
     --accent-soft: #33284a;
@@ -46,6 +49,7 @@
   --text: #ece7f2;
   --muted: #a69fb2;
   --border: #3a3345;
+  --control: #837895;
   --accent: #b392e0;
   --accent-text: #1b1424;
   --accent-soft: #33284a;
@@ -116,8 +120,8 @@ a { color: var(--accent); }
   padding: 0.2rem 0;
   cursor: pointer;
 }
-.nav a:hover, .link:hover, .nav a[aria-current="page"] { color: var(--text); }
-.nav a[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--accent); }
+.nav a:hover, .link:hover, .nav a[aria-current] { color: var(--text); }
+.nav a[aria-current] { box-shadow: inset 0 -2px 0 var(--accent); }
 
 .tools { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
 
@@ -151,12 +155,38 @@ input, select, textarea {
   font: inherit;
   color: var(--text);
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--control);
   border-radius: 8px;
   padding: 0.55rem 0.7rem;
   width: 100%;
 }
-input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--accent); }
+/* Drawn here, as each browser's own border is of another strength, and some are faint. */
+input[type="checkbox"], input[type="radio"] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0.15rem;
+  padding: 0;
+  border-radius: 4px;
+  vertical-align: middle;
+  cursor: inherit;
+}
+input[type="radio"] { border-radius: 50%; }
+input[type="checkbox"]:checked, input[type="radio"]:checked { background: var(--accent); border-color: var(--accent); }
+input[type="checkbox"]:checked::before, input[type="radio"]:checked::before { content: ""; width: 0.7rem; height: 0.7rem; background: var(--accent-text); }
+input[type="checkbox"]:checked::before { clip-path: polygon(14% 44%, 0 65%, 40% 95%, 100% 20%, 82% 8%, 37% 63%); }
+input[type="radio"]:checked::before { width: 0.45rem; height: 0.45rem; border-radius: 50%; }
+/* What cannot be filled in now is paler inside; its text can still be read, so its border stays as visible. */
+input:disabled, select:disabled, textarea:disabled { color: var(--muted); background: var(--surface-2); opacity: 1; cursor: default; }
+input:checked:disabled { background: var(--control); border-color: var(--control); }
+/* The system's own colours: its own boxes too. */
+@media (forced-colors: active) {
+  input[type="checkbox"], input[type="radio"] { appearance: auto; }
+  input[type="checkbox"]:checked::before, input[type="radio"]:checked::before { content: none; }
+}
 select { width: auto; padding: 0.35rem 0.5rem; }
 input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible, a:focus-visible {
   outline: 2px solid var(--accent);
@@ -680,12 +710,12 @@ a.call-item:hover { border-color: var(--accent); }
 .memory-history { margin: 0.3rem 0 0; padding-left: 1.3rem; display: grid; gap: 0.2rem; font-size: 0.92rem; }
 .memory-fact { display: grid; gap: 0.2rem; }
 .memory-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: baseline; font-size: 0.88rem; }
-/* Entity cards (#18): each card with its notes; its history and the facts about it fold away; a retired card is dimmed. */
+/* Entity cards (#18): each card with its notes; its history and the facts about it fold away; the text of a retired card is grey. */
 .memory-card { display: grid; gap: 0.3rem; overflow-wrap: anywhere; }
 .memory-card p { margin: 0; }
 .memory-cards { list-style: none; padding-left: 0; gap: 0.9rem; }
 .memory-cards > li + li { border-top: 1px solid var(--border); padding-top: 0.8rem; }
-.memory-retired > :not(.memory-head) { opacity: 0.75; }
+.memory-retired > :not(.memory-head) { color: var(--muted); }
 .memory-details summary { cursor: pointer; font-size: 0.88rem; color: var(--muted); }
 /* Chapters and the synopsis (#21): the current synopsis first, every chapter with its rounds and summary; long text wraps anywhere. */
 .memory-chapters { overflow-wrap: anywhere; }
@@ -771,8 +801,9 @@ input[aria-invalid="true"] { border-color: var(--danger); outline-color: var(--d
 .field-error { color: var(--danger); font-size: 0.88rem; font-weight: 600; }
 .field-error:empty, .field > div:empty, .fieldset > div:empty, .hint:empty { display: none; }
 input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
-/* While a discard waits for the server; its note stays readable. */
-.setup-step[inert] .field, .setup-step[inert] .ideas, .attributes-editor[inert] .field { opacity: 0.6; }
+/* While a discard waits for the server; its note stays readable. The fields only pale their text, so that their borders stay visible. */
+.setup-step[inert] :is(.field, input, select, textarea), .attributes-editor[inert] :is(.field, input) { color: var(--muted); }
+.setup-step[inert] .idea { color: var(--muted); }
 .setup-step .input-short { max-width: 8rem; }
 .conflict { margin-bottom: 0.5rem; }
 .conflict p { margin: 0 0 0.4rem; }

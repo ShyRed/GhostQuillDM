@@ -157,7 +157,7 @@ export function startNotes(app, heading) {
     try {
       found = steps ? await lookAtSteps(app, own) : { provider: await hasProvider() };
     } catch (error) {
-      if (mine === looks && steps && error.status === 403 && await lostRights(app, user)) return look();
+      if (mine === looks && steps && error.status === 403 && await lostRights(app, user)) return lookAgain();
       // Else the next copy of the list tries again.
     }
     if (mine !== looks) return newest;
@@ -165,14 +165,19 @@ export function startNotes(app, heading) {
     const changed = done && tell(done);
     done = found;
     show();
-    changed?.();
+    // Not on the page the user has gone to meanwhile.
+    if (node.isConnected) changed?.();
     return null;
+  }
+
+  function lookAgain() {
+    newest = look();
+    return newest;
   }
 
   function update(adventures) {
     own = adventures;
-    newest = look();
-    return newest;
+    return lookAgain();
   }
 
   return { node, update };

@@ -169,6 +169,7 @@ public sealed class CallLogTests : IAsyncDisposable
         Assert.Equal(("provider_test", "fake-7b", "ibm/granite-4.1-8b", true), (call.Purpose, call.RequestedModel, call.AnsweringModel, call.ModelSubstituted));
         var detail = await admin.CallOk(call.Id);
         Assert.Null(detail.AdventureId);
+        Assert.Null(detail.AdventureTitle);
         Assert.Equal([new MessageRow("user", "Hello")], detail.Messages);
     }
 

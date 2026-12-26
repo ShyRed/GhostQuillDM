@@ -8,6 +8,7 @@ import { hasDraft, whileShown } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, numberField, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
+import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup, isUnsaved, keepFailure, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
 import { adventureView } from './adventure-page.js';
 import {
@@ -113,6 +114,7 @@ export async function setupView(app, id, step, loaded = null) {
   /** What changes with each draft and each answer of the server, around the step itself. */
   page.changed = () => {
     list.update();
+    titled(view, stepLabel(step), page.adventure.title);
     const unsaved = STEPS.filter((s) => hasUnsaved(id, s)).map(stepName);
     if (bibleUnsaved(page.adventure)) unsaved.push(t('bible.title'));
     const text = saves > 0 ? t('setup.saving') : unsaved.length === 0 ? t('setup.allSaved') : t('setup.unsaved', { names: unsaved.join(', ') });
@@ -146,12 +148,10 @@ export async function setupView(app, id, step, loaded = null) {
     }
     form = null;
     watch?.stop();
-    document.title = 'GhostQuillDM';
     const next = await adventureView(app, id, { loaded: fresh });
     if (left || instead) return false;
     instead = next;
-    view.replaceWith(instead);
-    instead.shown?.();
+    putInPlace(view, instead);
     return false;
   };
   page.show = () => {
@@ -192,7 +192,6 @@ export async function setupView(app, id, step, loaded = null) {
     onScreen = true;
     const failed = takeFailure();
     if (failed?.id === id) page.tellNotSaved(failed);
-    document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
     // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
     watch = watchRequests(app, id, () => page.adventure, (changes) => {
       page.adventure = { ...page.adventure, ...changes };
@@ -206,7 +205,6 @@ export async function setupView(app, id, step, loaded = null) {
     answers.stop();
     instead?.cleanup?.();
     if (!onScreen) return;
-    document.title = 'GhostQuillDM';
     // Going to another step saves this one, however the host went there; leaving the setup does not.
     const to = stepAt(location.hash);
     if (form && to?.id === id && to.step !== step) page.saving(form.leave());

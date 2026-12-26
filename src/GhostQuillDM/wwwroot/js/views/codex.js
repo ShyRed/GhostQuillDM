@@ -6,6 +6,7 @@ import { api } from '../api.js';
 import { el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, draftValues, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 
 const KINDS = ['npc', 'place', 'item', 'faction', 'quest'];
 const NAME_MAX = 60;
@@ -254,6 +255,7 @@ export async function codexView(app, id) {
   const editor = el('div');
   const body = el('div', { class: 'stack' });
   const heading = el('h1', {});
+  const root = el('div', { class: 'stack codex' });
   const search = el('input', { type: 'search', name: 'search', placeholder: t('codex.searchPlaceholder'), 'aria-label': t('codex.search') });
   const filterSelect = el('select', { name: 'filter', 'aria-label': t('codex.filter') });
   const newCard = el('button', { type: 'button', class: 'btn', onclick: () => edit('card', null) }, t('codex.newCard'));
@@ -545,6 +547,7 @@ export async function codexView(app, id) {
 
   function render() {
     heading.replaceChildren(t('codex.heading', { title: codex.title }));
+    titled(root, t('codex.open'), codex.title);
     fillFilters();
     newCard.hidden = !codex.canEdit;
     showSecrets.replaceChildren(t(secrets ? 'codex.secrets.hide' : 'codex.secrets.show'));
@@ -570,7 +573,7 @@ export async function codexView(app, id) {
     edit(kind, entryOf(codex, kind, ref), false);
   }
   render();
-  return el('div', { class: 'stack codex' },
+  root.append(
     el('div', { class: 'page-head' },
       heading,
       el('div', { class: 'actions' },
@@ -585,4 +588,5 @@ export async function codexView(app, id) {
     waiting.node,
     editor,
     body);
+  return root;
 }
