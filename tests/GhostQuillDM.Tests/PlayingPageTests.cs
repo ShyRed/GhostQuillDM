@@ -117,7 +117,7 @@ public sealed class PlayingPageTests : IAsyncLifetime
         tab.Press("Show rounds 38–42");
         Assert.Equal(8, Count(tab, ".turn"));
 
-        tab.Run("const d = document.getElementById('app').querySelector('.so-far').querySelector('details'); d.open = true; d.dispatch('toggle');");
+        tab.Run("const d = document.getElementById('app').querySelector('.so-far').querySelector('details'); d.open = true;");
         Assert.Contains("What happened from 12 to 24.", tab.Page);
         tab.Press("Read from round 12");
         Assert.Equal("h3: Round 12", tab.Focused);

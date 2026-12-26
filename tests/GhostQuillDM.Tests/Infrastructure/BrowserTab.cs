@@ -73,6 +73,23 @@ public sealed class BrowserTab : IDisposable
         });
         Object.defineProperty(elements, 'selectedIndex', { get() { return all(this, (o) => o.tag === 'option').findIndex((o) => optionValue(o) === this.value); } });
         Object.defineProperty(elements, 'checked', { get() { return this.ticked ?? this.attributes.checked !== undefined; }, set(value) { this.ticked = Boolean(value); } });
+        // A folded part: of an unopened <details> only the summary is there to be seen, read and pressed. Opening and closing it is told a moment later.
+        Object.defineProperty(elements, 'open', {
+          get() { return this.attributes.open !== undefined; },
+          set(value) {
+            if (this.open === Boolean(value)) return;
+            if (value) this.attributes.open = ''; else delete this.attributes.open;
+            Promise.resolve().then(() => this.dispatch('toggle'));
+          },
+        });
+        const isFolded = (node) => node.parentNode?.tag === 'details' && !node.parentNode.open && node.tag !== 'summary';
+        globalThis.visible = (node) => node instanceof Text ? node.data
+          : node.hidden || node.tag === 'textarea' ? '' : node.childNodes.filter((c) => !isFolded(c)).map(visible).join(' ');
+        globalThis.unfold = (heading) => {
+          const summary = all(document.body, (n) => n.tag === 'summary' && usable(n)).find((n) => n.textContent.startsWith(heading));
+          if (!summary) throw new Error(`nothing to unfold named ${heading} on: ${page()}`);
+          return summary.parentNode;
+        };
         // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined.
         const matches = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
           if (part[0] === '.') return node.classes.has(part.slice(1));
@@ -219,7 +236,7 @@ public sealed class BrowserTab : IDisposable
         globalThis.page = () => visible(byId.app).replace(/\s+/g, ' ');
         globalThis.named = (name) => byId.app.querySelector(`[name="${name}"]`) ?? byId.app.querySelector(`[id="${name}"]`) ?? (() => { throw new Error(`no field ${name} on: ${page()}`); })();
         globalThis.type = (name, text) => { const input = named(name); if (!usable(input)) return; input.value = text; input.dispatch('input'); };
-        globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden) return false; return true; };
+        globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden || isFolded(n)) return false; return true; };
         // Not hidden, and not within something inert, which takes no key and no click.
         globalThis.usable = (node) => { for (let n = node; n; n = n.parentNode) if (n.inert) return false; return shown(node); };
         globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
@@ -324,6 +341,29 @@ public sealed class BrowserTab : IDisposable
     public BrowserTab PressIn(string name, string label)
     {
         Run($"press({System.Text.Json.JsonSerializer.Serialize(label)}, pressable({System.Text.Json.JsonSerializer.Serialize(label)}).findIndex((n) => formOf(n) === formOf(named('{name}'))));");
+        return this;
+    }
+
+    /// <summary>Opens the folded part with this heading; one that is open stays so.</summary>
+    public BrowserTab Unfold(string heading)
+    {
+        Run($"unfold({System.Text.Json.JsonSerializer.Serialize(heading)}).open = true;");
+        return this;
+    }
+
+    /// <summary>Folds the part with this heading.</summary>
+    public BrowserTab Fold(string heading)
+    {
+        Run($"unfold({System.Text.Json.JsonSerializer.Serialize(heading)}).open = false;");
+        return this;
+    }
+
+    public bool IsUnfolded(string heading) => Run($"return unfold({System.Text.Json.JsonSerializer.Serialize(heading)}).open;") == "true";
+
+    /// <summary>Opens everything on the page that is folded.</summary>
+    public BrowserTab UnfoldAll()
+    {
+        Run("for (const d of document.getElementById('app').querySelectorAll('details')) d.open = true;");
         return this;
     }
 
