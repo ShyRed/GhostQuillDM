@@ -261,8 +261,10 @@ async function askWho({ show = false, navigated = true } = {}) {
     owed = false;
     await showFor(me, navigated);
   } else if (me) {
-    // Their rights may be others by now.
+    // Their rights may be others by now, and with them the menu.
+    const isAdmin = app.me.isAdmin;
     app.me = me;
+    if (me.isAdmin !== isAdmin) renderNav();
     if (!app.resume || !isIn(me)) return;
     startNotifications(me.id);
     app.resume();

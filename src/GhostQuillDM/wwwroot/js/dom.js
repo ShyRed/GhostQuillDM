@@ -44,9 +44,12 @@ export function message(kind, text) {
   return el('p', { class: `msg msg-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text);
 }
 
-/** A button that asks for a second click before running a destructive (or costly) action; only while `needed()` if that is given. */
+/**
+ * A button that asks for a second click before running a destructive (or costly) action; only while `needed()` if that is given. On a narrow screen the
+ * stylesheet makes it as wide as its question needs, so it stands still when it asks.
+ */
 export function confirmButton(label, confirmLabel, action, className = 'btn btn-small btn-danger', needed = () => true) {
-  const button = el('button', { type: 'button', class: className }, label);
+  const button = el('button', { type: 'button', class: className, 'data-confirm': confirmLabel }, label);
   let armed = false;
   let timer;
   button.addEventListener('click', () => {

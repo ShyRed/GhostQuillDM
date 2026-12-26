@@ -49,13 +49,16 @@ public sealed class HeaderMenuTests : IDisposable
 
     private static void Key(BrowserTab tab, string key) => tab.Run($"(document.activeElement ?? document.body).dispatch('keydown', {{ key: '{key}' }});");
 
-    /// <summary>What a tap does: it is told where the finger comes down, the focus goes to what can have it, else away, and then it is a click.</summary>
-    private static void Tap(BrowserTab tab, string node, bool focusable) => tab.Run($$"""
+    /// <summary>
+    /// What a tap does: the page is told where the finger comes down, the focus goes to what can have it, else away, unless the page keeps it, and then it
+    /// is a click. Returns whether the browser does what the click is for.
+    /// </summary>
+    private static bool Tap(BrowserTab tab, string node, bool focusable = false) => tab.Run($$"""
         const node = {{node}};
         node.dispatch('pointerdown');
-        document.activeElement = {{(focusable ? "node" : "null")}};
-        node.dispatch('click');
-        """);
+        if (!node.dispatch('mousedown').defaultPrevented) document.activeElement = {{(focusable ? "node" : "null")}};
+        return !node.dispatch('click', { detail: 1 }).defaultPrevented;
+        """) == "true";
 
     private const string AdminEntries = "Adventures, Account, Users, Settings, Providers, All adventures, System";
 
@@ -143,40 +146,112 @@ public sealed class HeaderMenuTests : IDisposable
     }
 
     [Fact]
-    public async Task A_tap_elsewhere_closes_the_menu_and_gives_the_focus_back_unless_it_went_to_something_else()
+    public async Task A_tap_elsewhere_only_closes_the_menu_and_the_next_one_presses()
     {
-        var tab = await Open("#/adventures/new");
+        var tab = await Open("#/admin/users");
+        tab.Run("globalThis.pressed = 0; pressable('Users'); document.querySelector('h1').addEventListener('click', () => { pressed++; });");
         tab.Press("Menu").Run("pressable('Account')[0].focus();");
-        Tap(tab, "document.getElementById('nav')", focusable: false);
+        Tap(tab, "document.getElementById('nav')");
         Assert.Equal("true", Expanded(tab));
 
-        Tap(tab, "document.querySelector('h1')", focusable: false);
-        Assert.Equal("false", Expanded(tab));
-        Assert.Equal("button: Menu", tab.Focused);
+        // On something that has a click of its own, a link and a field.
+        foreach (var (node, focusable) in new[] { ("document.querySelector('h1')", false), ("pressable('Server settings')[0]", true), ("document.querySelector('.brand')", true) })
+        {
+            if (Expanded(tab) == "false") tab.Press("Menu");
+            Assert.False(Tap(tab, node, focusable));
+            Assert.Equal("false", Expanded(tab));
+            Assert.Equal("button: Menu", tab.Focused);
+        }
+        Assert.Equal("0", tab.Run("return pressed;"));
+        Assert.Equal("#/admin/users", tab.Hash);
 
-        tab.Press("Menu");
-        Tap(tab, "named('title')", focusable: true);
-        Assert.Equal("false", Expanded(tab));
-        Assert.StartsWith("input: ", tab.Focused, StringComparison.Ordinal);
-
-        // A tap with no menu open is no concern of the menu's.
-        Tap(tab, "document.querySelector('h1')", focusable: false);
+        Assert.True(Tap(tab, "document.querySelector('h1')"));
+        Assert.Equal("1", tab.Run("return pressed;"));
         Assert.Equal("", tab.Focused);
     }
 
     [Fact]
-    public async Task Leaving_the_menu_with_the_keyboard_closes_it_and_the_focus_goes_on()
+    public async Task Scrolling_the_page_away_under_the_menu_closes_it_and_takes_no_later_click()
+    {
+        var tab = await Open("#/admin/users");
+        tab.Press("Menu");
+
+        // The finger comes down and moves: no click follows. Then a key presses the button.
+        tab.Run("document.querySelector('h1').dispatch('pointerdown'); pressable('Menu')[0].dispatch('click', { detail: 0 });");
+
+        Assert.Equal("true", Expanded(tab));
+    }
+
+    [Fact]
+    public async Task Leaving_the_header_with_the_keyboard_closes_the_menu_and_the_focus_goes_on()
     {
         var tab = await Open("#/adventures/new");
-        tab.Press("Menu").Run("document.getElementById('theme').focus();");
+        // Forwards from its last control, backwards from the button or the app's name.
+        foreach (var from in new[] { "document.getElementById('theme')", "document.getElementById('menu-button')", "document.querySelector('.brand')" })
+        {
+            if (Expanded(tab) == "false") tab.Press("Menu");
+            tab.Run($"const from = {from}; from.focus(); named('title').focus(); from.dispatch('focusout', {{ relatedTarget: named('title') }});");
+            Assert.Equal("false", Expanded(tab));
+            Assert.StartsWith("input: ", tab.Focused, StringComparison.Ordinal);
+        }
 
-        tab.Run("const from = document.activeElement; named('title').focus(); from.dispatch('focusout', { relatedTarget: named('title') });");
+        tab.Press("Menu");
+        foreach (var (from, to) in new[] { ("lang", "theme"), ("lang", "menu-button") })
+        {
+            tab.Run($"document.getElementById('{to}').focus(); document.getElementById('{from}').dispatch('focusout', {{ relatedTarget: document.getElementById('{to}') }});");
+            Assert.Equal("true", Expanded(tab));
+        }
+    }
+
+    [Theory]
+    [InlineData("#/", "a: Adventures")]
+    [InlineData("#/login", "select: ")]
+    public async Task Turning_the_screen_closes_the_menu_and_keeps_the_focus_in_the_header(string page, string first)
+    {
+        var tab = page == "#/login" ? Open(new SimulatedBrowser(_app.CreateClient()), page) : await Open(page);
+        tab.Press("Menu").Run("document.getElementById('menu-button').focus();");
+
+        tab.Run("turn(false);");
 
         Assert.Equal("false", Expanded(tab));
+        Assert.StartsWith(first, tab.Focused, StringComparison.Ordinal);
+
+        tab.Run("turn(true);");
+
+        Assert.Equal("false", Expanded(tab));
+        Assert.Equal("button: Menu", tab.Focused);
+    }
+
+    [Fact]
+    public async Task Turning_the_screen_leaves_the_focus_in_the_page_alone_and_that_of_an_entry_that_stays()
+    {
+        var tab = await Open("#/adventures/new");
+        tab.Run("named('title').focus(); turn(false); turn(true);");
         Assert.StartsWith("input: ", tab.Focused, StringComparison.Ordinal);
 
-        tab.Press("Menu").Run("document.getElementById('theme').focus(); document.getElementById('lang').dispatch('focusout', { relatedTarget: document.getElementById('theme') });");
-        Assert.Equal("true", Expanded(tab));
+        tab.Press("Menu").Run("pressable('Users')[0].focus(); turn(false);");
+        Assert.Equal("a: Users", tab.Focused);
+    }
+
+    [Fact]
+    public async Task Escape_closes_the_menu_before_the_answer_to_an_action()
+    {
+        var tab = await Open("#/admin/users");
+        await _app.ActiveUser(_admin, "mira");
+        tab = Open(tab.Browser, "#/admin/users");
+        tab.Run("const real = fetch; globalThis.fetch = (url, init) => (init?.method === 'POST' ? Promise.reject(new TypeError()) : real(url, init));");
+        string Said() => tab.Run("return document.querySelector('.answer').textContent;");
+        tab.Press("Lock");
+        var said = Said();
+        Assert.NotEqual("", said);
+        tab.Press("Menu");
+
+        Key(tab, "Escape");
+        Assert.Equal("false", Expanded(tab));
+        Assert.Equal(said, Said());
+
+        Key(tab, "Escape");
+        Assert.Equal("", Said());
     }
 
     [Fact]
@@ -228,6 +303,9 @@ public sealed class HeaderMenuTests : IDisposable
         NarrowStyles.AssertHas(".menu", "display: none");
         NarrowStyles.AssertHas(".menu-button[aria-expanded=\"true\"] + .menu", "display: block");
         NarrowStyles.AssertHas(".nav a[aria-current]", "font-weight: 600");
+        Assert.Contains("@media (forced-colors: active) { .nav a[aria-current] { text-decoration: underline", NarrowStyles.Css(), StringComparison.Ordinal);
+        // What gets the focus in the header must not make the browser scroll the page below it.
+        NarrowStyles.AssertHas("html:has(.topbar:focus-within)", "scroll-padding-top: 0");
         // The menu lies over the page, so opening it moves nothing, and it scrolls by itself where it is higher than the screen.
         NarrowStyles.AssertHas(".menu", "position: absolute");
         NarrowStyles.AssertHas(".menu", "overflow-y: auto");

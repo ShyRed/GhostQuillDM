@@ -14,15 +14,19 @@ function label(prefix, value) {
   return text === key ? value : text;
 }
 
-/** The rebuild button (a second click confirms: it costs one LLM call per final round); `done`, if given, runs once the rounds are queued. */
-export function rebuildButton(adventureId, status, done) {
+/**
+ * The rebuild button (a second click confirms: it costs one LLM call per final round). `begin` is called when it begins and gives what says how it went, as
+ * answerBar() does; `done`, if given, runs once the rounds are queued.
+ */
+export function rebuildButton(adventureId, begin, done) {
   return confirmButton(t('memory.rebuild'), t('memory.rebuildConfirm'), async () => {
+    const answer = begin();
     try {
       const result = await api('POST', `/api/admin/adventures/${adventureId}/memory/rebuild`, {});
-      status.replaceChildren(message('success', t('memory.rebuiltFrom', { rounds: result.rounds, from: result.fromRound })));
+      answer.worked(t('memory.rebuiltFrom', { rounds: result.rounds, from: result.fromRound }));
       await done?.();
     } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
+      answer.refused(error);
     }
   }, 'btn btn-small');
 }
@@ -234,7 +238,10 @@ export async function memoryView(app, adventureId) {
     heading,
     message('info', t('memory.intro')),
     el('div', { class: 'actions' },
-      rebuildButton(adventureId, status, load),
+      rebuildButton(adventureId, () => ({
+        worked: (text) => status.replaceChildren(message('success', text)),
+        refused: (error) => status.replaceChildren(message('error', errorText(error.code))),
+      }), load),
       el('button', { type: 'button', class: 'btn btn-small', onclick: () => load().catch((error) => status.replaceChildren(message('error', errorText(error.code)))) },
         t('memory.refresh'))),
     status,

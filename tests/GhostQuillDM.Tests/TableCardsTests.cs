@@ -22,7 +22,7 @@ public sealed partial class TableCardsTests : IDisposable
         _app.Dispose();
     }
 
-    /// <summary>An admin, a player, a provider and an adventure, all with rows of their own.</summary>
+    /// <summary>An admin, a user, a provider and an adventure with a job that was given up, all with rows of their own.</summary>
     private async Task Fill(string language)
     {
         (_admin, _) = await _app.Admin();
@@ -31,7 +31,15 @@ public sealed partial class TableCardsTests : IDisposable
         await _app.ActiveUser(_admin, "mira");
         (await _admin.PostAsJsonAsync("/api/admin/providers",
             new { name = "local", baseUrl = "http://127.0.0.1:9/v1", narrationModel = "fake-7b", contextSize = 16384, maxParallel = 1 })).EnsureSuccessStatusCode();
-        await _admin.CreateAdventureOk();
+        var adventure = await _admin.CreateAdventureOk();
+        _app.Execute(
+            """
+            INSERT INTO rounds (adventure_id, number, created_at) VALUES ($id, 1, '2026-12-01T00:00:00Z');
+            INSERT INTO dm_turns (round_id, attempt, status, text, created_at) VALUES (last_insert_rowid(), 1, 'done', 'Round one.', '2026-12-01T00:00:00Z');
+            UPDATE rounds SET final_dm_turn_id = (SELECT id FROM dm_turns WHERE round_id = rounds.id), final_at = created_at WHERE adventure_id = $id;
+            INSERT INTO turn_final_jobs (adventure_id, round_id, round, hook, state, attempts, last_error, created_at, finished_at)
+            SELECT adventure_id, id, number, 'archivist', 'failed', 8, 'connection_failed', created_at, created_at FROM rounds WHERE adventure_id = $id;
+            """, adventure.Id);
         _app.Execute(
             """
             INSERT INTO call_log (at, provider_id, provider_name, purpose, requested_model, messages, prompt_tokens, completion_tokens, latency_ms, outcome)
@@ -39,12 +47,15 @@ public sealed partial class TableCardsTests : IDisposable
             """, 0);
     }
 
+    /// <summary>The page on a screen as narrow as a phone's.</summary>
     private BrowserTab Open(string page)
     {
-        var tab = new BrowserTab(new SimulatedBrowser(_admin), page);
+        var tab = new BrowserTab(new SimulatedBrowser(_admin), page, before: "globalThis.narrow = true;");
         _tabs.Add(tab);
         return tab;
     }
+
+    private string Text(string key) => _texts.GetValueOrDefault(key, key).Replace("{count}", "1", StringComparison.Ordinal);
 
     private sealed record Row(string Name, List<string> Labels, List<string> Cells, List<string> Actions);
     private sealed record TableText(List<string> Columns, List<Row> Rows, string Wrong);
@@ -66,7 +77,7 @@ public sealed partial class TableCardsTests : IDisposable
                 name: by(row, 'rowheader').map(text).join('|'),
                 labels: cells.map((c) => c.attributes['data-label'] ?? ''),
                 cells: cells.map(text),
-                actions: [...row.querySelectorAll('button'), ...row.querySelectorAll('a')].filter(usable).map((n) => n.textContent),
+                actions: [...row.querySelectorAll('a, button, summary')].filter(usable).map((n) => n.textContent),
               };
             }),
           };
@@ -106,7 +117,7 @@ public sealed partial class TableCardsTests : IDisposable
     public async Task Every_action_of_a_row_is_a_button_or_link_that_the_keyboard_reaches(string language)
     {
         await Fill(language);
-        string[] adventure = ["calls.open", "memory.open", "export.storyShort", "export.dataShort", "memory.rebuild", "common.delete"];
+        string[] adventure = ["adventures.failedJobs", "0", "calls.open", "memory.open", "export.storyShort", "export.dataShort", "memory.rebuild", "common.delete"];
 
         foreach (var (page, name, actions) in new (string Page, string Name, string[] Actions)[]
         {
@@ -118,10 +129,14 @@ public sealed partial class TableCardsTests : IDisposable
             var tab = Open($"#/admin/{page}");
 
             var row = Tables(tab)[0].Rows.Single(row => row.Name.StartsWith(name, StringComparison.Ordinal));
-            Assert.Equal(actions.Select(key => _texts[key]).Order(StringComparer.Ordinal), row.Actions.Order(StringComparer.Ordinal));
+            Assert.Equal(actions.Select(Text).Order(StringComparer.Ordinal), row.Actions.Order(StringComparer.Ordinal));
             foreach (var action in row.Actions)
             {
-                Assert.EndsWith($": {action}", tab.Run($"pressable({JsonSerializer.Serialize(action)})[0].focus(); return `: ${{document.activeElement?.textContent}}`;"));
+                Assert.Equal(action, tab.Run($$"""
+                    const all = [...document.querySelector('.table').querySelectorAll('a, button, summary')];
+                    all.find((n) => n.textContent === {{JsonSerializer.Serialize(action)}}).focus();
+                    return document.activeElement?.textContent;
+                    """));
             }
             Assert.Equal("0", tab.Run("return document.getElementById('app').querySelectorAll('[tabindex]').length;"));
         }
@@ -140,6 +155,192 @@ public sealed partial class TableCardsTests : IDisposable
         Assert.Contains(_texts["users.unlock"], mira.Actions);
     }
 
+    // ---- After an action the user is still at the row
+
+    private static string At(BrowserTab tab) => tab.Run("""
+        let row = document.activeElement;
+        while (row && row.tag !== 'tr') row = row.parentNode;
+        return `${row ? visible(row.querySelector('th')).replace(/\s+/g, ' ').trim() : ''} > ${document.activeElement?.textContent.trim()}`;
+        """);
+
+    private static string Said(BrowserTab tab) => tab.Run("return document.querySelector('.answer').textContent;");
+
+    /// <summary>How often a screen reader is told this.</summary>
+    private static int Announced(BrowserTab tab, string text) =>
+        int.Parse(tab.Run($"return document.getElementById('announcer').childNodes.filter((n) => n.textContent === {JsonSerializer.Serialize(text)}).length;"));
+
+    private static BrowserTab Act(BrowserTab tab, string label, int index = 0)
+    {
+        tab.Run($"pressable({JsonSerializer.Serialize(label)})[{index}].focus();");
+        return tab.Press(label, index);
+    }
+
+    [Fact]
+    public async Task The_focus_stays_in_the_row_whose_button_was_pressed()
+    {
+        await Fill("en");
+        await _app.ActiveUser(_admin, "noor");
+        var tab = Open("#/admin/users");
+
+        Act(tab, "Lock", 1);
+        Assert.Equal("noor > Unlock", At(tab));
+        Act(tab, "Unlock");
+        Assert.Equal("noor > Lock", At(tab));
+        Act(tab, "Make admin", 1);
+        Assert.Equal("noor > Remove admin", At(tab));
+
+        // Its row goes: the one that takes its place, by its name; a key that is still held presses nothing there.
+        Act(tab, "Delete").Press("Really delete?");
+        Assert.Equal("noor > noor", At(tab));
+        Act(tab, "Delete").Press("Really delete?");
+        Assert.Equal("admin (you) > admin (you)", At(tab));
+    }
+
+    [Theory]
+    [InlineData("providers", "h1: LLM providers")]
+    [InlineData("adventures", "h1: All adventures")]
+    public async Task With_the_last_row_the_focus_goes_to_the_heading(string page, string heading)
+    {
+        await Fill("en");
+        var tab = Open($"#/admin/{page}");
+
+        Act(tab, "Delete").Press("Really delete?");
+
+        Assert.DoesNotContain(Tables(tab), table => table.Rows.Any(row => row.Actions.Contains("Delete")));
+        Assert.Equal(heading, tab.Focused);
+    }
+
+    [Fact]
+    public async Task The_focus_of_a_user_who_has_gone_on_is_left_alone_and_a_table_scrolled_sideways_stays_so()
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        tab.Run("document.querySelector('.table-wrap').scrollLeft = 80; hold = 'GET /api/admin/users';");
+        Act(tab, "Lock");
+        tab.Run("pressable('Server settings')[0].focus(); release();");
+
+        Assert.Equal("a: Server settings", tab.Focused);
+        Assert.Equal("80", tab.Run("return document.querySelector('.table-wrap').scrollLeft;"));
+    }
+
+    [Theory]
+    [InlineData("users", "users.lock", "", "POST")]
+    [InlineData("providers", "common.delete", "common.confirmDelete", "DELETE")]
+    [InlineData("adventures", "common.delete", "common.confirmDelete", "DELETE")]
+    [InlineData("adventures", "memory.rebuild", "memory.rebuildConfirm", "POST")]
+    [InlineData("adventures", "export.storyShort", "", "GET")]
+    public async Task What_went_wrong_stands_in_the_bar_on_the_screen(string page, string action, string sure, string method)
+    {
+        await Fill("de");
+        var tab = Open($"#/admin/{page}");
+        tab.Run($"const real = fetch; globalThis.fetch = (url, init) => ((init?.method ?? 'GET') === '{method}' ? Promise.reject(new TypeError()) : real(url, init));");
+
+        Act(tab, _texts[action]);
+        if (sure.Length > 0) tab.Press(_texts[sure]);
+
+        Assert.Equal(_texts["error.network"], Said(tab));
+        Assert.Equal("1", tab.Run("return [...document.getElementById('app').querySelectorAll('.msg-error')].length;"));
+        Assert.StartsWith(page switch { "users" => "mira", "providers" => "local", _ => "The Sunken Crown" }, At(tab), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task A_rebuild_of_the_memory_says_in_the_bar_that_it_has_begun(string language)
+    {
+        await Fill(language);
+        var tab = Open("#/admin/adventures");
+
+        Act(tab, _texts["memory.rebuild"]).Press(_texts["memory.rebuildConfirm"]);
+
+        var said = Said(tab);
+        Assert.StartsWith(_texts["memory.rebuiltFrom"].Split('{')[0], said, StringComparison.Ordinal);
+        Assert.Equal(1, Announced(tab, said));
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task A_temporary_password_stands_in_its_users_row_until_it_is_closed(string language)
+    {
+        await Fill(language);
+        await _app.ActiveUser(_admin, "noor");
+        var tab = Open("#/admin/users");
+        string Note(string of) => tab.Run($$"""
+            const row = [...document.querySelector('.table').querySelectorAll('tr')].find((r) => r.querySelector('th').textContent === '{{of}}');
+            return row.querySelector('.row-note')?.querySelector('p').textContent ?? '';
+            """);
+        tab.Run("globalThis.seen = []; Object.getPrototypeOf(document.body).scrollIntoView = function (how) { seen.push(`${this.className} ${how.block}`); };");
+
+        Act(tab, _texts["users.resetPassword"]);
+
+        var note = Note("mira");
+        var password = Regex.Match(note, "(?<=mira: )\\S+").Value;
+        Assert.Equal(_texts["users.tempPassword"].Replace("{name}", "mira").Replace("{password}", password), note);
+        Assert.Equal(1, Announced(tab, note));
+        Assert.Equal("row-note nearest", tab.Run("return seen.join();"));
+        Assert.Equal($"mira > {_texts["users.resetPassword"]}", At(tab));
+        Assert.True((await _app.CreateClient().PostAsJsonAsync("/api/auth/login", new { username = "mira", password })).IsSuccessStatusCode);
+
+        // Whatever else is done, also when that fails, and in another language.
+        Act(tab, _texts["users.resetPassword"], 1);
+        Act(tab, _texts["users.lock"]).PassWhile().PassSeconds();
+        tab.Run("offline = true;");
+        Act(tab, _texts["users.unlock"]);
+        tab.Run("offline = false; fire('keydown', { key: 'Escape' });");
+        Assert.Equal(note, Note("mira"));
+        Assert.Contains("noor", Note("noor"));
+        tab.Run($"const lang = document.getElementById('lang'); lang.value = '{(language == "en" ? "de" : "en")}'; lang.dispatch('change');");
+        Assert.Contains(password, Note("mira"));
+        tab.Run($"const lang = document.getElementById('lang'); lang.value = '{language}'; lang.dispatch('change');");
+        Assert.Equal(note, Note("mira"));
+
+        // It is nowhere but on the page.
+        Assert.DoesNotContain(password, string.Join('\n', tab.SessionStorage.Concat(tab.Browser.LocalStorage).Select(kept => kept.Value)));
+        Assert.Equal("1", tab.Run($$"""
+            const all = (n) => [n, ...(n.childNodes ?? []).flatMap(all)];
+            return all(document.body).filter((n) => n.data?.includes('{{password}}')).length;
+            """));
+
+        Act(tab, _texts["common.close"]);
+        Assert.Equal("", Note("mira"));
+        Assert.Contains("noor", Note("noor"));
+        Assert.Equal("mira > mira", At(tab));
+
+        tab.Hash = "#/account";
+        tab.Hash = "#/admin/users";
+        Assert.Equal("", Note("noor"));
+    }
+
+    [Fact]
+    public async Task A_temporary_password_is_shown_even_if_the_list_cannot_be_loaded_again()
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        tab.Run("const real = fetch; globalThis.fetch = (url, init) => ((init?.method ?? 'GET') === 'GET' ? Promise.reject(new TypeError()) : real(url, init));");
+
+        Act(tab, "Reset password");
+
+        Assert.Contains("Temporary password for mira: ", tab.Page);
+        Assert.Equal(_texts["error.network"], Said(tab));
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task The_tests_of_a_provider_come_into_view_with_the_focus_on_their_heading(string language)
+    {
+        await Fill(language);
+        var tab = Open("#/admin/providers");
+        tab.Run("globalThis.seen = []; Object.getPrototypeOf(document.body).scrollIntoView = function (how) { seen.push(`${this.querySelector('h2').textContent} ${how.block}`); };");
+
+        Act(tab, _texts["providers.test"]);
+
+        var title = _texts["providers.testTitle"].Replace("{name}", "local");
+        Assert.Equal($"h2: {title}", tab.Focused);
+        Assert.Equal($"{title} start", tab.Run("return seen.join();"));
+    }
+
     // ---- What makes a card of a row
 
     [Fact]
@@ -147,10 +348,33 @@ public sealed partial class TableCardsTests : IDisposable
     {
         NarrowStyles.AssertHas(".table tbody :is(th, td)::before", "content: attr(data-label)");
         NarrowStyles.AssertHas(".table .btn, .table .badge-button", "min-height: 2.75rem");
-        // Nothing to scroll sideways, and nothing hidden but the box for buttons where a row has none. The headings are out of sight, not gone.
+        // Nothing to scroll sideways, and nothing hidden but the name of the column with the buttons, and their box where a row has none. The headings are out of sight, not gone.
         NarrowStyles.AssertHas(".table-wrap", "overflow-x: visible");
+        NarrowStyles.AssertHas("main", "overflow-wrap: anywhere");
+        NarrowStyles.AssertHas(".table tbody :is(th, td)", "overflow-wrap: anywhere");
         Assert.Equal([".table tbody .table-actions::before, .table tbody .table-actions:has(.cell:empty)"],
             NarrowStyles.Rules().Where(r => r.Selector.Contains(".table", StringComparison.Ordinal) && Hidden().IsMatch(r.Body)).Select(r => r.Selector));
+    }
+
+    [Fact]
+    public void On_a_wide_screen_a_table_scrolls_in_its_own_box_and_not_with_the_page()
+    {
+        NarrowStyles.AssertHasEverywhere(".table-wrap { overflow-x: auto; }");
+        // Whatever stands between it and the page may be narrower than the table.
+        NarrowStyles.AssertHasEverywhere(".stack > * { min-width: 0; }");
+    }
+
+    [Fact]
+    public async Task A_button_that_asks_again_has_the_room_for_its_question_from_the_start()
+    {
+        await Fill("de");
+        var tab = Open("#/admin/adventures");
+
+        // The one that deletes, the one that rebuilds the memory, and the one that skips the job given up.
+        Assert.Equal(string.Join('|', new[] { "memory.rebuildConfirm", "common.confirmDelete", "jobs.skipConfirm" }.Select(key => _texts[key])),
+            tab.Run("return [...document.getElementById('app').querySelectorAll('button')].filter((b) => b.attributes['data-confirm']).map((b) => b.attributes['data-confirm']).join('|');"));
+        NarrowStyles.AssertHas(".btn[data-confirm]", "display: inline-grid");
+        NarrowStyles.AssertHas(".btn[data-confirm]::after", "content: attr(data-confirm)");
     }
 
     [GeneratedRegex("display: none|visibility: hidden")]

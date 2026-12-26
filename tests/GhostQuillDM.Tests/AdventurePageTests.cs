@@ -1642,7 +1642,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
         var css = File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "css", "app.css"));
         Assert.Contains(".answer-bar { position: fixed;", css, StringComparison.Ordinal);
         Assert.Contains(".answer-box:has(> .answer:empty) { display: none; }", css, StringComparison.Ordinal);
-        Assert.Contains(".adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
+        Assert.Contains(".adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
     }
 
     [Fact]

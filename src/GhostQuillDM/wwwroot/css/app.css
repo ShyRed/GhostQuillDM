@@ -82,7 +82,7 @@ h2 { font-size: 1.25rem; }
 p { margin: 0 0 0.75rem; }
 a { color: var(--accent); }
 /* A long word, as in a title or a name, must not push the page wider than a narrow screen. */
-@media (max-width: 960px) { h1, h2, h3, p, .adventure-item { overflow-wrap: anywhere; } }
+@media (max-width: 960px) { main { overflow-wrap: anywhere; } }
 
 .topbar {
   position: sticky;
@@ -121,6 +121,8 @@ a { color: var(--accent); }
 }
 .nav a:hover, .link:hover, .nav a[aria-current] { color: var(--text); }
 .nav a[aria-current] { box-shadow: inset 0 -2px 0 var(--accent); }
+/* With the system's own colours forced there are no shadows and no backgrounds. */
+@media (forced-colors: active) { .nav a[aria-current] { text-decoration: underline 2px; text-underline-offset: 0.3em; } }
 
 .tools { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
 
@@ -164,6 +166,8 @@ a { color: var(--accent); }
 }
 
 .stack { display: grid; gap: 1rem; }
+/* What is wider than the page (a table) scrolls in its own box. */
+.stack > * { min-width: 0; }
 
 .card {
   background: var(--surface);
@@ -293,6 +297,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .table .num, .facts .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .row-actions, .table-actions > .cell { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .table .table-actions { vertical-align: top; }
+.row-note { flex-basis: 100%; }
+.row-note .msg { margin: 0.25rem 0 0.5rem; }
 /* On a narrow screen (a phone, also in landscape, or a page enlarged to 400 %) each row is a card (table.js): its values one below the other, each beside
    its column's name, then the buttons. The heading row stays there for screen readers. */
 @media (max-width: 960px) {
@@ -305,7 +311,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
     display: grid; grid-template-columns: minmax(0, min(40%, 11rem)) minmax(0, 1fr); gap: 0 0.75rem; align-items: baseline;
     padding: 0.3rem 0; border: 0; overflow-wrap: anywhere;
   }
-  .table tbody .num { text-align: left; white-space: normal; }
+  .table tbody td.num { text-align: left; white-space: normal; }
   .table tbody th .cell { font-weight: 600; }
   .table tbody :is(th, td)::before { font: 600 0.85rem/1.4 var(--font); color: var(--muted); word-break: normal; content: attr(data-label); content: attr(data-label) / ""; }
   .table tbody .table-actions { display: block; margin-top: 0.4rem; padding: 0.75rem 0 0.35rem; border-top: 1px solid var(--border); }
@@ -314,6 +320,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
   .table .btn, .table .badge-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding-inline: 0.9rem; }
   .table summary { padding-block: 0.625rem; }
   .table .usage-details .usage { min-width: 0; }
+}
+/* A button that asks again (confirmButton) is as wide as its question needs from the start, so that it does not go to the next line under the finger. */
+@media (max-width: 960px) {
+  .btn[data-confirm] { display: inline-grid; align-content: center; justify-items: center; }
+  .btn[data-confirm]::after { content: attr(data-confirm); height: 0; overflow: hidden; visibility: hidden; }
 }
 
 .badge { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--surface-2); }
@@ -414,7 +425,7 @@ a.adventure-title:hover { color: var(--accent); }
 
 /* How an action went (#130, answers.js): a bar at the lower edge of the screen, so that it is seen wherever the user is. It lies over the page and moves
    nothing. At its end the page has as much free room as the bar needs (--answer-room, set there), so what is last can be scrolled free of it. */
-.adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }
+.adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }
 .answer-bar { position: fixed; z-index: 9; inset: auto 0 0; padding: 0 1rem; pointer-events: none; }
 .answer-bar-over { z-index: 11; padding-top: 0.6rem; }
 .answer-box {

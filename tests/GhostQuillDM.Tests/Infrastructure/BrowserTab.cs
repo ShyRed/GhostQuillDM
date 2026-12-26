@@ -96,8 +96,9 @@ public sealed class BrowserTab : IDisposable
           if (!summary) throw new Error(`nothing to unfold named ${heading} on: ${page()}`);
           return summary.parentNode;
         };
-        // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined.
-        const matches = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
+        // Selectors as the app uses them: tag, .class, [attribute] and [attribute="value"], combined, and more than one with commas.
+        const matches = (node, selectors) => selectors.split(',').some((selector) => matchesOne(node, selector.trim()));
+        const matchesOne = (node, selector) => [...selector.matchAll(/^[a-z][a-z0-9]*|\.[\w-]+|\[[^\]]+\]/g)].every(([part]) => {
           if (part[0] === '.') return node.classes.has(part.slice(1));
           if (part[0] !== '[') return node.tag === part;
           const [, name, value] = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
@@ -125,17 +126,21 @@ public sealed class BrowserTab : IDisposable
         elements.reset = function () { for (const field of all(this, (n) => ['input', 'textarea', 'select'].includes(n.tag))) { field.typed = undefined; field.ticked = undefined; } };
         elements.removeEventListener = function (type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((l) => l !== listener); };
         elements.dispatch = function (type, details = {}) {
-          const event = { type, target: this, button: 0, ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+          const event = { type, target: this, button: 0, ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { stopped = true; } };
+          let stopped = false;
           const path = [];
           for (let n = this; n; n = n.parentNode) path.push(n);
-          for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
-          if (path.includes(document.body)) for (const listener of [...(documentListeners[type] ?? [])]) listener(event);
+          const onPage = path.includes(document.body);
+          if (onPage) for (const listener of [...(capturing[type] ?? [])]) listener(event);
+          for (const n of path) if (!stopped) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
+          if (onPage && !stopped) for (const listener of [...(documentListeners[type] ?? [])]) listener(event);
+          if (onPage && !stopped && type === 'keydown') fire(type, event);
           return event;
         };
         elements.focus = function () { if (this.isConnected && usable(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page, hidden or inert
         // A browser takes the focus from what is hidden, inert or gone.
         let active = null;
-        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && usable(active) ? active : null), set: (node) => { active = node; } });
+        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && (turning || usable(active)) ? active : null), set: (node) => { active = node; } });
         elements.contains = function (node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; };
         const create = document.createElement;
         document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
@@ -147,7 +152,8 @@ public sealed class BrowserTab : IDisposable
         document.visibilityState = 'visible';
         document.hasFocus = () => true;
         const documentListeners = {};
-        document.addEventListener = (type, fn) => { (documentListeners[type] ??= []).push(fn); };
+        const capturing = {};
+        document.addEventListener = (type, fn, first = false) => { ((first ? capturing : documentListeners)[type] ??= []).push(fn); };
         document.removeEventListener = (type, fn) => { documentListeners[type] = (documentListeners[type] ?? []).filter((l) => l !== fn); };
         // The tab goes to the back, or comes to the front again.
         globalThis.show = (seen) => { document.visibilityState = seen ? 'visible' : 'hidden'; for (const fn of [...(documentListeners.visibilitychange ?? [])]) fn({}); };
@@ -169,6 +175,14 @@ public sealed class BrowserTab : IDisposable
         globalThis.narrow = false;
         const isPutAway = (node) => (node === byId.menu ? narrow && byId['menu-button'].attributes['aria-expanded'] !== 'true' : node === byId['menu-button'] && !narrow);
         document.getElementById = (id) => byId[id];
+        // The screen is turned, or the window gets another size. The page is told while what goes with that still has the focus.
+        const widths = [];
+        let turning = false;
+        globalThis.matchMedia = (query) => {
+          if (query !== '(max-width: 960px)') throw new Error(`no answer to ${query}`);
+          return { get matches() { return narrow; }, addEventListener(type, fn) { widths.push(fn); } };
+        };
+        globalThis.turn = (isNarrow) => { narrow = isNarrow; turning = true; for (const fn of widths) fn({ matches: narrow }); turning = false; };
 
         globalThis.window = globalThis;
         const windowListeners = {};

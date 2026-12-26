@@ -1,9 +1,10 @@
+import { answerBar } from '../answers.js';
 import { api, ApiError } from '../api.js';
 import { announce, confirmButton, el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, dropDrafts, hasDraft, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
 import { titled } from '../page-title.js';
-import { dataTable } from '../table.js';
+import { dataTable, holdRow } from '../table.js';
 import { afterFirstProvider } from './first-steps.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -22,6 +23,8 @@ function formValues(provider) {
 }
 
 export async function providersView(app) {
+  const heading = el('h1', {}, t('providers.title'));
+  const answers = answerBar();
   const status = el('div');
   // The way on after the first provider.
   const onward = el('div', { class: 'onward' });
@@ -301,8 +304,10 @@ export async function providersView(app) {
     });
     stop.addEventListener('click', () => finish());
 
+    // It opens below the whole list, so the user is taken there.
+    const title = el('h2', { tabindex: '-1' }, t('providers.testTitle', { name: provider.name }));
     testHost.replaceChildren(el('section', { class: 'card' },
-      el('h2', {}, t('providers.testTitle', { name: provider.name })),
+      title,
       contextWarning(provider.contextSize, provider.dmContextMinimum),
       field(t('providers.testPrompt'), prompt),
       el('div', { class: 'actions' }, start, stop),
@@ -310,6 +315,8 @@ export async function providersView(app) {
       info),
     jsonTest(provider),
     embeddingTest(provider));
+    testHost.scrollIntoView?.({ block: 'start' });
+    title.focus({ preventScroll: true });
   }
 
   /** The embeddings test (#24): the endpoint embeds a short text; the result says its dimension, the model that answered and the latency. */
@@ -379,12 +386,12 @@ export async function providersView(app) {
       open = null;
       formHost.replaceChildren();
     }
-    if (providers.length === 0) {
-      onward.replaceChildren();
-      listHost.replaceChildren(el('p', { class: 'muted' }, t('providers.none')));
-      return;
-    }
-    listHost.replaceChildren(dataTable(
+    if (providers.length === 0) onward.replaceChildren();
+    holdRow(listHost, heading, () => listHost.replaceChildren(providers.length === 0 ? el('p', { class: 'muted' }, t('providers.none')) : table()));
+  }
+
+  function table() {
+    return dataTable(
       [t('providers.name'), { name: t('providers.baseUrl'), class: 'mono' }, { name: t('providers.narrationModel'), class: 'mono' },
         { name: t('providers.context'), class: 'num' }, t('providers.apiKey'), { name: t('users.actions'), class: 'table-actions' }],
       providers.map((p) => [
@@ -399,10 +406,12 @@ export async function providersView(app) {
         [el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: () => showTest(p) }, t('providers.test')),
           el('button', { type: 'button', class: 'btn btn-small', id: draftKey(p), onclick: () => showForm(p) }, t('common.edit')),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
-            try { await api('DELETE', `/api/admin/providers/${p.id}`); await load(); showWaiting(); }
-            catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
+            const answer = answers.begin();
+            try { await api('DELETE', `/api/admin/providers/${p.id}`); answers.signedIn(); await load(); showWaiting(); }
+            catch (error) { answer.refused(error); }
           })],
-      ])));
+      ]),
+      providers.map((p) => p.id));
   }
 
   const add = el('button', { type: 'button', class: 'btn btn-primary', onclick: () => showForm(null) }, t('providers.add'));
@@ -413,8 +422,8 @@ export async function providersView(app) {
   const left = draftKeys(DRAFTS).find(draftOpen);
   if (left) showForm(providerOf(left), false);
   else showWaiting();
-  const view = el('div', { class: 'stack' },
-    el('h1', {}, t('providers.title')),
+  const view = el('div', { class: 'stack table-page' },
+    heading,
     el('p', { class: 'muted' }, t('providers.intro')),
     el('div', { class: 'actions' }, add),
     status,
@@ -423,8 +432,9 @@ export async function providersView(app) {
     waiting.node,
     formHost,
     testHost,
-    el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node));
-  view.cleanup = stopStream;
+    el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node),
+    answers.node);
+  view.cleanup = () => { stopStream(); answers.stop(); };
   return titled(view, t('providers.title'));
 }
 

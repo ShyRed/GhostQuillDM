@@ -26,20 +26,35 @@ export function headerMenu(button, menu, nav) {
     close();
   });
 
-  // It closes when the finger comes down. After that the browser takes the focus to what was tapped, or away if that cannot have it.
+  // It closes when the finger comes down, and what was tapped takes no notice: neither the focus (or a list that opens) nor the click gets there.
   let tappedAway = false;
   document.addEventListener('pointerdown', (event) => {
     tappedAway = isOpen() && !menu.contains(event.target) && !button.contains(event.target);
     if (tappedAway) close();
-  });
-  document.addEventListener('click', () => {
-    if (tappedAway && focusLost()) button.focus({ preventScroll: true });
+  }, true);
+  document.addEventListener('mousedown', (event) => { if (tappedAway) event.preventDefault(); }, true);
+  document.addEventListener('click', (event) => {
+    // A key's click (its detail is 0) belongs to no tap.
+    if (tappedAway && event.detail > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     tappedAway = false;
+  }, true);
+
+  // It lies over the page, so it must not cover what the keyboard goes on to, in either direction.
+  const header = button.parentNode;
+  header.addEventListener('focusout', ({ relatedTarget }) => {
+    if (relatedTarget && !header.contains(relatedTarget)) set(false);
   });
 
-  // It lies over the page, so it must not cover what the keyboard goes on to.
-  menu.addEventListener('focusout', ({ relatedTarget }) => {
-    if (relatedTarget && !menu.contains(relatedTarget) && relatedTarget !== button) set(false);
+  // The screen is turned, or the window gets another size: the button or what is in the menu goes, and the focus with it. The same width as in app.css.
+  const narrow = window.matchMedia?.('(max-width: 960px)');
+  narrow?.addEventListener('change', () => {
+    const at = document.activeElement;
+    set(false);
+    if (at === button) menu.querySelector('a, button, select').focus({ preventScroll: true });
+    else if (narrow.matches && menu.contains(at)) button.focus({ preventScroll: true });
   });
 
   return { close };

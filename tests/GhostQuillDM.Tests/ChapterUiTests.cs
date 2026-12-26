@@ -68,7 +68,7 @@ public sealed class ChapterUiTests
         var parts = html.Split("\n---\n");
         Assert.Contains(open, parts[0]);
         Assert.Contains(hint, parts[0]);
-        Assert.Contains($"<button type=\"button\" class=\"btn\">{end}</button>", parts[0]);
+        Assert.Contains($">{end}</button>", parts[0]);
         Assert.DoesNotContain("<button", parts[1]);
         Assert.Contains(ending, parts[1]);
         // No round of the chapter is final yet: no button, it says why.
