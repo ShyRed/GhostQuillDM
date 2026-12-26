@@ -112,8 +112,8 @@ public sealed partial class UsageDisplayTests
     }
 
     [Theory]
-    [InlineData("en", "≈ [en:240]", "[en:1] of [en:2] calls", "<dt>Of these, thinking</dt><dd class=\"num\">[en:10]</dd>")]
-    [InlineData("de", "≈ [de:240]", "[de:1] von [de:2] Aufrufen", "<dt>Davon Denken</dt><dd class=\"num\">[de:10]</dd>")]
+    [InlineData("en", "≈ [en:240]", "Estimated calls: [en:1] of [en:2],", "<dt>Of these, thinking</dt><dd class=\"num\">[en:10]</dd>")]
+    [InlineData("de", "≈ [de:240]", "Geschätzte Aufrufe: [de:1] von [de:2],", "<dt>Davon Denken</dt><dd class=\"num\">[de:10]</dd>")]
     public void Totals_with_estimated_calls_are_marked_and_thinking_tokens_get_their_own_row(
         string language, string expectedTotal, string expectedNote, string expectedThinking)
     {
@@ -150,7 +150,7 @@ public sealed partial class UsageDisplayTests
         // A disclosure, not a hover tooltip: reachable by touch and keyboard, with thinking tokens and the estimate note.
         Assert.Contains("<td class=\"num\"><details class=\"usage-details\"><summary>≈ [en:240]</summary>", html);
         Assert.Contains("<dt>Of these, thinking</dt><dd class=\"num\">[en:10]</dd>", html);
-        Assert.Contains("[en:1] of [en:2] calls", html);
+        Assert.Contains("Estimated calls: [en:1] of [en:2],", html);
     }
 
     private static readonly Dictionary<string, string> ProvidersPage = new()

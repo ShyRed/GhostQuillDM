@@ -2,7 +2,7 @@
 // characters, and both in one list on the page of an adventure that has started (#126).
 import { api } from '../api.js';
 import { confirmButton, el, keptParts, keyedRows, place } from '../dom.js';
-import { t } from '../i18n.js';
+import { plural, t } from '../i18n.js';
 import { roleBadge } from './adventures.js';
 import { characterBadges, characterLine, departureToggle, playerLabel } from './characters.js';
 import { builderUrl } from './joining.js';
@@ -59,7 +59,7 @@ function blockedList(adventure, run) {
   if (blocked.length === 0) return [];
   return [
     el('h3', { class: 'sheet-subhead' }, t('adventures.blockedTitle')),
-    el('p', { class: 'muted' }, t('adventures.blockedHint')),
+    el('p', { class: 'muted' }, plural('adventures.blockedHint', blocked.length)),
     el('ul', { class: 'people' }, blocked.map((b) => el('li', {},
       el('span', {}, b.username),
       el('button', { type: 'button', class: 'btn btn-small', name: `unblock-${b.id}`, onclick: () => run(

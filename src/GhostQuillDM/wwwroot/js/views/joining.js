@@ -2,7 +2,7 @@
 // the host.
 import { api } from '../api.js';
 import { announce, el, field, message } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, plural, t } from '../i18n.js';
 import { forgetInvite, inviteAt } from '../invite.js';
 import { fetchList, watchClosely } from '../notify.js';
 import { titled } from '../page-title.js';
@@ -109,7 +109,7 @@ export async function waitingView(app, id) {
       title = item.title;
       titled(view, t('join.waitingTitle'), title);
       body.textContent = t('join.waitingFor', { title, host: item.hostName });
-      say(item.playerCount >= item.maxPlayers ? t('join.full', { count: item.playerCount, max: item.maxPlayers }) : '');
+      say(item.playerCount >= item.maxPlayers ? plural('join.full', item.maxPlayers, { count: item.playerCount, max: item.maxPlayers }) : '');
       return;
     }
     end();

@@ -2,7 +2,7 @@ import { api, ApiError } from '../api.js';
 import { deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, focusLost, holdStill, holdWriting, message } from '../dom.js';
 import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
-import { errorText, formatTime, t } from '../i18n.js';
+import { errorText, formatTime, plural, t } from '../i18n.js';
 import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
@@ -536,15 +536,16 @@ export function storyPanel(adventure, tell = () => {}) {
       turn.mechanics.replaceChildren();
       return;
     }
+    const count = (text) => text.trim().split('\n').length;
     // replaceChildren would show a null as text: only the parts there are.
     turn.mechanics.replaceChildren(...[
       unreadable ? message('error', t('story.hostMechanics.unreadable')) : null,
       unresolved ? el('div', { class: 'host-unresolved', role: 'alert' },
-        message('error', t('story.hostMechanics.unresolved')), el('pre', { class: 'host-mechanics-lines' }, unresolved)) : null,
+        message('error', plural('story.hostMechanics.unresolved', count(unresolved))), el('pre', { class: 'host-mechanics-lines' }, unresolved)) : null,
       lines ? el('details', { class: 'host-mechanics' },
         el('summary', {}, t('story.hostMechanics.title')),
         el('pre', { class: 'host-mechanics-lines' }, lines),
-        el('small', { class: 'hint' }, t('story.hostMechanics.hint'))) : null,
+        el('small', { class: 'hint' }, plural('story.hostMechanics.hint', count(lines)))) : null,
     ].filter(Boolean));
   }
 
@@ -975,7 +976,7 @@ export function storyPanel(adventure, tell = () => {}) {
   function codexText(data) {
     switch (data.entry) {
       case 'card': return t('story.codexCard', { name: data.name });
-      case 'chapter': return t('story.codexChapter', { first: data.firstRound, last: data.lastRound });
+      case 'chapter': return plural('story.codexChapter', data.lastRound - data.firstRound + 1, { first: data.firstRound, last: data.lastRound });
       case 'synopsis': return t('story.codexSynopsis');
       default: return t('story.codexChanged');
     }
@@ -1491,7 +1492,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     function updateCount() {
       const limit = round?.actionReadLimit;
       const used = length(area.value);
-      count.textContent = limit != null ? t('phase.counter', { count: used, max: limit }) : t('phase.condensed.length', { count: used });
+      count.textContent = limit != null ? t('phase.counter', { count: used, max: limit }) : plural('phase.condensed.length', used, { count: used });
       count.classList.toggle('over', limit != null && used > limit);
     }
     const editor = { round: round.round, form: node, known: shorterOf(round), updateCount, busy: () => save.disabled };

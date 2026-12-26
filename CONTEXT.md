@@ -417,3 +417,28 @@ _Avoid_: Backup (that is the whole server's database), dump, download
 **Backup**:
 A consistent copy of the server's database that an admin takes with "Backup now" while the server keeps running, kept in the backups folder of the data directory. It does not include the keys folder that decrypts stored API keys.
 _Avoid_: Snapshot, dump, export (an export is one adventure's story or data)
+
+## German words
+
+The words the German UI and the export's own lines use for these things, one per thing. `GermanWordingTests` reads the last column of this table, which holds only words and commas: a word there is found inside other words too ("Hauptfigur"), two words together only as they stand. What only looks like one of them ("Konfiguration", "Fraktion") and the texts that mean something else by one are named in the test. The DM's prompt templates have words of their own.
+
+| Thing | German | Given up |
+| --- | --- | --- |
+| DM | DM; "Dungeon Master (DM)" where the app introduces it | Spielleiter |
+| Character | Charakter; "Spielercharakter" only beside an NPC | Figur |
+| NPC | "Nichtspielercharakter (NSC)" in a sentence that explains; NSC on badges, in lists and on buttons | |
+| Player | Spieler; "Mitspieler" for the others in the group | Spielerin, Spielende |
+| Max players | maximale Spielerzahl, short "Max. Spieler" | Höchstzahl |
+| User | Benutzer | Nutzer |
+| Group | Gruppe; "Runde" is only a round | Spielrunde |
+| Faction | Fraktion, never "Gruppe" | |
+| Action | Handlung | Aktion |
+| Condensed action | kürzere Fassung, kürzen | verdicht |
+| Down | kampfunfähig | zu Boden |
+| Written out | aus der Geschichte geschrieben | ausgeschrieben, ausschreib, auszuschreib |
+| Final | endgültig | final |
+| Mechanics | Spielmechanik; "mechanische Tags" for the tags | Mechanik |
+| Lines, veils | "Kommt nie vor (Lines)", "Nur abseits der Szene (Veils)"; "Grenzen" for both together | Schleier |
+| Join request | Beitrittsanfrage, den Beitritt anfragen | um Beitritt, um den Beitritt |
+| Provider | Anbieter | Provider |
+| Token cap | Token-Grenze | Token-Limit, Tokenlimit |

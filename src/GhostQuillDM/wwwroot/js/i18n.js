@@ -41,6 +41,20 @@ export function t(key, vars) {
   return text;
 }
 
+/**
+ * A text with a number in it: `key` has the plural and `key.one` the form for exactly one, which is the only other form of both UI languages.
+ * `count` is the number that decides; the text itself gets `vars`, where the same number may stand formatted.
+ */
+export function plural(key, count, vars) {
+  return t(count === 1 ? `${key}.one` : key, vars);
+}
+
+/** The rounds of a chapter: "rounds 3–5", "round 3" for a single one, or that it is only the opening. */
+export function chapterRounds(first, last) {
+  if (last === 0) return t('codex.chapterOpening');
+  return first === last ? t('codex.chapterRound', { round: first }) : t('codex.chapterRounds', { first, last });
+}
+
 export function errorText(code) {
   const key = `error.${code}`;
   return key in dictionary ? dictionary[key] : t('error.server_error');

@@ -31,7 +31,7 @@ public sealed partial class MarkdownExportTests
     /// An English adventure of one chapter: the opening narrates <paramref name="opening"/>, Mira's action in round 1 is <paramref name="action"/>
     /// and round 1's DM turn <paramref name="narration"/>; round 2's turn closes the story.
     /// </summary>
-    private static AdventureExport Story(string opening = "The tide turns.", string action = "Mira acts.", string narration = "It happens.",
+    internal static AdventureExport Story(string opening = "The tide turns.", string action = "Mira acts.", string narration = "It happens.",
         string title = "The Sunken Crown", string character = "Mira", string premise = "A kingdom rises.", List<ExportFeedEvent>? feed = null,
         List<ExportRound>? rounds = null)
     {

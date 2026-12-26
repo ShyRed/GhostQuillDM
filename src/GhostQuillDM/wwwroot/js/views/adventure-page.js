@@ -4,7 +4,7 @@ import { answerBar } from '../answers.js';
 import { api } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, field, focusLost, headerEdge, holdFocus, holdOneOf, holdView, keptParts, message, place } from '../dom.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, plural, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup } from '../settings-draft.js';
@@ -282,11 +282,11 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   root.shown = () => {
     if (!requests) return;
     // What waits changes, and the group; what the host is typing, the focus and what they were asked stay. The page has the new players only once it has
-    // their characters too.
-    watch = watchRequests(app, id, () => ({ ...data.adventure, characters: data.characters }), ({ players, ...changes }, group) => {
-      data = { ...data, adventure: { ...data.adventure, ...changes } };
+    // their characters too, and the new state (`data.state` until then) only once it has everything else of it.
+    watch = watchRequests(app, id, () => ({ ...data.adventure, state: data.state ?? data.adventure.state, characters: data.characters }), ({ players, state, ...changes }, group) => {
+      data = { ...data, state, adventure: { ...data.adventure, ...changes } };
       change(() => {
-        requests.update({ ...data.adventure, players });
+        requests.update({ ...data.adventure, players, state });
         place(waiting, waits(data));
       });
       if (group) followGroup();
@@ -418,7 +418,7 @@ function chapterPart(id, answers) {
  */
 export function chapterFacts(chapter, end) {
   return [
-    el('p', {}, t('chapter.open', { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
+    el('p', {}, plural('chapter.open', chapter.rounds, { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
     el('p', { class: 'muted' }, t('chapter.hint', { fallback: chapter.fallbackRounds })),
     chapter.endsWith != null
       ? message('info', t('chapter.ending', { round: chapter.endsWith }))

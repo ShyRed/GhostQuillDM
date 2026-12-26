@@ -1,7 +1,7 @@
 // Turn deadlines (#12): the host's setting and the countdown of a player phase, worded and formatted by the browser (ADR-0009).
 import { api } from './api.js';
 import { el, field } from './dom.js';
-import { formatTime, language, t } from './i18n.js';
+import { formatTime, language, plural, t } from './i18n.js';
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -101,11 +101,14 @@ export function deadlineChoice(id = null) {
     PRESETS.map((s) => el('option', { value: String(s) }, formatDuration(s))),
     el('option', { value: 'custom' }, t('deadline.custom')));
   const amount = el('input', { name: 'turnDeadlineAmount', type: 'number', min: 1, step: 1, inputmode: 'numeric', 'aria-label': t('deadline.amount') });
-  const unit = el('select', { name: 'turnDeadlineUnit', 'aria-label': t('deadline.unit') },
-    UNITS.map(([name]) => el('option', { value: name }, t(`deadline.unit.${name}`))));
+  const units = UNITS.map(([name]) => el('option', { value: name }, t(`deadline.unit.${name}`)));
+  const unit = el('select', { name: 'turnDeadlineUnit', 'aria-label': t('deadline.unit') }, units);
   const customRow = el('div', { class: 'deadline-custom' }, amount, unit);
   const showRow = () => { customRow.hidden = choice.value !== 'custom'; };
   choice.addEventListener('change', showRow);
+  /** "1 hour", "2 hours": the units go with the number before them. */
+  const nameUnits = () => units.forEach((option) => { option.textContent = plural(`deadline.unit.${option.value}`, Number(amount.value)); });
+  amount.addEventListener('input', nameUnits);
   return {
     node: el('div', { class: 'deadline-choice' }, choice, customRow),
     input: choice,
@@ -123,6 +126,7 @@ export function deadlineChoice(id = null) {
       choice.value = custom ? 'custom' : String(seconds ?? '');
       amount.value = custom ? seconds / unitSize : 1;
       unit.value = unitName;
+      nameUnits();
       showRow();
     },
   };

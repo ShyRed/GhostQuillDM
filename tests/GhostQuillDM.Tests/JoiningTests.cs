@@ -666,18 +666,99 @@ public sealed class JoiningTests : IAsyncLifetime
         var max = (await _table.Alice.GetAdventure(_table.Id)).MaxPlayers;
         (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { maxPlayers = new { from = max, to = 1 } })).EnsureSuccessStatusCode();
         var tab = await OpenHosts(started);
-        Assert.Contains(T("adventures.fullHint"), tab.Page);
+        // Only the setup can still raise max players.
+        var full = T(started ? "adventures.fullRunning" : "adventures.fullHint");
+        Assert.Contains(full, tab.Page);
+        Assert.DoesNotContain(T(started ? "adventures.fullHint" : "adventures.fullRunning"), tab.Page);
         Assert.False(tab.Offers(T("adventures.approve")));
 
         (await _table.Bob.PostAsync($"/api/adventures/{_table.Id}/leave", null)).EnsureSuccessStatusCode();
         tab.PassSeconds();
 
         Assert.True(tab.Offers(T("adventures.approve")));
-        Assert.DoesNotContain(T("adventures.fullHint"), tab.Page);
+        Assert.DoesNotContain(full, tab.Page);
         // Then the page knows it, and asks for the list only.
         var asked = Requests(tab, $"GET /api/adventures/{_table.Id}");
         tab.PassSeconds();
         Assert.Equal(asked, Requests(tab, $"GET /api/adventures/{_table.Id}"));
+    }
+
+    [Theory]
+    [InlineData(1, ".one")]
+    [InlineData(2, "")]
+    public async Task At_the_servers_limit_the_setup_does_not_tell_the_host_to_raise_max_players(int ceiling, string form)
+    {
+        if (ceiling == 2)
+        {
+            var (dave, daveMe) = await User("dave");
+            await Ask(dave);
+            await Decide(daveMe, "approve");
+        }
+        await Ask((await User("carol")).Client);
+        var max = (await _table.Alice.GetAdventure(_table.Id)).MaxPlayers;
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { maxPlayers = new { from = max, to = ceiling } })).EnsureSuccessStatusCode();
+        (await _table.Admin.PutAsJsonAsync("/api/admin/settings", new { maxPlayersCeiling = ceiling })).EnsureSuccessStatusCode();
+
+        var tab = Open($"{Adventure}/setup/players");
+
+        Assert.Contains(T($"adventures.fullAtCeiling{form}", ("max", $"{ceiling}")), tab.Page);
+        Assert.Contains(T($"characters.hostFullAtCeiling{form}", ("max", $"{ceiling}")), tab.Page);
+        Assert.DoesNotContain(T("adventures.fullHint"), tab.Page);
+        Assert.DoesNotContain(T("characters.hostFullHint"), tab.Page);
+    }
+
+    [Fact]
+    public async Task What_a_full_adventure_says_follows_its_state_on_an_open_page()
+    {
+        await Ask((await User("carol")).Client);
+        var max = (await _table.Alice.GetAdventure(_table.Id)).MaxPlayers;
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { maxPlayers = new { from = max, to = 1 } })).EnsureSuccessStatusCode();
+        var setup = Open($"{Adventure}/setup/players");
+        Assert.Contains(T("adventures.fullHint"), setup.Page);
+        Assert.Contains(T("characters.hostFullHint"), setup.Page);
+
+        // Started elsewhere.
+        await StartAsync();
+        setup.PassSeconds();
+
+        Assert.Contains(T("adventures.fullRunning"), setup.Page);
+        Assert.Contains(T("characters.hostFullLaterHint"), setup.Page);
+        Assert.DoesNotContain(T("adventures.fullHint"), setup.Page);
+        Assert.DoesNotContain(T("characters.hostFullHint"), setup.Page);
+
+        // An opening that failed takes the adventure back to its setup.
+        var running = Open(Adventure);
+        Assert.Contains(T("adventures.fullRunning"), running.Page);
+        _app.Execute("UPDATE adventures SET state = 'setup' WHERE id = $id", _table.Id);
+        running.PassSeconds();
+
+        Assert.Contains(T("adventures.fullHint"), running.Page);
+        Assert.DoesNotContain(T("adventures.fullRunning"), running.Page);
+        // Then the page knows it, and does not ask again.
+        var asked = Requests(running, $"GET /api/adventures/{_table.Id}");
+        running.PassSeconds();
+        Assert.Equal(asked, Requests(running, $"GET /api/adventures/{_table.Id}"));
+    }
+
+    [Theory]
+    [InlineData("en")]
+    [InlineData("de")]
+    public async Task The_setup_speaks_of_one_character_or_player_as_one(string language)
+    {
+        await Speak(language);
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        await Decide(carolMe, "approve");
+        var tab = Open($"{Adventure}/setup/rules");
+        tab.Press(T("setup.attributesChange"));
+        Assert.Contains(T("setup.attributesWarn.one", ("names", "Mira")), tab.Page);
+        tab.Run("const [first] = document.getElementById('app').querySelectorAll('[name=\"attribute\"]'); first.value = 'Might'; first.dispatch('input');");
+        Assert.Contains(T("setup.attributesOutdated.one", ("names", "Mira")), tab.Press(T("setup.attributesApply")).Page);
+
+        var start = Open($"{Adventure}/setup/start");
+
+        Assert.Contains(T("setup.check.outdatedHint.one"), start.Page);
+        Assert.Contains(T("setup.check.buildingHint.one"), start.Page);
     }
 
     [Theory]
@@ -1315,7 +1396,7 @@ public sealed class JoiningTests : IAsyncLifetime
 
         await _table.Alice.ConfigureOk(_table.Id, maxPlayers: 1);
         tab.PassSeconds();
-        Assert.Contains(T("join.full", ("count", "1"), ("max", "1")), tab.Page);
+        Assert.Contains(T("join.full.one", ("count", "1"), ("max", "1")), tab.Page);
 
         var late = Open(await Link(), dave);
         late.Press(T("adventures.joinSubmit"));
