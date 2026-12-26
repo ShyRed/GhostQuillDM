@@ -12,13 +12,16 @@
 <body>
   <header class="topbar">
     <a class="brand" href="#/">GhostQuill<span>DM</span></a>
-    <nav id="nav" class="nav"></nav>
-    <div class="tools">
-      <select id="lang" aria-label="Language / Sprache">
-        <option value="en">English</option>
-        <option value="de">Deutsch</option>
-      </select>
-      <button id="theme" type="button" class="icon-btn"></button>
+    <button id="menu-button" type="button" class="menu-button" aria-expanded="false" aria-controls="menu">Menu</button>
+    <div id="menu" class="menu">
+      <nav id="nav" class="nav"></nav>
+      <div class="tools">
+        <select id="lang" aria-label="Language / Sprache">
+          <option value="en">English</option>
+          <option value="de">Deutsch</option>
+        </select>
+        <button id="theme" type="button" class="icon-btn"></button>
+      </div>
     </div>
   </header>
   <main id="app" class="page"></main>

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GhostQuillDM.Tests.Infrastructure;
 using Jint;
 
@@ -10,7 +11,7 @@ namespace GhostQuillDM.Tests;
 /// stand-in <c>Intl</c> that shows which language it was asked for, and a <c>fetch</c> that serves the real dictionaries and canned API
 /// replies.
 /// </summary>
-public sealed class UsageDisplayTests
+public sealed partial class UsageDisplayTests
 {
     private const string Browser =
         """
@@ -57,8 +58,15 @@ public sealed class UsageDisplayTests
             import { calibrationLines, contextHint, contextWarning, providersView } from './js/views/providers.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
-        return engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString();
+        return CellBox().Replace(TableNotes().Replace(engine.Modules.Import("harness").Get("shown").UnwrapIfPromise().AsString(), ""), "$1$2");
     }
+
+    // What a table has for screen readers and narrow screens is left out here: TableCardsTests looks at that.
+    [GeneratedRegex("(?<=<(?:table|thead|tbody|tr|th|td)\\b[^>]*) (?:role|scope|data-label)=\"[^\"]*\"")]
+    private static partial Regex TableNotes();
+
+    [GeneratedRegex("(<t[hd][^>]*>)<div class=\"cell\">|</div>(</t[hd]>)")]
+    private static partial Regex CellBox();
 
     private static (string Facts, string Total) Show(string language, string usage)
     {
@@ -174,9 +182,9 @@ public sealed class UsageDisplayTests
 
         var html = Run(language, "return (await providersView()).html();", replies);
 
-        Assert.Contains($"<tr><td>{current}</td><td class=\"num\">[{language}:2]</td><td class=\"num\">[{language}:200]</td>", html);
-        Assert.Contains($"<td>Zeta box <small class=\"muted\">{earlier}</small></td>", html);
-        Assert.Contains($"<td>Gone box <small class=\"muted\">{deleted}</small></td>", html);
+        Assert.Contains($"<tr><th>{current}</th><td class=\"num\">[{language}:2]</td><td class=\"num\">[{language}:200]</td>", html);
+        Assert.Contains($"<th>Zeta box <small class=\"muted\">{earlier}</small></th>", html);
+        Assert.Contains($"<th>Gone box <small class=\"muted\">{deleted}</small></th>", html);
         Assert.Contains($"<td class=\"num\">≈ [{language}:240]</td>", html);
         Assert.Contains(intro, html);
         Assert.Contains(since, html);
@@ -187,7 +195,7 @@ public sealed class UsageDisplayTests
     {
         var html = Run("en", "return (await providersView()).html();", ProvidersPage);
 
-        Assert.Contains("<td>Alpha box</td>", html);
+        Assert.Contains("<th>Alpha box</th>", html);
         Assert.Contains("Add provider", html);
         Assert.Contains("<p class=\"muted\">The token usage could not be loaded.</p>", html);
     }

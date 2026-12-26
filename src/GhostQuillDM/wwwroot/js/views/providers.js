@@ -1,8 +1,10 @@
+import { answerBar } from '../answers.js';
 import { api, ApiError } from '../api.js';
 import { announce, confirmButton, el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, dropDrafts, hasDraft, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
+import { dataTable, holdRow } from '../table.js';
 import { afterFirstProvider } from './first-steps.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -21,10 +23,12 @@ function formValues(provider) {
 }
 
 export async function providersView(app) {
+  const heading = el('h1', {}, t('providers.title'));
+  const answers = answerBar();
   const status = el('div');
   // The way on after the first provider.
   const onward = el('div', { class: 'onward' });
-  const listHost = el('div', { class: 'table-wrap' });
+  const listHost = el('div');
   const formHost = el('div');
   const testHost = el('div', { class: 'stack' });
   let stream = null;
@@ -300,8 +304,10 @@ export async function providersView(app) {
     });
     stop.addEventListener('click', () => finish());
 
+    // It opens below the whole list, so the user is taken there.
+    const title = el('h2', { tabindex: '-1' }, t('providers.testTitle', { name: provider.name }));
     testHost.replaceChildren(el('section', { class: 'card' },
-      el('h2', {}, t('providers.testTitle', { name: provider.name })),
+      title,
       contextWarning(provider.contextSize, provider.dmContextMinimum),
       field(t('providers.testPrompt'), prompt),
       el('div', { class: 'actions' }, start, stop),
@@ -309,6 +315,8 @@ export async function providersView(app) {
       info),
     jsonTest(provider),
     embeddingTest(provider));
+    testHost.scrollIntoView?.({ block: 'start' });
+    title.focus({ preventScroll: true });
   }
 
   /** The embeddings test (#24): the endpoint embeds a short text; the result says its dimension, the model that answered and the latency. */
@@ -378,32 +386,32 @@ export async function providersView(app) {
       open = null;
       formHost.replaceChildren();
     }
-    if (providers.length === 0) {
-      onward.replaceChildren();
-      listHost.replaceChildren(el('p', { class: 'muted' }, t('providers.none')));
-      return;
-    }
-    listHost.replaceChildren(el('table', { class: 'table' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, t('providers.name')), el('th', {}, t('providers.baseUrl')),
-        el('th', {}, t('providers.narrationModel')), el('th', { class: 'num' }, t('providers.context')), el('th', {}, t('providers.apiKey')),
-        el('th', {}, t('users.actions')))),
-      el('tbody', {}, providers.map((p) => el('tr', {},
-        el('td', {}, p.name),
-        el('td', { class: 'mono' }, p.baseUrl),
-        el('td', { class: 'mono' }, p.narrationModel,
+    if (providers.length === 0) onward.replaceChildren();
+    holdRow(listHost, heading, () => listHost.replaceChildren(providers.length === 0 ? el('p', { class: 'muted' }, t('providers.none')) : table()));
+  }
+
+  function table() {
+    return dataTable(
+      [t('providers.name'), { name: t('providers.baseUrl'), class: 'mono' }, { name: t('providers.narrationModel'), class: 'mono' },
+        { name: t('providers.context'), class: 'num' }, t('providers.apiKey'), { name: t('users.actions'), class: 'table-actions' }],
+      providers.map((p) => [
+        p.name,
+        p.baseUrl,
+        [p.narrationModel,
           p.embeddingModel ? [' ', el('small', { class: 'badge' }, t('providers.embeddingsBadge'))] : null,
-          embeddingFailure(p)),
-        el('td', { class: 'num' }, formatNumber(p.contextSize),
-          p.dmContextMinimum > p.contextSize ? [' ', el('small', { class: 'badge badge-danger' }, t('providers.contextTooSmallShort'))] : null),
-        el('td', {}, p.hasApiKey ? t('providers.hasKey') : '—'),
-        el('td', { class: 'row-actions' },
-          el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: () => showTest(p) }, t('providers.test')),
+          embeddingFailure(p)],
+        [formatNumber(p.contextSize),
+          p.dmContextMinimum > p.contextSize ? [' ', el('small', { class: 'badge badge-danger' }, t('providers.contextTooSmallShort'))] : null],
+        p.hasApiKey ? t('providers.hasKey') : '—',
+        [el('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: () => showTest(p) }, t('providers.test')),
           el('button', { type: 'button', class: 'btn btn-small', id: draftKey(p), onclick: () => showForm(p) }, t('common.edit')),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
-            try { await api('DELETE', `/api/admin/providers/${p.id}`); await load(); showWaiting(); }
-            catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
-          })))))));
+            const answer = answers.begin();
+            try { await api('DELETE', `/api/admin/providers/${p.id}`); answers.signedIn(); await load(); showWaiting(); }
+            catch (error) { answer.refused(error); }
+          })],
+      ]),
+      providers.map((p) => p.id));
   }
 
   const add = el('button', { type: 'button', class: 'btn btn-primary', onclick: () => showForm(null) }, t('providers.add'));
@@ -414,8 +422,8 @@ export async function providersView(app) {
   const left = draftKeys(DRAFTS).find(draftOpen);
   if (left) showForm(providerOf(left), false);
   else showWaiting();
-  const view = el('div', { class: 'stack' },
-    el('h1', {}, t('providers.title')),
+  const view = el('div', { class: 'stack table-page' },
+    heading,
     el('p', { class: 'muted' }, t('providers.intro')),
     el('div', { class: 'actions' }, add),
     status,
@@ -424,8 +432,9 @@ export async function providersView(app) {
     waiting.node,
     formHost,
     testHost,
-    el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node));
-  view.cleanup = stopStream;
+    el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node),
+    answers.node);
+  view.cleanup = () => { stopStream(); answers.stop(); };
   return titled(view, t('providers.title'));
 }
 
@@ -476,21 +485,19 @@ function providerName(row) {
  * deleted adventures no longer count. Rows go by provider id, so a renamed provider's rows sit together, its current name first.
  */
 function providerUsage(report) {
-  const num = (value) => el('td', { class: 'num' }, formatNumber(value));
   const intro = el('p', { class: 'muted' },
     plural('usage.providersIntro', report.retentionDays, { days: formatNumber(report.retentionDays), since: formatDate(report.since) }));
   const table = report.providers.length === 0
     ? el('p', { class: 'muted' }, t('usage.providersNone'))
-    : el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, t('usage.provider')), el('th', { class: 'num' }, t('usage.calls')), el('th', { class: 'num' }, t('usage.prompt')),
-        el('th', { class: 'num' }, t('usage.completion')), el('th', { class: 'num' }, t('usage.total')))),
-      el('tbody', {}, report.providers.map((p) => el('tr', {},
-        el('td', {}, providerName(p)),
-        num(p.usage.calls),
-        num(p.usage.promptTokens),
-        num(p.usage.completionTokens),
-        el('td', { class: 'num' }, usageTotal(p.usage)))))));
+    : dataTable(
+      [t('usage.provider'), ...['usage.calls', 'usage.prompt', 'usage.completion', 'usage.total'].map((key) => ({ name: t(key), class: 'num' }))],
+      report.providers.map((p) => [
+        providerName(p),
+        formatNumber(p.usage.calls),
+        formatNumber(p.usage.promptTokens),
+        formatNumber(p.usage.completionTokens),
+        usageTotal(p.usage),
+      ]));
   return el('div', { class: 'stack' }, intro, table);
 }
 

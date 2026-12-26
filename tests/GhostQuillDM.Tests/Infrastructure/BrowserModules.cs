@@ -21,6 +21,8 @@ public static class BrowserModules
           setAttribute(name, value) { this.attrs.push(`${name}="${value}"`); }
           addEventListener() { throw new Error('no handlers expected'); }
           getBoundingClientRect() { return { top: 0, bottom: 1 }; }
+          querySelectorAll() { return []; }
+          querySelector() { return null; }
           html() {
             const attrs = this.attrs.length ? ' ' + this.attrs.join(' ') : '';
             return `<${this.tag}${attrs}>${this.childNodes.map((c) => c.html()).join('')}</${this.tag}>`;
@@ -28,6 +30,7 @@ public static class BrowserModules
         }
         globalThis.Node = Node;
         globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data) };
+        globalThis.window = { addEventListener() {}, removeEventListener() {} };
         """;
 
     /// <summary>The source folder of the embedded web UI.</summary>

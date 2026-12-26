@@ -1,5 +1,6 @@
 {
   "app.tagline": "An AI Dungeon Master for your group.",
+  "nav.menu": "Menu",
   "nav.home": "Adventures",
   "nav.account": "Account",
   "nav.users": "Users",
