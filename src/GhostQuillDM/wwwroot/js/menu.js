@@ -42,16 +42,22 @@ export function headerMenu(button, menu, nav) {
     tappedAway = false;
   }, true);
 
-  // It lies over the page, so it must not cover what the keyboard goes on to, in either direction.
+  // It lies over the page, so it must not cover what the keyboard goes on to, in either direction: backwards the focus
+  // comes to the page's end by way of the browser's own controls.
   const header = button.parentNode;
-  header.addEventListener('focusout', ({ relatedTarget }) => {
-    if (relatedTarget && !header.contains(relatedTarget)) set(false);
+  // What had the focus when it was hidden.
+  let gone = null;
+  document.addEventListener('focusin', ({ target }) => {
+    gone = null;
+    if (!header.contains(target)) set(false);
   });
+  header.addEventListener('focusout', ({ target }) => { if (target.getClientRects().length === 0) gone = target; });
 
-  // The screen is turned, or the window gets another size: the button or what is in the menu goes, and the focus with it. The same width as in app.css.
+  // The screen is turned, or the window gets another size: the button or what is in the menu goes, and the focus with it, in some browsers before they
+  // tell of the change. The same width as in app.css.
   const narrow = window.matchMedia?.('(max-width: 960px)');
   narrow?.addEventListener('change', () => {
-    const at = document.activeElement;
+    const at = focusLost() ? gone : document.activeElement;
     set(false);
     if (at === button) menu.querySelector('a, button, select').focus({ preventScroll: true });
     else if (narrow.matches && menu.contains(at)) button.focus({ preventScroll: true });

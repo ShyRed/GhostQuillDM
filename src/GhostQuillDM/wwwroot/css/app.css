@@ -65,7 +65,7 @@
 /* What gets the focus must not end up under the sticky header or the feed's bar. */
 html { scroll-padding-top: calc(5rem + env(safe-area-inset-top, 0px)); }
 html:has(.turn-bar:not([hidden])) { scroll-padding-bottom: 5rem; }
-h1[tabindex="-1"]:focus, .turn-title:focus { outline: none; }
+:is(h1, h2)[tabindex="-1"]:focus, .turn-title:focus { outline: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 body {
@@ -297,7 +297,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .table .num, .facts .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .row-actions, .table-actions > .cell { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .table .table-actions { vertical-align: top; }
-.row-note { flex-basis: 100%; }
+.row-note { flex-basis: 100%; scroll-margin: 1rem; }
 .row-note .msg { margin: 0.25rem 0 0.5rem; }
 /* On a narrow screen (a phone, also in landscape, or a page enlarged to 400 %) each row is a card (table.js): its values one below the other, each beside
    its column's name, then the buttons. The heading row stays there for screen readers. */

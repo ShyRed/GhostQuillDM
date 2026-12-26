@@ -190,15 +190,15 @@ public sealed class HeaderMenuTests : IDisposable
         foreach (var from in new[] { "document.getElementById('theme')", "document.getElementById('menu-button')", "document.querySelector('.brand')" })
         {
             if (Expanded(tab) == "false") tab.Press("Menu");
-            tab.Run($"const from = {from}; from.focus(); named('title').focus(); from.dispatch('focusout', {{ relatedTarget: named('title') }});");
+            tab.Run($"{from}.focus(); named('title').focus(); named('title').dispatch('focusin');");
             Assert.Equal("false", Expanded(tab));
             Assert.StartsWith("input: ", tab.Focused, StringComparison.Ordinal);
         }
 
         tab.Press("Menu");
-        foreach (var (from, to) in new[] { ("lang", "theme"), ("lang", "menu-button") })
+        foreach (var to in new[] { "document.getElementById('theme')", "document.getElementById('menu-button')", "document.querySelector('.brand')" })
         {
-            tab.Run($"document.getElementById('{to}').focus(); document.getElementById('{from}').dispatch('focusout', {{ relatedTarget: document.getElementById('{to}') }});");
+            tab.Run($"{to}.focus(); {to}.dispatch('focusin');");
             Assert.Equal("true", Expanded(tab));
         }
     }

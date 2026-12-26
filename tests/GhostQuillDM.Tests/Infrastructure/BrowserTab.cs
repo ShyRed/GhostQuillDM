@@ -140,7 +140,7 @@ public sealed class BrowserTab : IDisposable
         elements.focus = function () { if (this.isConnected && usable(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page, hidden or inert
         // A browser takes the focus from what is hidden, inert or gone.
         let active = null;
-        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && (turning || usable(active)) ? active : null), set: (node) => { active = node; } });
+        Object.defineProperty(document, 'activeElement', { configurable: true, get: () => (active?.isConnected && usable(active) ? active : null), set: (node) => { active = node; } });
         elements.contains = function (node) { for (let n = node; n; n = n.parentNode) if (n === this) return true; return false; };
         const create = document.createElement;
         document.createElement = (tag) => { const node = create(tag); delete node.typed; node.typed = undefined; return node; };
@@ -175,14 +175,17 @@ public sealed class BrowserTab : IDisposable
         globalThis.narrow = false;
         const isPutAway = (node) => (node === byId.menu ? narrow && byId['menu-button'].attributes['aria-expanded'] !== 'true' : node === byId['menu-button'] && !narrow);
         document.getElementById = (id) => byId[id];
-        // The screen is turned, or the window gets another size. The page is told while what goes with that still has the focus.
+        // The screen is turned, or the window gets another size. What goes with that has lost the focus before the page is told.
         const widths = [];
-        let turning = false;
         globalThis.matchMedia = (query) => {
           if (query !== '(max-width: 960px)') throw new Error(`no answer to ${query}`);
           return { get matches() { return narrow; }, addEventListener(type, fn) { widths.push(fn); } };
         };
-        globalThis.turn = (isNarrow) => { narrow = isNarrow; turning = true; for (const fn of widths) fn({ matches: narrow }); turning = false; };
+        globalThis.turn = (isNarrow) => {
+          narrow = isNarrow;
+          if (active && !usable(active)) { const gone = active; active = null; gone.dispatch('focusout', { relatedTarget: null }); }
+          for (const fn of widths) fn({ matches: narrow });
+        };
 
         globalThis.window = globalThis;
         const windowListeners = {};
