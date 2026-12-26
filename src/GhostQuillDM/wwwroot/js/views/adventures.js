@@ -258,7 +258,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
     }
     show(fresh, draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null);
     status.replaceChildren(note ? message('success', note) : '');
-    if (requests) watch?.resume();
+    if (requests) watch?.goOn();
     else watch?.stop();
   }
 

@@ -69,45 +69,31 @@ const ANONYMOUS_ROUTES = { '/register': registerView };
 const app = {
   me: null,
   current: null,
-  // Set by a page that stays although the session has ended, and taken back by it: what it does once its user is signed in again (see lookAgain).
+  // Set by a page that stays when the session ends, and taken back by it: `resume` is what it does once its user is known to be signed in, `ended`
+  // whether it has noticed that they no longer are.
   resume: null,
+  ended: false,
 
   /** Asks who is signed in and shows the screen for them; `navigated`: see {@link render}. */
-  async refresh(navigated = true) {
-    try {
-      this.me = await api('GET', '/api/auth/me');
-    } catch {
-      this.me = null;
-    }
-    // What stands there may be another user's.
-    clearPage();
-    if (this.me) startDrafts(this.me);
-    else dropEndedDrafts();
-    followInvite();
-    if (this.me && this.me.uiLanguage !== language()) await applyLanguage(this.me.uiLanguage, false);
-    await render(navigated);
+  refresh(navigated = true) {
+    return askWho({ show: true, navigated });
   },
 
-  /** Somebody has signed in or registered in this tab. */
+  /** Something on the page says that its user may no longer be the one who is signed in: finds out, and acts on it ({@link askWho}). */
+  lookAgain: () => askWho(),
+
+  /** Somebody has signed in or registered in this tab, or an admin has unlocked them. */
   async signedIn(me) {
-    const shown = this.enter(me);
+    known();
+    const shown = showFor(me);
     tellSignIn();
     await shown;
-  },
-
-  /** Shows the screen for `me`, who is signed in now. */
-  async enter(me) {
-    this.me = me;
-    startDrafts(me);
-    if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
-    followInvite();
-    if (me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
-    await render(true);
   },
 
   async logout() {
     await api('POST', '/api/auth/logout').catch(() => {});
     endDrafts();
+    known();
     this.me = null;
     location.hash = '#/login';
     await render(true);
@@ -244,50 +230,71 @@ async function render(navigated = false, fromTop = false) {
 }
 
 /**
- * Takes the page of a user who is no longer the one signed in off the screen, before the next one's drafts begin: a browser tells a field that goes
- * away with the cursor in it that it has changed, and its form would keep the text as a draft of theirs.
+ * Takes the page off the screen, before the drafts of another user begin: a browser tells a field that goes away with the cursor in it that it has
+ * changed, and its form would keep the text as a draft of theirs. A page still on its way no longer gets there either.
  */
 function clearPage() {
+  renderSeq++;
   app.current?.cleanup?.();
   app.current = null;
   main.replaceChildren();
 }
 
+/** Shows the screen for `me`, who is signed in now, or for nobody. */
+async function showFor(me, navigated = true) {
+  const before = app.me;
+  app.me = me;
+  if (before && me && !isSame(before, me)) leaveDrafts();
+  if (before) clearPage();
+  if (me) startDrafts(me);
+  else dropEndedDrafts();
+  if (me && (location.hash === '#/login' || location.hash === '#/register')) location.hash = '#/';
+  followInvite();
+  if (me && me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
+  await render(navigated);
+}
+
+let asked = 0;
+// Whether a screen has to be shown whatever the answer is.
+let owed = false;
+
+/** Who is signed in is known without the server: what it was asked before says nothing any more. */
+function known() {
+  asked++;
+  owed = false;
+}
+
+// The id alone does not do: the one of a deleted user can be given to the next one who registers.
+const isSame = (a, b) => a.id === b.id && a.username === b.username;
+
 /**
- * Somebody may be signed in again after the session of this tab has ended (#120): the page that stayed goes on for its user, and everybody else gets
- * their own screen, as does the sign-in form. Asks nothing while neither is on the screen, and changes nothing while nobody is signed in.
+ * Asks who is signed in, which another tab may have changed (#120), and only the answer to the newest question counts, so whoever hears of a change
+ * asks. Another user than this tab's gets their own screen, also in place of the sign-in form; for the same one a page that stayed goes on. Nobody:
+ * everything stays as it is, unless `show` says that there has to be a screen for whoever it is.
  */
-async function lookAgain() {
-  const waits = () => !app.me || app.resume !== null;
-  if (!waits()) return;
-  let me;
-  try {
-    me = await api('GET', '/api/auth/me');
-  } catch {
-    return;
-  }
-  if (!waits()) return;
-  if (app.me?.id !== me.id || app.me.username !== me.username) {
-    if (app.me) {
-      leaveDrafts();
-      clearPage();
-    }
-    await app.enter(me);
-  } else if (isIn(me)) {
+async function askWho({ show = false, navigated = true } = {}) {
+  owed ||= show;
+  const mine = ++asked;
+  const me = await api('GET', '/api/auth/me').catch(() => null);
+  if (mine !== asked) return;
+  if (owed || (me && !(app.me && isSame(me, app.me)))) {
+    owed = false;
+    await showFor(me, navigated);
+  } else if (app.resume && isIn(me)) {
     app.me = me;
     startNotifications(me.id);
     app.resume();
   }
 }
 
-// Without site data the other tab cannot tell, so a page that stayed also looks when the user comes back to it. The sign-in form does not: after a
-// sign-out that never reached the server it would sign them in again.
+// Without site data the other tab cannot tell, so a page that stayed also asks when the user comes back to it, once for all the events that brings.
+// The sign-in form does not: after a sign-out that never reached the server it would sign them in again.
 let looking = false;
 async function whenSeen() {
-  if (looking || !app.resume || document.visibilityState !== 'visible') return;
+  if (looking || !app.ended || document.visibilityState !== 'visible') return;
   looking = true;
   try {
-    await lookAgain();
+    await askWho();
   } finally {
     looking = false;
   }
@@ -324,16 +331,18 @@ langSelect.addEventListener('change', async () => { await applyLanguage(langSele
 window.addEventListener('hashchange', () => render(true, newlyVisited()));
 onSessionChange(() => {
   // The sign-in form stays as it is, with what is typed in it, unless somebody has signed in.
-  if (!app.me) {
-    lookAgain();
-    return;
+  const signedOut = app.me !== null;
+  if (signedOut) {
+    // The invite was for whoever was signed in here, not for the next user of this browser.
+    if (inviteAt(route())) setAddress('#/');
+    // Nor is their page, however long the server takes to say who that is.
+    app.me = null;
+    clearPage();
+    renderNav();
   }
-  // The invite was for whoever was signed in here, not for the next user of this browser.
-  if (inviteAt(route())) setAddress('#/');
-  app.resume = null;
-  app.refresh();
+  askWho({ show: signedOut });
 });
-onSignIn(lookAgain);
+onSignIn(app.lookAgain);
 document.addEventListener('visibilitychange', whenSeen);
 for (const type of ['focus', 'online']) window.addEventListener(type, whenSeen);
 

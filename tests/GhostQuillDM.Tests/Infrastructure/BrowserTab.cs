@@ -96,6 +96,7 @@ public sealed class BrowserTab : IDisposable
         };
         Object.defineProperty(elements, 'nextElementSibling', { get() { const all = this.parentNode?.childNodes ?? []; return all.slice(all.indexOf(this) + 1).find((n) => n instanceof Element) ?? null; } });
         elements.select = function () { document.selected = this; };
+        elements.reset = function () { for (const field of all(this, (n) => ['input', 'textarea', 'select'].includes(n.tag))) { field.typed = undefined; field.ticked = undefined; } };
         elements.removeEventListener = function (type, listener) { this.listeners[type] = (this.listeners[type] ?? []).filter((l) => l !== listener); };
         elements.dispatch = function (type, details = {}) {
           const event = { type, target: this, button: 0, ...details, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
@@ -236,8 +237,11 @@ public sealed class BrowserTab : IDisposable
     // A page that never comes to rest fails its test instead of hanging the run.
     private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()).TimeoutInterval(TimeSpan.FromMinutes(1)));
 
-    /// <summary>Opens the app at <paramref name="hash"/> in a new tab, or reloads one given its <paramref name="sessionStorage"/>.</summary>
-    public BrowserTab(SimulatedBrowser browser, string hash = "#/", Dictionary<string, string>? sessionStorage = null)
+    /// <summary>
+    /// Opens the app at <paramref name="hash"/> in a new tab, or reloads one given its <paramref name="sessionStorage"/>; <paramref name="before"/> is
+    /// a script that runs before the app starts, such as what the user does while it is still loading.
+    /// </summary>
+    public BrowserTab(SimulatedBrowser browser, string hash = "#/", Dictionary<string, string>? sessionStorage = null, string before = "")
     {
         _browser = browser;
         SessionStorage = sessionStorage ?? [];
@@ -250,6 +254,7 @@ public sealed class BrowserTab : IDisposable
         _engine.Execute(Harness);
         Hash = hash;
         browser.Tabs.Add(this);
+        _engine.Execute(before);
         _engine.Modules.Import("./js/app.js");
         _engine.Advanced.ProcessTasks();
     }

@@ -98,6 +98,7 @@ public sealed class JoiningTests : IAsyncLifetime
         int.Parse(tab.Run($"return requests.filter((r) => r === '{request}').length;"), System.Globalization.CultureInfo.InvariantCulture);
 
     private const string AskedForTheList = "GET /api/adventures";
+    private const string AskedWho = "GET /api/auth/me";
 
     /// <summary>The next requests like this one are answered at once, but the n-th answer arrives only with <c>late[n]()</c>.</summary>
     private static void AnswersLate(BrowserTab tab, string request, int times = 1) => tab.Run($$"""
@@ -132,9 +133,14 @@ public sealed class JoiningTests : IAsyncLifetime
         {
             return Open($"{Adventure}/setup/players");
         }
+        await StartAsync();
+        return Open(Adventure);
+    }
+
+    private async Task StartAsync()
+    {
         await _table.StartOk();
         await _table.WaitForOpeningAsync();
-        return Open(Adventure);
     }
 
     // ---- The invite link
@@ -743,8 +749,7 @@ public sealed class JoiningTests : IAsyncLifetime
     {
         if (started)
         {
-            await _table.StartOk();
-            await _table.WaitForOpeningAsync();
+            await StartAsync();
         }
         var tab = Open(browser, started ? Adventure : $"{Adventure}/setup/story");
         if (started)
@@ -763,9 +768,6 @@ public sealed class JoiningTests : IAsyncLifetime
 
     /// <summary>The session behind the browser's cookie is over, without anybody having signed out in one of its tabs.</summary>
     private static async Task EndSession(HttpClient who) => (await who.PostAsync("/api/auth/logout", null)).EnsureSuccessStatusCode();
-
-    private static async Task SignIn(HttpClient who, string name) =>
-        (await who.PostAsJsonAsync("/api/auth/login", new { username = name, password = Api.Password })).EnsureSuccessStatusCode();
 
     /// <summary>Signs in in a new tab of the same browser, which tells the others.</summary>
     private void SignInInAnotherTab(SimulatedBrowser browser, string name)
@@ -842,8 +844,9 @@ public sealed class JoiningTests : IAsyncLifetime
 
         SignInInAnotherTab(browser, "alice");
         Assert.Contains(T("error.unauthorized"), tab.Page);
-        // Coming back fires both.
-        tab.Run("fire('focus'); show(true);");
+        // Coming back fires both: one question.
+        tab.Run("requests.length = 0; fire('focus'); show(true);");
+        Assert.Equal(1, Requests(tab, AskedWho));
 
         Assert.DoesNotContain(T("error.unauthorized"), tab.Page);
         await ShowsNewRequests(tab);
@@ -862,7 +865,7 @@ public sealed class JoiningTests : IAsyncLifetime
         // Refused in its own words, which go too.
         tab.Press(T("adventures.regenerate"));
         Assert.Contains(T("error.unauthorized"), tab.Page);
-        await SignIn(_table.Alice, "alice");
+        (await _table.Alice.Login("alice")).EnsureSuccessStatusCode();
 
         tab.Press(T("adventures.regenerate"));
 
@@ -914,8 +917,205 @@ public sealed class JoiningTests : IAsyncLifetime
         tab.Show(true);
         Assert.Equal("", tab.Run("return requests.join(', ');"));
         Assert.DoesNotContain("carol", tab.Page);
-        // What the host typed is not there for them either.
+        // What the host typed is not there for them either, in the tab's storage or, without site data, in its memory.
         Assert.DoesNotContain(tab.SessionStorage, kept => kept.Value.Contains("caravan", StringComparison.Ordinal));
+        Assert.False(tab.WarnsOnClosing);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task What_a_host_action_said_before_the_page_noticed_goes_once_the_host_is_signed_in_again(bool started, bool noSiteData)
+    {
+        if (started)
+        {
+            await StartAsync();
+        }
+        var browser = new SimulatedBrowser(_table.Alice) { KeepsNoSiteData = noSiteData };
+        var tab = Open(browser, started ? Adventure : $"{Adventure}/setup/players");
+        await EndSession(_table.Alice);
+        tab.Press(T("adventures.regenerate"));
+        Assert.Contains(T("error.unauthorized"), tab.Page);
+
+        SignInInAnotherTab(browser, "alice");
+        if (noSiteData)
+        {
+            // Nobody has told the page; its next check does.
+            tab.PassSeconds();
+        }
+
+        Assert.DoesNotContain(T("error.unauthorized"), tab.Page);
+        await ShowsNewRequests(tab);
+        AsksOnlyWhileItIsShown(tab);
+    }
+
+    [Fact]
+    public async Task A_check_from_before_the_sign_in_that_is_refused_after_it_does_not_stop_the_page()
+    {
+        var tab = await OpenHosts(started: true);
+        await EndSession(_table.Alice);
+        AnswersLate(tab, AskedForTheList);
+        tab.PassSeconds();
+
+        SignInInAnotherTab(tab.Browser, "alice");
+        tab.Run("late[0]();");
+
+        Assert.DoesNotContain(T("error.unauthorized"), tab.Page);
+        await ShowsNewRequests(tab);
+        AsksOnlyWhileItIsShown(tab);
+    }
+
+    [Fact]
+    public async Task After_a_password_reset_the_page_goes_on_once_the_host_has_a_new_password()
+    {
+        var tab = await OpenHosts(started: true);
+        var reset = await _table.Admin.PostAsync($"/api/admin/users/{_table.AliceMe.Id}/reset-password", null);
+        var temporary = (await reset.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<TempPassword>())!.TemporaryPassword;
+        tab.PassSeconds();
+        Assert.Contains(T("error.unauthorized"), tab.Page);
+
+        // The temporary password alone does not let the host in.
+        var other = Open(tab.Browser, "#/");
+        other.Type("username", "alice").Type("password", temporary).Press(T("auth.login.submit"));
+        tab.Run("requests.length = 0;");
+        other.TellOtherTabs();
+        Assert.Contains(T("error.unauthorized"), tab.Page);
+        Assert.Equal("GET /api/auth/me", tab.Run("return requests.join(', ');"));
+
+        other.Run($$"""
+            const [current, next, repeat] = document.getElementById('app').querySelectorAll('input');
+            current.value = '{{temporary}}'; next.value = 'another-password-1'; repeat.value = 'another-password-1';
+            """);
+        other.Press(T("common.save"));
+        other.TellOtherTabs();
+
+        Assert.DoesNotContain(T("error.unauthorized"), tab.Page);
+        await ShowsNewRequests(tab);
+    }
+
+    [Fact]
+    public async Task Only_the_newest_answer_about_who_is_signed_in_counts_when_the_user_changes()
+    {
+        await User("dave");
+        var browser = new SimulatedBrowser(_table.Alice);
+        var tab = Open(browser, "#/account");
+        var other = Open(browser, "#/account");
+
+        // Asked while nobody is signed in, answered after dave is.
+        AnswersLate(tab, AskedWho);
+        other.Press(T("nav.logout")).TellOtherTabs();
+        // Until then nothing of the first user is there.
+        Assert.Equal("", tab.Page);
+        other.Type("username", "dave").Type("password", Api.Password).Press(T("auth.login.submit"));
+        other.TellOtherTabs();
+        tab.Run("late[0]();");
+
+        Assert.Contains(T("account.title"), tab.Page);
+        Assert.Equal(T("home.title", ("name", "dave")), Greeting(tab));
+    }
+
+    [Fact]
+    public async Task An_answer_from_before_another_user_signed_in_signs_nobody_in_and_leaves_their_drafts_alone()
+    {
+        await User("dave");
+        var browser = new SimulatedBrowser(_app.Browser());
+        var tab = Open(browser, "#/login");
+        var other = Open(browser, "#/login");
+        AnswersLate(tab, AskedWho);
+        other.Type("username", "alice").Type("password", Api.Password).Press(T("auth.login.submit"));
+        other.TellOtherTabs();
+        other.Press(T("nav.logout")).TellOtherTabs();
+        other.Type("username", "dave").Type("password", Api.Password).Press(T("auth.login.submit"));
+        other.TellOtherTabs();
+        other.Hash = "#/adventures/new";
+        other.Type("title", "Dave's own");
+
+        tab.Run("late[0]();");
+        tab.TellOtherTabs();
+
+        Assert.Equal("Dave's own", other.Value("title"));
+        Assert.Contains(other.SessionStorage, kept => kept.Value.Contains("Dave's own", StringComparison.Ordinal));
+        Assert.Equal(T("home.title", ("name", "dave")), Greeting(tab));
+    }
+
+    /// <summary>What the adventure list says to the user it is for.</summary>
+    private static string Greeting(BrowserTab tab)
+    {
+        tab.Hash = "#/";
+        return tab.Run("return document.getElementById('app').querySelector('.page-head').querySelector('p').textContent;");
+    }
+
+    [Fact]
+    public async Task Without_site_data_the_page_finds_out_by_the_list_that_another_user_is_there()
+    {
+        await User("dave");
+        var browser = new SimulatedBrowser(_table.Alice) { KeepsNoSiteData = true };
+        var tab = Open(browser, $"{Adventure}/setup/story");
+        tab.Type("premise", "A caravan crosses");
+        await EndSession(_table.Alice);
+        SignInInAnotherTab(browser, "dave");
+
+        tab.PassSeconds();
+
+        Assert.DoesNotContain("The Sunken Crown", tab.Page);
+        Assert.False(tab.WarnsOnClosing);
+    }
+
+    [Fact]
+    public async Task An_adventure_that_was_deleted_elsewhere_makes_the_page_ask_once_who_is_signed_in()
+    {
+        var tab = await OpenHosts(started: true);
+        (await _table.Alice.DeleteAsync($"/api/adventures/{_table.Id}")).EnsureSuccessStatusCode();
+
+        tab.Run("requests.length = 0;");
+        tab.PassSeconds().PassSeconds().PassSeconds();
+
+        Assert.Equal(1, Requests(tab, AskedWho));
+        Assert.Equal(4, Requests(tab, AskedForTheList));
+    }
+
+    [Fact]
+    public async Task A_user_who_was_given_the_id_of_a_deleted_one_is_another_user()
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        var tab = await OpenHostsWithoutSession(browser, started: false);
+        tab.Run($$"""
+            const real = fetch;
+            globalThis.fetch = async (url, init) => (url === '/api/auth/me'
+              ? { status: 200, ok: true, headers: { get: () => 'json' }, json: async () => ({ id: {{_table.AliceMe.Id}}, username: 'alicia', status: 'active', uiLanguage: 'en' }) }
+              : real(url, init));
+            """);
+
+        tab.Show(true);
+
+        Assert.Equal("true", tab.Run("return !box.isConnected;"));
+        Assert.False(tab.WarnsOnClosing);
+    }
+
+    [Fact]
+    public async Task Notifications_go_on_with_the_hosts_page()
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        browser.LocalStorage[$"gq.notifications.{_table.AliceMe.Id}"] = "on";
+        await StartAsync();
+        var tab = new BrowserTab(browser, Adventure, before: "globalThis.Notification = class { static permission = 'granted'; };");
+        _tabs.Add(tab);
+        var asked = Requests(tab, AskedForTheList);
+        tab.PassMinute();
+        Assert.Equal(asked + 1, Requests(tab, AskedForTheList));
+        await EndSession(_table.Alice);
+        tab.PassSeconds().PassMinute();
+        asked = Requests(tab, AskedForTheList);
+        tab.PassMinute();
+        Assert.Equal(asked, Requests(tab, AskedForTheList));
+
+        SignInInAnotherTab(browser, "alice");
+
+        asked = Requests(tab, AskedForTheList);
+        tab.PassMinute();
+        Assert.Equal(asked + 1, Requests(tab, AskedForTheList));
     }
 
     [Fact]

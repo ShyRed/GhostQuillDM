@@ -1023,11 +1023,16 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
             other.TellOtherTabs();
         }
 
-        tab.Type("background", "ALICES-SECRET, more of it");
-
-        Assert.DoesNotContain("more of it", string.Concat(tab.SessionStorage.Values));
-        if (!told)
+        if (told)
         {
+            // Her page is gone, although the server has not said yet who is there now.
+            Assert.DoesNotContain("SECRET", tab.Page);
+            Assert.False(tab.Offers("Sign out"));
+        }
+        else
+        {
+            tab.Type("background", "ALICES-SECRET, more of it");
+            Assert.DoesNotContain("more of it", string.Concat(tab.SessionStorage.Values));
             other.TellOtherTabs();
         }
         Assert.Empty(tab.SessionStorage);

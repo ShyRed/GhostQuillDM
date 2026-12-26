@@ -127,7 +127,7 @@ export async function setupView(app, id, step, loaded = null) {
     if (!page.isHere() || instead) return false;
     Object.assign(page, fresh);
     if (isHostsSetup(fresh.adventure)) {
-      watch?.resume();
+      watch?.goOn();
       return true;
     }
     form = null;

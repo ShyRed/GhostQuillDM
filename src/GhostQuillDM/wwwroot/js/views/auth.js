@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { announce, el, field, message } from '../dom.js';
+import { tellSignIn } from '../drafts.js';
 import { errorText, language, t } from '../i18n.js';
 import { inviteUrl } from '../invite.js';
 import { keepChecking } from '../keep-checking.js';
@@ -138,7 +139,10 @@ export function passwordForm(app, { forced = false } = {}) {
       await api('POST', '/api/auth/password', { currentPassword: current.value, newPassword: next.value });
       form.reset();
       status.replaceChildren(message('success', t('password.changed')));
-      if (forced) await app.refresh();
+      if (forced) {
+        tellSignIn();
+        await app.refresh();
+      }
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));
     } finally {

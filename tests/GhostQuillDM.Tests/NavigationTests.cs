@@ -5,7 +5,8 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// Going from screen to screen (wwwroot/js/app.js, spec §8): the page is no live region, so the focus goes to the new screen's heading, and a
-/// screen not visited before starts at its top; a form that is there to be typed into starts in its first field (#121). The real web UI in a <see cref="BrowserTab"/> against the real server.
+/// screen not visited before starts at its top; a form that is there to be typed into starts in its first field (#121). The real web UI in a
+/// <see cref="BrowserTab"/> against the real server.
 /// </summary>
 public sealed class NavigationTests : IAsyncLifetime
 {
@@ -162,6 +163,15 @@ public sealed class NavigationTests : IAsyncLifetime
         // Also not a moment later.
         tab.Heard();
         Assert.StartsWith("select: ", tab.Focused, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_user_who_is_quicker_than_the_first_page_keeps_the_focus()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()), "#/login", before: "document.getElementById('lang').focus();");
+
+        Assert.Equal("Sign in", Heading(tab));
+        Assert.Equal("lang", tab.Run("return document.activeElement === document.getElementById('lang') ? 'lang' : 'elsewhere';"));
     }
 
     [Fact]
