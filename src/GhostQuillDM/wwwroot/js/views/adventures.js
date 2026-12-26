@@ -10,6 +10,7 @@ import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
+import { noProviderNote, startNotes, whoAddsProvider } from './first-steps.js';
 import { failedJobsSection } from './jobs.js';
 import { builderUrl, waitingUrl } from './joining.js';
 import { rebuildButton } from './memory.js';
@@ -106,18 +107,24 @@ function tellAnswers(before, after) {
 /**
  * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list comes from the notifications'
  * copy of it (notify.js), which is asked for every minute while it is shown and when the user comes back to the tab; an older answer
- * arriving late never replaces a newer one.
+ * arriving late never replaces a newer one. Above it stands what is missing before anybody can play (#122); the page waits for that too, so nothing
+ * appears late or for a moment only.
  */
 export async function adventureListView(app) {
   const holder = el('div');
+  const heading = el('h1', {}, t('adventures.title'));
+  const notes = startNotes(app, heading);
+  let noted = null;
   let shown = [];
   const unwatch = watchList((adventures) => {
     tellAnswers(shown, adventures);
     shown = adventures;
     holder.replaceChildren(adventureList(adventures));
+    noted = notes.update(adventures);
   });
   try {
     settleDraftsByList(await fetchList());
+    await noted;
   } catch (error) {
     unwatch();
     throw error;
@@ -140,11 +147,12 @@ export async function adventureListView(app) {
   const view = el('div', { class: 'stack' },
     el('div', { class: 'page-head' },
       el('div', {},
-        el('h1', {}, t('adventures.title')),
+        heading,
         el('p', { class: 'muted' }, t('home.title', { name: app.me.username }))),
       el('div', { class: 'actions' },
         el('a', { class: 'btn btn-primary', href: '#/adventures/new' }, t('adventures.new')),
         el('a', { class: 'btn', href: '#/join' }, t('adventures.join')))),
+    notes.node,
     holder,
     notificationToggle());
   view.cleanup = () => {
@@ -156,16 +164,22 @@ export async function adventureListView(app) {
 }
 
 /** The first step of the setup, before there is an adventure: its title and its language, which cannot change later. */
-export function newAdventureView() {
+export function newAdventureView(app) {
   const status = el('div');
   const title = titleField();
   const lang = el('select', { name: 'language' },
     LANGUAGES.map((code) => el('option', { value: code, selected: code === language() }, t(`adventures.language.${code}`))));
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('setup.create'));
+  // Only worth knowing, as the adventure can be prepared without one: below the fields, so that it moves none of them when it comes.
+  const provider = el('div', { 'aria-live': 'polite' });
+  api('GET', '/api/adventures/providers').then((providers) => {
+    if (providers.length === 0) provider.replaceChildren(noProviderNote(app));
+  }).catch(() => {});
   const form = el('form', { class: 'card narrow', novalidate: true },
     ...firstStepHead(),
     title.node,
     field(t('adventures.field.language'), lang, t('adventures.languageFixedHint')),
+    provider,
     status);
   const draft = keepDraft(form, 'new-adventure', {
     saved: { title: '', language: language() },
@@ -306,7 +320,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
     if (isHost && finished) parts.push(exportPanel(adventure));
     if (isHost) {
       if (!finished) parts.push(contextWarning(id));
-      parts.push(hostControls(adventure, run, providers), usagePanel(id));
+      parts.push(hostControls(app, adventure, run, providers), usagePanel(id));
       if (!finished) parts.push(deadlinePanel(adventure, round, run), chapterPanel(id));
       parts.push(biblePanel(adventure, reopenBible));
       if (requests) parts.push(invitePanel(adventure, run), requests.node);
@@ -454,7 +468,7 @@ export function exportPanel(adventure) {
 }
 
 /** The host's controls for the adventure's life once it has started: pause and resume it, and finish it for good. */
-function hostControls(adventure, run, providers) {
+function hostControls(app, adventure, run, providers) {
   const id = adventure.id;
   const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
   const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
@@ -468,7 +482,7 @@ function hostControls(adventure, run, providers) {
     adventure.providerId == null ? el('option', { value: '', selected: true }, t('adventures.noProvider')) : null,
     providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
   const providerForm = el('form', { class: 'inline-form provider-form', novalidate: true },
-    field(t('adventures.field.provider'), provider, t('lifecycle.providerHint')),
+    field(t('adventures.field.provider'), provider, providers.length === 0 ? [t('noProvider.text'), ' ', whoAddsProvider(app)] : t('lifecycle.providerHint')),
     el('button', { type: 'submit', class: 'btn' }, t('common.save')));
   providerForm.addEventListener('submit', (event) => {
     event.preventDefault();

@@ -2,6 +2,7 @@ import { api, ApiError } from '../api.js';
 import { announce, confirmButton, el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, dropDrafts, hasDraft, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { afterFirstProvider } from './first-steps.js';
 import { usageLoader, usageTotal } from './usage.js';
 
 const DRAFTS = 'admin/providers/';
@@ -18,8 +19,10 @@ function formValues(provider) {
   };
 }
 
-export async function providersView() {
+export async function providersView(app) {
   const status = el('div');
+  // The way on after the first provider.
+  const onward = el('div');
   const listHost = el('div', { class: 'table-wrap' });
   const formHost = el('div');
   const testHost = el('div', { class: 'stack' });
@@ -154,10 +157,15 @@ export async function providersView() {
      */
     const ended = async () => {
       const closes = isOpen() && (provider || !hasDraft(draftKey(provider)));
+      const first = !provider && providers.length === 0;
       if (closes) closeForm();
       await load();
       showWaiting();
-      if (closes || focusLost()) focusOpener(draftKey(provider));
+      if (first && providers.length > 0) onward.replaceChildren(await afterFirstProvider(app));
+      if (!closes && !focusLost()) return;
+      const on = first ? onward.querySelector?.('a') : null;
+      if (on) on.focus();
+      else focusOpener(draftKey(provider));
     };
     /** Why nothing was saved; with another form open, the page says what was not. */
     const failed = (text) => {
@@ -365,6 +373,7 @@ export async function providersView() {
       formHost.replaceChildren();
     }
     if (providers.length === 0) {
+      onward.replaceChildren();
       listHost.replaceChildren(el('p', { class: 'muted' }, t('providers.none')));
       return;
     }
@@ -404,6 +413,7 @@ export async function providersView() {
     el('p', { class: 'muted' }, t('providers.intro')),
     el('div', { class: 'actions' }, add),
     status,
+    onward,
     listHost,
     waiting.node,
     formHost,

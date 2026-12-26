@@ -780,3 +780,17 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .missing ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
 .missing li { padding: 0.2rem 0; }
 .setup-more > summary { cursor: pointer; padding: 0.5rem 0; }
+
+/* An admin's first steps (#122): the next one stands out by its badge, its number and its main button */
+.first-steps { overflow-wrap: anywhere; }
+.first-steps-list { list-style: none; margin: 0; padding: 0; }
+.first-steps-list li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr); gap: 0 0.6rem; padding: 0.8rem 0; border-top: 1px solid var(--border); }
+.first-steps-list p { margin: 0.25rem 0 0; }
+.first-steps-list li:not(.next) p { color: var(--muted); font-size: 0.92rem; }
+.first-steps-list .done .step-number { color: var(--success); }
+.first-steps-list .next .step-number { background: var(--accent); color: var(--accent-text); }
+.first-steps > .actions { border-top: 1px solid var(--border); padding-top: 0.8rem; margin-top: 0; }
+.first-steps > .hint { margin: 0.35rem 0 0; }
+.no-provider, .after-provider p { margin: 0; }
+/* One main button is enough. */
+.stack:has(> div > .first-steps) > .page-head .btn-primary { background: var(--surface-2); border-color: var(--border); color: var(--text); }
