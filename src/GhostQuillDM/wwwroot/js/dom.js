@@ -83,8 +83,17 @@ export function leaveHoldTo(held) {
   isHeld = held;
 }
 
-/** The browser may keep the page still by itself again from the next frame on; while the user is held at their place that is up to the hold. */
-const letAnchor = () => requestAnimationFrame(() => { if (!isHeld()) document.documentElement.style.overflowAnchor = ''; });
+// When something above the user changes, the browser may keep the page still by itself. Both elements say if it does: Chromium goes by the body alone (#133).
+const setAnchoring = (value) => { for (const { style } of [document.documentElement, document.body]) style.overflowAnchor = value; };
+
+/** From now on the browser does not keep the page still by itself. */
+export const stopAnchoring = () => setAnchoring('none');
+
+/** The browser keeps the page still by itself again. */
+export const resumeAnchoring = () => setAnchoring('');
+
+/** The same from the next frame on; while the user is held at their place that is up to the hold. */
+const resumeAnchoringSoon = () => requestAnimationFrame(() => { if (!isHeld()) resumeAnchoring(); });
 
 /** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
 export function holdStill(anchor, change) {
@@ -92,12 +101,14 @@ export function holdStill(anchor, change) {
     change();
     return;
   }
-  const { style } = document.documentElement;
-  style.overflowAnchor = 'none';
-  const before = anchor.getBoundingClientRect().top;
-  change();
-  window.scrollBy(0, anchor.getBoundingClientRect().top - before);
-  letAnchor();
+  stopAnchoring();
+  try {
+    const before = anchor.getBoundingClientRect().top;
+    change();
+    window.scrollBy(0, anchor.getBoundingClientRect().top - before);
+  } finally {
+    resumeAnchoringSoon();
+  }
 }
 
 /**
@@ -109,15 +120,17 @@ export function holdOneOf(anchors, change) {
     change();
     return;
   }
-  const { style } = document.documentElement;
-  style.overflowAnchor = 'none';
   // What is hidden has no place.
   const placeOf = (node) => (node?.isConnected && node.getClientRects().length > 0 ? node.getBoundingClientRect().top : undefined);
-  const before = anchors.map((node) => placeOf(node()));
-  change();
-  const held = anchors.findIndex((node, i) => before[i] !== undefined && placeOf(node()) !== undefined);
-  if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
-  letAnchor();
+  stopAnchoring();
+  try {
+    const before = anchors.map((node) => placeOf(node()));
+    change();
+    const held = anchors.findIndex((node, i) => before[i] !== undefined && placeOf(node()) !== undefined);
+    if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
+  } finally {
+    resumeAnchoringSoon();
+  }
 }
 
 /** Makes `nodes` the children of `parent`. Those that are there already are not taken out, so they keep the focus and what is in them. */

@@ -324,7 +324,7 @@ public sealed class FeedViewTests : IDisposable
         // Five rounds of 1,000 px above the reader; the page itself did not jump anywhere.
         Assert.Equal(5300, Number("window.scrollY"));
         Assert.Equal(0, Number("scrolls"));
-        Assert.Equal("", Text("document.documentElement.style.overflowAnchor"));
+        Assert.Equal("|", Text("[document.documentElement, document.body].map(({ style }) => style.overflowAnchor).join('|')"));
         Assert.Equal("Round 18", Text("focused.textContent"));
         Assert.Equal("Rounds 13–17 are above now.", Text("heard()"));
 

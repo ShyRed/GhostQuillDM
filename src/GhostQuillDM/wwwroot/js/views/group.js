@@ -46,7 +46,7 @@ function kickForm(adventure, player, character, run) {
     el('div', { class: 'actions' }, confirmButton(t('adventures.kick'), t('adventures.kickConfirm', { name: player.username }), () => {
       const npc = !becomes.hidden && form.querySelector(`input[name="${name}"]:checked`)?.value === 'npc';
       run(() => api('POST', `/api/adventures/${adventure.id}/players/${player.id}/kick`, { npc, block: block.checked }),
-        t('adventures.kicked', { name: player.username }));
+        t('adventures.kicked', { name: player.username }), player.id);
     })));
   const node = el('details', { class: 'kick' }, el('summary', {}, t('adventures.kickOpen')), form);
   node.update = update;

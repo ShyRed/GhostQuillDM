@@ -5,10 +5,10 @@ import { errorText, t } from './i18n.js';
 
 // Long enough for a line to be read. An error stays: until the next action, or until it is closed.
 const SUCCESS_MS = 10_000;
-// What stays free between the header and the bar, so that a button can be scrolled there: with some room around it, and at the least. What the bar needs
-// around its text, and the least for that: two lines, the longer ones scroll.
+// What stays free between the header and the bar, so that a button or a field can be scrolled there: with some room around it, and at the least.
+// What the bar needs around its text, and the least for that: two lines, the longer ones scroll.
 const FREE_PX = 56;
-const BUTTON_PX = 44;
+const CONTROL_PX = 44;
 const AROUND_PX = 26;
 const TEXT_PX = 56;
 
@@ -119,8 +119,9 @@ export function answerBar() {
     const seen = visualViewport ?? { offsetTop: 0, height: window.innerHeight };
     const header = Math.max(0, headerEdge() - seen.offsetTop);
     const free = seen.height - header;
-    // Where the header leaves too little for both a button and the bar (a small screen, or one that is zoomed in), the bar lies over the header.
-    const isOver = free < BUTTON_PX + AROUND_PX + TEXT_PX && header > free;
+    // Where the header leaves too little for both a button or a field and the bar (a small screen, one that is zoomed in, a phone held sideways with its
+    // keyboard open), the bar lies over the header.
+    const isOver = free < CONTROL_PX + AROUND_PX + TEXT_PX && header > 0;
     node.classList.toggle('answer-bar-over', isOver);
     if (isOver) {
       node.style.top = `${seen.offsetTop}px`;

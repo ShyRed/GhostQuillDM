@@ -538,7 +538,8 @@ export function invitePanel(adventure, run) {
 
 /** The join requests: the card's `node`, and `update(adventure)`, which changes only the rows that are new or gone. */
 export function requestsPanel(adventure, run) {
-  const decide = (r, answer, done) => run(() => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/${answer}`), t(done, { name: r.username }));
+  const decide = (r, answer, done) => run(() => api('POST', `/api/adventures/${adventure.id}/join-requests/${r.userId}/${answer}`),
+    t(done, { name: r.username }), r.userId);
   const heading = el('h2', {}, t('adventures.requestsTitle'));
   const none = el('p', { class: 'muted' }, t('adventures.requestsNone'));
   const list = el('ul', { class: 'people' });

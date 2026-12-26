@@ -46,6 +46,8 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   // Host actions under way, and whether the group has changed elsewhere meanwhile.
   let acting = 0;
   let behind = false;
+  // The players the host has been told of.
+  let told = first.adventure.players;
   // The host's setup, once it stands here instead.
   let instead = null;
   let left = false;
@@ -70,17 +72,30 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     return true;
   }
 
-  async function run(action, note) {
+  /** Runs a host action and says what came of it. `about` is the id of the user it is about, if it is about one. */
+  async function run(action, note, about) {
     const answer = answers.begin();
     acting++;
     try {
       await action();
-      if (await reload()) answer.worked(note);
+      if (await reload()) {
+        answer.worked(note);
+        tellGroup(about);
+      }
     } catch (error) {
       answer.refused(error);
     }
     acting--;
     if (behind) followGroup();
+  }
+
+  /** Announces how many players there are now if somebody came or went, except `about`: what the host did about them has been said. */
+  function tellGroup(about) {
+    const { players, maxPlayers } = data.adventure;
+    const others = (list) => list.map((p) => p.id).filter((userId) => userId !== about).join();
+    const isNews = others(players) !== others(told);
+    told = players;
+    if (isNews) announce(t('group.title', { count: players.length, max: maxPlayers }));
   }
 
   /**
@@ -90,15 +105,9 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   async function followGroup() {
     behind = acting > 0;
     if (behind || left || instead) return;
-    const who = () => JSON.stringify(data.adventure.players);
-    const before = who();
     try {
-      if (!(await reload()) || who() === before) return;
-    } catch {
-      return;
-    }
-    const { players, maxPlayers } = data.adventure;
-    announce(t('group.title', { count: players.length, max: maxPlayers }));
+      if (await reload()) tellGroup();
+    } catch { /* The next copy of the list tries again. */ }
   }
 
   /**

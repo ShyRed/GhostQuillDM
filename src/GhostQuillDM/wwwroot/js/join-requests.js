@@ -1,5 +1,6 @@
 // The join requests on the host's open page (#116, docs/spec.md §8). The adventure list, which the app asks for anyway, tells that they changed (how
-// many wait, and since when the newest) or that a place was taken or given up; only then is the adventure itself asked for.
+// many wait, and since when the newest), that the players are others or have other characters (#130), or that another greatest number of players or
+// another state of the adventure is there (#134); only then is the adventure itself asked for.
 import { api } from './api.js';
 import { announce } from './dom.js';
 import { t } from './i18n.js';

@@ -401,8 +401,9 @@ a.adventure-title:hover { color: var(--accent); }
 .build-first { border-left: 4px solid var(--accent); }
 
 /* The adventure's page, sorted by what matters now (#126) */
-/* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is. */
-.adventure-page > :not(:first-child, :empty) { margin-top: 1rem; }
+/* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is.
+   The bar with the answers is no part of the page: the gap would push it down where it lies over the header. */
+.adventure-page > :not(:first-child, :empty, .answer-bar) { margin-top: 1rem; }
 .adventure-page > .waiting > :not(:first-child, :empty) { margin-top: 0.75rem; }
 .adventure-page > .waiting .msg, .play-part > :last-child { margin-bottom: 0; }
 .msg .link { color: var(--accent); text-decoration: underline; padding: 0; text-align: left; }
@@ -428,6 +429,8 @@ a.adventure-title:hover { color: var(--accent); }
 .adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }
 .answer-bar { position: fixed; z-index: 9; inset: auto 0 0; padding: 0 1rem; pointer-events: none; }
 .answer-bar-over { z-index: 11; padding-top: 0.6rem; }
+/* A menu that is open lies over it, as over the rest of the page. */
+.topbar:has(> .menu-button[aria-expanded="true"]) { z-index: 12; }
 .answer-box {
   pointer-events: auto; display: flex; align-items: center; gap: 0.5rem; max-width: 40rem; margin: 0 auto calc(0.6rem + env(safe-area-inset-bottom, 0px));
   padding: 0.35rem 0.5rem 0.35rem 0.35rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 2px 14px rgb(0 0 0 / 25%);

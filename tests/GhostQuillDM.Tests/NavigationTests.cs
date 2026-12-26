@@ -90,8 +90,8 @@ public sealed class NavigationTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The page's height as in a browser: nobody can scroll beyond its end, what comes in above moves the user along with it unless that is switched off,
-    /// and a field that gets the focus is scrolled to. <c>over()</c> is what the page does when its time for late parts is over.
+    /// The page's height as in a browser: nobody can scroll beyond its end, what comes in above moves the user along with it unless that is switched off
+    /// (on the body: Chromium does not ask the root element, #133), and a field that gets the focus is scrolled to. <c>over()</c> is what the page does when its time for late parts is over.
     /// </summary>
     private const string Layout = """
         globalThis.pageHeight = 5000;
@@ -105,13 +105,15 @@ public sealed class NavigationTests : IAsyncLifetime
           disconnect() { observed.delete(this.changed); }
         };
         globalThis.grow = (px) => {
-          if (px > 0 && document.documentElement.style.overflowAnchor !== 'none') scrollY += px;
+          if (px > 0 && document.body.style.overflowAnchor !== 'none') scrollY += px;
           pageHeight += px;
           scrollTo(0, scrollY);
           for (const changed of [...observed]) changed();
         };
         const focus = Element.prototype.focus;
         Element.prototype.focus = function (options) { focus.call(this); if (!options?.preventScroll) scrollY = 90; };
+        // Whether the browser moves the user along: as the root element says it, and the body.
+        globalThis.anchors = () => [document.documentElement, document.body].map(({ style }) => style.overflowAnchor || 'auto').join(' ');
         const usual = setTimeout;
         globalThis.setTimeout = (callback, ms) => { if (ms === 3000) globalThis.over = callback; return usual(callback, ms); };
         """;
@@ -229,7 +231,7 @@ public sealed class NavigationTests : IAsyncLifetime
 
         Assert.Contains("carol", tab.Page);
         // The hold brings them to their place itself, once the browser tells that the page has grown; until then it keeps the browser's own correction off.
-        Assert.Equal("700|none", tab.Run("return `${scrollY}|${document.documentElement.style.overflowAnchor}`;"));
+        Assert.Equal("700|none none", tab.Run("return `${scrollY}|${anchors()}`;"));
         tab.Run("grow(grown());");
         Assert.Equal("700", Scrolled(tab));
 
@@ -237,7 +239,7 @@ public sealed class NavigationTests : IAsyncLifetime
         tab.Run("over();");
         (await _table.Alice.PostAsync($"/api/adventures/{_table.Id}/join-requests/{(await _table.Alice.GetAdventure(_table.Id)).JoinRequests![0].UserId}/reject", null)).EnsureSuccessStatusCode();
         tab.PassSeconds();
-        Assert.Equal("580|", tab.Run("return `${scrollY}|${document.documentElement.style.overflowAnchor}`;"));
+        Assert.Equal("580|auto auto", tab.Run("return `${scrollY}|${anchors()}`;"));
     }
 
     [Fact]
@@ -256,13 +258,39 @@ public sealed class NavigationTests : IAsyncLifetime
         Assert.NotEqual("0", tab.Run("return frames.length;"));
         tab.Run("history.back();");
         tab.Run("history.back();");
-        Assert.Equal("none", tab.Run("return document.documentElement.style.overflowAnchor;"));
+        Assert.Equal("none none", tab.Run("return anchors();"));
 
         tab.Run("for (const frame of frames.splice(0)) frame();");
 
-        Assert.Equal("none", tab.Run("return document.documentElement.style.overflowAnchor;"));
+        Assert.Equal("none none", tab.Run("return anchors();"));
         tab.Run("over();");
-        Assert.Equal("", tab.Run("return document.documentElement.style.overflowAnchor;"));
+        Assert.Equal("auto auto", tab.Run("return anchors();"));
+    }
+
+    [Theory]
+    [InlineData("release();", "const chapter = root.querySelector('.chapter-panel').childNodes[1]; chapter.replaceChildren = broken; chapter.getBoundingClientRect = () => ({ top: -200, bottom: -100, height: 100 });")]
+    [InlineData("press('Pause');", "release(); root.querySelector('.playing').insertBefore = broken;")]
+    public async Task An_error_while_the_page_changes_does_not_leave_the_browsers_correction_off(string change, string breaks)
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure, before: Layout + $$"""
+            hold = 'GET /api/adventures/{{_table.Id}}/chapter';
+            globalThis.frames = [];
+            globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return 1; };
+            globalThis.frame = () => { for (const callback of frames.splice(0)) callback(); };
+            globalThis.broke = 0;
+            globalThis.broken = () => { broke++; throw new Error('made up'); };
+            """);
+        tab.Run($"const root = document.getElementById('app').childNodes[0]; {breaks}");
+        tab.Run("frame();");
+        Assert.Equal("auto auto", tab.Run("return anchors();"));
+
+        tab.Run(change);
+
+        Assert.Equal("1|none none", tab.Run("return `${broke}|${anchors()}`;"));
+        tab.Run("frame();");
+        Assert.Equal("auto auto", tab.Run("return anchors();"));
     }
 
     [Fact]
