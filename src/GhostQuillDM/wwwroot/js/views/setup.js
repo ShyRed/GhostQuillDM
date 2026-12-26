@@ -12,6 +12,7 @@ import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
 } from './adventures.js';
 import { charactersPanel, signed } from './characters.js';
+import { noProviderLine, whoAddsProvider } from './first-steps.js';
 import { storyIdeas, storySending, suggestions } from './ideas.js';
 
 const stepName = (step) => t(`setup.name.${step}`);
@@ -39,7 +40,7 @@ const bibleUnsaved = (adventure) => bibleKept(adventure) && hasDraft(`${adventur
  * What there is to say before the start, as `{ kind, text, hint, step }`: `miss` keeps the adventure from starting (what the server would refuse, and
  * unsaved changes), `note` is only worth knowing, `ok` is done. `about` names a line whose text changes while the page stands.
  */
-function checks({ id, adventure, characters, providers }) {
+function checks({ app, id, adventure, characters, providers }) {
   const list = [];
   const add = (kind, step, text, hint = null, about = text) => list.push({ kind, step, text, hint, about });
   const unsaved = unsavedSteps(id);
@@ -55,7 +56,7 @@ function checks({ id, adventure, characters, providers }) {
   add('ok', 'rules', t('setup.check.rules', { mode: t(`adventures.death.${adventure.deathMode}`), hp: adventure.maxHp }), adventure.attributes.join(', '));
   const provider = providers.find((p) => p.id === adventure.providerId);
   if (provider) add('ok', 'rules', t('setup.check.provider', { name: provider.name }));
-  else add('miss', 'rules', t('setup.check.noProvider'), t(providers.length === 0 ? 'setup.check.noProviderYet' : 'setup.check.noProviderHint'));
+  else add('miss', 'rules', t('setup.check.noProvider'), providers.length === 0 ? whoAddsProvider(app) : t('setup.check.noProviderHint'));
   if (cast.length > 0) add('ok', 'players', t('setup.check.characters', { names: names(cast) }));
   else add('miss', 'players', t('setup.check.noCharacter'), t('setup.check.noCharacterHint'));
   if (old.length > 0) add('miss', 'players', t('setup.check.outdated', { names: names(old) }), t('setup.check.outdatedHint'));
@@ -380,12 +381,12 @@ function deathModeField() {
   });
 }
 
-function providerField({ adventure, providers }) {
+function providerField({ app, adventure, providers }) {
   const select = el('select', { name: 'providerId' },
     el('option', { value: '' }, t('adventures.noProvider')),
     providers.map((p) => el('option', { value: String(p.id) }, p.name)));
   const only = providers.length === 1 && adventure.providerId === providers[0].id;
-  const hint = providers.length === 0 ? t('adventures.noProvidersHint') : only ? `${t('setup.providerHint')} ${t('setup.providerOnly')}` : t('setup.providerHint');
+  const hint = providers.length === 0 ? noProviderLine(app) : only ? `${t('setup.providerHint')} ${t('setup.providerOnly')}` : t('setup.providerHint');
   return checkedField('providerId', t('adventures.field.provider'), select, hint, {
     set(value) {
       select.value = value;
@@ -563,7 +564,12 @@ function checklist(page) {
     el('span', { class: 'check-mark', role: 'img', 'aria-label': t(`setup.mark.${check.kind}`) }, MARKS[check.kind]),
     el('span', { class: 'check-text' }, says(check)),
     el('a', { href: setupUrl(page.id, check.step), 'aria-label': t('setup.goTo', { name: stepName(check.step) }) }, stepName(check.step))),
-  (row, check) => row.querySelector('.check-text').replaceChildren(...says(check)));
+  (row, check) => {
+    const line = row.querySelector('.check-text');
+    const now = el('span', { class: 'check-text' }, says(check));
+    // The hint may hold a link the host is at.
+    if (line.textContent !== now.textContent) line.replaceWith(now);
+  });
   return { node, update: () => rows(checks(page)) };
 }
 
