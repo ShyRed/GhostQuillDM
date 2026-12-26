@@ -129,6 +129,7 @@ public sealed class BrowserTab : IDisposable
           const path = [];
           for (let n = this; n; n = n.parentNode) path.push(n);
           for (const n of path) for (const listener of [n[`on${type}`], ...(n.listeners?.[type] ?? [])]) listener?.(event);
+          if (path.includes(document.body)) for (const listener of [...(documentListeners[type] ?? [])]) listener(event);
           return event;
         };
         elements.focus = function () { if (this.isConnected && usable(this)) document.activeElement = this; }; // as in a browser, nothing that is not on the page, hidden or inert
@@ -148,12 +149,23 @@ public sealed class BrowserTab : IDisposable
         document.removeEventListener = (type, fn) => { documentListeners[type] = (documentListeners[type] ?? []).filter((l) => l !== fn); };
         // The tab goes to the back, or comes to the front again.
         globalThis.show = (seen) => { document.visibilityState = seen ? 'visible' : 'hidden'; for (const fn of [...(documentListeners.visibilitychange ?? [])]) fn({}); };
+        // The page as index.html has it.
         const byId = {};
-        for (const [tag, id] of [['main', 'app'], ['nav', 'nav'], ['select', 'lang'], ['button', 'theme'], ['div', 'announcer']]) {
-          byId[id] = document.createElement(tag);
-          document.body.append(byId[id]);
+        const open = [document.body];
+        for (const [, end, tag, attributes, text] of indexHtml.split(/<\/?body>/)[1].matchAll(/<(\/)?([a-z]+)([^>]*)>|([^<]+)/g)) {
+          if (text !== undefined) { if (text.trim()) open.at(-1).append(text.trim()); continue; }
+          if (end) { open.pop(); continue; }
+          const node = document.createElement(tag);
+          for (const [, name, value] of attributes.matchAll(/([\w-]+)="([^"]*)"/g)) {
+            if (name === 'class') node.className = value; else node.setAttribute(name, value);
+            if (name === 'id') byId[value] = node;
+          }
+          open.at(-1).append(node);
+          open.push(node);
         }
-        for (const lang of ['en', 'de']) { const option = document.createElement('option'); option.setAttribute('value', lang); byId.lang.append(option); }
+        // What the stylesheet does with the header: on a narrow screen a button opens the menu, on a wide one the menu is part of it.
+        globalThis.narrow = false;
+        const isPutAway = (node) => (node === byId.menu ? narrow && byId['menu-button'].attributes['aria-expanded'] !== 'true' : node === byId['menu-button'] && !narrow);
         document.getElementById = (id) => byId[id];
 
         globalThis.window = globalThis;
@@ -242,7 +254,7 @@ public sealed class BrowserTab : IDisposable
         globalThis.page = () => visible(byId.app).replace(/\s+/g, ' ');
         globalThis.named = (name) => byId.app.querySelector(`[name="${name}"]`) ?? byId.app.querySelector(`[id="${name}"]`) ?? (() => { throw new Error(`no field ${name} on: ${page()}`); })();
         globalThis.type = (name, text) => { const input = named(name); if (!usable(input)) return; input.value = text; input.dispatch('input'); };
-        globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden || isFolded(n)) return false; return true; };
+        globalThis.shown = (node) => { for (let n = node; n; n = n.parentNode) if (n.hidden || isFolded(n) || isPutAway(n)) return false; return true; };
         // Not hidden, and not within something inert, which takes no key and no click.
         globalThis.usable = (node) => { for (let n = node; n; n = n.parentNode) if (n.inert) return false; return shown(node); };
         globalThis.formOf = (node) => { let n = node; while (n && n.tag !== 'form') n = n.parentNode; return n; };
@@ -274,6 +286,7 @@ public sealed class BrowserTab : IDisposable
         _engine.Execute(StoryPanelTests.FakeDom);
         _engine.SetValue("keepsNoSiteData", browser.KeepsNoSiteData);
         _engine.SetValue("openedAt", browser.Origin);
+        _engine.SetValue("indexHtml", File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "index.html")));
         _engine.SetValue("storageGet", new Func<string, string, string?>((area, key) => Area(area).GetValueOrDefault(key)));
         _engine.SetValue("storageSet", new Func<string, string, string, bool>(Set));
         _engine.SetValue("storageRemove", new Action<string, string>(Remove));

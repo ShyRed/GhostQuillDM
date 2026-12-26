@@ -59,9 +59,8 @@
 * { box-sizing: border-box; }
 
 /* What gets the focus must not end up under the sticky header or the feed's bar. */
-html { scroll-padding-top: 8.5rem; }
+html { scroll-padding-top: calc(5rem + env(safe-area-inset-top, 0px)); }
 html:has(.turn-bar:not([hidden])) { scroll-padding-bottom: 5rem; }
-@media (min-width: 720px) { html { scroll-padding-top: 5rem; } }
 h1[tabindex="-1"]:focus, .turn-title:focus { outline: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -78,6 +77,8 @@ h1 { font-size: 1.6rem; }
 h2 { font-size: 1.25rem; }
 p { margin: 0 0 0.75rem; }
 a { color: var(--accent); }
+/* A long word, as in a title or a name, must not push the page wider than a narrow screen. */
+@media (max-width: 960px) { h1, h2, h3, p, .adventure-item { overflow-wrap: anywhere; } }
 
 .topbar {
   position: sticky;
@@ -104,8 +105,6 @@ a { color: var(--accent); }
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.9rem;
-  order: 3;
-  width: 100%;
 }
 .nav a, .link {
   color: var(--muted);
@@ -120,6 +119,37 @@ a { color: var(--accent); }
 .nav a[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--accent); }
 
 .tools { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
+
+/* On a wide screen what is in the menu stands in the header. On a narrow one (a phone, also in landscape, or a page enlarged to 400 %) the header is one
+   line, and its button opens the menu over the page (menu.js). */
+.menu { display: contents; }
+.menu-button { display: none; }
+@media (max-width: 960px) {
+  .topbar { padding-block: calc(0.35rem + env(safe-area-inset-top, 0px)) 0.35rem; }
+  .brand { padding-block: 0.8rem; }
+  .menu-button {
+    display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin-left: auto; padding: 0.3rem 0.9rem;
+    font: inherit; font-weight: 600; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+  }
+  .menu-button::after { content: "▾"; content: "▾" / ""; }
+  .menu-button[aria-expanded="true"]::after { content: "▴"; content: "▴" / ""; }
+  .menu-button:focus-visible, .menu :is(.link, .icon-btn):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .menu {
+    display: none; position: absolute; inset: 100% 0 auto; padding: 0.5rem 1rem 0.75rem; background: var(--surface);
+    border-bottom: 1px solid var(--border); box-shadow: 0 12px 20px rgb(0 0 0 / 20%);
+    /* On a low screen it scrolls by itself. */
+    max-height: calc(100vh - 100%); max-height: calc(100dvh - 100%); overflow-y: auto; overscroll-behavior: contain;
+  }
+  .menu-button[aria-expanded="true"] + .menu { display: block; }
+  .nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); gap: 0 0.75rem; }
+  .nav :is(a, .link) { display: flex; align-items: center; min-height: 2.75rem; padding: 0.3rem 0.75rem; color: var(--text); border-radius: 8px; text-align: left; }
+  .nav a:hover, .nav .link:hover { background: var(--surface-2); }
+  .nav a[aria-current="page"] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }
+  .tools { margin: 0.5rem 0 0; padding: 0.75rem 0.75rem 0; border-top: 1px solid var(--border); }
+  .nav:empty + .tools { margin-top: 0; padding-top: 0.25rem; border-top: 0; }
+  .tools select { min-height: 2.75rem; }
+  .tools .icon-btn { width: 2.75rem; height: 2.75rem; }
+}
 
 .page {
   max-width: 1040px;
@@ -166,7 +196,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .grid-2 { display: grid; gap: 0 1rem; }
 @media (min-width: 720px) {
   .grid-2 { grid-template-columns: 1fr 1fr; }
-  .nav { order: 0; width: auto; }
 }
 
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }

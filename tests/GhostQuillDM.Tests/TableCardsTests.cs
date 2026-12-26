@@ -142,33 +142,15 @@ public sealed partial class TableCardsTests : IDisposable
 
     // ---- What makes a card of a row
 
-    private static readonly string Css = Comment().Replace(File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "css", "app.css")), "");
-
-    [GeneratedRegex(@"/\*.*?\*/", RegexOptions.Singleline)]
-    private static partial Regex Comment();
-
-    /// <summary>The rules for a narrow screen, by selector.</summary>
-    private static List<(string Selector, string Body)> NarrowRules() =>
-        [.. NarrowBlock().Matches(Css).SelectMany(block => Rule().Matches(block.Groups[1].Value)).Select(m => (m.Groups[1].Value.Trim(), m.Groups[2].Value.Trim()))];
-
-    // A phone in landscape is up to 956 px wide, and a screen of 3840 px has 960 of them at 400 %.
-    [GeneratedRegex(@"@media \(max-width: 960px\) \{((?:[^{}]*\{[^{}]*\})*)\s*\}")]
-    private static partial Regex NarrowBlock();
-
-    [GeneratedRegex(@"([^{}]+)\{([^{}]*)\}")]
-    private static partial Regex Rule();
-
     [Fact]
     public void On_a_narrow_screen_a_card_shows_each_value_with_its_name_and_buttons_large_enough_to_tap()
     {
-        var rules = NarrowRules();
-
-        Assert.Contains(rules, r => r.Selector == ".table tbody :is(th, td)::before" && r.Body.Contains("content: attr(data-label)", StringComparison.Ordinal));
-        Assert.Contains(rules, r => r.Selector == ".table .btn, .table .badge-button" && r.Body.Contains("min-height: 2.75rem", StringComparison.Ordinal));
+        NarrowStyles.AssertHas(".table tbody :is(th, td)::before", "content: attr(data-label)");
+        NarrowStyles.AssertHas(".table .btn, .table .badge-button", "min-height: 2.75rem");
         // Nothing to scroll sideways, and nothing hidden but the box for buttons where a row has none. The headings are out of sight, not gone.
-        Assert.Contains(rules, r => r.Selector == ".table-wrap" && r.Body.Contains("overflow-x: visible", StringComparison.Ordinal));
+        NarrowStyles.AssertHas(".table-wrap", "overflow-x: visible");
         Assert.Equal([".table tbody .table-actions::before, .table tbody .table-actions:has(.cell:empty)"],
-            rules.Where(r => r.Selector.Contains(".table", StringComparison.Ordinal) && Hidden().IsMatch(r.Body)).Select(r => r.Selector));
+            NarrowStyles.Rules().Where(r => r.Selector.Contains(".table", StringComparison.Ordinal) && Hidden().IsMatch(r.Body)).Select(r => r.Selector));
     }
 
     [GeneratedRegex("display: none|visibility: hidden")]
