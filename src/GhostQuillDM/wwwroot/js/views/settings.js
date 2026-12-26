@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { announce, el, message } from '../dom.js';
 import { keepDraft } from '../drafts.js';
 import { errorText, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 
 /** The number settings: their field in the server's settings, their range, and the error code the server answers out of range with. */
 const NUMBERS = [
@@ -96,9 +97,9 @@ export async function settingsView() {
     }
   });
 
-  return el('div', { class: 'stack' },
+  return titled(el('div', { class: 'stack' },
     el('h1', {}, t('settings.title')),
     el('p', { class: 'muted' }, t('settings.intro')),
     form,
-    status);
+    status), t('settings.title'));
 }
