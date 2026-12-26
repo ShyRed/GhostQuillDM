@@ -280,8 +280,10 @@ async function askWho({ show = false, navigated = true } = {}) {
   if (owed || (me && !(app.me && isSame(me, app.me)))) {
     owed = false;
     await showFor(me, navigated);
-  } else if (app.resume && isIn(me)) {
+  } else if (me) {
+    // Their rights may be others by now.
     app.me = me;
+    if (!app.resume || !isIn(me)) return;
     startNotifications(me.id);
     app.resume();
   }

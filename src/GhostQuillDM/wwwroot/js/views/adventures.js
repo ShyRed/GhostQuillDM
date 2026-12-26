@@ -113,6 +113,8 @@ function tellAnswers(before, after) {
 export async function adventureListView(app) {
   const holder = el('div');
   const heading = el('h1', {}, t('adventures.title'));
+  // Nobody may be signed in any more once the list is here.
+  const { username } = app.me;
   const notes = startNotes(app, heading);
   let noted = null;
   let shown = [];
@@ -148,7 +150,7 @@ export async function adventureListView(app) {
     el('div', { class: 'page-head' },
       el('div', {},
         heading,
-        el('p', { class: 'muted' }, t('home.title', { name: app.me.username }))),
+        el('p', { class: 'muted' }, t('home.title', { name: username }))),
       el('div', { class: 'actions' },
         el('a', { class: 'btn btn-primary', href: '#/adventures/new' }, t('adventures.new')),
         el('a', { class: 'btn', href: '#/join' }, t('adventures.join')))),
