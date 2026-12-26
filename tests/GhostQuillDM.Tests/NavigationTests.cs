@@ -237,6 +237,7 @@ public sealed class NavigationTests : IAsyncLifetime
     [InlineData("touchstart")]
     [InlineData("pointerdown")]
     [InlineData("keydown")]
+    [InlineData("click")]
     public void Whatever_the_user_does_makes_the_page_theirs(string act)
     {
         using var tab = BackAt400();

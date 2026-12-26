@@ -7,7 +7,8 @@ import { leaveHoldTo } from './dom.js';
 const KEY = 'gq.scroll';
 // How long parts of a page may come in after it: until then, or until the user does something, a page they came back to is held at their place.
 const HOLD_MS = 3000;
-const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+// A screen reader presses a button without any of the first four.
+const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'];
 
 // Not known until the first page is shown.
 let owner;
