@@ -5,7 +5,7 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// Going from screen to screen (wwwroot/js/app.js, spec §8): the page is no live region, so the focus goes to the new screen's heading, and a
-/// screen not visited before starts at its top; a form that is there to be typed into starts in its first field (#121). The real web UI in a
+/// screen not visited before starts at its top, one the user comes back to at their place (#123); a form that is there to be typed into starts in its first field (#121). The real web UI in a
 /// <see cref="BrowserTab"/> against the real server.
 /// </summary>
 public sealed class NavigationTests : IAsyncLifetime
@@ -43,15 +43,314 @@ public sealed class NavigationTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Coming_back_to_a_screen_leaves_the_scroll_position_to_the_browser()
+    public void Coming_back_to_a_screen_finds_the_user_where_they_were_on_it()
     {
         using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure);
+        tab.Run("scrollTo(0, 700);");
+        // Scrolled on while the next page is loading: the last position counts.
+        tab.Run("hold = 'GET /api/adventures';");
+        tab.Hash = "#/";
+        tab.Run("scrollTo(0, 720);");
+        tab.Run("release();");
+        Assert.Equal("0", tab.Run("return scrollY;"));
         tab.Hash = "#/account";
-        tab.Run("scrollTo(0, 700); history.back();");
+        tab.Run("scrollTo(0, 30); history.back();");
+        Assert.Equal("0", tab.Run("return scrollY;"));
+        tab.Run("history.back();");
 
         Assert.Equal(Adventure, tab.Hash);
         Assert.Equal("h1: Ready to start?", tab.Focused);
-        Assert.Equal("700", tab.Run("return scrollY;"));
+        Assert.Equal("720", tab.Run("return scrollY;"));
+        // Going there anew, not back, starts at the top again.
+        tab.Hash = "#/account";
+        tab.Hash = Adventure;
+        Assert.Equal("0", tab.Run("return scrollY;"));
+    }
+
+    [Theory]
+    [InlineData("fire('pagehide')")]
+    // A phone's browser that throws the tab away while it is in the background says no more than this.
+    [InlineData("show(false)")]
+    public void A_reload_finds_the_user_where_they_were(string gone)
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        using var tab = new BrowserTab(browser, Adventure);
+        // The browser itself would scroll while the page is still loading.
+        Assert.Equal("manual", tab.Run("return history.scrollRestoration;"));
+        tab.Run($"scrollTo(0, 700); {gone};");
+        var state = tab.Run("return JSON.stringify(history.state);");
+
+        using var reloaded = new BrowserTab(browser, Adventure, tab.SessionStorage, before: $"history.replaceState({state}, '');");
+
+        Assert.Equal("700", reloaded.Run("return scrollY;"));
+        Assert.Equal("", reloaded.Focused);
+        // A change of the language leaves it alone.
+        reloaded.Run("scrollTo(0, 650); const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+        Assert.Equal("650", reloaded.Run("return scrollY;"));
+    }
+
+    /// <summary>
+    /// The page's height as in a browser: nobody can scroll beyond its end, what comes in above moves the user along with it unless that is switched off,
+    /// and a field that gets the focus is scrolled to. <c>over()</c> is what the page does when its time for late parts is over.
+    /// </summary>
+    private const string Layout = """
+        globalThis.pageHeight = 5000;
+        const end = () => pageHeight - 800;
+        Object.defineProperty(document.documentElement, 'scrollHeight', { get: () => pageHeight });
+        globalThis.scrollTo = (x, y) => { scrollY = Math.min(y, end()); };
+        const observed = new Set();
+        globalThis.ResizeObserver = class {
+          constructor(changed) { this.changed = changed; }
+          observe() { observed.add(this.changed); }
+          disconnect() { observed.delete(this.changed); }
+        };
+        globalThis.grow = (px) => {
+          if (px > 0 && document.documentElement.style.overflowAnchor !== 'none') scrollY += px;
+          pageHeight += px;
+          scrollTo(0, scrollY);
+          for (const changed of [...observed]) changed();
+        };
+        const focus = Element.prototype.focus;
+        Element.prototype.focus = function (options) { focus.call(this); if (!options?.preventScroll) scrollY = 90; };
+        const usual = setTimeout;
+        globalThis.setTimeout = (callback, ms) => { if (ms === 3000) globalThis.over = callback; return usual(callback, ms); };
+        """;
+
+    private static string Scrolled(BrowserTab tab) => tab.Run("return scrollY;");
+
+    /// <summary>Opens the form for a character, scrolls to 400, goes on, and comes back; the page is <paramref name="height"/> high by then.</summary>
+    private BrowserTab BackAt400(int height = 5000)
+    {
+        var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), $"{Adventure}/characters/new", before: Layout);
+        tab.Run("scrollTo(0, 400);");
+        tab.Hash = "#/account";
+        tab.Run($"pageHeight = {height}; history.back();");
+        Assert.Equal("name", Field(tab));
+        return tab;
+    }
+
+    private static void GoesAndComesBack(BrowserTab tab)
+    {
+        tab.Hash = "#/account";
+        tab.Run("pageHeight = 5000; history.back();");
+    }
+
+    [Fact]
+    public void A_screen_the_user_came_back_to_is_held_at_their_place_while_parts_of_it_still_come_in()
+    {
+        using var tab = BackAt400();
+        Assert.Equal("400", Scrolled(tab));
+
+        tab.Run("grow(115); fire('scroll'); grow(40);");
+        Assert.Equal("400", Scrolled(tab));
+
+        // Once they have had their time, the page moves as any other does.
+        tab.Run("over(); grow(30);");
+        Assert.Equal("430", Scrolled(tab));
+    }
+
+    [Fact]
+    public void A_screen_that_is_too_short_at_first_gets_the_user_to_their_place_once_it_is_long_enough()
+    {
+        using var tab = BackAt400(height: 1000);
+        Assert.Equal("200", Scrolled(tab));
+
+        // The browser tells of the first scrolling only when the page has grown already.
+        tab.Run("grow(100); fire('scroll');");
+        Assert.Equal("300", Scrolled(tab));
+        // It can get shorter in between; that is not the user.
+        tab.Run("grow(-200); fire('scroll');");
+        Assert.Equal("100", Scrolled(tab));
+        tab.Run("grow(3000);");
+        Assert.Equal("400", Scrolled(tab));
+    }
+
+    [Fact]
+    public void Who_leaves_before_the_screen_is_long_enough_comes_back_to_the_same_place()
+    {
+        using var tab = BackAt400(height: 1000);
+
+        // Such as with Alt and the left arrow.
+        tab.Run("fire('keydown');");
+        GoesAndComesBack(tab);
+
+        Assert.Equal("400", Scrolled(tab));
+    }
+
+    [Fact]
+    public async Task What_the_page_makes_up_for_itself_does_not_let_go_of_the_user_who_came_back()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure, before: Layout);
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/chapter'; history.back();");
+        Assert.Equal("700", Scrolled(tab));
+
+        // The chapter comes in above them: their place was taken with it on the page.
+        tab.Run("""
+            const [, chapter, below] = document.getElementById('app').querySelector('.chapter-panel').childNodes;
+            const rect = (top, height) => ({ top, bottom: top + height, height });
+            globalThis.grown = () => (chapter.childNodes.length > 0 ? 180 : 0);
+            chapter.getBoundingClientRect = () => rect(100 - scrollY, grown());
+            below.getBoundingClientRect = () => rect(100 + grown() - scrollY, 20);
+            release();
+            """);
+        tab.Run("grow(grown());");
+
+        Assert.Contains("chapter", tab.Page, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("700", Scrolled(tab));
+        Assert.Equal("5180", tab.Run("return pageHeight;"));
+    }
+
+    [Fact]
+    public async Task An_address_of_a_part_leads_there_past_the_sign_in_and_so_does_going_back()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), "#/", before: Layout + "\nElement.prototype.scrollIntoView = () => { scrollY = 650; };");
+        tab.Run("scrollTo(0, 500);");
+        (await _table.Alice.PostAsync("/api/auth/logout", null)).EnsureSuccessStatusCode();
+
+        tab.Hash = $"{Adventure}/invite";
+        Assert.True(tab.Offers("Sign in"));
+        Assert.Equal("username", Field(tab));
+        tab.Run("scrollTo(0, 60);");
+        tab.Type("username", "alice").Type("password", Api.Password).PressIn("username", "Sign in");
+
+        Assert.Equal(Adventure, tab.Hash);
+        Assert.True(tab.IsUnfolded("Invite players"));
+        Assert.StartsWith("summary: ", tab.Focused, StringComparison.Ordinal);
+        Assert.Equal("650", Scrolled(tab));
+
+        // Coming back, it is a page like any other: where they were, with the focus on its heading.
+        tab.Run("scrollTo(0, 620);");
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        Assert.Equal("620", Scrolled(tab));
+    }
+
+    [Theory]
+    [InlineData("wheel")]
+    [InlineData("touchstart")]
+    [InlineData("pointerdown")]
+    [InlineData("keydown")]
+    [InlineData("click")]
+    public void Whatever_the_user_does_makes_the_page_theirs(string act)
+    {
+        using var tab = BackAt400();
+
+        tab.Run($"fire('{act}'); grow(115);");
+
+        Assert.Equal("515", Scrolled(tab));
+    }
+
+    [Theory]
+    [InlineData("fire('scroll'); grow(115);", "2315")]
+    [InlineData("grow(115);", "2200")]
+    [InlineData("", "2200")]
+    public void Who_moves_the_page_by_other_means_is_never_pulled_back(string then, string at)
+    {
+        using var tab = BackAt400();
+
+        // A screen reader, voice control, or the browser's search on the page.
+        tab.Run($"scrollTo(0, 2200); {then}");
+        Assert.Equal(at, Scrolled(tab));
+
+        GoesAndComesBack(tab);
+        Assert.Equal(at, Scrolled(tab));
+    }
+
+    [Fact]
+    public void The_playing_page_opens_where_it_says_itself_also_when_the_user_comes_back_to_it()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), $"{Adventure}/feed");
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        tab.Run("scrollTo(0, 300); history.back();");
+
+        Assert.Equal("0", tab.Run("return scrollY;"));
+    }
+
+    [Theory]
+    [InlineData("alice")]
+    [InlineData("bob")]
+    public async Task The_places_of_a_user_who_is_gone_are_nobodys(string next)
+    {
+        (await _table.Bob.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure);
+        tab.Run("scrollTo(0, 700);");
+
+        tab.Press("Sign out");
+
+        Assert.Equal("0", Scrolled(tab));
+        tab.Type("username", next).Type("password", Api.Password).Run("scrollTo(0, 50); press('Sign in');");
+        Assert.Equal("0", Scrolled(tab));
+        while (tab.Hash != Adventure)
+        {
+            tab.Run("scrollTo(0, 60); history.back();");
+        }
+        Assert.Contains("The Sunken Crown", tab.Page);
+        Assert.Equal("0", Scrolled(tab));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("bob")]
+    public async Task A_reload_without_the_user_finds_nothing_of_their_places(string? next)
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        using var tab = new BrowserTab(browser, Adventure);
+        tab.Run("scrollTo(0, 700); fire('pagehide');");
+        Assert.Contains("gq.scroll", tab.SessionStorage.Keys);
+        (await _table.Alice.PostAsync("/api/auth/logout", null)).EnsureSuccessStatusCode();
+        if (next is not null)
+        {
+            (await _table.Alice.Login(next)).EnsureSuccessStatusCode();
+        }
+
+        using var reloaded = new BrowserTab(browser, Adventure, tab.SessionStorage, before: $"history.replaceState({tab.Run("return JSON.stringify(history.state);")}, '');");
+
+        Assert.Equal("0", Scrolled(reloaded));
+        Assert.DoesNotContain("gq.scroll", reloaded.SessionStorage.Keys);
+    }
+
+    [Fact]
+    public void A_screen_that_could_not_be_loaded_opens_at_its_top_and_leaves_the_place_alone()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure);
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        tab.Run("offline = true; scrollTo(0, 30); history.back();");
+        Assert.Equal("This page could not be opened", Heading(tab));
+        Assert.Equal("0", Scrolled(tab));
+        tab.Run("offline = false; scrollTo(0, 20);");
+
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+
+        Assert.Equal("Ready to start?", Heading(tab));
+        Assert.Equal("700", Scrolled(tab));
+    }
+
+    [Fact]
+    public void Going_back_to_a_step_shows_why_the_one_after_it_was_not_saved()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), $"{Adventure}/setup/story");
+        tab.Run("scrollTo(0, 800);");
+        tab.Hash = $"{Adventure}/setup/boundaries";
+        tab.Type("lines", "No spiders");
+        tab.Run("""
+            const real = fetch;
+            globalThis.fetch = (url, init) => (init?.method === 'PATCH' ? Promise.reject(new TypeError('Failed to fetch')) : real(url, init));
+            history.back();
+            """);
+
+        Assert.Contains("“Boundaries” was not saved.", tab.Page);
+        // Its words stand at the top, not where the host was.
+        Assert.Equal("0", Scrolled(tab));
     }
 
     [Fact]

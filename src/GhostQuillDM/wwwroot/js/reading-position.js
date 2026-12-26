@@ -133,9 +133,6 @@ export function readingPosition({ story, phase }) {
 
   window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('resize', updateSoon);
-  // The page decides where it opens, also after a reload; a position the browser restores would come before the story is there.
-  const setRestoration = (value) => { if (window.history) window.history.scrollRestoration = value; };
-  setRestoration('manual');
 
   return {
     node,
@@ -183,8 +180,6 @@ export function readingPosition({ story, phase }) {
       window.removeEventListener('scroll', onScroll);
       observer?.disconnect();
       window.removeEventListener('resize', updateSoon);
-      // Not the value found at the start: the browser keeps it per visited page, and a second visit would find 'manual'.
-      setRestoration('auto');
     },
   };
 }

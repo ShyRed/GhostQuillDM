@@ -5,6 +5,7 @@ import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { announce, confirmButton, el, field, focusLost, holdFocus, holdOneOf, holdView, message, place } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
+import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup } from '../settings-draft.js';
 import {
   badge, biblePanel, contextWarning, deleteParts, exportPanel, invitePanel, loadAdventure, requestsPanel, roleBadge, usagePanel,
@@ -55,8 +56,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       const setup = await setupView(app, id, 'start', fresh);
       if (left || instead) return;
       instead = setup;
-      root.replaceWith(instead);
-      instead.shown?.();
+      putInPlace(root, instead);
       return;
     }
     change(() => {
@@ -256,6 +256,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       ...rest(data),
     ];
     place(root, parts.map((p) => p.node));
+    titled(root, t('page.adventure'), adventure.title);
   }
 
   show(first);

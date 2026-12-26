@@ -25,7 +25,7 @@ public sealed class ReadingPositionTests : IDisposable
         globalThis.listeners = {};
         globalThis.scrolls = 0;
         globalThis.window = {
-          innerHeight: 800, scrollY: 0, history: { scrollRestoration: 'auto' },
+          innerHeight: 800, scrollY: 0,
           addEventListener: (type, listener) => { (listeners[type] ??= new Set()).add(listener); },
           removeEventListener: (type, listener) => { listeners[type]?.delete(listener); },
           scrollTo: (x, y) => { scrolls += 1; window.scrollY = y; },
@@ -300,15 +300,12 @@ public sealed class ReadingPositionTests : IDisposable
     }
 
     [Fact]
-    public void Leaving_the_screen_removes_every_listener_and_gives_the_scroll_position_back_to_the_browser()
+    public void Leaving_the_screen_removes_every_listener()
     {
-        // The browser keeps the setting per page visited, so a second visit finds the one of the first.
-        Run("window.history.scrollRestoration = 'manual'; open('active', 6);");
-        Assert.Equal("manual", Text("window.history.scrollRestoration"));
+        Run("open('active', 6);");
 
         Run("position.stop();");
 
-        Assert.Equal("auto", Text("window.history.scrollRestoration"));
         Assert.Equal(0, Number("Object.values(listeners).reduce((sum, set) => sum + set.size, 0)"));
         Assert.Equal(0, Number("timers.size"));
     }

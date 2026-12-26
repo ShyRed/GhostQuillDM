@@ -227,6 +227,7 @@ public sealed class HeaderMenuTests : IDisposable
     {
         NarrowStyles.AssertHas(".menu", "display: none");
         NarrowStyles.AssertHas(".menu-button[aria-expanded=\"true\"] + .menu", "display: block");
+        NarrowStyles.AssertHas(".nav a[aria-current]", "font-weight: 600");
         // The menu lies over the page, so opening it moves nothing, and it scrolls by itself where it is higher than the screen.
         NarrowStyles.AssertHas(".menu", "position: absolute");
         NarrowStyles.AssertHas(".menu", "overflow-y: auto");

@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatDate, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 import { dataTable } from '../table.js';
 
 export async function usersView(app) {
@@ -58,9 +59,9 @@ export async function usersView(app) {
   }
 
   await load();
-  return el('div', { class: 'stack' },
+  return titled(el('div', { class: 'stack' },
     el('h1', {}, t('users.title')),
     el('p', { class: 'muted' }, t('users.settingsMoved'), ' ', el('a', { href: '#/admin/settings' }, t('settings.title'))),
     status,
-    tableHost);
+    tableHost), t('users.title'));
 }

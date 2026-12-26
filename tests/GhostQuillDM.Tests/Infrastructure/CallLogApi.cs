@@ -11,7 +11,7 @@ public sealed record UsageRow(long Calls, long PromptTokens, long CompletionToke
 public sealed record CallPageRow(long? AdventureId, string? AdventureTitle, int RetentionDays, UsageRow? Usage, List<CallRow> Calls, long? Next);
 public sealed record MessageRow(string Role, string Content);
 public sealed record CallDetailRow(
-    CallRow Call, long? AdventureId, long QueuedMs, int? MaxTokens, string? FinishReason, int? HttpStatus, string? Error,
+    CallRow Call, long? AdventureId, string? AdventureTitle, long QueuedMs, int? MaxTokens, string? FinishReason, int? HttpStatus, string? Error,
     List<MessageRow> Messages, string Response, string? Reasoning);
 
 /// <summary>The admins' call log inspector (#16).</summary>

@@ -69,14 +69,29 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
 /** Whether the keyboard has no place on the page any more: what had the focus is gone. */
 export const focusLost = () => !document.activeElement?.isConnected || document.activeElement === document.body;
 
+// Whether the page is held where it is by other means now. Then what comes in must not be made up for here as well.
+let isHeld = () => false;
+
+/** `held` says from now on whether the page is held by other means (scroll-place.js). */
+export function leaveHoldTo(held) {
+  isHeld = held;
+}
+
+/** The browser may keep the page still by itself again from the next frame on; while the user is held at their place that is up to the hold. */
+const letAnchor = () => requestAnimationFrame(() => { if (!isHeld()) document.documentElement.style.overflowAnchor = ''; });
+
 /** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
 export function holdStill(anchor, change) {
+  if (isHeld()) {
+    change();
+    return;
+  }
   const { style } = document.documentElement;
   style.overflowAnchor = 'none';
   const before = anchor.getBoundingClientRect().top;
   change();
   window.scrollBy(0, anchor.getBoundingClientRect().top - before);
-  requestAnimationFrame(() => { style.overflowAnchor = ''; });
+  letAnchor();
 }
 
 /**
@@ -84,13 +99,17 @@ export function holdStill(anchor, change) {
  * that gives the node, as the change may put another one in its place.
  */
 export function holdOneOf(anchors, change) {
+  if (isHeld()) {
+    change();
+    return;
+  }
   const { style } = document.documentElement;
   style.overflowAnchor = 'none';
   const before = anchors.map((node) => node()?.getBoundingClientRect().top);
   change();
   const held = anchors.findIndex((node, i) => before[i] !== undefined && node()?.isConnected);
   if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
-  requestAnimationFrame(() => { style.overflowAnchor = ''; });
+  letAnchor();
 }
 
 /** Makes `nodes` the children of `parent`. Those that are there already are not taken out, so they keep the focus and what is in them. */
