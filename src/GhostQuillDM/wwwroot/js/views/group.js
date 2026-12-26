@@ -25,7 +25,7 @@ export function playersPanel(adventure, characters, run) {
 
 /**
  * The host's kick for one player, folded away until opened: written out (the default) or NPC, an optional block, and a confirmation. `update(character)`
- * tells which character they have by now; what the host has begun stays.
+ * tells which character they have by now; what the host has begun stays, except that a dead one can only be written out.
  */
 function kickForm(adventure, player, character, run) {
   const name = `kick-${player.id}`;

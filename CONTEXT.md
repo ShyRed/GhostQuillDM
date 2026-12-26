@@ -49,7 +49,7 @@ Taken out of an adventure by its host. The host may also **block** the user, so 
 _Avoid_: Banned, removed
 
 **Max players**:
-The most players an adventure allows, counting only current players (the host counts only with a character); set by the host, never above the server's ceiling, which an admin sets.
+The most players an adventure allows, counting only current players (the host counts only with a character); set by the host, at most the server's ceiling, which an admin sets. An adventure keeps its number when the ceiling is lowered below it.
 _Avoid_: Seats, capacity
 
 **DM**:

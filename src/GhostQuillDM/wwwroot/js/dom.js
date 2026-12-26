@@ -27,20 +27,36 @@ const ANNOUNCED_MS = 5000;
  * asks again) is read out only when it is said here, stands in an alert, or changes in a status line that was there before: many screen
  * readers miss a status line that appears together with its text. Each announcement is a line of its own, so the same text can be said twice.
  *
- * It belongs to the page it is made on, and goes with it ({@link hush}). What comes after a wait may come when the page is gone: `about`, a node of that
- * page, says then that there is nobody to tell. What the next page is to say goes to `app.sayNext`.
+ * It belongs to the page it is made on, and goes with it ({@link pageIs}). What comes after a wait may come when the page is gone: `about`, a node of
+ * that page, says then that there is nobody to tell. What the next page is to say goes to `app.sayNext`.
  */
 export function announce(text, about = null) {
   const announcer = document.getElementById?.('announcer');
-  if (!announcer || about?.isConnected === false) return;
+  if (!announcer || (about && !isHere(about))) return;
   const line = el('p', {}, text);
   announcer.append(line);
   setTimeout(() => line.remove(), ANNOUNCED_MS);
   return line;
 }
 
-/** Takes away what was announced: its page is gone, or its user. */
-export const hush = () => document.getElementById('announcer').replaceChildren();
+// The page on the screen, and what it was before it was shown again, as in another language: what the user began there still has its answer to come.
+let pages = new WeakSet();
+
+/** `view` is on the screen now. `isAnother` says that the page before is gone, or its user, and what was announced goes with it; null: nothing is there. */
+export function pageIs(view, isAnother = true) {
+  if (isAnother) {
+    document.getElementById('announcer').replaceChildren();
+    pages = new WeakSet();
+  }
+  if (view) pages.add(view);
+}
+
+/** Whether `node` belongs to the page on the screen, or did so before that was shown again. */
+function isHere(node) {
+  if (node.isConnected !== false) return true;
+  for (let n = node; n; n = n.parentNode) if (pages.has(n)) return true;
+  return false;
+}
 
 /**
  * A message for the user, to be put on the page at once. A success is the answer to something they just did, so it is announced, unless the page it is put
@@ -50,7 +66,7 @@ export function message(kind, text) {
   if (kind === 'success') {
     const node = el('p', { class: `msg msg-${kind}` }, text);
     const line = announce(text);
-    queueMicrotask(() => { if (node.isConnected === false) line?.remove(); });
+    queueMicrotask(() => { if (!isHere(node)) line?.remove(); });
     return node;
   }
   return el('p', { class: `msg msg-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text);

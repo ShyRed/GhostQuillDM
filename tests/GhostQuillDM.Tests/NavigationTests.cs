@@ -653,24 +653,123 @@ public sealed class NavigationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task That_the_password_was_changed_is_announced_on_the_page_it_leads_to()
+    public void A_success_is_announced_also_when_the_language_was_changed_while_the_action_ran()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Admin), "#/admin/system");
+        tab.Run("hold = 'POST /api/admin/backups';");
+        tab.Press("Backup now");
+        tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+        tab.Heard();
+
+        tab.Run("release();");
+
+        Assert.StartsWith("Sicherung ", tab.Heard(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void What_a_page_says_after_a_wait_is_not_announced_once_it_was_left()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), $"{Adventure}/setup/players");
+        tab.Run("navigator.clipboard = { writeText: () => new Promise((resolve) => { globalThis.copied = resolve; }) };");
+        tab.Press("Copy code");
+        tab.Hash = "#/account";
+        tab.Heard();
+
+        tab.Run("copied();");
+
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task That_a_key_was_forgotten_is_not_announced_once_the_page_was_left()
+    {
+        (await _table.Admin.PostAsJsonAsync("/api/admin/providers", new { name = "Moving", baseUrl = "http://127.0.0.1:9/v1", apiKey = "sk-test", narrationModel = "m" })).EnsureSuccessStatusCode();
+        var id = _app.Scalar("SELECT id FROM providers WHERE name = 'Moving'");
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Admin), "#/admin/providers");
+        tab.Press("Edit");
+        Assert.Equal("Moving", tab.Value("name"));
+        tab.Type("baseUrl", "http://127.0.0.1:10/v1");
+        tab.Run($"hold = 'PUT /api/admin/providers/{id}';");
+        tab.Press("Save");
+        tab.Hash = "#/account";
+        tab.Heard();
+
+        tab.Run("release();");
+
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public void What_was_announced_is_gone_before_it_is_known_who_is_signed_in_now()
+    {
+        var browser = new SimulatedBrowser(_table.Admin);
+        using var tab = new BrowserTab(browser, "#/admin/settings");
+        using var other = new BrowserTab(browser, "#/account");
+        tab.Press("Save");
+        Assert.Equal("Nothing changed.", Announced(tab));
+        tab.Run("hold = 'GET /api/auth/me';");
+
+        other.Press("Sign out").TellOtherTabs();
+
+        Assert.Equal("", tab.Page.Trim());
+        Assert.Equal("", Announced(tab));
+    }
+
+    /// <summary>Alice signs in with a temporary password and has typed a new one; that it was taken is only known at release().</summary>
+    private async Task<(BrowserTab Tab, SimulatedBrowser Browser)> NewPassword()
     {
         var reset = await _table.Admin.PostAsync($"/api/admin/users/{_table.AliceMe.Id}/reset-password", null);
         var temporary = (await reset.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<TempPassword>())!.TemporaryPassword;
-        using var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()), "#/");
+        var browser = new SimulatedBrowser(_app.Browser());
+        var tab = new BrowserTab(browser, "#/", before: Layout);
         tab.Type("username", "alice").Type("password", temporary).Press("Sign in");
         tab.Heard();
         tab.Run($$"""
             const [current, next, repeat] = document.getElementById('app').querySelectorAll('input');
             current.value = '{{temporary}}'; next.value = 'another-password-1'; repeat.value = 'another-password-1';
+            const real = fetch;
+            globalThis.fetch = (url, init) => {
+              const answer = real(url, init);
+              return url === '/api/auth/password' ? new Promise((resolve) => { release = () => resolve(answer); }) : answer;
+            };
             """);
+        return (tab, browser);
+    }
 
-        tab.Press("Save");
+    [Fact]
+    public async Task Who_signs_out_before_the_new_password_is_there_finds_the_pages_as_ever()
+    {
+        var (tab, browser) = await NewPassword();
+        using var _ = tab;
+        tab.Press("Save").Press("Sign out");
+        // They have signed in again in another tab, and this one has not heard of it yet.
+        using var other = new BrowserTab(browser, "#/");
+        other.Type("username", "alice").Type("password", "another-password-1").Press("Sign in");
+
+        tab.Run("release();");
+
+        Assert.Equal("h1: Your adventures", tab.Focused);
+        Assert.Equal("", tab.Heard());
+        tab.Hash = "#/account";
+        tab.Run("scrollTo(0, 400);");
+        tab.Hash = "#/";
+        tab.Run("history.back();");
+        Assert.Equal("400", Scrolled(tab));
+    }
+
+    [Fact]
+    public async Task That_the_password_was_changed_is_announced_on_the_page_it_leads_to()
+    {
+        var (tab, _) = await NewPassword();
+        using var closing = tab;
+
+        tab.Press("Save").Run("release();");
 
         Assert.Equal("h1: Your adventures", tab.Focused);
         Assert.Equal("Password changed.", tab.Heard());
-        tab.Press("Sign out");
-        Assert.Equal("", Announced(tab));
+        // There only.
+        tab.Hash = "#/account";
+        Assert.Equal("", tab.Heard());
     }
 
     [Fact]

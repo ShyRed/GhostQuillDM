@@ -122,7 +122,8 @@ export async function waitingView(app, id) {
     heading.textContent = t('join.overTitle');
     titled(view, t('join.overTitle'));
     body.textContent = title === null ? t('join.notWaiting') : t('join.declined', { title });
-    announce(body.textContent);
+    // What is said before the page is there would go with the one before.
+    if (view.isConnected) announce(body.textContent);
     note.remove();
     view.querySelector('.hint').remove();
     actions.prepend(el('a', { class: 'btn', href: '#/join' }, t('adventures.join')));
@@ -145,7 +146,10 @@ export async function waitingView(app, id) {
     if (error.status === 401 || error.status === 403) throw error;
     failed(error);
   }
-  view.shown = () => { if (!over) stop = watchClosely(take, failed); };
+  view.shown = () => {
+    if (!over) stop = watchClosely(take, failed);
+    else if (location.hash === here) announce(body.textContent);
+  };
   view.cleanup = end;
   return view;
 }

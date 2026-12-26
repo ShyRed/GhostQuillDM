@@ -343,12 +343,12 @@ public sealed partial class TableCardsTests : IDisposable
         Act(tab, "Reset password");
     }
 
-    /// <summary>A script: the page that is loading gets its answers only at go().</summary>
+    /// <summary>A script: the page that is loading gets its answers only at go(); go(1) answers all but the first question since.</summary>
     private const string Stuck = """
         const real = fetch;
         const waiting = [];
         globalThis.fetch = (url, init) => ((init?.method ?? 'GET') === 'GET' && url.startsWith('/api/') ? new Promise((resolve) => { waiting.push(() => resolve(real(url, init))); }) : real(url, init));
-        globalThis.go = () => { globalThis.fetch = real; for (const next of waiting) next(); };
+        globalThis.go = (from = 0) => { if (from === 0) globalThis.fetch = real; for (const next of waiting.splice(from)) next(); };
         """;
 
     [Theory]
@@ -363,8 +363,14 @@ public sealed partial class TableCardsTests : IDisposable
         if (loading) tab.Run(Stuck);
         tab.Hash = "#/admin/settings";
         tab.Run("release();");
-        Assert.EndsWith("0 announced", Passwords(tab), StringComparison.Ordinal);
-        if (loading) tab.Run("go();");
+        if (loading)
+        {
+            // The page that was left is still on the screen, and gets its list.
+            tab.Run("go(1);");
+            Assert.Equal("h1: Users", tab.Run("const { tag, textContent } = document.getElementById('app').querySelector('h1'); return `${tag}: ${textContent}`;"));
+            Assert.Equal("0 shown, 0 announced", Passwords(tab));
+            tab.Run("go();");
+        }
 
         Assert.Equal("h1: Server settings", tab.Focused);
         Assert.Equal("0 shown, 0 announced", Passwords(tab));
@@ -390,6 +396,24 @@ public sealed partial class TableCardsTests : IDisposable
         Assert.Equal("1 shown, 1 announced", Passwords(tab));
         Act(tab, _texts["common.close"]);
         Assert.StartsWith("0 shown", Passwords(tab), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Of_two_resets_only_the_password_that_counts_is_told()
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        // Pressed twice before the server has answered: that is one reset.
+        await ResetLate(tab, _admin);
+        tab.Run("requests.length = 0;");
+        Act(tab, "Reset password").Run("release();");
+        Assert.DoesNotContain("reset-password", tab.Run("return requests.join();"), StringComparison.Ordinal);
+        Assert.Equal("1 shown, 1 announced", Passwords(tab));
+
+        // And once more: the one before is no longer valid.
+        Act(tab, "Reset password");
+        Assert.Equal("1 shown, 1 announced", Passwords(tab));
+        Assert.Equal("true", tab.Run("return document.getElementById('app').textContent.includes(document.getElementById('announcer').textContent);"));
     }
 
     [Fact]

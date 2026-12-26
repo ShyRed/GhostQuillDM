@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { announce, el, focusLost, hush, message } from './dom.js';
+import { announce, el, focusLost, message, pageIs } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { joinView } from './views/joining.js';
@@ -208,7 +208,7 @@ async function render(navigated = false) {
   main.replaceChildren(view);
   showTitle(view);
   const here = `${app.me?.id} ${app.me?.username} ${route()}`;
-  if (here !== shownFor) hush();
+  pageIs(view, here !== shownFor);
   shownFor = here;
   if (view.area) markNav();
   view.shown?.();
@@ -216,8 +216,9 @@ async function render(navigated = false) {
   const anew = navigated || seq === 1;
   if (anew) window.scrollTo(0, 0);
   focusStart(view, navigated === true, seq === 1);
-  if (next && app.me && isSame(next.me, app.me)) announce(next.text);
+  const said = next;
   next = null;
+  if (said?.me && app.me && isSame(said.me, app.me)) announce(said.text);
   // After the focus, as the browser scrolls to a field that gets it.
   if (anew && !view.opensAtTop && place > 0) returnTo(place, main);
 }
@@ -234,7 +235,7 @@ function clearPage() {
   keepPlace();
   main.replaceChildren();
   showTitle();
-  hush();
+  pageIs(null);
 }
 
 /** Shows the screen for `me`, who is signed in now, or for nobody. */
