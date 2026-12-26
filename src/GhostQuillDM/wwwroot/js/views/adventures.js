@@ -351,9 +351,10 @@ export function exportPanel(adventure) {
 
 /**
  * The host's early warning (#19): when this adventure, as it is (its settings, characters and NPCs, its bible at its full share), needs more context
- * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is.
+ * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is. `way()` makes the
+ * way to where the provider is chosen, if the page has one.
  */
-export function contextWarning(id) {
+export function contextWarning(id, way = () => null) {
   const node = el('div', { 'aria-live': 'polite' });
   let asked = 0;
   let shown = '';
@@ -373,7 +374,10 @@ export function contextWarning(id) {
     const text = says && `${says} ${t('adventures.contextMeans')}`;
     if (shown === text) return;
     shown = text;
-    holdView(node, () => node.replaceChildren(...(kind ? [message(kind, text)] : [])));
+    const said = kind && message(kind, text);
+    const link = kind && way();
+    if (link) said.append(' ', link);
+    holdView(node, () => node.replaceChildren(...(said ? [said] : [])));
   };
   node.check();
   return node;

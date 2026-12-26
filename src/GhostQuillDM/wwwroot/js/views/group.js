@@ -3,10 +3,9 @@
 import { api } from '../api.js';
 import { confirmButton, el, keyedRows, message } from '../dom.js';
 import { errorText, t } from '../i18n.js';
+import { roleBadge } from './adventures.js';
 import { characterBadges, characterLine, departureToggle, playerLabel } from './characters.js';
 import { builderUrl } from './joining.js';
-
-const hostBadge = () => el('span', { class: 'badge badge-active' }, t('adventures.role.host'));
 
 /**
  * The setup's list of players (#14): the host kicks a player, deciding whether their character is written out or kept as an NPC, and may block them
@@ -19,7 +18,7 @@ export function playersPanel(adventure, characters, run) {
       ? el('p', { class: 'muted' }, t('adventures.playersNone'))
       : el('ul', { class: 'people' }, adventure.players.map((p) => el('li', { class: 'player-row' },
         el('span', {}, p.username),
-        p.id === adventure.host.id ? hostBadge() : kickForm(adventure, p, characters.find((c) => c.player?.id === p.id), run)))),
+        p.id === adventure.host.id ? roleBadge('host') : kickForm(adventure, p, characters.find((c) => c.player?.id === p.id), run)))),
     el('small', { class: 'hint' }, t('adventures.hostPlaysHint')),
     ...blockedList(adventure, run));
 }
@@ -96,7 +95,7 @@ export function groupPanel(me, run, status) {
           ...characterBadges(character), player?.id === me.id ? playerLabel(character, me) : null,
           player ? el('span', {}, t('characters.playedBy', { name: player.username })) : playerLabel(character, me),
         ] : null,
-        isHost ? hostBadge() : null,
+        isHost ? roleBadge('host') : null,
         hosted && character ? departureToggle(adventure.id, character, run) : null),
       hosted && open && player && !isHost ? kickForm(adventure, player, character, run) : null);
   });

@@ -5,7 +5,7 @@ using Jint;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// The chapters in the browser (#21): the host's chapter card on the adventure page (the open chapter and "end chapter", or the round it ends with)
+/// The chapters in the browser (#21): the host's open chapter on the adventure page (the open chapter and "end chapter", or the round it ends with)
 /// and the admins' memory view of the chapters and the synopsis with its history, in German and English. Runs the real ES modules in Jint with canned
 /// API replies, as <see cref="AdminToolingUiTests"/> does.
 /// </summary>

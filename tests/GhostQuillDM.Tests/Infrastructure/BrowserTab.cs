@@ -82,6 +82,12 @@ public sealed class BrowserTab : IDisposable
             Promise.resolve().then(() => this.dispatch('toggle'));
           },
         });
+        // Also for one that is built open.
+        const setAttribute = elements.setAttribute;
+        elements.setAttribute = function (name, value) {
+          if (this.tag === 'details' && name === 'open') this.open = true;
+          else setAttribute.call(this, name, value);
+        };
         const isFolded = (node) => node.parentNode?.tag === 'details' && !node.parentNode.open && node.tag !== 'summary';
         globalThis.visible = (node) => node instanceof Text ? node.data
           : node.hidden || node.tag === 'textarea' ? '' : node.childNodes.filter((c) => !isFolded(c)).map(visible).join(' ');

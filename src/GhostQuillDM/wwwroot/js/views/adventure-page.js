@@ -2,7 +2,7 @@
 // what waits for the user, playing on, the group, and the rest folded. The host's setup is in setup.js, what both pages show in adventures.js.
 import { api } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
-import { confirmButton, el, field, focusLost, holdOneOf, message, place } from '../dom.js';
+import { announce, confirmButton, el, field, focusLost, holdFocus, holdOneOf, holdView, message, place } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { isHostsSetup } from '../settings-draft.js';
@@ -32,9 +32,12 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   const playing = el('section', { class: 'card playing' });
   const group = groupPanel(app.me, run, status);
   const folded = foldedParts(app, id, part);
-  // What the page shows, its parts by name in their order, and the card with the join requests, while there can be any.
+  // What the page shows, its parts by name in their order, the host's warning about the context and open chapter, which
+  // fill themselves, and the card with the join requests, while there can be any.
   let data = null;
   let parts = [];
+  let context = null;
+  let chapter = null;
   let requests = null;
   let watch = null;
   let reloads = 0;
@@ -75,6 +78,29 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   }
 
   /**
+   * The deadline's countdown is over, or a minute has gone by: asks how the round stands, and what waits for the user follows. What is new there is
+   * announced.
+   */
+  async function askRound() {
+    const asked = reloads;
+    let round;
+    try {
+      round = await api('GET', `/api/adventures/${id}/round`);
+    } catch {
+      return; // Keep what is shown; the next time tries again.
+    }
+    // A host action since then brings a newer answer.
+    if (left || instead || asked !== reloads) return;
+    data = { ...data, round };
+    const before = [...waiting.childNodes];
+    change(() => {
+      place(waiting, waits(data));
+      play(data);
+    });
+    for (const node of waiting.childNodes) if (!before.includes(node) && node.getAttribute('role') !== 'alert') announce(node.textContent);
+  }
+
+  /**
    * Changes the page while the user may be anywhere on it. What they are at stays where it is on the screen, or else the first part they can see. When
    * the control with the focus goes away, the focus goes to the one that has taken its place, or to the heading of its part.
    */
@@ -86,11 +112,12 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     const at = focused ? parts.find((p) => p.node.contains(focused))?.name : undefined;
     const isSeen = at !== undefined && bottom(focused) > 0 && top(focused) < window.innerHeight;
     const inView = parts.find((p) => bottom(p.node) > 0)?.name;
-    holdOneOf([...(isSeen ? [() => focused, () => nodeOf(at)] : []), () => nodeOf(inView)], alter);
+    const name = at && focused.getAttribute('name');
+    const same = () => (name ? root.querySelector(`[name="${name}"]`) : null);
+    holdOneOf([...(isSeen ? [() => focused, same, () => nodeOf(at)] : []), () => nodeOf(inView)], alter);
     if (at === undefined || !focusLost()) return;
-    const name = focused.getAttribute('name');
     const headings = [nodeOf(at)?.querySelector('h2'), root.querySelector('h1')];
-    for (const next of [name && root.querySelector(`[name="${name}"]`), folded.summaryOf(at), ...headings]) {
+    for (const next of [same(), folded.summaryOf(at), ...headings]) {
       if (!next) continue;
       if (headings.includes(next)) next.tabIndex = -1;
       next.focus({ preventScroll: true });
@@ -112,7 +139,13 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     return node;
   }
 
-  /** What waits for this user, the most urgent first; nothing when nothing does. */
+  /** The way to the provider among the settings. */
+  const chooseProvider = () => el('button', { type: 'button', class: 'link', onclick: () => folded.show('settings') }, t('waits.chooseProvider'));
+
+  /**
+   * What waits for this user, the most urgent first; nothing when nothing does. The join requests come last: many of them must not push the rest off
+   * the first screen.
+   */
   function waits({ adventure, providers, characters, round }) {
     const { state } = adventure;
     if (state === 'finished') return [];
@@ -126,9 +159,12 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     if (isHost && !providers.some((p) => p.id === adventure.providerId)) {
       list.push(once('no provider', providers.length, () => (providers.length === 0
         ? says('error', 'alert', noProviderLine(app, t('noProvider.running')))
-        : says('error', 'alert', t('waits.noProvider'), ' ',
-          el('button', { type: 'button', class: 'link', onclick: () => folded.show('settings') }, t('waits.chooseProvider'))))));
+        : says('error', 'alert', t('waits.noProvider'), ' ', chooseProvider()))));
     }
+    if (isHost && state === 'active' && round.deadline?.state === 'waiting') {
+      list.push(once('deadline passed', round.round, () => says('info', 'status', t('waits.deadline'), ' ', el('a', { href: feed }, t('waits.start')))));
+    }
+    if (context) list.push(context);
     const mine = characters.find((c) => c.player?.id === app.me.id);
     // First of all a player needs somebody to play (#116); the host may do without.
     if (!isHost && !mine) list.push(once('build', null, () => buildFirst(id)));
@@ -144,9 +180,6 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
         el('strong', {}, t('phase.yourTurn')), ' ', el('a', { href: feed }, t('phase.goWrite', { number: round.round })))));
     }
     if (requests && adventure.joinRequests.length > 0) list.push(requests.node);
-    if (isHost && state === 'active' && round.deadline?.state === 'waiting') {
-      list.push(once('deadline passed', round.round, () => says('info', 'status', t('waits.deadline'), ' ', el('a', { href: feed }, t('waits.start')))));
-    }
     return list;
   }
 
@@ -161,13 +194,16 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
         state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
         isHost && goesOn ? pauseButton(id, state === 'paused', run) : null)),
     ];
-    if (state === 'paused' || state === 'finished') list.push(once('play hint', state, () => el('p', { class: 'muted' }, t(`lifecycle.${state}Hint`))));
+    if (state === 'paused' || state === 'finished' || (isHost && state === 'active')) {
+      list.push(once('play hint', state, () => el('p', { class: 'muted' }, t(`lifecycle.${state}Hint`))));
+    }
     if (state !== 'finished') {
       // In Setup no round is under way.
       const deadline = state === 'setup' ? null : round.deadline ?? null;
-      list.push(once('deadline', [adventure.turnDeadlineSeconds, state === 'setup'], () => deadlinePart(adventure, deadline, isHost ? run : null), (node) => node.show(deadline)));
+      list.push(once('deadline', [adventure.turnDeadlineSeconds, state === 'setup'], () => deadlinePart(adventure, deadline, isHost ? run : null, askRound),
+        (node) => node.show(deadline)));
     }
-    if (isHost && state !== 'finished') list.push(once('chapter', null, () => chapterPart(id), (node) => node.refresh()));
+    if (isHost && state !== 'finished') list.push(chapter ??= chapterPart(id));
     place(playing, list);
   }
 
@@ -202,6 +238,10 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     if (!isHost || finished) requests = null;
     else if (requests) requests.update(adventure);
     else requests = requestsPanel(adventure, run);
+    if (!isHost || finished) context = null;
+    else if (context) context.check();
+    else context = contextWarning(id, chooseProvider);
+    chapter?.refresh();
     place(waiting, waits(data));
     play(data);
     group.update(adventure, characters);
@@ -209,7 +249,6 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       { name: 'head', node: once('head', [adventure.title, adventure.state], () => pageHead(adventure)) },
       { name: 'status', node: status },
       { name: 'waiting', node: waiting },
-      ...(isHost && !finished ? [{ name: 'context', node: once('context', null, () => contextWarning(id), (node) => node.check()) }] : []),
       // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
       ...(isHost && finished ? [{ name: 'export', node: once('export', finished, () => exportPanel(adventure)) }] : []),
       { name: 'playing', node: playing },
@@ -282,18 +321,10 @@ function providerForm(app, adventure, providers, run) {
  * The turn deadline (#12): the host's setting, which they may change here once it has started (run is null for players, who only see
  * it), and the time left in the round's player phase, counting down live. `show(deadline)` shows another round's.
  */
-function deadlinePart(adventure, deadline, run) {
+function deadlinePart(adventure, deadline, run, askRound) {
   // The page has no feed: when the countdown reaches zero, and every minute, it asks for the round again (the turn may have started, or the
   // deadline found nobody acting), until the page is left.
-  const refresh = async () => {
-    if (!node.isConnected) return;
-    try {
-      line.update((await api('GET', `/api/adventures/${adventure.id}/round`)).deadline ?? null);
-    } catch {
-      // Keep what is shown; the next refresh tries again.
-    }
-  };
-  const line = deadlineLine(() => setTimeout(refresh, 2000));
+  const line = deadlineLine(() => setTimeout(() => { if (node.isConnected) askRound(); }, 2000));
   const node = el('div', { class: 'play-part deadline-panel' },
     el('h3', {}, t('deadline.title')),
     el('p', { class: 'muted' }, adventure.turnDeadlineSeconds == null
@@ -304,7 +335,7 @@ function deadlinePart(adventure, deadline, run) {
   node.show = line.update;
   line.update(deadline);
   if (adventure.state !== 'setup') {
-    const poll = setInterval(() => (node.isConnected ? refresh() : clearInterval(poll)), 60_000);
+    const poll = setInterval(() => (node.isConnected ? askRound() : clearInterval(poll)), 60_000);
   }
   return node;
 }
@@ -315,6 +346,7 @@ function deadlinePart(adventure, deadline, run) {
  * itself, so the rest of the page neither waits for it nor breaks when it fails; `refresh()` asks again.
  */
 function chapterPart(id) {
+  const heading = el('h3', {}, t('chapter.title'));
   const body = el('div', { 'aria-live': 'polite' });
   const status = el('div');
   let shown = null;
@@ -322,16 +354,18 @@ function chapterPart(id) {
     status.replaceChildren();
     if (JSON.stringify(chapter) === shown) return;
     shown = JSON.stringify(chapter);
-    body.replaceChildren(...chapterFacts(chapter, async () => {
+    const facts = chapterFacts(chapter, async () => {
       status.replaceChildren();
       try {
         show(await api('POST', `/api/adventures/${id}/chapter/end`));
       } catch (error) {
         status.replaceChildren(message('error', errorText(error.code)));
       }
-    }));
+    });
+    // It comes after the page: whoever is further down stays there. The button to end it goes once it was pressed.
+    holdView(body, () => holdFocus(body, heading, () => body.replaceChildren(...facts)));
   };
-  const node = el('div', { class: 'play-part chapter-panel' }, el('h3', {}, t('chapter.title')), body, status);
+  const node = el('div', { class: 'play-part chapter-panel' }, heading, body, status);
   node.refresh = () => api('GET', `/api/adventures/${id}/chapter`).then(show).catch((error) => status.replaceChildren(message('error', errorText(error.code))));
   node.refresh();
   return node;

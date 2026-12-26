@@ -88,7 +88,7 @@ public sealed class UnsavedChangesTests : IAsyncLifetime
             case "host action":
                 var (_, carol) = (0, await _app.ActiveUser(_table.Admin, "carol"));
                 (await carol.Client.PostAsJsonAsync("/api/adventures/join", new { code = (await _table.Alice.GetAdventure(_table.Id)).InviteCode })).EnsureSuccessStatusCode();
-                // Another host action first, so the page shows the request; both rebuild it.
+                // Another host action first, so the page shows the request; both bring it up to date.
                 tab.Unfold("Invite players").Press("New code").Press("Approve");
                 Assert.Contains("carol", tab.Page);
                 Assert.DoesNotContain("Approve", tab.Page);

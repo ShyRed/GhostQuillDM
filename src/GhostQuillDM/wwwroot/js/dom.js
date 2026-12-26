@@ -69,19 +69,10 @@ export function confirmButton(label, confirmLabel, action, className = 'btn btn-
 /** Whether the keyboard has no place on the page any more: what had the focus is gone. */
 export const focusLost = () => !document.activeElement?.isConnected || document.activeElement === document.body;
 
-/** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
-export function holdStill(anchor, change) {
-  const { style } = document.documentElement;
-  style.overflowAnchor = 'none';
-  const before = anchor.getBoundingClientRect().top;
-  change();
-  window.scrollBy(0, anchor.getBoundingClientRect().top - before);
-  requestAnimationFrame(() => { style.overflowAnchor = ''; });
-}
-
 /**
  * Changes the page around the user: the first of `anchors` that stands on the page before and after stays where it is on the screen. Each is a function
- * that gives the node, as the change may put another one in its place.
+ * that gives the node, as the change may put another one in its place. Not every browser holds the place by itself, and one that does must not do it
+ * as well.
  */
 export function holdOneOf(anchors, change) {
   const { style } = document.documentElement;
@@ -92,6 +83,9 @@ export function holdOneOf(anchors, change) {
   if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
   requestAnimationFrame(() => { style.overflowAnchor = ''; });
 }
+
+/** Puts content above `anchor` without moving it on the screen. */
+export const holdStill = (anchor, change) => holdOneOf([() => anchor], change);
 
 /** Makes `nodes` the children of `parent`. Those that are there already are not taken out, so they keep the focus and what is in them. */
 export function place(parent, nodes) {
@@ -132,19 +126,14 @@ export function keyedRows(list, key, make, change = () => {}) {
   const rows = new Map();
   return (items) => {
     const keys = new Set(items.map(key));
-    for (const [k, row] of [...rows]) {
-      if (keys.has(k)) continue;
-      row.remove();
-      rows.delete(k);
-    }
-    items.forEach((item, i) => {
+    for (const k of [...rows.keys()]) if (!keys.has(k)) rows.delete(k);
+    place(list, items.map((item) => {
       const k = key(item);
       const row = rows.get(k) ?? make(item);
       rows.set(k, row);
       change(row, item);
-      const there = list.childNodes[i] ?? null;
-      if (there !== row) list.insertBefore(row, there);
-    });
+      return row;
+    }));
   };
 }
 

@@ -51,9 +51,12 @@ function paramRoute(path) {
   const adventure = /^\/adventures\/(\d+)(?:\/(invite|settings))?$/.exec(path);
   if (adventure) {
     const [, id, part] = adventure;
-    // The address leads to the part, and is the page's own from then on: the same link works again, and coming back does not jump there.
-    if (part) setAddress(`#/adventures/${id}`);
-    return (app) => adventureView(app, Number(id), { part });
+    return async (app) => {
+      const view = await adventureView(app, Number(id), { part });
+      // The address leads to the part, and is the page's own once that is there: the same link works again, and coming back does not jump there.
+      if (part && route() === path) setAddress(`#/adventures/${id}`);
+      return view;
+    };
   }
   const setup = /^\/adventures\/(\d+)\/setup(?:\/(.*))?$/.exec(path);
   // A step that does not exist leads to the checklist, which has the way to every step.

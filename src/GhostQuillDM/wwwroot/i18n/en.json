@@ -374,6 +374,7 @@
   "story.state.finished": "The adventure is finished.",
   "lifecycle.start": "Start the adventure",
   "lifecycle.startAgain": "Start again",
+  "lifecycle.activeHint": "While it is paused, nobody can act.",
   "lifecycle.pausedHint": "The adventure is paused. The OOC chat stays open.",
   "lifecycle.finishedHint": "This adventure is finished. Its story stays readable.",
   "lifecycle.pause": "Pause",
