@@ -7,7 +7,7 @@ import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
 import { dropEndedDrafts, endDrafts, hasSetupDraft, leaveDrafts, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
 import { showTitle, titled } from './page-title.js';
-import { ANONYMOUS_ROUTES, pageOf, ROUTES } from './routes.js';
+import { ANONYMOUS_ROUTES, pageOf, route, ROUTES, setAddress } from './routes.js';
 import { keepPlace, markVisit, placeHere, placesOf, returnTo } from './scroll-place.js';
 
 const main = document.getElementById('app');
@@ -49,15 +49,7 @@ const app = {
   },
 };
 
-function route() {
-  const path = location.hash.replace(/^#/, '') || '/';
-  return path;
-}
-
 const isIn = (me) => me?.status === 'active' && !me.mustChangePassword;
-
-/** Changes the address in place: the page is shown anyway. */
-const setAddress = (hash) => history.replaceState(history.state, '', hash);
 
 /**
  * Where an invite link leads somebody who is signed in: to the join form, also from the form for a new account, and from the start page when they

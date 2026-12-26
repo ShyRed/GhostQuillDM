@@ -40,6 +40,10 @@ _Avoid_: Owner, GM, admin
 A user taking part in an adventure through their character. Everyone whose join request was approved is a player, and so is the host once they have a character. A player stops being one by **leaving** or being **kicked** by the host; the host cannot leave (they finish or delete the adventure instead).
 _Avoid_: Member, participant
 
+**Group**:
+An adventure's players with their characters, and the characters that lost their player; the adventure's page lists them together.
+_Avoid_: Party, members
+
 **Kicked**:
 Taken out of an adventure by its host. The host may also **block** the user, so they cannot ask to join again until the host clears it.
 _Avoid_: Banned, removed

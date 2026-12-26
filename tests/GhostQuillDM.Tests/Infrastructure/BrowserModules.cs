@@ -20,6 +20,7 @@ public static class BrowserModules
           set className(value) { this.attrs.push(`class="${value}"`); }
           setAttribute(name, value) { this.attrs.push(`${name}="${value}"`); }
           addEventListener() { throw new Error('no handlers expected'); }
+          getBoundingClientRect() { return { top: 0, bottom: 1 }; }
           html() {
             const attrs = this.attrs.length ? ' ' + this.attrs.join(' ') : '';
             return `<${this.tag}${attrs}>${this.childNodes.map((c) => c.html()).join('')}</${this.tag}>`;

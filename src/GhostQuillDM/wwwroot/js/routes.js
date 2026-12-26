@@ -1,7 +1,8 @@
 // Which page an address leads to: all of them stand here, so that a test can go through every one. Routing only picks a page; the server enforces
 // every rule.
 import { STEPS } from './settings-draft.js';
-import { adminAdventuresView, adventureListView, adventureView, newAdventureView } from './views/adventures.js';
+import { adventureView } from './views/adventure-page.js';
+import { adminAdventuresView, adventureListView, newAdventureView } from './views/adventures.js';
 import { registerView } from './views/auth.js';
 import { callDetailView, callLogView } from './views/calls.js';
 import { characterBuilderView, characterSheetView } from './views/characters.js';
@@ -15,6 +16,21 @@ import { settingsView } from './views/settings.js';
 import { setupView } from './views/setup.js';
 import { systemView } from './views/system.js';
 import { usersView } from './views/users.js';
+
+/** The current address: the part behind the #. */
+export const route = () => location.hash.replace(/^#/, '') || '/';
+
+/** Changes the address in place: the page is shown anyway. */
+export const setAddress = (hash) => history.replaceState(history.state, '', hash);
+
+/** The page of adventure `id`, at its folded part `part` if the address leads to one, such as #/adventures/12/invite. */
+async function adventureAt(app, id, part) {
+  const path = route();
+  const view = await adventureView(app, Number(id), { part });
+  // The address is the page's own once that is there: the same link works again, and coming back does not jump there.
+  if (part && route() === path) setAddress(`#/adventures/${id}`);
+  return view;
+}
 
 /** For somebody who is signed in: an address, or a pattern whose groups the page gets. What starts with /admin/ is for admins only. */
 export const ROUTES = [
@@ -31,7 +47,7 @@ export const ROUTES = [
   [/^\/admin\/calls\/(\d+)$/, (app, id) => callDetailView(app, Number(id))],
   [/^\/admin\/adventures\/(\d+)\/calls$/, (app, id) => callLogView(app, Number(id))],
   [/^\/admin\/adventures\/(\d+)\/memory$/, (app, id) => memoryView(app, Number(id))],
-  [/^\/adventures\/(\d+)$/, (app, id) => adventureView(app, Number(id))],
+  [/^\/adventures\/(\d+)(?:\/(invite|settings))?$/, adventureAt],
   // A step that does not exist leads to the checklist, which has the way to every step.
   [/^\/adventures\/(\d+)\/setup(?:\/(.*))?$/, (app, id, name) => setupView(app, Number(id), STEPS.find((step) => step === name) ?? 'start')],
   [/^\/adventures\/(\d+)\/waiting$/, (app, id) => waitingView(app, Number(id))],

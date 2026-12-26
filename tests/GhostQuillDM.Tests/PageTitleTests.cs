@@ -133,6 +133,8 @@ public sealed partial class PageTitleTests : IAsyncLifetime
             new(admin, $"/admin/adventures/{id}/calls", $"Call log · {Adventure}", $"Aufrufprotokoll · {Adventure}", "/admin/adventures"),
             new(admin, $"/admin/adventures/{id}/memory", $"Memory · {Adventure}", $"Gedächtnis · {Adventure}", "/admin/adventures"),
             new(bob, $"/adventures/{id}", $"Adventure · {Adventure}", $"Abenteuer · {Adventure}", "/"),
+            new(alice, $"/adventures/{id}/invite", $"Adventure · {Adventure}", $"Abenteuer · {Adventure}", "/"),
+            new(bob, $"/adventures/{id}/settings", $"Adventure · {Adventure}", $"Abenteuer · {Adventure}", "/"),
             new(bob, $"/adventures/{id}/feed", $"Story & chat · {Adventure}", $"Geschichte & Chat · {Adventure}", "/"),
             new(bob, $"/adventures/{id}/codex", $"Codex · {Adventure}", $"Kodex · {Adventure}", "/"),
             new(alice, $"/adventures/{id}/characters/new", $"Build your character · {Adventure}", $"Charakter erstellen · {Adventure}", "/"),
@@ -194,16 +196,20 @@ public sealed partial class PageTitleTests : IAsyncLifetime
             visited.TryAdd(page.Path + (page.Who is null ? " signed out" : ""), title);
             Assert.Equal((page.Path, "1"), (page.Path, tab.Run("return String(document.getElementById('app').querySelectorAll('h1').length);")));
             Assert.Equal((page.Path, "0"), (page.Path, tab.Run("return String(scrollY);")));
-            Assert.Equal((page.Path, "true"), (page.Path, tab.Run("return String(document.activeElement?.tag === 'h1' || ['username', 'title', 'code', 'name'].includes(document.activeElement?.attributes.name));")));
+            Assert.Equal((page.Path, "true"), (page.Path, tab.Run($$"""return String(document.activeElement?.tag === '{{(IsPart(page) ? "summary" : "h1")}}' || ['username', 'title', 'code', 'name'].includes(document.activeElement?.attributes.name));""")));
             var marked = tab.Run("return [...document.getElementById('nav').querySelectorAll('[aria-current]')].map((a) => `${a.attributes.href} ${a.attributes['aria-current']}`).join(', ');");
             var entry = page.Entry is null ? "" : $"#{page.Entry} {(page.Entry == page.Path ? "page" : "true")}";
             Assert.Equal((page.Path, entry), (page.Path, marked));
         }
 
-        // No two pages have the same title, but for the forms that an invite link opens and the checklist, which has two addresses.
+        // No two pages have the same title, but for the forms that an invite link opens, the checklist, which has two addresses, and the page of an
+        // adventure with the addresses of its parts.
         var same = visited.GroupBy(v => v.Value).Where(g => g.Count() > 1).Select(g => string.Join(' ', g.Select(v => v.Key))).ToList();
-        Assert.All(same, keys => Assert.True(keys.Contains("/join", StringComparison.Ordinal) || keys.Contains("/setup/start", StringComparison.Ordinal), keys));
+        Assert.All(same, keys => Assert.True(new[] { "/join", "/setup/start", "/invite" }.Any(part => keys.Contains(part, StringComparison.Ordinal)), keys));
     }
+
+    /// <summary>Whether its address leads to a folded part of a page, which then has the focus.</summary>
+    private static bool IsPart(Page page) => page.Path.EndsWith("/invite", StringComparison.Ordinal) || (page.Path.StartsWith("/adventures/", StringComparison.Ordinal) && page.Path.EndsWith("/settings", StringComparison.Ordinal));
 
     [Fact]
     public void An_unknown_address_and_an_admins_for_somebody_else_are_the_start_page()
@@ -360,7 +366,7 @@ public sealed partial class PageTitleTests : IAsyncLifetime
         AssertTitle(tab, "Adventure", Adventure);
         _app.SetState(_table.Id, "setup");
 
-        tab.Press("New code");
+        tab.Unfold("Invite players").Press("New code");
 
         AssertTitle(tab, "Step 6 of 6: Start", Adventure);
     }

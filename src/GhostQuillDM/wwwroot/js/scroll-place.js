@@ -2,6 +2,8 @@
 // would scroll the page that still stands while the one they go back to is loading. So the app does it for every page, and each entry of the browser's
 // history has a mark to know it by. The places belong to the signed-in user and go with them. For a reload they are kept in the tab's sessionStorage,
 // with nothing but the user, these marks and numbers.
+import { leaveHoldTo } from './dom.js';
+
 const KEY = 'gq.scroll';
 // How long parts of a page may come in after it: until then, or until the user does something, a page they came back to is held at their place.
 const HOLD_MS = 3000;
@@ -16,6 +18,7 @@ let visits = 0;
 // Where the page on the screen was put when the user came back to it: `place`, where they were, and `at`, where that got them: less far while the page
 // is too short.
 let returned = null;
+let holding = false;
 let endHold = () => {};
 
 const mark = () => window.history?.state?.visited ?? null;
@@ -43,7 +46,14 @@ export function placesOf(user) {
 }
 
 /** Whether the page is not where it was put: the user has moved it, by whatever means. */
-const hasMoved = () => Math.abs(window.scrollY - returned.at) > 1;
+const hasMoved = () => Math.abs(window.scrollY - returned.at) > 1 && !isCutOff();
+
+/** A page that gets shorter takes the user to its end: they have not moved. */
+const isCutOff = () => window.scrollY < returned.at && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+
+// While the user who has just come back is held at their place, a part that comes in is not made up for as well: their place was taken with everything
+// on the page, and the hold would take that scrolling for the user's own.
+leaveHoldTo(() => holding && !hasMoved());
 
 function remember() {
   if (shown !== null) places.set(shown, returned && !hasMoved() ? returned.place : window.scrollY);
@@ -75,11 +85,11 @@ export function returnTo(place, content) {
   // Else some browsers move along with what comes in above.
   const { style } = document.documentElement;
   style.overflowAnchor = 'none';
-  const observer = new ResizeObserver(() => (hasMoved() && !isCutOff() ? endHold() : go()));
-  // A page that gets shorter takes the user to its end: they have not moved.
-  const isCutOff = () => window.scrollY < returned.at && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
-  const onScroll = () => { if (hasMoved() && !isCutOff()) endHold(); };
+  const observer = new ResizeObserver(() => (hasMoved() ? endHold() : go()));
+  const onScroll = () => { if (hasMoved()) endHold(); };
+  holding = true;
   endHold = () => {
+    holding = false;
     style.overflowAnchor = '';
     observer.disconnect();
     clearTimeout(timer);

@@ -177,6 +177,61 @@ public sealed class NavigationTests : IAsyncLifetime
         Assert.Equal("400", Scrolled(tab));
     }
 
+    [Fact]
+    public async Task What_the_page_makes_up_for_itself_does_not_let_go_of_the_user_who_came_back()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure, before: Layout);
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/chapter'; history.back();");
+        Assert.Equal("700", Scrolled(tab));
+
+        // The chapter comes in above them: their place was taken with it on the page.
+        tab.Run("""
+            const [, chapter, below] = document.getElementById('app').querySelector('.chapter-panel').childNodes;
+            const rect = (top, height) => ({ top, bottom: top + height, height });
+            globalThis.grown = () => (chapter.childNodes.length > 0 ? 180 : 0);
+            chapter.getBoundingClientRect = () => rect(100 - scrollY, grown());
+            below.getBoundingClientRect = () => rect(100 + grown() - scrollY, 20);
+            release();
+            """);
+        tab.Run("grow(grown());");
+
+        Assert.Contains("chapter", tab.Page, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("700", Scrolled(tab));
+        Assert.Equal("5180", tab.Run("return pageHeight;"));
+    }
+
+    [Fact]
+    public async Task An_address_of_a_part_leads_there_past_the_sign_in_and_so_does_going_back()
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), "#/", before: Layout + "\nElement.prototype.scrollIntoView = () => { scrollY = 650; };");
+        tab.Run("scrollTo(0, 500);");
+        (await _table.Alice.PostAsync("/api/auth/logout", null)).EnsureSuccessStatusCode();
+
+        tab.Hash = $"{Adventure}/invite";
+        Assert.True(tab.Offers("Sign in"));
+        Assert.Equal("username", Field(tab));
+        tab.Run("scrollTo(0, 60);");
+        tab.Type("username", "alice").Type("password", Api.Password).PressIn("username", "Sign in");
+
+        Assert.Equal(Adventure, tab.Hash);
+        Assert.True(tab.IsUnfolded("Invite players"));
+        Assert.StartsWith("summary: ", tab.Focused, StringComparison.Ordinal);
+        Assert.Equal("650", Scrolled(tab));
+
+        // Coming back, it is a page like any other: where they were, with the focus on its heading.
+        tab.Run("scrollTo(0, 620);");
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+        Assert.Equal("h1: The Sunken Crown", tab.Focused);
+        Assert.Equal("620", Scrolled(tab));
+    }
+
     [Theory]
     [InlineData("wheel")]
     [InlineData("touchstart")]

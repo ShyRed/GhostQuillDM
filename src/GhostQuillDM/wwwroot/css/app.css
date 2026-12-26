@@ -328,10 +328,34 @@ a.adventure-title:hover { color: var(--accent); }
 }
 .invite .field-label { display: block; margin: 0.75rem 0 0.35rem; }
 .invite-link { flex: 1 1 14rem; min-width: 0; font-family: var(--mono); font-size: 0.9rem; }
-.invite > .hint:last-child { margin: 0.6rem 0 0; }
+.invite .hint:last-child { margin: 0.6rem 0 0; }
 .waiting-note { margin: 0 0 0.75rem; font-weight: 600; }
 .waiting-note:empty { margin: 0; }
 .build-first { border-left: 4px solid var(--accent); }
+
+/* The adventure's page, sorted by what matters now (#126) */
+/* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is. */
+.adventure-page > :not(:first-child, :empty) { margin-top: 1rem; }
+.adventure-page > .waiting > :not(:first-child, :empty) { margin-top: 0.75rem; }
+.adventure-page > .waiting .msg, .play-part > :last-child { margin-bottom: 0; }
+.msg .link { color: var(--accent); text-decoration: underline; padding: 0; text-align: left; }
+.play-part { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
+.play-part h3 { font-size: 1rem; line-height: 1.2; margin: 0 0 0.4rem; }
+.play-part p { margin-bottom: 0.5rem; }
+/* The heading right above says it already. */
+.deadline-panel .deadline-form .field > .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.playing > .actions + p { margin: 0.75rem 0 0; }
+/* A folded part: its heading, and beside or below it what is inside */
+.part { padding-block: 0; }
+.adventure-page > .part + .part { margin-top: 0.6rem; }
+.part > details > summary { cursor: pointer; padding: 0.8rem 0; overflow-wrap: anywhere; }
+.part > details > summary h2 { display: inline; font-size: 1.1rem; margin: 0; }
+.part-line { display: block; color: var(--muted); font-size: 0.88rem; margin-top: 0.15rem; }
+.part-body { padding: 0.3rem 0 1.25rem; }
+.provider-form + .facts { margin-top: 1rem; }
+.part-body > h3 { font-size: 1rem; margin: 1.25rem 0 0.5rem; }
+.part > details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .code-input { font-family: var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
 
 .people { list-style: none; margin: 0; padding: 0; }

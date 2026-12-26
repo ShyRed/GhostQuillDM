@@ -5,8 +5,8 @@ using Jint;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// Exporting in the browser (#26): the host's export card on the adventure page, first and with the story as the primary download once the adventure
-/// is finished, lower down before, with what each file holds; and the admins' export links in the list of every adventure. In German and English.
+/// Exporting in the browser (#26): the host's export card, with the story as the primary download once the adventure is finished, and what each file
+/// holds (where it stands on the page is in <see cref="AdventurePageTests"/>); and the admins' export links in the list of every adventure. In German and English.
 /// Runs the real ES modules in Jint with canned API replies, as <see cref="AdminToolingUiTests"/> does.
 /// </summary>
 public sealed class ExportUiTests
@@ -51,7 +51,7 @@ public sealed class ExportUiTests
         engine.Modules.Add("harness",
             $$"""
             import { setLanguage } from './js/i18n.js';
-            import { adminAdventuresView, adventureView, exportPanel, saveExport } from './js/views/adventures.js';
+            import { adminAdventuresView, exportPanel, saveExport } from './js/views/adventures.js';
             import { el } from './js/dom.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
@@ -87,53 +87,6 @@ public sealed class ExportUiTests
         Assert.Contains($"<a class=\"btn\" href=\"/api/adventures/7/export/markdown\" download=\"\">{story}</a>", active);
         Assert.Contains($"<a class=\"btn\" href=\"/api/adventures/7/export/json\" download=\"\">{data}</a>", active);
         Assert.Contains(secrets, active);
-    }
-
-    /// <summary>The canned replies of the adventure page of adventure 7 in <paramref name="state"/>, seen by a user in <paramref name="role"/>.</summary>
-    private static Dictionary<string, string> AdventurePage(string state, string role) => new()
-    {
-        ["/api/adventures/7"] = "200 " + Json(new
-        {
-            id = 7, title = "The Sunken Crown", state, language = "en", role, host = new { id = 1, username = "alice" }, premise = "", genre = "", tone = "",
-            lines = "", veils = "", providerId = 1, deathMode = "heroic", attributes = new[] { "Agility" }, attributeMin = -2, attributeMax = 3, maxPlayers = 4,
-            maxHp = 10, inviteCode = role == "host" ? "ABCD2345" : null, players = new[] { new { id = 2, username = "bob" } },
-            joinRequests = Array.Empty<object>(), maxPlayersLimit = 6,
-        }),
-        ["/api/adventures/providers"] = "200 " + Json(new[] { new { id = 1, name = "fake" } }),
-        ["/api/adventures/7/characters"] = "200 []",
-        ["/api/adventures/7/round"] = "200 " + Json(new
-        {
-            round = 1, phase = state == "finished" ? "finished" : "players", characters = Array.Empty<object>(), actionMaxLength = 20000,
-        }),
-    };
-
-    [Theory]
-    [InlineData("en", "Export")]
-    [InlineData("de", "Exportieren")]
-    public void The_adventure_page_shows_the_export_first_once_finished_lower_down_before_and_never_to_a_player(string language, string title)
-    {
-        string Page(string state, string role) => Run(language, "return (await adventureView({ me: { id: 1, username: 'alice' } }, 7)).html();",
-            AdventurePage(state, role));
-
-        var finished = Page("finished", "host");
-        var active = Page("active", "host");
-
-        // Finished: the export is the first card, before the host controls, and it stands out.
-        Assert.Contains($"<h2>{title}</h2>", finished);
-        var card = finished.IndexOf("class=\"card export-panel export-finished\"", StringComparison.Ordinal);
-        Assert.True(card > 0 && card < finished.IndexOf("host-controls", StringComparison.Ordinal), finished);
-        Assert.Equal(card, finished.IndexOf("class=\"card", StringComparison.Ordinal));
-        // Before: a plain card after the host controls and the settings, just above the danger zone.
-        var plain = active.IndexOf("class=\"card export-panel\"", StringComparison.Ordinal);
-        Assert.True(plain > active.IndexOf("host-controls", StringComparison.Ordinal), active);
-        Assert.True(plain < active.IndexOf("danger-zone", StringComparison.Ordinal), active);
-        Assert.DoesNotContain("export-finished", active);
-        // Players get no export, in any state.
-        foreach (var player in new[] { "active", "paused", "finished" }.Select(state => Page(state, "player")))
-        {
-            Assert.DoesNotContain("export-panel", player);
-            Assert.DoesNotContain("/export/", player);
-        }
     }
 
     [Theory]
