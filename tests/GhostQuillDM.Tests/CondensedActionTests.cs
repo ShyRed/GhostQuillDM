@@ -501,7 +501,8 @@ public sealed class CondensedActionTests : IAsyncDisposable
     [Fact]
     public async Task A_condense_job_that_runs_past_the_call_timeout_fails_as_timeout_without_another_try()
     {
-        WithSettings(("GhostQuill:LlmCallTimeout", "00:00:01"));
+        // Long enough for the bible and the opening, which the cap covers too.
+        WithSettings(("GhostQuill:LlmCallTimeout", "00:00:03"));
         var table = await Playing(Endless(TimeSpan.FromMilliseconds(50)), [Reply("Waves.")]);
 
         await table.ActOk(table.Bob, 1, Long("MIRA", await ReadLimit(table) + 100));

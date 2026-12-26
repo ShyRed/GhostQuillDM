@@ -113,6 +113,10 @@ public sealed class FeedTests : IDisposable
         await using var whole = await FeedStream.OpenAsync(alice, id);
         await using var newest = await FeedStream.OpenAsync(alice, id, lastEventId: Id(first));
 
+        // Read first, so the short waits below are in vain however slowly the events come.
+        await whole.NextAsync(2);
+        await newest.NextAsync(1);
+
         var two = await Assert.ThrowsAsync<TimeoutException>(() => whole.UntilAsync("dm_turn", TimeSpan.FromMilliseconds(200)));
         var one = await Assert.ThrowsAsync<TimeoutException>(() => newest.UntilAsync("dm_turn", TimeSpan.FromMilliseconds(200)));
 
@@ -121,6 +125,16 @@ public sealed class FeedTests : IDisposable
         Assert.Matches($@"^Waited in vain for dm_turn\. No event for 0\.2 s\. The stream brought {At} ping; {At} to {At} 2 x ooc; now it is {At}\.$", two.Message);
         Assert.Matches($@" The stream brought {At} ping; {At} ooc \{{.*""two.*…; now it is {At}\.$", one.Message);
         Assert.DoesNotContain("THE-END", one.Message);
+    }
+
+    [Fact]
+    public void What_a_stream_brought_is_told_by_its_newest_entries_and_how_many_were_left_out()
+    {
+        var read = Enumerable.Range(0, FeedStream.ListedEntries + 5).Select(i => (TimeSpan.FromSeconds(i), i % 2 == 0 ? "even" : "odd", $"#{i}")).ToList();
+
+        Assert.StartsWith("(5 earlier entries left out) +5.00s odd #5; +6.00s even #6; ", FeedStream.Describe(read));
+        Assert.EndsWith("; +34.00s even #34", FeedStream.Describe(read));
+        Assert.StartsWith("+5.00s odd #5; ", FeedStream.Describe(read[5..]));
     }
 
     [Fact]

@@ -13,6 +13,9 @@ public sealed class FeedStream : IAsyncDisposable
     /// <summary>How much of an event's data an error message quotes: enough for a round, an attempt and an error code.</summary>
     private const int QuotedData = 120;
 
+    /// <summary>How many entries an error message lists, the newest ones.</summary>
+    internal const int ListedEntries = 30;
+
     private readonly CancellationTokenSource _abort = new();
     private readonly long _opened = Stopwatch.GetTimestamp();
 
@@ -47,24 +50,24 @@ public sealed class FeedStream : IAsyncDisposable
 
     /// <summary>
     /// What the stream brought so far, for error messages: each event with its time since the stream was opened and the start of its data; a run of
-    /// events of one type (a streaming turn's deltas) is one entry with their number.
+    /// events of one type (a streaming turn's deltas) is one entry with their number. Only the newest <see cref="ListedEntries"/> entries are listed.
     /// </summary>
-    public string History
+    public string History => $"The stream brought {Describe(_read)}; now it is {Seconds(Stopwatch.GetElapsedTime(_opened))}.";
+
+    internal static string Describe(IReadOnlyList<(TimeSpan At, string Type, string Data)> read)
     {
-        get
+        var entries = new List<string>();
+        for (var i = 0; i < read.Count;)
         {
-            var entries = new List<string>();
-            for (var i = 0; i < _read.Count;)
-            {
-                var (first, type, data) = _read[i];
-                var count = _read.Skip(i).TakeWhile(e => e.Type == type).Count();
-                entries.Add(count == 1
-                    ? $"{Seconds(first)} {type} {(data.Length > QuotedData ? data[..QuotedData] + "…" : data)}".TrimEnd()
-                    : $"{Seconds(first)} to {Seconds(_read[i + count - 1].At)} {count} x {type}");
-                i += count;
-            }
-            return $"The stream brought {(entries.Count == 0 ? "nothing" : string.Join("; ", entries))}; now it is {Seconds(Stopwatch.GetElapsedTime(_opened))}.";
+            var (first, type, data) = read[i];
+            var count = read.Skip(i).TakeWhile(e => e.Type == type).Count();
+            entries.Add(count == 1
+                ? $"{Seconds(first)} {type} {(data.Length > QuotedData ? data[..QuotedData] + "…" : data)}".TrimEnd()
+                : $"{Seconds(first)} to {Seconds(read[i + count - 1].At)} {count} x {type}");
+            i += count;
         }
+        var left = entries.Count - ListedEntries;
+        return entries.Count == 0 ? "nothing" : (left > 0 ? $"({left} earlier entries left out) " : "") + string.Join("; ", entries.TakeLast(ListedEntries));
     }
 
     private static string Seconds(TimeSpan at) => string.Create(CultureInfo.InvariantCulture, $"+{at.TotalSeconds:0.00}s");

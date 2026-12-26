@@ -202,6 +202,12 @@ public sealed class BibleCutOffTests : IAsyncDisposable
         Assert.Equal(HalfKept, await Bible(table));
         Assert.Equal([2048, 4096, 2048], Caps(table));
         Assert.Contains(code == "empty_reply_cut_off" ? "the larger one too" : code, Assert.Single(BibleWarnings));
+        if (code == "timeout")
+        {
+            // Both waits end as timeout; the gateway's line says which one ran out.
+            Assert.Contains($"failed: timeout ({(how == "stalls" ? "Idle" : "CallCap")}).",
+                Assert.Single(_logs.Messages, m => m.StartsWith("The LLM call ", StringComparison.Ordinal)));
+        }
     }
 
     [Fact]
