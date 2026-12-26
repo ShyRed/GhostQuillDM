@@ -18,6 +18,8 @@ import { setupView } from './views/setup.js';
 import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
 import { dropEndedDrafts, endDrafts, hasSetupDraft, leaveDrafts, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
+import { showTitle, titled } from './page-title.js';
+import { keepPlace, newlyVisited, placeHere, returnTo } from './scroll-place.js';
 import { STEPS } from './settings-draft.js';
 
 const main = document.getElementById('app');
@@ -37,7 +39,6 @@ const ROUTES = {
   '/admin/system': systemView,
   '/admin/calls': (app) => callLogView(app, null),
 };
-const ADMIN_ROUTES = new Set(['/admin/users', '/admin/settings', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
 
 /** Routes with a parameter, e.g. #/adventures/12, a step of its setup #/adventures/12/setup/story, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
 function paramRoute(path) {
@@ -121,14 +122,37 @@ function followInvite() {
   if (code !== null) setAddress(inviteUrl(code));
 }
 
+/** The address whose page is shown at `path`: one that leads nowhere, and an admin's for anybody else, shows the start page. */
+function pageAt(path) {
+  const known = path in ROUTES || paramRoute(path) !== null || inviteAt(path) !== null;
+  return known && (app.me.isAdmin || !path.startsWith('/admin/')) ? path : '/';
+}
+
+/** The entry of the menu that the page at `path` belongs to; a single call says so itself, once it is known whether it has an adventure. */
+function areaOf(path) {
+  if (path === '/account') return path;
+  if (path.startsWith('/admin/calls')) return path === '/admin/calls' ? '/admin/system' : null;
+  return /^\/admin\/\w+/.exec(path)?.[0] ?? '/';
+}
+
+/** Marks the current page in the menu, or on a sub-page the area it belongs to. */
+function markNav() {
+  const page = pageAt(route());
+  const area = app.current?.area ?? areaOf(page);
+  for (const link of nav.querySelectorAll('a')) {
+    const href = link.getAttribute('href').slice(1);
+    if (href === area) link.setAttribute('aria-current', href === page ? 'page' : 'true');
+    else link.removeAttribute('aria-current');
+  }
+}
+
 function renderNav() {
   const me = app.me;
   if (!isIn(me)) {
     nav.replaceChildren(me ? el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')) : '');
     return;
   }
-  const current = route();
-  const link = (href, label) => el('a', { href: `#${href}`, 'aria-current': current === href ? 'page' : null }, label);
+  const link = (href, label) => el('a', { href: `#${href}` }, label);
   const admin = me.isAdmin
     ? [link('/admin/users', t('nav.users')), link('/admin/settings', t('nav.settings')), link('/admin/providers', t('nav.providers')),
       link('/admin/adventures', t('nav.adminAdventures')), link('/admin/system', t('nav.system'))]
@@ -139,7 +163,12 @@ function renderNav() {
     link('/account', t('nav.account')),
     ...admin,
     el('button', { type: 'button', class: 'link', onclick: () => app.logout() }, t('nav.logout')));
+  markNav();
 }
+
+/** What stands in place of a page that could not be loaded. */
+const errorPage = (error) => titled(
+  el('div', { class: 'stack' }, el('h1', {}, t('page.error')), message('error', errorText(error.code))), t('page.error'));
 
 let renderSeq = 0;
 let unwatchStarts = null;
@@ -156,17 +185,6 @@ function watchStarts() {
     adventures.forEach(settleDrafts);
     if (!hasSetupDraft()) watchStarts();
   });
-}
-
-/**
- * Whether the page's address is one the user has just gone to, not one they came back to: each visited entry of the browser's history gets a
- * mark. A new page starts at its top; the browser itself keeps the scroll position when only the part behind the # changes.
- */
-function newlyVisited() {
-  const { history } = window;
-  if (!history || history.state?.visited) return false;
-  history.replaceState({ visited: true }, '');
-  return true;
 }
 
 /**
@@ -187,7 +205,7 @@ function focusStart(view, navigated, first) {
 
 /**
  * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its beginning
- * ({@link focusStart}); `fromTop`: it was not visited before, so it starts at its top.
+ * ({@link focusStart}); `fromTop`: it was not visited before, so it starts at its top, not where the user was on it.
  */
 async function render(navigated = false, fromTop = false) {
   const seq = ++renderSeq;
@@ -209,35 +227,47 @@ async function render(navigated = false, fromTop = false) {
       view = pendingView(app, invite !== null || keptInvite(app.me) !== null);
     }
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
-    else if ((ADMIN_ROUTES.has(path) || path.startsWith('/admin/')) && !app.me.isAdmin) view = await adventureListView(app);
     else if (invite) view = joinView(app, invite.code);
-    else view = await (ROUTES[path] ?? paramRoute(path) ?? adventureListView)(app);
+    else view = await (ROUTES[pageAt(path)] ?? paramRoute(path))(app);
   } catch (error) {
     if (seq !== renderSeq) return;
-    if (error.status === 401) { app.me = null; return render(true); }
-    view = message('error', errorText(error.code));
+    if (error.status === 401) {
+      app.me = null;
+      clearPage();
+      return render(true, true);
+    }
+    view = errorPage(error);
   }
   // A newer render started while this one was loading: drop this view (and stop anything it started).
   if (seq !== renderSeq) {
     view.cleanup?.();
     return;
   }
+  keepPlace();
   app.current = view;
   main.replaceChildren(view);
+  showTitle(view);
+  if (view.area) markNav();
   view.shown?.();
-  if (fromTop) window.scrollTo(0, 0);
+  const place = placeHere();
+  const anew = navigated || seq === 1;
+  if (anew) window.scrollTo(0, 0);
   focusStart(view, navigated === true, seq === 1);
+  // After the focus, as the browser scrolls to a field that gets it.
+  if (anew && !fromTop && !view.opensItself && place > 0) returnTo(place, main);
 }
 
 /**
  * Takes the page off the screen, before the drafts of another user begin: a browser tells a field that goes away with the cursor in it that it has
- * changed, and its form would keep the text as a draft of theirs. A page still on its way no longer gets there either.
+ * changed, and its form would keep the text as a draft of theirs. Its title goes with it. A page still on its way no longer gets there either.
  */
 function clearPage() {
   renderSeq++;
   app.current?.cleanup?.();
   app.current = null;
+  keepPlace();
   main.replaceChildren();
+  showTitle();
 }
 
 /** Shows the screen for `me`, who is signed in now, or for nobody. */
@@ -251,7 +281,7 @@ async function showFor(me, navigated = true) {
   if (me && (location.hash === '#/login' || location.hash === '#/register')) location.hash = '#/';
   followInvite();
   if (me && me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
-  await render(navigated);
+  await render(navigated, navigated);
 }
 
 let asked = 0;

@@ -44,6 +44,7 @@ public sealed record CallSummary(
 public sealed record CallDetail(
     CallSummary Call,
     long? AdventureId,
+    string? AdventureTitle,
     long QueuedMs,
     int? MaxTokens,
     string? FinishReason,
@@ -262,8 +263,9 @@ public sealed class CallLogStore(Db db)
         await using var command = connection.Command(
             $"""
             SELECT {SummaryColumns},
-                c.adventure_id, c.queued_ms, c.max_tokens, c.finish_reason, c.http_status, c.error, c.messages, c.response, c.reasoning
+                c.adventure_id, c.queued_ms, c.max_tokens, c.finish_reason, c.http_status, c.error, c.messages, c.response, c.reasoning, a.title
             FROM call_log c
+            LEFT JOIN adventures a ON a.id = c.adventure_id
             WHERE c.id = $id
             """).With("$id", id);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -275,6 +277,7 @@ public sealed class CallLogStore(Db db)
         return new CallDetail(
             ReadSummary(reader),
             AdventureId: reader.IsDBNull(Detail) ? null : reader.GetInt64(Detail),
+            AdventureTitle: reader.GetNullableString(Detail + 9),
             QueuedMs: reader.GetInt64(Detail + 1),
             MaxTokens: NullableInt(reader, Detail + 2),
             FinishReason: reader.GetNullableString(Detail + 3),

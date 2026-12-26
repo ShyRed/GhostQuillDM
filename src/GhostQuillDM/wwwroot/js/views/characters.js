@@ -3,6 +3,7 @@ import { confirmButton, el, message } from '../dom.js';
 import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
+import { showTitle, titled } from '../page-title.js';
 import { isHostsSetup, isUnsaved, setupUrl } from '../settings-draft.js';
 import { builderUrl } from './joining.js';
 
@@ -223,7 +224,7 @@ export async function characterBuilderView(app, adventureId) {
     }
   });
   form.firstField = details;
-  return form;
+  return titled(form, t('characters.builderTitle'), adventure.title);
 }
 
 /** A character sheet. The host and every player see it; only the character's player edits their fields. */
@@ -326,6 +327,7 @@ export async function characterSheetView(app, adventureId, characterId) {
   async function showSaved(form, note) {
     const fresh = await characterSheetView(app, adventureId, characterId);
     form.replaceWith(fresh);
+    showTitle(fresh);
     fresh.firstField?.focus();
     fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
   }
@@ -418,7 +420,6 @@ export async function characterSheetView(app, adventureId, characterId) {
 
   status.dataset.status = '';
   // A form that was open with unsaved changes when its page went away is open again.
-  if (draftOpen(`${drafts}details`)) return editForm();
-  if (canChangeAttributes && draftOpen(`${drafts}attributes`)) return attributesForm();
-  return root;
+  const shown = draftOpen(`${drafts}details`) ? editForm() : canChangeAttributes && draftOpen(`${drafts}attributes`) ? attributesForm() : root;
+  return titled(shown, t('page.character', { name: sheet.name }), adventure.title);
 }

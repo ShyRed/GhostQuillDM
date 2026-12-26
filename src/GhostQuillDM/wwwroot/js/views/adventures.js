@@ -8,6 +8,7 @@ import { inviteLink, onlyHereText } from '../invite.js';
 import { askAdventure, newestOf, watchRequests } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
+import { showTitle, titled } from '../page-title.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
 import { noProviderLine, noProviderNote, startNotes } from './first-steps.js';
@@ -161,7 +162,7 @@ export async function adventureListView(app) {
     document.removeEventListener('visibilitychange', refresh);
     window.removeEventListener('focus', refresh);
   };
-  return view;
+  return titled(view, t('adventures.title'));
 }
 
 /** The first step of the setup, before there is an adventure: its title and its language, which cannot change later. */
@@ -218,7 +219,7 @@ export function newAdventureView(app) {
     }
   });
   form.firstField = title;
-  return form;
+  return titled(form, t('adventures.new'));
 }
 
 /** What the adventure's page and the host's setup show, once what is being saved is saved; drops the drafts that can no longer be. */
@@ -268,6 +269,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
       if (left || instead) return;
       instead = setup;
       root.replaceWith(instead);
+      showTitle(instead);
       instead.shown?.();
       return;
     }
@@ -335,6 +337,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
       parts.push(deletePanel(id, status));
     }
     root.replaceChildren(...parts);
+    titled(root, t('page.adventure'), adventure.title);
   }
 
   show(first);
@@ -922,7 +925,7 @@ export async function adminAdventuresView() {
   }
 
   await Promise.all([load(), jobs.load()]);
-  return el('div', { class: 'stack' },
+  return titled(el('div', { class: 'stack' },
     el('h1', {}, t('adventures.adminTitle')),
     el('p', { class: 'muted' }, t('adventures.adminIntro')),
     el('div', { class: 'inline-form list-controls' },
@@ -930,5 +933,5 @@ export async function adminAdventuresView() {
       field(t('adventures.sortBy'), sortBy)),
     status,
     host,
-    jobs);
+    jobs), t('adventures.adminTitle'));
 }

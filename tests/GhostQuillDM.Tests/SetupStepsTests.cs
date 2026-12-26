@@ -162,7 +162,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Equal("Step 3 of 6: Boundaries · The Sunken Crown · GhostQuillDM", tab.Run("return document.title;"));
         Assert.Equal("step", tab.Run("return document.getElementById('app').querySelector('.steps').querySelectorAll('a')[2].attributes['aria-current'];"));
         tab.Hash = "#/account";
-        Assert.Equal("GhostQuillDM", tab.Run("return document.title;"));
+        Assert.Equal("Account · GhostQuillDM", tab.Run("return document.title;"));
     }
 
     [Fact]

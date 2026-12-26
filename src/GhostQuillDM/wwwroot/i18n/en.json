@@ -1199,5 +1199,8 @@
   "firstSteps.people.newcomers": "Newcomers can register with that link too. An admin unlocks them first, then the host approves them.",
   "firstSteps.toSettings": "Go to the settings",
   "firstSteps.toStart": "To the start page",
-  "invite.onlyHere": "The app is open at an address that works only on this computer. To invite others, open it under this computer's name or IP address."
+  "invite.onlyHere": "The app is open at an address that works only on this computer. To invite others, open it under this computer's name or IP address.",
+  "page.adventure": "Adventure",
+  "page.character": "Character: {name}",
+  "page.error": "This page could not be opened"
 }

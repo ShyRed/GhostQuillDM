@@ -6,6 +6,7 @@ import { errorText, formatTime, t } from '../i18n.js';
 import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
+import { titled } from '../page-title.js';
 import { readingPosition } from '../reading-position.js';
 import { storySoFar } from '../story-so-far.js';
 
@@ -122,9 +123,10 @@ export async function feedView(app, id) {
     chat.setLive(true);
   }
 
+  const heading = el('h1', {}, adventure.title);
   const head = el('div', { class: 'page-head' },
     el('div', {},
-      el('h1', {}, adventure.title),
+      heading,
       el('div', { class: 'adventure-meta' },
         stateBadge,
         el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })),
@@ -146,6 +148,8 @@ export async function feedView(app, id) {
     async reload() {
       const [fresh, newest] = await load();
       if (left) return newest.through;
+      heading.textContent = fresh.title;
+      titled(view, t('feed.open'), fresh.title);
       show(fresh.state, newest);
       open();
       phase.refreshSoon();
@@ -177,6 +181,8 @@ export async function feedView(app, id) {
   const view = el('div', { class: 'stack feed-view' }, head, errors, layout, position.space, position.node);
   position.watch(layout);
   Promise.all([phase.ready, party.ready]).then(() => position.answered());
+  // At its newest round, once that is drawn, not where the user was: the story has gone on.
+  view.opensItself = true;
   view.cleanup = () => {
     left = true;
     clearTimeout(opening);
@@ -187,7 +193,7 @@ export async function feedView(app, id) {
     phase.stop();
     party.stop();
   };
-  return view;
+  return titled(view, t('feed.open'), adventure.title);
 }
 
 /**

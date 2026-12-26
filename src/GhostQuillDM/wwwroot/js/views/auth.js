@@ -4,6 +4,7 @@ import { tellSignIn } from '../drafts.js';
 import { errorText, language, t } from '../i18n.js';
 import { inviteUrl } from '../invite.js';
 import { keepChecking } from '../keep-checking.js';
+import { titled } from '../page-title.js';
 
 function credentialsForm({ title, submitLabel, onSubmit, extra = [], footer }) {
   const status = el('div');
@@ -32,7 +33,7 @@ function credentialsForm({ title, submitLabel, onSubmit, extra = [], footer }) {
     }
   });
   form.firstField = username;
-  return form;
+  return titled(form, title);
 }
 
 /** What the forms say to somebody who came by an invite link; its code stays in the address, so each form leads to the other with it. */
@@ -52,10 +53,10 @@ export async function registerView(app, invite = null) {
   const info = await api('GET', '/api/auth/registration');
   const footer = el('p', { class: 'switch' }, el('a', { href: invite ? inviteUrl(invite.code) : '#/login' }, t('auth.register.toLogin')));
   if (!info.open) {
-    return el('section', { class: 'card narrow' },
+    return titled(el('section', { class: 'card narrow' },
       el('h1', {}, t('auth.register.title')),
       message('info', t('auth.register.closed')),
-      footer);
+      footer), t('auth.register.title'));
   }
   return credentialsForm({
     title: t('auth.register.title'),
@@ -109,7 +110,7 @@ export function pendingView(app, invited = false) {
     left = true;
     checks.stop();
   };
-  return view;
+  return titled(view, t('pending.title'));
 }
 
 export function passwordForm(app, { forced = false } = {}) {
@@ -149,5 +150,5 @@ export function passwordForm(app, { forced = false } = {}) {
       submit.disabled = false;
     }
   });
-  return form;
+  return titled(form, t('password.title'));
 }

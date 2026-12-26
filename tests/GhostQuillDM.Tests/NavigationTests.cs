@@ -5,7 +5,7 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// Going from screen to screen (wwwroot/js/app.js, spec §8): the page is no live region, so the focus goes to the new screen's heading, and a
-/// screen not visited before starts at its top; a form that is there to be typed into starts in its first field (#121). The real web UI in a
+/// screen not visited before starts at its top, one the user comes back to at their place (#123); a form that is there to be typed into starts in its first field (#121). The real web UI in a
 /// <see cref="BrowserTab"/> against the real server.
 /// </summary>
 public sealed class NavigationTests : IAsyncLifetime
@@ -43,15 +43,106 @@ public sealed class NavigationTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Coming_back_to_a_screen_leaves_the_scroll_position_to_the_browser()
+    public void Coming_back_to_a_screen_finds_the_user_where_they_were_on_it()
     {
         using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure);
+        tab.Run("scrollTo(0, 700);");
+        // Scrolled on while the next page is loading: the last position counts.
+        tab.Run("hold = 'GET /api/adventures';");
+        tab.Hash = "#/";
+        tab.Run("scrollTo(0, 720);");
+        tab.Run("release();");
+        Assert.Equal("0", tab.Run("return scrollY;"));
         tab.Hash = "#/account";
-        tab.Run("scrollTo(0, 700); history.back();");
+        tab.Run("scrollTo(0, 30); history.back();");
+        Assert.Equal("0", tab.Run("return scrollY;"));
+        tab.Run("history.back();");
 
         Assert.Equal(Adventure, tab.Hash);
         Assert.Equal("h1: Ready to start?", tab.Focused);
-        Assert.Equal("700", tab.Run("return scrollY;"));
+        Assert.Equal("720", tab.Run("return scrollY;"));
+        // Going there anew, not back, starts at the top again.
+        tab.Hash = "#/account";
+        tab.Hash = Adventure;
+        Assert.Equal("0", tab.Run("return scrollY;"));
+    }
+
+    [Fact]
+    public void A_reload_finds_the_user_where_they_were()
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        using var tab = new BrowserTab(browser, Adventure);
+        // The browser itself would scroll while the page is still loading.
+        Assert.Equal("manual", tab.Run("return history.scrollRestoration;"));
+        tab.Run("scrollTo(0, 700); fire('pagehide');");
+        var state = tab.Run("return JSON.stringify(history.state);");
+
+        using var reloaded = new BrowserTab(browser, Adventure, tab.SessionStorage, before: $"history.replaceState({state}, '');");
+
+        Assert.Equal("700", reloaded.Run("return scrollY;"));
+        Assert.Equal("", reloaded.Focused);
+        // A change of the language leaves it alone.
+        reloaded.Run("scrollTo(0, 650); const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+        Assert.Equal("650", reloaded.Run("return scrollY;"));
+    }
+
+    [Fact]
+    public void A_screen_the_user_came_back_to_is_held_at_their_place_while_parts_of_it_still_come_in()
+    {
+        // As in a browser: what comes in above moves the page, and the focus scrolls to where it is put.
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), $"{Adventure}/characters/new", before: """
+            globalThis.sizes = new Set();
+            globalThis.ResizeObserver = class {
+              constructor(changed) { this.changed = changed; }
+              observe() { sizes.add(this.changed); }
+              disconnect() { sizes.delete(this.changed); }
+            };
+            globalThis.partsComeIn = () => { scrollY += 115; for (const changed of [...sizes]) changed(); };
+            const focus = Element.prototype.focus;
+            Element.prototype.focus = function (options) { focus.call(this); if (!options?.preventScroll) scrollY = 90; };
+            """);
+        tab.Run("scrollTo(0, 400);");
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+        Assert.Equal("name", Field(tab));
+        Assert.Equal("400", tab.Run("return scrollY;"));
+
+        tab.Run("partsComeIn();");
+        Assert.Equal("400", tab.Run("return scrollY;"));
+        // Gone again before all of it was there.
+        tab.Run("scrollY = 120;");
+        tab.Hash = "#/account";
+        tab.Run("history.back();");
+        Assert.Equal("400", tab.Run("return scrollY;"));
+
+        // From the user's first scroll on the page is theirs.
+        tab.Run("fire('wheel'); scrollTo(0, 600); partsComeIn();");
+        Assert.Equal("715", tab.Run("return scrollY;"));
+        Assert.Equal("0 ", tab.Run("return `${sizes.size} ${document.documentElement.style.overflowAnchor}`;"));
+    }
+
+    [Fact]
+    public void The_playing_page_opens_where_it_says_itself_also_when_the_user_comes_back_to_it()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), $"{Adventure}/feed");
+        tab.Run("scrollTo(0, 700);");
+        tab.Hash = "#/account";
+        tab.Run("scrollTo(0, 300); history.back();");
+
+        Assert.Equal("0", tab.Run("return scrollY;"));
+    }
+
+    [Fact]
+    public void The_place_of_a_user_who_is_gone_is_not_the_one_of_the_next()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure);
+        tab.Run("scrollTo(0, 700);");
+
+        tab.Press("Sign out");
+
+        Assert.Equal("0", tab.Run("return scrollY;"));
+        tab.Type("username", "alice").Type("password", Api.Password).Run("scrollTo(0, 50); press('Sign in');");
+        Assert.Equal("0", tab.Run("return scrollY;"));
     }
 
     [Fact]

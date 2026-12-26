@@ -2,6 +2,7 @@ import { api, ApiError } from '../api.js';
 import { announce, confirmButton, el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, dropDrafts, hasDraft, keepDraft, waitingDrafts } from '../drafts.js';
 import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 import { afterFirstProvider } from './first-steps.js';
 import { usageLoader, usageTotal } from './usage.js';
 
@@ -425,7 +426,7 @@ export async function providersView(app) {
     testHost,
     el('section', { class: 'stack' }, el('h2', {}, t('usage.providersTitle')), usage.node));
   view.cleanup = stopStream;
-  return view;
+  return titled(view, t('providers.title'));
 }
 
 /** A key's field, with the line that asks for it again. */

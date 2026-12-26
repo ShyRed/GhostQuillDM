@@ -1,12 +1,13 @@
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatDate, language, t } from '../i18n.js';
+import { titled } from '../page-title.js';
 import { callLogSection } from './calls.js';
 
 export async function systemView() {
   const report = await api('GET', '/api/admin/diagnostics');
   const yesNo = (value) => (value ? t('common.yes') : t('common.no'));
-  return el('div', { class: 'stack' },
+  return titled(el('div', { class: 'stack' },
     el('h1', {}, t('system.title')),
     el('dl', { class: 'facts card' },
       // "0.1.0+<commit>", with the commit shortened as GitHub shows it.
@@ -22,7 +23,7 @@ export async function systemView() {
         el('td', {}, el('span', { class: `badge ${c.passed ? 'badge-active' : 'badge-locked'}` },
           c.passed ? t('system.passed') : t('system.failed')), c.detail ? ` ${c.detail}` : '')))))),
     await callLogSection(),
-    await backupsSection());
+    await backupsSection()), t('system.title'));
 }
 
 /** A file size in the reader's language, in SI units (1 kB = 1000 bytes): kB below a megabyte, MB above. */
