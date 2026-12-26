@@ -4,6 +4,7 @@ import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js'
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { joinView } from './views/joining.js';
 import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
+import { headerMenu } from './menu.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
 import { dropEndedDrafts, endDrafts, hasSetupDraft, leaveDrafts, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
 import { showTitle, titled } from './page-title.js';
@@ -14,6 +15,8 @@ const main = document.getElementById('app');
 const nav = document.getElementById('nav');
 const langSelect = document.getElementById('lang');
 const themeButton = document.getElementById('theme');
+const menuButton = document.getElementById('menu-button');
+const menu = headerMenu(menuButton, document.getElementById('menu'), nav);
 
 const app = {
   me: null,
@@ -152,6 +155,8 @@ async function render(navigated = false) {
   const seq = ++renderSeq;
   if (app.current?.cleanup) app.current.cleanup();
   app.current = null;
+  // Another page, however the user got there; a change of the language leaves the menu as it is.
+  if (navigated) menu.close();
   placesOf(app.me);
   renderNav();
   // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
@@ -256,8 +261,10 @@ async function askWho({ show = false, navigated = true } = {}) {
     owed = false;
     await showFor(me, navigated);
   } else if (me) {
-    // Their rights may be others by now.
+    // Their rights may be others by now, and with them the menu.
+    const isAdmin = app.me.isAdmin;
     app.me = me;
+    if (me.isAdmin !== isAdmin) renderNav();
     if (!app.resume || !isIn(me)) return;
     startNotifications(me.id);
     app.resume();
@@ -280,6 +287,7 @@ async function whenSeen() {
 async function applyLanguage(lang, persist) {
   await setLanguage(lang);
   langSelect.value = language();
+  menuButton.textContent = t('nav.menu');
   updateThemeButton();
   if (persist && app.me) await api('PUT', '/api/auth/me/language', { language: language() }).catch(() => {});
   if (app.me) app.me.uiLanguage = language();

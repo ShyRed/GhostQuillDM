@@ -63,10 +63,9 @@
 * { box-sizing: border-box; }
 
 /* What gets the focus must not end up under the sticky header or the feed's bar. */
-html { scroll-padding-top: 8.5rem; }
+html { scroll-padding-top: calc(5rem + env(safe-area-inset-top, 0px)); }
 html:has(.turn-bar:not([hidden])) { scroll-padding-bottom: 5rem; }
-@media (min-width: 720px) { html { scroll-padding-top: 5rem; } }
-h1[tabindex="-1"]:focus, .turn-title:focus { outline: none; }
+:is(h1, h2)[tabindex="-1"]:focus, .turn-title:focus { outline: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 body {
@@ -82,6 +81,8 @@ h1 { font-size: 1.6rem; }
 h2 { font-size: 1.25rem; }
 p { margin: 0 0 0.75rem; }
 a { color: var(--accent); }
+/* A long word, as in a title or a name, must not push the page wider than a narrow screen. */
+@media (max-width: 960px) { main { overflow-wrap: anywhere; } }
 
 .topbar {
   position: sticky;
@@ -108,8 +109,6 @@ a { color: var(--accent); }
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem 0.9rem;
-  order: 3;
-  width: 100%;
 }
 .nav a, .link {
   color: var(--muted);
@@ -122,8 +121,43 @@ a { color: var(--accent); }
 }
 .nav a:hover, .link:hover, .nav a[aria-current] { color: var(--text); }
 .nav a[aria-current] { box-shadow: inset 0 -2px 0 var(--accent); }
+/* With the system's own colours forced there are no shadows and no backgrounds. */
+@media (forced-colors: active) { .nav a[aria-current] { text-decoration: underline 2px; text-underline-offset: 0.3em; } }
 
 .tools { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
+
+/* On a wide screen what is in the menu stands in the header. On a narrow one (a phone, also in landscape, or a page enlarged to 400 %) the header is one
+   line, and its button opens the menu over the page (menu.js). */
+.menu { display: contents; }
+.menu-button { display: none; }
+@media (max-width: 960px) {
+  /* What is in the header and the menu never has to be scrolled to: without this the browser would move the page below it. */
+  html:has(.topbar:focus-within) { scroll-padding-top: 0; }
+  .topbar { padding-block: calc(0.35rem + env(safe-area-inset-top, 0px)) 0.35rem; }
+  .brand { padding-block: 0.8rem; }
+  .menu-button {
+    display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin-left: auto; padding: 0.3rem 0.9rem;
+    font: inherit; font-weight: 600; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+  }
+  .menu-button::after { content: "▾"; content: "▾" / ""; }
+  .menu-button[aria-expanded="true"]::after { content: "▴"; content: "▴" / ""; }
+  .menu-button:focus-visible, .menu :is(.link, .icon-btn):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .menu {
+    display: none; position: absolute; inset: 100% 0 auto; padding: 0.5rem 1rem 0.75rem; background: var(--surface);
+    border-bottom: 1px solid var(--border); box-shadow: 0 12px 20px rgb(0 0 0 / 20%);
+    /* On a low screen it scrolls by itself. */
+    max-height: calc(100vh - 100%); max-height: calc(100dvh - 100%); overflow-y: auto; overscroll-behavior: contain;
+  }
+  .menu-button[aria-expanded="true"] + .menu { display: block; }
+  .nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); gap: 0 0.75rem; }
+  .nav :is(a, .link) { display: flex; align-items: center; min-height: 2.75rem; padding: 0.3rem 0.75rem; color: var(--text); border-radius: 8px; text-align: left; }
+  .nav a:hover, .nav .link:hover { background: var(--surface-2); }
+  .nav a[aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); font-weight: 600; }
+  .tools { margin: 0.5rem 0 0; padding: 0.75rem 0.75rem 0; border-top: 1px solid var(--border); }
+  .nav:empty + .tools { margin-top: 0; padding-top: 0.25rem; border-top: 0; }
+  .tools select { min-height: 2.75rem; }
+  .tools .icon-btn { width: 2.75rem; height: 2.75rem; }
+}
 
 .page {
   max-width: 1040px;
@@ -132,6 +166,8 @@ a { color: var(--accent); }
 }
 
 .stack { display: grid; gap: 1rem; }
+/* What is wider than the page (a table) scrolls in its own box. */
+.stack > * { min-width: 0; }
 
 .card {
   background: var(--surface);
@@ -196,7 +232,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .grid-2 { display: grid; gap: 0 1rem; }
 @media (min-width: 720px) {
   .grid-2 { grid-template-columns: 1fr 1fr; }
-  .nav { order: 0; width: auto; }
 }
 
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
@@ -256,10 +291,41 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .table-wrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .table th, .table td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
-.table th { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
-.table tr:last-child td { border-bottom: 0; }
+.table thead th { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.table tbody th { font-weight: 400; }
+.table tbody tr:last-child > * { border-bottom: 0; }
 .table .num, .facts .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.row-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.row-actions, .table-actions > .cell { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.table .table-actions { vertical-align: top; }
+.row-note { flex-basis: 100%; scroll-margin: 1rem; }
+.row-note .msg { margin: 0.25rem 0 0.5rem; }
+/* On a narrow screen (a phone, also in landscape, or a page enlarged to 400 %) each row is a card (table.js): its values one below the other, each beside
+   its column's name, then the buttons. The heading row stays there for screen readers. */
+@media (max-width: 960px) {
+  .table-wrap { overflow-x: visible; }
+  .table { display: block; position: relative; background: none; border: 0; }
+  .table thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .table tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 0.75rem; align-items: start; }
+  .table tbody tr { display: block; padding: 0.6rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .table tbody :is(th, td) {
+    display: grid; grid-template-columns: minmax(0, min(40%, 11rem)) minmax(0, 1fr); gap: 0 0.75rem; align-items: baseline;
+    padding: 0.3rem 0; border: 0; overflow-wrap: anywhere;
+  }
+  .table tbody td.num { text-align: left; white-space: normal; }
+  .table tbody th .cell { font-weight: 600; }
+  .table tbody :is(th, td)::before { font: 600 0.85rem/1.4 var(--font); color: var(--muted); word-break: normal; content: attr(data-label); content: attr(data-label) / ""; }
+  .table tbody .table-actions { display: block; margin-top: 0.4rem; padding: 0.75rem 0 0.35rem; border-top: 1px solid var(--border); }
+  .table tbody .table-actions::before, .table tbody .table-actions:has(.cell:empty) { display: none; }
+  .table-actions > .cell { gap: 0.5rem; }
+  .table .btn, .table .badge-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding-inline: 0.9rem; }
+  .table summary { padding-block: 0.625rem; }
+  .table .usage-details .usage { min-width: 0; }
+}
+/* A button that asks again (confirmButton) is as wide as its question needs from the start, so that it does not go to the next line under the finger. */
+@media (max-width: 960px) {
+  .btn[data-confirm] { display: inline-grid; align-content: center; justify-items: center; }
+  .btn[data-confirm]::after { content: attr(data-confirm); height: 0; overflow: hidden; visibility: hidden; }
+}
 
 .badge { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--surface-2); }
 .badge-active { color: var(--success); }
@@ -281,6 +347,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .error-detail { white-space: pre-wrap; font: 0.85rem var(--mono); color: var(--muted); margin: 0.5rem 0 0; }
 
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1.25rem; margin: 0; }
+@media (max-width: 960px) { .facts { grid-template-columns: fit-content(55%) minmax(0, 1fr); overflow-wrap: anywhere; } }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 
@@ -358,7 +425,7 @@ a.adventure-title:hover { color: var(--accent); }
 
 /* How an action went (#130, answers.js): a bar at the lower edge of the screen, so that it is seen wherever the user is. It lies over the page and moves
    nothing. At its end the page has as much free room as the bar needs (--answer-room, set there), so what is last can be scrolled free of it. */
-.adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }
+.adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }
 .answer-bar { position: fixed; z-index: 9; inset: auto 0 0; padding: 0 1rem; pointer-events: none; }
 .answer-bar-over { z-index: 11; padding-top: 0.6rem; }
 .answer-box {

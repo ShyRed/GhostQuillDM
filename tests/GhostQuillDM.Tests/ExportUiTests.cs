@@ -50,7 +50,7 @@ public sealed class ExportUiTests
         engine.SetValue("lang", language);
         engine.Modules.Add("harness",
             $$"""
-            import { setLanguage } from './js/i18n.js';
+            import { errorText, setLanguage } from './js/i18n.js';
             import { adminAdventuresView, exportPanel, saveExport } from './js/views/adventures.js';
             import { el } from './js/dom.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
@@ -96,14 +96,11 @@ public sealed class ExportUiTests
     [InlineData("de", "404 {\"error\":\"not_found\"}", "Nicht gefunden.")]
     public void A_refused_download_says_why_instead_of_saving_the_error_as_a_file(string language, string reply, string text)
     {
-        var html = Run(language, """
-            const note = el('div');
-            await saveExport('/api/adventures/7/export/json', note);
-            return note.html();
+        var said = Run(language, """
+            return errorText(await saveExport('/api/adventures/7/export/json'));
             """, new() { ["/api/adventures/7/export/json"] = reply });
 
-        Assert.Contains("msg-error", html);
-        Assert.Contains(text, html);
+        Assert.Contains(text, said);
     }
 
     [Fact]
@@ -117,15 +114,14 @@ public sealed class ExportUiTests
             const proto = Object.getPrototypeOf(el('a'));
             proto.click = function () { clicks.push(this.html()); };
             proto.remove = () => {};
-            const note = el('div');
-            await saveExport('/api/adventures/7/export/markdown', note);
+            const refused = [await saveExport('/api/adventures/7/export/markdown')];
             const afterFirst = revoked.length;
-            await saveExport('/api/adventures/7/export/markdown', note);
-            return JSON.stringify({ created, revoked, afterFirst, delays, clicks: clicks.length, note: note.html() });
+            refused.push(await saveExport('/api/adventures/7/export/markdown'));
+            return JSON.stringify({ created, revoked, afterFirst, delays, clicks: clicks.length, refused });
             """, new() { ["/api/adventures/7/export/markdown"] = "200 # The Sunken Crown" });
 
         // iOS Safari reads the file only once the user confirms: it is not revoked at once, but after a minute or when the next export starts.
-        Assert.Equal("""{"created":["blob:0","blob:1"],"revoked":["blob:0"],"afterFirst":0,"delays":[60000,60000],"clicks":2,"note":"<div></div>"}""", shown);
+        Assert.Equal("""{"created":["blob:0","blob:1"],"revoked":["blob:0"],"afterFirst":0,"delays":[60000,60000],"clicks":2,"refused":[null,null]}""", shown);
     }
 
     [Theory]

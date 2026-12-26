@@ -1,3 +1,4 @@
+import { answerBar } from '../answers.js';
 import { api, FALLBACK } from '../api.js';
 import { copyText } from '../copy.js';
 import { announce, confirmButton, el, field, holdFocus, holdView, keyedRows, message } from '../dom.js';
@@ -9,6 +10,7 @@ import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { titled } from '../page-title.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
+import { dataTable, holdRow } from '../table.js';
 import { settleCharacterDrafts } from './characters.js';
 import { noProviderNote, startNotes } from './first-steps.js';
 import { failedJobsSection } from './jobs.js';
@@ -280,24 +282,21 @@ function downloadName(disposition) {
 
 /**
  * Downloads an export (#26): the file is fetched first, so a refusal (the session ended, the adventure was deleted, the user is no longer its host)
- * is said in `note` in the UI language rather than saved as a file of error JSON; the file itself is handed to the browser under the name the
- * server gave it.
+ * can be said in the UI language rather than saved as a file of error JSON; the file itself is handed to the browser under the name the server gave it.
+ * Returns the refusal's error code, or null.
  */
-export async function saveExport(url, note) {
-  note.replaceChildren();
+export async function saveExport(url) {
   revokeExport();
   let response;
   try {
     response = await fetch(url, { credentials: 'same-origin' });
   } catch {
-    note.replaceChildren(message('error', errorText('network')));
-    return;
+    return 'network';
   }
   if (!response.ok) {
     const isJson = (response.headers.get('content-type') || '').includes('json');
     const data = isJson ? await response.json().catch(() => null) : null;
-    note.replaceChildren(message('error', errorText(data?.error ?? FALLBACK[response.status] ?? 'server_error')));
-    return;
+    return data?.error ?? FALLBACK[response.status] ?? 'server_error';
   }
   const href = URL.createObjectURL(await response.blob());
   const link = el('a', { href, download: downloadName(response.headers.get('content-disposition')) });
@@ -305,6 +304,7 @@ export async function saveExport(url, note) {
   link.click();
   link.remove();
   handedOver = { href, timer: setTimeout(revokeExport, KEEP_EXPORT_MS) };
+  return null;
 }
 
 /** A click that asks for something of its own (a new tab or window, the context menu's save): left to the browser, as for any link. */
@@ -312,9 +312,9 @@ const ownClick = (event) => event.button !== 0 || ['ctrlKey', 'metaKey', 'shiftK
 
 /**
  * A link to an export: it works as a plain download (a long press, a modified click), and a plain click fetches it first to say why when it is
- * refused; a second click while that runs does nothing. The answer stands in `note`, so nothing older stays in the page's `answers`.
+ * refused; a second click while that runs does nothing. That stands in `note`, so nothing older stays in the page's `answers`; without one it stands there.
  */
-function exportLink(className, href, label, note, answers) {
+function exportLink(className, href, label, answers, note = null) {
   let running = false;
   return el('a', {
     class: className, href, download: true,
@@ -323,9 +323,12 @@ function exportLink(className, href, label, note, answers) {
       event.preventDefault();
       if (running) return;
       running = true;
-      answers.begin();
+      const answer = answers.begin();
+      note?.replaceChildren();
       try {
-        await saveExport(href, note);
+        const code = await saveExport(href);
+        if (code && note) note.replaceChildren(message('error', errorText(code)));
+        else if (code) answer.refused({ code });
       } finally {
         running = false;
       }
@@ -346,8 +349,8 @@ export function exportPanel(adventure, answers) {
     el('h2', {}, t('export.title')),
     el('p', { class: 'muted' }, t(finished ? 'export.finishedIntro' : 'export.intro')),
     el('div', { class: 'actions' },
-      exportLink(finished ? 'btn btn-primary' : 'btn', `${base}/markdown`, t('export.story'), note, answers),
-      exportLink('btn', `${base}/json`, t('export.data'), note, answers)),
+      exportLink(finished ? 'btn btn-primary' : 'btn', `${base}/markdown`, t('export.story'), answers, note),
+      exportLink('btn', `${base}/json`, t('export.data'), answers, note)),
     el('small', { class: 'hint' }, t('export.hint')),
     note);
 }
@@ -582,8 +585,9 @@ export function adminAdventureRows(adventures, state, sort) {
 
 /** Admins: every adventure on the server, with its last activity, token totals and given-up work, its call log, memory, export (#26) and delete. */
 export async function adminAdventuresView() {
-  const status = el('div');
-  const host = el('div', { class: 'table-wrap' });
+  const heading = el('h1', {}, t('adventures.adminTitle'));
+  const host = el('div');
+  const answers = answerBar();
   const jobs = failedJobsSection(() => load());
   let adventures = [];
 
@@ -602,38 +606,36 @@ export async function adminAdventuresView() {
   }
 
   function render() {
+    holdRow(host, heading, () => host.replaceChildren(list()));
+  }
+
+  function list() {
     const shown = adminAdventureRows(adventures, stateFilter.value, sortBy.value);
-    if (adventures.length === 0) {
-      host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNone')));
-      return;
-    }
-    if (shown.length === 0) {
-      host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNoneInState')));
-      return;
-    }
-    host.replaceChildren(el('table', { class: 'table' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, t('adventures.field.title')), el('th', {}, t('adventures.host')), el('th', {}, t('users.status')),
-        el('th', {}, t('adventures.playersShort')), el('th', {}, t('adventures.lastActivity')), el('th', { class: 'num' }, t('usage.tokensColumn')),
-        el('th', {}, t('adventures.created')), el('th', {}, t('users.actions')))),
-      el('tbody', {}, shown.map((a) => el('tr', {},
-        el('td', {}, a.title, ' ', failedBadge(a)),
-        el('td', {}, a.hostName),
-        el('td', {}, badge('state', t(`adventures.state.${a.state}`))),
-        el('td', {}, String(a.playerCount)),
-        el('td', {}, formatDate(a.lastActivityAt)),
-        el('td', { class: 'num' }, usageDetails(a.usage)),
-        el('td', {}, formatDate(a.createdAt)),
-        el('td', { class: 'row-actions' },
-          el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
+    if (adventures.length === 0) return el('p', { class: 'muted' }, t('adventures.adminNone'));
+    if (shown.length === 0) return el('p', { class: 'muted' }, t('adventures.adminNoneInState'));
+    return dataTable(
+      [t('adventures.field.title'), t('adventures.host'), t('users.status'), t('adventures.playersShort'), t('adventures.lastActivity'),
+        { name: t('usage.tokensColumn'), class: 'num' }, t('adventures.created'), { name: t('users.actions'), class: 'table-actions' }],
+      shown.map((a) => [
+        [a.title, ' ', failedBadge(a)],
+        a.hostName,
+        badge('state', t(`adventures.state.${a.state}`)),
+        String(a.playerCount),
+        formatDate(a.lastActivityAt),
+        usageDetails(a.usage),
+        formatDate(a.createdAt),
+        [el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/memory` }, t('memory.open')),
-          exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/markdown`, t('export.storyShort'), status),
-          exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/json`, t('export.dataShort'), status),
-          rebuildButton(a.id, status),
+          exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/markdown`, t('export.storyShort'), answers),
+          exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/json`, t('export.dataShort'), answers),
+          rebuildButton(a.id, answers.begin),
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
-            try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); await jobs.load(); }
-            catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
-          })))))));
+            const answer = answers.begin();
+            try { await api('DELETE', `/api/admin/adventures/${a.id}`); answers.signedIn(); await load(); await jobs.load(); }
+            catch (error) { answer.refused(error); }
+          })],
+      ]),
+      shown.map((a) => a.id));
   }
 
   async function load() {
@@ -642,13 +644,15 @@ export async function adminAdventuresView() {
   }
 
   await Promise.all([load(), jobs.load()]);
-  return titled(el('div', { class: 'stack' },
-    el('h1', {}, t('adventures.adminTitle')),
+  const view = el('div', { class: 'stack table-page' },
+    heading,
     el('p', { class: 'muted' }, t('adventures.adminIntro')),
     el('div', { class: 'inline-form list-controls' },
       field(t('adventures.filterState'), stateFilter),
       field(t('adventures.sortBy'), sortBy)),
-    status,
     host,
-    jobs), t('adventures.adminTitle'));
+    jobs,
+    answers.node);
+  view.cleanup = answers.stop;
+  return titled(view, t('adventures.adminTitle'));
 }

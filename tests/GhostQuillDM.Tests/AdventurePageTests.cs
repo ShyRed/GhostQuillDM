@@ -716,10 +716,8 @@ public sealed class AdventurePageTests : IAsyncLifetime
     /// <summary>A script: `rect`, and the page's header as on a phone.</summary>
     private const string Header = """
         const rect = (top, height) => ({ top, bottom: top + height, height });
-        const header = document.createElement('header');
-        header.className = 'topbar';
+        const header = document.querySelector('.topbar');
         header.getBoundingClientRect = () => rect(0, 129);
-        document.body.append(header);
         """;
 
     // ---- The answer to an action
@@ -1644,7 +1642,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
         var css = File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "css", "app.css"));
         Assert.Contains(".answer-bar { position: fixed;", css, StringComparison.Ordinal);
         Assert.Contains(".answer-box:has(> .answer:empty) { display: none; }", css, StringComparison.Ordinal);
-        Assert.Contains(".adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
+        Assert.Contains(".adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
     }
 
     [Fact]
