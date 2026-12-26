@@ -1,21 +1,50 @@
+import { answerBar } from '../answers.js';
 import { api } from '../api.js';
-import { confirmButton, el, message } from '../dom.js';
-import { errorText, formatDate, t } from '../i18n.js';
+import { announce, confirmButton, el } from '../dom.js';
+import { formatDate, t } from '../i18n.js';
 import { titled } from '../page-title.js';
+import { dataTable, holdRow } from '../table.js';
 
 export async function usersView(app) {
-  const status = el('div');
-  const tableHost = el('div', { class: 'table-wrap' });
+  const heading = el('h1', {}, t('users.title'));
+  const tableHost = el('div');
+  const answers = answerBar();
+  let users = [];
+  // The temporary passwords, by their user's id: { name, password, node }. Each stays in its user's row until it is closed or the page is left, and is
+  // nowhere but on the page, so the same page in another language takes them from the one it replaces.
+  const passwords = document.getElementById('app').childNodes[0]?.temporaryPasswords ?? new Map();
 
   async function run(action, after) {
-    status.replaceChildren();
+    const answer = answers.begin();
     try {
       const result = await action();
-      if (after) after(result);
+      answers.signedIn();
+      after?.(result);
       await load();
     } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
+      answer.refused(error);
     }
+  }
+
+  const passwordText = ({ name, password }) => t('users.tempPassword', { name, password });
+
+  /** It comes into view beside what was pressed, also when the list cannot be loaded again after that. */
+  function showPassword(user, password) {
+    const shown = { name: user.username, password };
+    passwords.set(user.id, shown);
+    announce(passwordText(shown));
+    show();
+    shown.node.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function passwordOf(user) {
+    const shown = passwords.get(user.id);
+    // The id of a deleted user can be given to the next one who registers.
+    if (shown?.name !== user.username) return null;
+    shown.node = el('div', { class: 'row-note' },
+      el('p', { class: 'msg msg-success' }, passwordText(shown)),
+      el('button', { type: 'button', class: 'btn btn-small', onclick: () => { passwords.delete(user.id); show(); } }, t('common.close')));
+    return shown.node;
   }
 
   function actionsFor(user) {
@@ -36,32 +65,38 @@ export async function usersView(app) {
     buttons.push(el('button', { type: 'button', class: 'btn btn-small',
       onclick: () => run(
         () => api('POST', `/api/admin/users/${user.id}/reset-password`),
-        (result) => status.replaceChildren(message('success',
-          t('users.tempPassword', { name: user.username, password: result.temporaryPassword })))) },
+        (result) => showPassword(user, result.temporaryPassword)) },
       t('users.resetPassword')));
     buttons.push(confirmButton(t('common.delete'), t('common.confirmDelete'),
-      () => run(() => api('DELETE', `/api/admin/users/${user.id}`))));
+      () => run(() => api('DELETE', `/api/admin/users/${user.id}`))), passwordOf(user));
     return buttons;
   }
 
+  function show() {
+    holdRow(tableHost, heading, () => tableHost.replaceChildren(dataTable(
+      [t('auth.username'), t('users.role'), t('users.status'), t('users.created'), { name: t('users.actions'), class: 'table-actions' }],
+      users.map((user) => [
+        [user.username, user.id === app.me.id ? el('span', { class: 'muted' }, ` (${t('users.you')})`) : null],
+        user.isAdmin ? t('users.admin') : t('users.player'),
+        el('span', { class: `badge badge-${user.status}` }, t(`users.status.${user.status}`)),
+        formatDate(user.createdAt),
+        actionsFor(user),
+      ]),
+      users.map((user) => user.id))));
+  }
+
   async function load() {
-    const users = await api('GET', '/api/admin/users');
-    tableHost.replaceChildren(el('table', { class: 'table' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, t('auth.username')), el('th', {}, t('users.role')), el('th', {}, t('users.status')),
-        el('th', {}, t('users.created')), el('th', {}, t('users.actions')))),
-      el('tbody', {}, users.map((user) => el('tr', {},
-        el('td', {}, user.username, user.id === app.me.id ? el('span', { class: 'muted' }, ` (${t('users.you')})`) : null),
-        el('td', {}, user.isAdmin ? t('users.admin') : t('users.player')),
-        el('td', {}, el('span', { class: `badge badge-${user.status}` }, t(`users.status.${user.status}`))),
-        el('td', {}, formatDate(user.createdAt)),
-        el('td', { class: 'row-actions' }, actionsFor(user)))))));
+    users = await api('GET', '/api/admin/users');
+    show();
   }
 
   await load();
-  return titled(el('div', { class: 'stack' },
-    el('h1', {}, t('users.title')),
+  const view = el('div', { class: 'stack table-page' },
+    heading,
     el('p', { class: 'muted' }, t('users.settingsMoved'), ' ', el('a', { href: '#/admin/settings' }, t('settings.title'))),
-    status,
-    tableHost), t('users.title'));
+    tableHost,
+    answers.node);
+  view.temporaryPasswords = passwords;
+  view.cleanup = answers.stop;
+  return titled(view, t('users.title'));
 }

@@ -505,6 +505,8 @@ public sealed class AdminFirstStepsTests : IDisposable
 
         Assert.Equal("", Steps(tab));
         AssertSaysWhatToDo(tab, admin: false);
+        // Nor does the menu lead them to the admins' pages any more.
+        Assert.Equal("#/ #/account", tab.Run("return [...document.getElementById('nav').querySelectorAll('a')].map((a) => a.attributes.href).join(' ');"));
         tab.Hash = NewAdventure;
         AssertSaysWhatToDo(tab, admin: false);
     }
