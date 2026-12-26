@@ -161,8 +161,13 @@ export async function providersView(app) {
       if (closes) closeForm();
       await load();
       showWaiting();
-      if (first && providers.length > 0) onward.replaceChildren(await afterFirstProvider(app));
-      if (!closes && !focusLost()) return;
+      if (first && providers.length > 0) {
+        const { says, node } = await afterFirstProvider(app);
+        onward.replaceChildren(node);
+        if (onward.isConnected) announce(says);
+      }
+      // The admin may have gone on meanwhile.
+      if (!focusLost()) return;
       const on = first ? onward.querySelector?.('a') : null;
       if (on) on.focus();
       else focusOpener(draftKey(provider));

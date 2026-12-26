@@ -12,7 +12,7 @@ import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
 } from './adventures.js';
 import { charactersPanel, signed } from './characters.js';
-import { whoAddsProvider } from './first-steps.js';
+import { noProviderLine, whoAddsProvider } from './first-steps.js';
 import { storyIdeas, storySending, suggestions } from './ideas.js';
 
 const stepName = (step) => t(`setup.name.${step}`);
@@ -383,7 +383,7 @@ function providerField({ app, adventure, providers }) {
     el('option', { value: '' }, t('adventures.noProvider')),
     providers.map((p) => el('option', { value: String(p.id) }, p.name)));
   const only = providers.length === 1 && adventure.providerId === providers[0].id;
-  const hint = providers.length === 0 ? el('span', {}, t('noProvider.text'), ' ', whoAddsProvider(app)) : only ? `${t('setup.providerHint')} ${t('setup.providerOnly')}` : t('setup.providerHint');
+  const hint = providers.length === 0 ? noProviderLine(app) : only ? `${t('setup.providerHint')} ${t('setup.providerOnly')}` : t('setup.providerHint');
   return checkedField('providerId', t('adventures.field.provider'), select, hint, {
     set(value) {
       select.value = value;

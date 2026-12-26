@@ -4,13 +4,13 @@ import { copyText } from '../copy.js';
 import { announce, confirmButton, el, field, holdFocus, holdView, keyedRows, message } from '../dom.js';
 import { draftOpen, dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
-import { inviteLink } from '../invite.js';
+import { inviteLink, onlyHereText } from '../invite.js';
 import { askAdventure, newestOf, watchRequests } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
-import { noProviderNote, startNotes, whoAddsProvider } from './first-steps.js';
+import { noProviderLine, noProviderNote, startNotes } from './first-steps.js';
 import { failedJobsSection } from './jobs.js';
 import { builderUrl, waitingUrl } from './joining.js';
 import { rebuildButton } from './memory.js';
@@ -107,7 +107,7 @@ function tellAnswers(before, after) {
 /**
  * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list comes from the notifications'
  * copy of it (notify.js), which is asked for every minute while it is shown and when the user comes back to the tab; an older answer
- * arriving late never replaces a newer one. Above it stands what is missing before anybody can play (#122); the page waits for that too, so nothing
+ * arriving late never replaces a newer one. Above it stand an admin's first steps, or that there is no provider yet (#122); the page waits for that too, so nothing
  * appears late or for a moment only.
  */
 export async function adventureListView(app) {
@@ -152,8 +152,7 @@ export async function adventureListView(app) {
       el('div', { class: 'actions' },
         el('a', { class: 'btn btn-primary', href: '#/adventures/new' }, t('adventures.new')),
         el('a', { class: 'btn', href: '#/join' }, t('adventures.join')))),
-    notes.node,
-    holder,
+    el('div', {}, notes.node, holder),
     notificationToggle());
   view.cleanup = () => {
     unwatch();
@@ -482,7 +481,7 @@ function hostControls(app, adventure, run, providers) {
     adventure.providerId == null ? el('option', { value: '', selected: true }, t('adventures.noProvider')) : null,
     providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
   const providerForm = el('form', { class: 'inline-form provider-form', novalidate: true },
-    field(t('adventures.field.provider'), provider, providers.length === 0 ? [t('noProvider.text'), ' ', whoAddsProvider(app)] : t('lifecycle.providerHint')),
+    field(t('adventures.field.provider'), provider, providers.length === 0 ? noProviderLine(app, t('noProvider.running')) : t('lifecycle.providerHint')),
     el('button', { type: 'submit', class: 'btn' }, t('common.save')));
   providerForm.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -703,6 +702,7 @@ export function biblePanel(adventure, reopen = false) {
 export function invitePanel(adventure, run) {
   const link = el('input', { class: 'invite-link', readonly: true, id: 'invite-link', onfocus: () => link.select() });
   link.value = inviteLink(adventure.inviteCode);
+  const onlyHere = onlyHereText();
   const status = el('p', { class: 'hint' });
   const copy = (label, text, shownIn) => el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
     status.textContent = t(await copyText(text, shownIn) ? 'adventures.copied' : 'kept.copyFailed');
@@ -711,6 +711,7 @@ export function invitePanel(adventure, run) {
   return el('section', { class: 'card invite' },
     el('h2', {}, t('adventures.inviteTitle')),
     el('p', { class: 'muted' }, t('adventures.inviteHint')),
+    onlyHere ? el('p', { class: 'msg msg-info' }, onlyHere) : null,
     el('label', { class: 'field-label', for: 'invite-link' }, t('invite.link')),
     el('div', { class: 'invite-row' }, link, copy('invite.copyLink', link.value, link)),
     el('p', { class: 'field-label' }, t('adventures.field.code')),

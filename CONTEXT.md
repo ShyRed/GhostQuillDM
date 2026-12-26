@@ -23,7 +23,7 @@ A user who manages the server: unlocks, locks and deletes users, configures prov
 _Avoid_: Superuser, owner, moderator
 
 **First steps**:
-What an admin of a new server does before anybody can play: add a provider, create an adventure, invite people. The start page lists them until the server has all three or the admin hides the list.
+What leads an admin of a new server to the first adventure with others: add a provider, create an adventure, invite people. The start page lists them until the server has all three or the admin hides the list.
 _Avoid_: Onboarding, tutorial, setup (that is an adventure's)
 
 ### Adventures and roles

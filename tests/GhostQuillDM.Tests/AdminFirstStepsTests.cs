@@ -106,7 +106,7 @@ public sealed class AdminFirstStepsTests : IDisposable
 
         Assert.Equal("next open open", Steps(tab));
         Assert.Contains(T("firstSteps.title"), tab.Page);
-        foreach (var why in new[] { "firstSteps.provider.why", "firstSteps.adventure.why", "firstSteps.people.adventure", "firstSteps.people.done" })
+        foreach (var why in new[] { "firstSteps.provider.why", "firstSteps.adventure.why", "firstSteps.people.adventure", "firstSteps.people.newcomers", "firstSteps.people.done" })
         {
             Assert.Contains(T(why), tab.Page);
         }
@@ -275,7 +275,188 @@ public sealed class AdminFirstStepsTests : IDisposable
         Assert.Equal($"h1: {T("adventures.title")}", tab.Focused);
     }
 
+    [Fact]
+    public async Task An_older_answer_that_comes_late_changes_nothing()
+    {
+        await SignUpAdmin();
+        await AddProvider();
+        var tab = Open();
+        HoldAnswer(tab, "/api/admin/users");
+        tab.PassMinute();
+        await AddUser("bob");
+        tab.PassMinute();
+        Assert.Equal("done next done", Steps(tab));
+
+        tab.Run("late();");
+
+        Assert.Equal("done next done", Steps(tab));
+    }
+
+    [Fact]
+    public async Task The_page_waits_for_the_newest_look_when_two_meet_while_it_loads()
+    {
+        await SignUpAdmin();
+        await AddProvider();
+        var tab = Open("#/account");
+        HoldAnswer(tab, "/api/admin/users");
+        tab.Hash = "#/";
+        tab.Run("globalThis.first = late;");
+        HoldAnswer(tab, "/api/admin/users");
+        tab.PassMinute();
+
+        tab.Run("first();");
+        Assert.Contains(T("account.title"), tab.Page);
+        tab.Run("late();");
+
+        Assert.Equal("done next open", Steps(tab));
+    }
+
+    /// <summary>The next request for this address is answered by the server at once, but the answer arrives only with <c>late()</c>.</summary>
+    private static void HoldAnswer(BrowserTab tab, string url) => tab.Run($$"""
+        const before = fetch;
+        globalThis.fetch = (asked, init) => {
+          if (asked !== '{{url}}') return before(asked, init);
+          globalThis.fetch = before;
+          const made = before(asked, init);
+          return new Promise((resolve) => { globalThis.late = () => resolve(made); });
+        };
+        """);
+
+    [Fact]
+    public async Task What_changes_in_the_list_by_itself_is_announced()
+    {
+        await SignUpAdmin();
+        var tab = Open();
+        Assert.Equal("", tab.Heard());
+        tab.PassMinute();
+        Assert.Equal("", tab.Heard());
+
+        await AddProvider();
+        tab.PassMinute();
+        Assert.Equal(T("firstSteps.stepDone", ("step", T("firstSteps.provider"))), tab.Heard());
+
+        await _admin.CreateAdventureOk();
+        await AddUser("bob");
+        tab.PassMinute();
+        Assert.Equal(T("firstSteps.allDone"), tab.Heard());
+        tab.PassMinute();
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task A_note_about_a_missing_provider_that_goes_is_announced()
+    {
+        await SignUpAdmin();
+        var tab = Open("#/", await AddUser("bob"));
+        Assert.Contains(T("noProvider.text"), tab.Page);
+        await AddProvider();
+        tab.Heard();
+
+        tab.PassMinute();
+
+        Assert.Equal(T("noProvider.gone"), tab.Heard());
+    }
+
+    [Fact]
+    public async Task A_done_step_does_not_say_what_it_takes_to_be_done()
+    {
+        await SignUpAdmin();
+        await AddUser("bob");
+        var tab = Open();
+        Assert.Equal("next open done", Steps(tab));
+        Assert.DoesNotContain(T("firstSteps.people.done"), tab.Page);
+    }
+
+    // ---- The address others need, and whether they can register
+
+    [Theory]
+    [InlineData("http://localhost:5080", true)]
+    [InlineData("http://quill.localhost", true)]
+    [InlineData("http://127.0.0.1:5080", true)]
+    [InlineData("http://[::1]:5080", true)]
+    [InlineData("http://192.168.1.20:5080", false)]
+    [InlineData("https://localhost.example", false)]
+    public async Task An_address_that_works_on_this_computer_only_is_not_passed_on_without_saying_so(string origin, bool onlyHere)
+    {
+        await SignUpAdmin();
+        await AddProvider();
+        var adventure = await _admin.CreateAdventureOk();
+        var browser = new SimulatedBrowser(_admin) { Origin = origin };
+
+        var tab = Open(browser);
+        Assert.Equal(!onlyHere, tab.Page.Contains(T("firstSteps.people.server", ("address", $"{origin}/")), StringComparison.Ordinal));
+        Assert.Equal(onlyHere, tab.Page.Contains(T("firstSteps.people.serverHere"), StringComparison.Ordinal));
+        Assert.Equal(onlyHere, tab.Page.Contains(T("invite.onlyHere"), StringComparison.Ordinal));
+
+        tab.Hash = $"#/adventures/{adventure.Id}/setup/players";
+        Assert.Equal(onlyHere, tab.Page.Contains(T("invite.onlyHere"), StringComparison.Ordinal));
+        _app.SetState(adventure.Id, "active");
+        Assert.Equal(onlyHere, Open(browser, $"#/adventures/{adventure.Id}").Page.Contains(T("invite.onlyHere"), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task With_registration_closed_the_list_says_so_and_leads_to_the_settings()
+    {
+        await SignUpAdmin();
+        var tab = Open();
+        Assert.Contains(T("firstSteps.people.newcomers"), tab.Page);
+        Assert.DoesNotContain(T("firstSteps.people.closed"), tab.Page);
+        (await _admin.PutAsJsonAsync("/api/admin/settings", new { registrationOpen = false })).EnsureSuccessStatusCode();
+
+        tab.PassMinute();
+
+        Assert.Contains(T("firstSteps.people.closed"), tab.Page);
+        Assert.DoesNotContain("https://play.example/", tab.Page);
+        Assert.DoesNotContain(T("firstSteps.people.newcomers"), tab.Page);
+        Assert.Equal("#/admin/settings", LinkTo(tab, T("firstSteps.toSettings")));
+    }
+
+    // ---- Rights that go
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_admin_whose_rights_are_taken_away_is_treated_like_everybody_else(bool open)
+    {
+        await SignUpAdmin();
+        var zoe = await AddUser("zoe");
+        var id = (await zoe.MeOrNull())!.Id;
+        (await _admin.PostAsJsonAsync($"/api/admin/users/{id}/admin", new { isAdmin = true })).EnsureSuccessStatusCode();
+        var tab = Open(open ? "#/" : "#/account", zoe);
+        (await _admin.PostAsJsonAsync($"/api/admin/users/{id}/admin", new { isAdmin = false })).EnsureSuccessStatusCode();
+
+        if (open)
+        {
+            Assert.Equal("next open done", Steps(tab));
+            tab.PassMinute();
+        }
+        else
+        {
+            tab.Hash = "#/";
+        }
+
+        Assert.Equal("", Steps(tab));
+        AssertSaysWhatToDo(tab, admin: false);
+        tab.Hash = NewAdventure;
+        AssertSaysWhatToDo(tab, admin: false);
+    }
+
     // ---- Hidden
+
+    [Fact]
+    public async Task Hiding_the_list_in_one_tab_takes_it_from_the_other_with_its_next_look()
+    {
+        await SignUpAdmin();
+        await AddProvider();
+        var browser = new SimulatedBrowser(_admin);
+        var (one, other) = (Open(browser), Open(browser));
+
+        one.Press(T("firstSteps.hide"));
+        other.PassMinute();
+
+        Assert.Equal("", Steps(other));
+        Assert.Equal("", other.Heard());
+    }
 
     [Fact]
     public async Task A_hidden_list_stays_hidden_for_this_admin_in_this_browser_only()
@@ -369,6 +550,8 @@ public sealed class AdminFirstStepsTests : IDisposable
         var tab = Open("#/", bob);
         Assert.Contains("The Sunken Crown", tab.Page);
         Assert.DoesNotContain(T("noProvider.text"), tab.Page);
+        // So the page does not ask for one either.
+        Assert.DoesNotContain("/api/adventures/providers", Requests(tab));
 
         await bob.CreateAdventureOk("Bob's own");
         Assert.Contains(T("noProvider.ask"), Reload(tab).Page);
@@ -392,7 +575,10 @@ public sealed class AdminFirstStepsTests : IDisposable
             }
             // The provider was deleted while the adventure was running.
             _app.SetState(adventure.Id, "active");
-            AssertSaysWhatToDo(Open($"#/adventures/{adventure.Id}", who), admin);
+            var running = Open($"#/adventures/{adventure.Id}", who);
+            AssertSaysWhatToDo(running, admin);
+            Assert.Contains(T("noProvider.running"), running.Page);
+            Assert.DoesNotContain(T("noProvider.text"), running.Page);
         }
 
         await AddProvider();
@@ -458,9 +644,52 @@ public sealed class AdminFirstStepsTests : IDisposable
 
         AddInPage(tab, "local");
         Assert.Contains(T("firstSteps.saved"), tab.Page);
-        tab.Press(T("adventures.back"));
+        tab.Press(T("firstSteps.toStart"));
         Assert.Equal("#/", tab.Hash);
         Assert.Equal("", Steps(tab));
+    }
+
+    [Fact]
+    public async Task The_way_to_the_waiting_adventure_needs_nothing_else()
+    {
+        await SignUpAdmin();
+        await _admin.CreateAdventureOk();
+        var tab = Open(Providers);
+        Fails(tab, "/api/admin/users");
+
+        AddInPage(tab, "local");
+
+        Assert.True(tab.Offers(T("firstSteps.choose")));
+    }
+
+    [Fact]
+    public async Task The_way_on_leaves_an_admin_alone_who_has_gone_on_already()
+    {
+        await SignUpAdmin();
+        var tab = Open(Providers);
+        tab.Run("hold = 'GET /api/admin/users';");
+        AddInPage(tab, "local");
+        tab.Press(T("providers.add")).Type("name", "second");
+        tab.Run("named('name').focus(); release();");
+
+        Assert.True(tab.Offers(T("adventures.new")));
+        Assert.Equal("name", tab.Run("return document.activeElement.attributes.name;"));
+    }
+
+    [Fact]
+    public async Task The_way_on_is_not_announced_on_another_page()
+    {
+        await SignUpAdmin();
+        var tab = Open(Providers);
+        tab.Run("hold = 'GET /api/admin/users';");
+        AddInPage(tab, "local");
+        tab.Hash = "#/account";
+        tab.Heard();
+
+        tab.Run("release();");
+
+        Assert.Equal("", tab.Heard());
+        Assert.Equal($"h1: {T("account.title")}", tab.Focused);
     }
 
     [Fact]

@@ -13,6 +13,9 @@ public sealed class SimulatedBrowser(HttpClient client)
     /// <summary>A browser that keeps no site data: every access to its storage throws.</summary>
     public bool KeepsNoSiteData { get; init; }
 
+    /// <summary>The address the app is opened under.</summary>
+    public string Origin { get; init; } = "https://play.example";
+
     /// <summary>No room left in <c>localStorage</c>: writing to it throws, removing from it works.</summary>
     public bool LocalStorageFull { get; set; }
 
@@ -152,7 +155,7 @@ public sealed class BrowserTab : IDisposable
         globalThis.scrollTo = (x, y) => { globalThis.scrollY = y; };
         let hash = '';
         globalThis.location = {
-          origin: 'https://play.example', pathname: '/',
+          origin: openedAt, hostname: openedAt.replace(/^https?:\/\//, '').replace(/:\d+$/, ''), pathname: '/',
           get hash() { return hash; },
           set hash(value) { const next = value.startsWith('#') ? value : `#${value}`; if (next === hash) return; hash = next; entries.push({ hash, state: null }); Promise.resolve().then(() => fire('hashchange')); },
           replace(value) { hash = value; entries[entries.length - 1] = { hash, state: null }; Promise.resolve().then(() => fire('hashchange')); },
@@ -243,6 +246,7 @@ public sealed class BrowserTab : IDisposable
         SessionStorage = sessionStorage ?? [];
         _engine.Execute(StoryPanelTests.FakeDom);
         _engine.SetValue("keepsNoSiteData", browser.KeepsNoSiteData);
+        _engine.SetValue("openedAt", browser.Origin);
         _engine.SetValue("storageGet", new Func<string, string, string?>((area, key) => Area(area).GetValueOrDefault(key)));
         _engine.SetValue("storageSet", new Func<string, string, string, bool>(Set));
         _engine.SetValue("storageRemove", new Action<string, string>(Remove));
