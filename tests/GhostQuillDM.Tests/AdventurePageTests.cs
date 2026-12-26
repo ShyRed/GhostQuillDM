@@ -713,6 +713,28 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.Equal($"{scrolled + moved}", tab.Run("return scrollY;"));
     }
 
+    [Theory]
+    [InlineData(150, 180)] // it ends behind the header: what stands below it is what the host sees
+    [InlineData(50, 0)] // its end can be seen
+    public async Task The_chapter_that_comes_late_moves_nothing_below_the_header(int scrolled, int moved)
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, before: $"hold = 'GET /api/adventures/{_table.Id}/chapter';");
+        tab.Run($$"""
+            {{Header}}
+            const [, chapter, below] = document.getElementById('app').querySelector('.chapter-panel').childNodes;
+            const grown = () => (chapter.childNodes.length > 0 ? 180 : 0);
+            chapter.getBoundingClientRect = () => rect(200 - scrollY, grown());
+            below.getBoundingClientRect = () => rect(200 + grown() - scrollY, 20);
+            document.activeElement = null;
+            scrollTo(0, {{scrolled}});
+            release();
+            """);
+
+        Assert.Contains(T("chapter.open", ("number", "1"), ("from", "0"), ("rounds", "1")), tab.Page);
+        Assert.Equal($"{scrolled + moved}", tab.Run("return scrollY;"));
+    }
+
     /// <summary>A script: `rect`, and the page's header as on a phone.</summary>
     private const string Header = """
         const rect = (top, height) => ({ top, bottom: top + height, height });
@@ -1016,8 +1038,12 @@ public sealed class AdventurePageTests : IAsyncLifetime
             Assert.Equal(at, tab.Focused);
         }
         Click(tab, T("lifecycle.resume"));
-        tab.Run("named('turnDeadline').focus(); fire('keydown', { key: 'Escape', defaultPrevented: true });");
-        Assert.Equal(T("lifecycle.resumed"), Said(tab));
+        // A key that something else has used, or that takes back what an input method is composing, leaves it.
+        foreach (var used in new[] { "defaultPrevented", "isComposing" })
+        {
+            tab.Run($"named('turnDeadline').focus(); fire('keydown', {{ key: 'Escape', {used}: true }});");
+            Assert.Equal(T("lifecycle.resumed"), Said(tab));
+        }
         tab.Run("fire('keydown', { key: 'Escape' });");
         Assert.Equal("", Said(tab));
         Assert.Equal("true", tab.Run("return document.activeElement === named('turnDeadline');"));
@@ -1025,20 +1051,23 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.Equal("true", tab.Run("return document.getElementById('app').querySelector('.answer-box').querySelector('button').dispatch('mousedown').defaultPrevented;"));
     }
 
+    /// <summary>A script for <see cref="Open"/>: `keyboard(height, offsetTop)` opens or closes a phone's keyboard, which leaves less of the page to be seen.</summary>
+    private const string Keyboard = """
+        const listeners = {};
+        globalThis.visualViewport = {
+          offsetTop: 0, height: innerHeight,
+          addEventListener: (type, fn) => { (listeners[type] ??= []).push(fn); },
+          removeEventListener: (type, fn) => { listeners[type] = listeners[type].filter((l) => l !== fn); },
+        };
+        globalThis.keyboard = (height, offsetTop = 0) => { Object.assign(visualViewport, { height: innerHeight - height, offsetTop }); (listeners.resize ?? []).forEach((fn) => fn()); };
+        globalThis.watched = () => Object.values(listeners).flat().length;
+        """;
+
     [Fact]
     public async Task The_bar_moves_nothing_and_stands_above_the_phones_keyboard()
     {
         await StartedAsync();
-        var tab = Open(Adventure, before: """
-            const listeners = {};
-            globalThis.visualViewport = {
-              offsetTop: 0, height: 800,
-              addEventListener: (type, fn) => { (listeners[type] ??= []).push(fn); },
-              removeEventListener: (type, fn) => { listeners[type] = listeners[type].filter((l) => l !== fn); },
-            };
-            globalThis.keyboard = (height, offsetTop = 0) => { Object.assign(visualViewport, { height: 800 - height, offsetTop }); (listeners.resize ?? []).forEach((fn) => fn()); };
-            globalThis.watched = () => Object.values(listeners).flat().length;
-            """);
+        var tab = Open(Adventure, before: Keyboard);
         tab.Run("""
             globalThis.bar = document.getElementById('app').querySelector('.answer-bar');
             bar.getBoundingClientRect = () => { const bottom = 800 - parseInt(bar.style.bottom ?? '0', 10); return { top: bottom - 50, bottom, height: 50 }; };
@@ -1058,6 +1087,32 @@ public sealed class AdventurePageTests : IAsyncLifetime
 
         tab.Hash = "#/account";
         Assert.Equal("0", tab.Run("return watched();"));
+    }
+
+    [Theory]
+    [InlineData(160, 0, true)] // the header and the bar would leave 35 px between them
+    [InlineData(240, 0, false)] // room for a field and the bar below the header
+    [InlineData(120, 56, false)] // the header is not in what can be seen
+    public async Task Above_the_keyboard_of_a_phone_held_sideways_the_field_has_the_room(int seen, int offsetTop, bool isOver)
+    {
+        await StartedAsync();
+        var tab = Open(Adventure, before: "globalThis.innerHeight = 360;" + Keyboard);
+        tab.Run($$"""
+            {{Header}}
+            header.getBoundingClientRect = () => rect(0, 56);
+            globalThis.bar = document.getElementById('app').querySelector('.answer-bar');
+            bar.getBoundingClientRect = () => rect(bar.style.bottom === 'auto' ? parseInt(bar.style.top, 10) : 291 - parseInt(bar.style.bottom || '0', 10), 69);
+            globalThis.stands = () => (bar.style.bottom === 'auto' ? `over the header, ${bar.style.top}` : `at the end, ${bar.style.bottom}`);
+            """);
+        tab.Press(T("lifecycle.pause"));
+        Assert.Equal("at the end, 0px", tab.Run("return stands();"));
+
+        tab.Run($"keyboard({360 - seen}, {offsetTop});");
+
+        // A field needs at least 44 px. With the bar over the header, everything below the bar is left for it.
+        Assert.Equal(isOver ? "over the header, 0px" : $"at the end, {360 - seen - offsetTop}px", tab.Run("return stands();"));
+        tab.Run("keyboard(0);");
+        Assert.Equal("at the end, 0px", tab.Run("return stands();"));
     }
 
     [Fact]
@@ -1172,6 +1227,50 @@ public sealed class AdventurePageTests : IAsyncLifetime
         tab.Run("requests.length = 0;");
         tab.PassSeconds();
         Assert.Equal("GET /api/adventures", Asked(tab));
+    }
+
+    [Theory]
+    [InlineData(true)] // the adventure list has told the page
+    [InlineData(false)] // the action's own answer is the first to tell it
+    public async Task Somebody_who_goes_while_an_action_is_under_way_is_noticed_and_their_character_stays(bool listed)
+    {
+        await StartedAsync();
+        var dave = await Join("dave", "Ivo");
+        var tab = Open(Adventure);
+        tab.Heard();
+        // The page has asked for the characters before he goes, or, as nothing tells it about him, for nothing yet.
+        if (listed) HoldAnswer(tab, "/characters", "late");
+        else tab.Run($"hold = 'POST /api/adventures/{_table.Id}/pause';");
+        tab.Press(T("lifecycle.pause"));
+        await Kick(dave);
+        if (listed) tab.PassSeconds();
+
+        tab.Run(listed ? "late();" : "release();");
+
+        Assert.Contains(Group(1), tab.Page);
+        Assert.Contains(T("characters.formerlyPlayedBy", ("name", "dave")), tab.Page);
+        Assert.Equal($"{T("lifecycle.pausedNote")} | {Group(1)}", tab.Heard());
+        // Once.
+        tab.PassSeconds();
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task What_the_host_does_to_a_player_is_said_without_the_number_unless_somebody_else_went_too()
+    {
+        await StartedAsync();
+        var carol = await Join("carol");
+        await Ask((await User("frank")).Client);
+        var tab = Open(Adventure).UnfoldAll();
+
+        tab.Heard();
+        tab.Press(T("adventures.approve"));
+        Assert.Equal(T("adventures.approved", ("name", "frank")), tab.Heard());
+
+        await Kick(carol);
+        tab.Press(T("adventures.kick")).Heard();
+        tab.Press(T("adventures.kickConfirm", ("name", "bob")));
+        Assert.Equal($"{T("adventures.kicked", ("name", "bob"))} | {Group(1)}", tab.Heard());
     }
 
     [Fact]
@@ -1645,6 +1744,8 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.Contains(".answer-bar { position: fixed;", css, StringComparison.Ordinal);
         Assert.Contains(".answer-box:has(> .answer:empty) { display: none; }", css, StringComparison.Ordinal);
         Assert.Contains(".adventure-page, .setup { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
+        // Lying over the header, it stands at the very top: the gap between the parts of the page is not for it.
+        Assert.Contains(".adventure-page > :not(:first-child, :empty, .answer-bar) { margin-top: 1rem; }", css, StringComparison.Ordinal);
     }
 
     [Fact]

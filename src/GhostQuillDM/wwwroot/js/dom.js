@@ -80,8 +80,16 @@ export function leaveHoldTo(held) {
   isHeld = held;
 }
 
-/** The browser may keep the page still by itself again from the next frame on; while the user is held at their place that is up to the hold. */
-const letAnchor = () => requestAnimationFrame(() => { if (!isHeld()) document.documentElement.style.overflowAnchor = ''; });
+/**
+ * Whether the browser `may` keep the page still by itself when something above the user changes. On both elements, as Chromium goes by the body's style
+ * alone (#133).
+ */
+export function letAnchor(may) {
+  for (const { style } of [document.documentElement, document.body]) style.overflowAnchor = may ? '' : 'none';
+}
+
+/** The browser may again from the next frame on; while the user is held at their place that is up to the hold. */
+const letAnchorSoon = () => requestAnimationFrame(() => { if (!isHeld()) letAnchor(true); });
 
 /** Puts content above `anchor` without moving it on the screen. Not every browser does that by itself, and one that does must not do it as well. */
 export function holdStill(anchor, change) {
@@ -89,12 +97,11 @@ export function holdStill(anchor, change) {
     change();
     return;
   }
-  const { style } = document.documentElement;
-  style.overflowAnchor = 'none';
+  letAnchor(false);
   const before = anchor.getBoundingClientRect().top;
   change();
   window.scrollBy(0, anchor.getBoundingClientRect().top - before);
-  letAnchor();
+  letAnchorSoon();
 }
 
 /**
@@ -106,15 +113,14 @@ export function holdOneOf(anchors, change) {
     change();
     return;
   }
-  const { style } = document.documentElement;
-  style.overflowAnchor = 'none';
+  letAnchor(false);
   // What is hidden has no place.
   const placeOf = (node) => (node?.isConnected && node.getClientRects().length > 0 ? node.getBoundingClientRect().top : undefined);
   const before = anchors.map((node) => placeOf(node()));
   change();
   const held = anchors.findIndex((node, i) => before[i] !== undefined && placeOf(node()) !== undefined);
   if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
-  letAnchor();
+  letAnchorSoon();
 }
 
 /** Makes `nodes` the children of `parent`. Those that are there already are not taken out, so they keep the focus and what is in them. */

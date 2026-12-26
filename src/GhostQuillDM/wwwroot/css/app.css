@@ -335,7 +335,7 @@ a.adventure-title:hover { color: var(--accent); }
 
 /* The adventure's page, sorted by what matters now (#126) */
 /* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is. */
-.adventure-page > :not(:first-child, :empty) { margin-top: 1rem; }
+.adventure-page > :not(:first-child, :empty, .answer-bar) { margin-top: 1rem; }
 .adventure-page > .waiting > :not(:first-child, :empty) { margin-top: 0.75rem; }
 .adventure-page > .waiting .msg, .play-part > :last-child { margin-bottom: 0; }
 .msg .link { color: var(--accent); text-decoration: underline; padding: 0; text-align: left; }

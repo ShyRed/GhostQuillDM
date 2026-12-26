@@ -119,8 +119,9 @@ export function answerBar() {
     const seen = visualViewport ?? { offsetTop: 0, height: window.innerHeight };
     const header = Math.max(0, headerEdge() - seen.offsetTop);
     const free = seen.height - header;
-    // Where the header leaves too little for both a button and the bar (a small screen, or one that is zoomed in), the bar lies over the header.
-    const isOver = free < BUTTON_PX + AROUND_PX + TEXT_PX && header > free;
+    // Where the header leaves too little for both a button or a field and the bar (a small screen, one that is zoomed in, a phone held sideways with its
+    // keyboard open), the bar lies over the header.
+    const isOver = free < BUTTON_PX + AROUND_PX + TEXT_PX && header > 0;
     node.classList.toggle('answer-bar-over', isOver);
     if (isOver) {
       node.style.top = `${seen.offsetTop}px`;
