@@ -322,11 +322,19 @@ public sealed class FakeLlmServer : IAsyncDisposable
         await context.Response.WriteAsync($"data: {JsonSerializer.Serialize(Finish())}\n\ndata: [DONE]\n\n", context.RequestAborted);
     };
 
-    /// <summary>Streams a piece of text every <paramref name="interval"/> for up to 30 s: a model that never stops.</summary>
-    public static Func<HttpContext, Task> Endless(TimeSpan interval) => async context =>
+    /// <summary>
+    /// Streams a piece of text every <paramref name="interval"/> for up to 30 s: a model that never stops. <paramref name="pause"/>, if given, is how
+    /// long it is silent once, after its first piece.
+    /// </summary>
+    public static Func<HttpContext, Task> Endless(TimeSpan interval, TimeSpan pause = default) => async context =>
     {
         context.Response.ContentType = "text/event-stream";
         var until = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        if (pause > TimeSpan.Zero)
+        {
+            await Stream(Delta("more "))(context);
+            await Task.Delay(pause, context.RequestAborted).ContinueWith(_ => { });
+        }
         while (DateTime.UtcNow < until && !context.RequestAborted.IsCancellationRequested)
         {
             await context.Response.WriteAsync($"data: {JsonSerializer.Serialize(Delta("more "))}\n\n", context.RequestAborted).ContinueWith(_ => { });
@@ -546,14 +554,22 @@ public sealed class FakeLlmServer : IAsyncDisposable
         "empty" => Stream(Finish(), "[DONE]"),
         // A reasoning model that spent its whole token cap thinking: no text, cut off by max_tokens.
         "empty_cut_off" => Stream(Finish("length"), "[DONE]"),
-        // Busy all along, past the whole-call cap (needs a cap of a few seconds): never silent long enough to stall.
-        "past_the_call_cap" => Endless(TimeSpan.FromMilliseconds(200)),
+        // Busy past the whole-call cap (needs a cap of a few seconds). It pauses once for longer than the idle timeout of "stalls", as any
+        // provider may on a loaded machine (#138): with IdleTimeoutFor only the cap can end it.
+        "past_the_call_cap" => Endless(TimeSpan.FromMilliseconds(200), pause: TimeSpan.FromSeconds(1.5)),
         // LM Studio's streamed context overflow: an HTTP 200 stream with one named error event and no [DONE].
         "context_overflow_in_stream" => RawStream(ContextOverflowEvent),
         _ => throw new ArgumentOutOfRangeException(nameof(how)),
     };
 
-    /// <summary>Every transient failure the DM retries once by itself, with its error code (needs an idle timeout of about a second for <c>stalls</c>).</summary>
+    /// <summary>
+    /// The <c>GhostQuill:LlmIdleTimeout</c> for a test of <see cref="Failing"/>: a second for <c>stalls</c>, which it is to end, and out of the way for
+    /// every other failure. A fake provider on a loaded machine may well pause for a second, and a pause that ends the call is a transient failure
+    /// (#138): the DM would try again and the test see another failure than the one it asked for.
+    /// </summary>
+    public static string IdleTimeoutFor(string how) => how == "stalls" ? "00:00:01" : "00:01:00";
+
+    /// <summary>Every transient failure the DM retries once by itself, with its error code (needs <see cref="IdleTimeoutFor"/>).</summary>
     public static TheoryData<string, string> TransientFailures() => new()
     {
         { "http_500", "http_error" },
@@ -572,7 +588,7 @@ public sealed class FakeLlmServer : IAsyncDisposable
 
     /// <summary>
     /// Failures that would fail the same way again, so the DM does not retry them (<c>past_the_call_cap</c> needs a call cap of a few
-    /// seconds): a retry would only double the wait.
+    /// seconds and <see cref="IdleTimeoutFor"/>): a retry would only double the wait.
     /// </summary>
     public static TheoryData<string, string> DeterministicFailures() => new()
     {

@@ -103,6 +103,40 @@ public sealed class FeedTests : IDisposable
             < long.Parse(events[1].Id!, System.Globalization.CultureInfo.InvariantCulture));
     }
 
+    /// <summary>The tests' own reading of the stream: an event that never comes must leave a trace of what did (#138).</summary>
+    [Fact]
+    public async Task A_test_that_waits_in_vain_for_an_event_says_which_events_came_before()
+    {
+        var (id, _, alice, _, _, _) = await Table();
+        var first = await PostOk(alice, id, "one");
+        await PostOk(alice, id, "two" + new string('x', 500) + "THE-END");
+        await using var whole = await FeedStream.OpenAsync(alice, id);
+        await using var newest = await FeedStream.OpenAsync(alice, id, lastEventId: Id(first));
+
+        // Read first, so the short waits below are in vain however slowly the events come.
+        await whole.NextAsync(2);
+        await newest.NextAsync(1);
+
+        var two = await Assert.ThrowsAsync<TimeoutException>(() => whole.UntilAsync("dm_turn", TimeSpan.FromMilliseconds(200)));
+        var one = await Assert.ThrowsAsync<TimeoutException>(() => newest.UntilAsync("dm_turn", TimeSpan.FromMilliseconds(200)));
+
+        // A run of one type is one entry; a single event shows the start of its data.
+        const string At = @"\+\d+\.\d\ds";
+        Assert.Matches($@"^Waited in vain for dm_turn\. No event for 0\.2 s\. The stream brought {At} ping; {At} to {At} 2 x ooc; now it is {At}\.$", two.Message);
+        Assert.Matches($@" The stream brought {At} ping; {At} ooc \{{.*""two.*…; now it is {At}\.$", one.Message);
+        Assert.DoesNotContain("THE-END", one.Message);
+    }
+
+    [Fact]
+    public void What_a_stream_brought_is_told_by_its_newest_entries_and_how_many_were_left_out()
+    {
+        var read = Enumerable.Range(0, FeedStream.ListedEntries + 5).Select(i => (TimeSpan.FromSeconds(i), i % 2 == 0 ? "even" : "odd", $"#{i}")).ToList();
+
+        Assert.StartsWith("(5 earlier entries left out) +5.00s odd #5; +6.00s even #6; ", FeedStream.Describe(read));
+        Assert.EndsWith("; +34.00s even #34", FeedStream.Describe(read));
+        Assert.StartsWith("+5.00s odd #5; ", FeedStream.Describe(read[5..]));
+    }
+
     [Fact]
     public async Task A_new_connection_can_resume_with_after_and_the_Last_Event_ID_header_wins_over_it()
     {

@@ -13,12 +13,16 @@ namespace GhostQuillDM.Tests;
 /// </summary>
 public sealed class TurnFailureTests : IAsyncDisposable
 {
-    private readonly TestApp _app = new(settings: new Dictionary<string, string>
+    /// <summary>The app's settings, read when it starts (with its first client): no reply goes silent long enough to stall, unless a test says so first.</summary>
+    private readonly Dictionary<string, string> _settings = new()
     {
-        ["GhostQuill:LlmIdleTimeout"] = "00:00:01",
+        ["GhostQuill:LlmIdleTimeout"] = "00:01:00",
         ["GhostQuill:LlmCallTimeout"] = "00:00:03",
-    });
+    };
+    private readonly TestApp _app;
     private Table? _table;
+
+    public TurnFailureTests() => _app = new TestApp(settings: _settings);
 
     public async ValueTask DisposeAsync()
     {
@@ -43,6 +47,7 @@ public sealed class TurnFailureTests : IAsyncDisposable
     [MemberData(nameof(Failures))]
     public async Task A_failed_turn_is_recorded_with_its_error_everyone_sees_the_round_failed_and_the_host_can_start_it_again(string how, string code)
     {
+        _settings["GhostQuill:LlmIdleTimeout"] = IdleTimeoutFor(how);
         var table = _table = await Table.CreateAsync(_app, Sequence(Reply("The bible."), Reply("The opening."), Failing(how), Failing(how), Reply("Second try.")));
         await table.HostPlaysAsync();
         await table.StartOk();
