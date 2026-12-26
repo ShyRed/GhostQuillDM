@@ -411,6 +411,17 @@ public sealed class AdminFirstStepsTests : IDisposable
         Assert.Equal("#/admin/settings", LinkTo(tab, T("firstSteps.toSettings")));
     }
 
+    [Fact]
+    public async Task The_form_for_a_new_adventure_starts_in_its_title_also_with_the_note_about_a_provider()
+    {
+        await SignUpAdmin();
+
+        var tab = Open(NewAdventure);
+
+        AssertSaysWhatToDo(tab, admin: true);
+        Assert.Equal("title", tab.Run("return document.activeElement.attributes.name;"));
+    }
+
     // ---- Rights that go
 
     [Theory]
@@ -439,6 +450,37 @@ public sealed class AdminFirstStepsTests : IDisposable
         AssertSaysWhatToDo(tab, admin: false);
         tab.Hash = NewAdventure;
         AssertSaysWhatToDo(tab, admin: false);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Without_site_data_another_user_who_is_signed_in_by_now_gets_their_own_start_page(bool open)
+    {
+        await SignUpAdmin();
+        await AddUser("zoe");
+        // Nothing tells the admin's tab that somebody else has signed in.
+        var tab = Open(new SimulatedBrowser(_admin) { KeepsNoSiteData = true }, open ? "#/" : "#/account");
+        (await _admin.Login("zoe")).EnsureSuccessStatusCode();
+
+        if (open)
+        {
+            tab.PassMinute();
+        }
+        else
+        {
+            tab.Hash = "#/";
+        }
+
+        Assert.Contains(T("home.title", ("name", "zoe")), tab.Page);
+        Assert.Equal("", Steps(tab));
+        AssertSaysWhatToDo(tab, admin: false);
+        Assert.False(tab.Offers(T("nav.users")));
+        // Of the two start pages only hers is left.
+        tab.Run("requests.length = 0;");
+        tab.PassMinute();
+        Assert.Equal("1", tab.Run("return requests.filter((r) => r === 'GET /api/adventures').length;"));
+        Assert.Equal("1", tab.Run("return requests.filter((r) => r === 'GET /api/adventures/providers').length;"));
     }
 
     // ---- Hidden

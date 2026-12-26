@@ -5,7 +5,8 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// Going from screen to screen (wwwroot/js/app.js, spec §8): the page is no live region, so the focus goes to the new screen's heading, and a
-/// screen not visited before starts at its top. The real web UI in a <see cref="BrowserTab"/> against the real server.
+/// screen not visited before starts at its top; a form that is there to be typed into starts in its first field (#121). The real web UI in a
+/// <see cref="BrowserTab"/> against the real server.
 /// </summary>
 public sealed class NavigationTests : IAsyncLifetime
 {
@@ -74,8 +75,116 @@ public sealed class NavigationTests : IAsyncLifetime
         tab.Press("Sign out");
         tab.TellOtherTabs();
 
-        Assert.Equal("h1: Sign in", tab.Focused);
-        Assert.Equal("h1: Sign in", other.Focused);
+        Assert.Equal("username", Field(tab));
+        Assert.Equal("username", Field(other));
+    }
+
+    // ---- Forms that start in their first field (#121)
+
+    /// <summary>The name of the field with the focus, or what else has it.</summary>
+    private static string Field(BrowserTab tab) =>
+        tab.Run("const at = document.activeElement; return at ? at.attributes.name ?? at.attributes.id ?? at.tag : 'nothing';");
+
+    private static string Heading(BrowserTab tab) => tab.Run("return document.getElementById('app').querySelector('h1').textContent;");
+
+    private async Task<string> Link() => $"#/join/{(await _table.Alice.GetAdventure(_table.Id)).InviteCode}";
+
+    [Theory]
+    [InlineData("#/", "Sign in")]
+    [InlineData("#/register", "Register")]
+    [InlineData("link", "Sign in")]
+    [InlineData("link/register", "Register")]
+    public async Task The_sign_in_and_the_registration_start_in_the_user_name(string hash, string title)
+    {
+        var address = hash.Replace("link", await Link(), StringComparison.Ordinal);
+
+        // As the first page of the tab, and from another one.
+        using var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()), address);
+        Assert.Equal(title, Heading(tab));
+        Assert.Equal("username", Field(tab));
+
+        using var other = new BrowserTab(new SimulatedBrowser(_app.Browser()), title == "Sign in" ? "#/register" : "#/login");
+        other.Hash = address;
+        Assert.Equal(title, Heading(other));
+        Assert.Equal("username", Field(other));
+    }
+
+    [Theory]
+    [InlineData("#/adventures/new", "title")]
+    [InlineData("#/join", "code")]
+    [InlineData("builder", "name")]
+    public void Other_forms_that_are_there_to_be_typed_into_start_in_their_first_field_too(string hash, string field)
+    {
+        var address = hash == "builder" ? $"{Adventure}/characters/new" : hash;
+
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), address);
+        Assert.Equal(field, Field(tab));
+
+        tab.Hash = "#/account";
+        tab.Hash = address;
+        Assert.Equal(field, Field(tab));
+    }
+
+    [Fact]
+    public async Task The_form_of_a_sheet_starts_in_the_name_also_when_it_is_open_again()
+    {
+        var mira = (await _table.Bob.Characters(_table.Id)).Single(c => c.Name == "Mira");
+        (await _table.Bob.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Bob), $"{Adventure}/characters/{mira.Id}");
+
+        tab.Press("Edit character");
+        Assert.Equal("name", Field(tab));
+
+        tab.Type("concept", "A diver");
+        tab.Hash = "#/account";
+        tab.Hash = $"{Adventure}/characters/{mira.Id}";
+        Assert.Equal("A diver", tab.Value("concept"));
+        Assert.Equal("name", Field(tab));
+        ChangesTheLanguageWithoutTakingTheFocus(tab);
+    }
+
+    [Theory]
+    [InlineData("#/login", false)]
+    [InlineData("#/register", false)]
+    [InlineData("#/adventures/new", true)]
+    [InlineData("#/join", true)]
+    [InlineData("builder", true)]
+    public void A_change_of_the_language_leaves_the_focus_where_the_user_has_it(string hash, bool signedIn)
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(signedIn ? _table.Alice : _app.Browser()), hash == "builder" ? $"{Adventure}/characters/new" : hash);
+
+        ChangesTheLanguageWithoutTakingTheFocus(tab);
+    }
+
+    private static void ChangesTheLanguageWithoutTakingTheFocus(BrowserTab tab)
+    {
+        tab.Run("const lang = document.getElementById('lang'); lang.focus(); lang.value = 'de'; lang.dispatch('change');");
+
+        // Also not a moment later.
+        tab.Heard();
+        Assert.StartsWith("select: ", tab.Focused, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_user_who_is_quicker_than_the_first_page_keeps_the_focus()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()), "#/login", before: "document.getElementById('lang').focus();");
+
+        Assert.Equal("Sign in", Heading(tab));
+        Assert.Equal("lang", tab.Run("return document.activeElement === document.getElementById('lang') ? 'lang' : 'elsewhere';"));
+    }
+
+    [Fact]
+    public void What_is_typed_into_the_sign_in_stays_when_somebody_signs_out_in_another_tab()
+    {
+        var browser = new SimulatedBrowser(_app.Browser());
+        using var tab = new BrowserTab(browser, "#/login");
+        tab.Type("username", "ali").Run("named('password').focus();");
+
+        tab.Run("fire('storage', { key: 'gq.session', newValue: ':elsewhere' });");
+
+        Assert.Equal("ali", tab.Value("username"));
+        Assert.Equal("password", Field(tab));
     }
 
     [Fact]

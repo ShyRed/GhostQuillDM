@@ -72,7 +72,7 @@ export function joinView(app, invited = '') {
   // The invite has led here; from the next page on it is no longer waiting for the user. A sign-out leaves it for their next sign-in.
   form.cleanup = () => { if (app.me?.id === user.id && !inviteAt(location.hash.slice(1))) forgetInvite(user); };
   // With the code from a link there is nothing to type: the page starts at its heading.
-  if (!invited) setTimeout(() => code.focus());
+  if (!invited) form.firstField = code;
   return form;
 }
 

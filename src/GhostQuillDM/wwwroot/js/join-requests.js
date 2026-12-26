@@ -1,8 +1,8 @@
 // The join requests on the host's open page (#116, docs/spec.md §8). The adventure list, which the app asks for anyway, tells that they changed (how
 // many wait, and since when the newest) or that a place was taken or given up; only then is the adventure itself asked for.
 import { api } from './api.js';
-import { announce } from './dom.js';
-import { t } from './i18n.js';
+import { announce, holdView, message } from './dom.js';
+import { errorText, t } from './i18n.js';
 import { watchClosely } from './notify.js';
 
 let asked = 0;
@@ -29,35 +29,83 @@ const upToDate = ({ joinRequests, players, maxPlayers }, item) => joinRequests.l
   && players.length === item.playerCount && maxPlayers === item.maxPlayers;
 
 /**
- * Looks after the join requests on a page of the host's adventure `id` until the returned function is called. `shown()` is the adventure as the page
- * has it; when its join requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. `ended(error)` is
- * told when the session has ended: nothing is asked any more, and no request would show up.
+ * Looks after the join requests on a page of the host's adventure `id` until `stop()`. `shown()` is the adventure as the page has it; when its join
+ * requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. When the session has ended, `status` says
+ * so and nothing is asked any more, until the app finds the host signed in again (#120) or the server has answered the page: `goOn()`, which does
+ * nothing while the page is looking.
  */
-export function watchRequests(id, shown, take, ended) {
-  let stopped = false;
-  const unwatch = watchClosely(async (adventures) => {
+export function watchRequests(app, id, shown, take, status) {
+  let watching = false;
+  let unwatch = () => {};
+  let note = null;
+  // The adventure is not the host's in the list: deleted, or it is another user's list.
+  let missing = false;
+
+  async function look(adventures) {
     const item = adventures.find((a) => a.id === id);
-    if (item?.role !== 'host' || upToDate(shown(), item)) return;
+    if (item?.role !== 'host') {
+      // Asked once: for the same user, asking again would not bring it back.
+      if (!missing) app.lookAgain();
+      missing = true;
+      return;
+    }
+    missing = false;
+    sayIsIn();
+    if (upToDate(shown(), item)) return;
     let adventure;
     try {
       adventure = await askAdventure(id);
     } catch {
       return; // The next copy of the list tries again.
     }
-    if (stopped) return;
+    if (!watching) return;
     const { joinRequests, players, maxPlayers } = adventure;
     const known = new Set(shown().joinRequests.map((r) => r.userId));
     const names = joinRequests.filter((r) => !known.has(r.userId)).map((r) => r.username);
     take({ joinRequests, players, maxPlayers });
     if (names.length > 0) announce(t('setup.check.requests', { names: names.join(', ') }));
-  }, (error) => {
+  }
+
+  /** Takes away what `status` says about the session: the note, or a host action's own words, if it was refused before a check was. */
+  function sayIsIn() {
+    const over = [...status.childNodes].filter((said) => said === note || said.textContent === errorText('unauthorized'));
+    if (over.length > 0) holdView(status, () => over.forEach((said) => said.remove()));
+  }
+
+  function failed(error) {
     if (error.status !== 401 && error.status !== 403) return;
-    stop();
-    ended(error);
-  });
-  function stop() {
-    stopped = true;
+    pause();
+    app.ended = true;
+    note = message('error', errorText(error.code));
+    holdView(status, () => status.replaceChildren(note));
+  }
+
+  function start(atOnce) {
+    watching = true;
+    app.resume = resume;
+    unwatch = watchClosely(look, failed, { atOnce });
+  }
+
+  function pause() {
+    watching = false;
     unwatch();
   }
-  return stop;
+
+  function stop() {
+    pause();
+    if (app.resume !== resume) return;
+    app.resume = null;
+    app.ended = false;
+  }
+
+  /** The host is signed in. Starts anew even while watching: a check under way may be one from before, which the server refuses. */
+  function resume() {
+    pause();
+    app.ended = false;
+    sayIsIn();
+    start(true);
+  }
+
+  start(false);
+  return { stop, goOn: () => { if (!watching) resume(); } };
 }

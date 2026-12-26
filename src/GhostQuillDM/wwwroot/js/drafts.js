@@ -3,12 +3,16 @@
 // sessionStorage (per tab; without site data only the memory is left). Keys of an adventure's drafts start with its id, e.g. `12/settings/story` or
 // `12/characters/3/details`; others start with a word: `new-adventure`, and `admin/` for what only admins can save. Passwords and API keys
 // never go into a draft. They belong to one signed-in session of the browser: `gq.session` in localStorage changes whenever someone
-// signs out or another user signs in, and drafts of an older session are dropped, in every tab. A session that only expired leaves them.
+// signs out or another user signs in, and drafts of an older session are dropped, in every tab. A session that only expired leaves them; that its
+// user is back is told to the other tabs by `gq.signed-in`.
 import { announce, confirmButton, el } from './dom.js';
 import { errorText, t } from './i18n.js';
 
 const DRAFTS_KEY = 'gq.drafts';
 const SESSION_KEY = 'gq.session';
+// Changes whenever a tab lets somebody in: a sign-in, also of the same user after a session that only expired, a registration, a new password in
+// place of a temporary one, or an unlocked account.
+const SIGN_IN_KEY = 'gq.signed-in';
 // Attribute values and settings can be changed only until the adventure has started.
 const SETUP_ONLY = /^\d+\/(?:settings\/\w+|characters\/\d+\/attributes)$/;
 const OF_ADVENTURE = /^\d+\//;
@@ -130,10 +134,15 @@ export function dropEndedDrafts() {
   if (keptCopy()?.session !== read('localStorage', SESSION_KEY)) write('sessionStorage', DRAFTS_KEY, null);
 }
 
-/** At sign-out: drops every draft, in the browser's other tabs too. */
-export function endDrafts() {
+/** This tab's user is no longer the one who is signed in: drops their drafts, and keeps nothing until {@link startDrafts}. */
+export function leaveDrafts() {
   session = null;
   forget();
+}
+
+/** At sign-out: drops every draft, in the browser's other tabs too. */
+export function endDrafts() {
+  leaveDrafts();
   write('localStorage', SESSION_KEY, newSession(''));
 }
 
@@ -141,10 +150,17 @@ export function endDrafts() {
 export function onSessionChange(then) {
   window.addEventListener('storage', (event) => {
     if (event.key !== SESSION_KEY || event.newValue === session) return;
-    session = null;
-    forget();
+    leaveDrafts();
     then();
   });
+}
+
+/** Tells the browser's other tabs that somebody has been let in here. */
+export const tellSignIn = () => write('localStorage', SIGN_IN_KEY, String(Date.now()));
+
+/** Calls `then` when somebody has been let in in another tab. */
+export function onSignIn(then) {
+  window.addEventListener('storage', (event) => { if (event.key === SIGN_IN_KEY) then(); });
 }
 
 export const hasDraft = (key) => key in drafts;

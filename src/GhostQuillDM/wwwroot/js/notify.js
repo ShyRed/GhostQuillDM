@@ -303,11 +303,12 @@ export function watchList(listener) {
 
 /**
  * The same for a page that waits for somebody else (#116): the list is asked for every few seconds, but only while the tab can be seen; `failed`
- * is told when that fails. The copies are the same ones, so nothing else has to ask meanwhile.
+ * is told when that fails. `atOnce`: the first time now. The copies are the same ones, so nothing else has to ask meanwhile.
  */
-export function watchClosely(listener, failed) {
+export function watchClosely(listener, failed, { atOnce = false } = {}) {
   listeners.add(listener);
-  const { stop } = keepChecking(fetchList, failed);
+  const { check, stop } = keepChecking(fetchList, failed);
+  if (atOnce) check();
   return () => {
     listeners.delete(listener);
     stop();

@@ -157,7 +157,7 @@ export function startNotes(app, heading) {
     try {
       found = steps ? await lookAtSteps(app, own) : { provider: await hasProvider() };
     } catch (error) {
-      if (mine === looks && steps && error.status === 403 && await lostRights(app)) return look();
+      if (mine === looks && steps && error.status === 403 && await lostRights(app, user)) return look();
       // Else the next copy of the list tries again.
     }
     if (mine !== looks) return newest;
@@ -178,16 +178,10 @@ export function startNotes(app, heading) {
   return { node, update };
 }
 
-/** Whether the user is no longer an admin, although the page still took them for one; from now on it does not. */
-async function lostRights(app) {
-  try {
-    const me = await api('GET', '/api/auth/me');
-    if (me.id !== app.me?.id || me.isAdmin) return false;
-    app.me.isAdmin = false;
-    return true;
-  } catch {
-    return false;
-  }
+/** Whether the user is no longer an admin, although the page still took them for one. If it is another user by now, the app shows them their own screen. */
+async function lostRights(app, user) {
+  await app.lookAgain();
+  return app.me?.id === user.id && app.me.username === user.username && !isAdmin(app);
 }
 
 /**

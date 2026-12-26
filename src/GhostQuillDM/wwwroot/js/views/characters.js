@@ -222,7 +222,7 @@ export async function characterBuilderView(app, adventureId) {
       if (!refusedAt(fields, error, ERROR_AT)) status.replaceChildren(message('error', errorText(error.code)));
     }
   });
-  setTimeout(() => details.focus()); // after the router has attached the view
+  form.firstField = details;
   return form;
 }
 
@@ -326,11 +326,14 @@ export async function characterSheetView(app, adventureId, characterId) {
   async function showSaved(form, note) {
     const fresh = await characterSheetView(app, adventureId, characterId);
     form.replaceWith(fresh);
+    fresh.firstField?.focus();
     fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
   }
 
-  function open(form) {
-    root.replaceWith(form());
+  function open(make) {
+    const form = make();
+    root.replaceWith(form);
+    form.firstField?.focus();
   }
 
   /** Back to the sheet: unsaved changes stay, and the sheet says so. */
@@ -409,7 +412,7 @@ export async function characterSheetView(app, adventureId, characterId) {
       if (form.contains(focused)) focused.focus();
       if (!refusedAt(details.fields, failure, ERROR_AT)) formStatus.replaceChildren(message('error', errorText(failure.code)));
     });
-    setTimeout(() => details.focus());
+    form.firstField = details;
     return form;
   }
 
