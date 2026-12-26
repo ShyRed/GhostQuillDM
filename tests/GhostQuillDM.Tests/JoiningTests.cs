@@ -1043,6 +1043,97 @@ public sealed class JoiningTests : IAsyncLifetime
         Assert.Equal(T("home.title", ("name", "dave")), Greeting(tab));
     }
 
+    [Fact]
+    public void When_a_sign_in_that_did_not_last_overtakes_a_sign_out_the_sign_in_form_still_comes()
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        var tab = Open(browser, "#/account");
+        var other = Open(browser, "#/account");
+        AnswersLate(tab, AskedWho, times: 2);
+        other.Press(T("nav.logout")).TellOtherTabs();
+        Assert.Equal("", tab.Page);
+        // Somebody signed in, but is gone again before the server has answered.
+        tab.Run("fire('storage', { key: 'gq.signed-in', newValue: 'now' });");
+
+        tab.Run("late[1]();");
+        tab.Run("late[0]();");
+
+        Assert.Contains(T("auth.login.title"), tab.Page);
+        Assert.Equal("username", tab.Run("return document.activeElement.attributes.name;"));
+    }
+
+    [Fact]
+    public void A_page_that_was_still_loading_when_its_user_signed_out_elsewhere_never_appears()
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        var tab = Open(browser, "#/account");
+        var other = Open(browser, "#/account");
+        AnswersLate(tab, $"GET /api/adventures/{_table.Id}/codex");
+        tab.Hash = $"{Adventure}/codex";
+        tab.Run("hold = 'GET /api/auth/me';");
+        other.Press(T("nav.logout")).TellOtherTabs();
+        Assert.Equal("", tab.Page);
+
+        tab.Run("late[0]();");
+
+        Assert.Equal("", tab.Page);
+        Assert.Equal("GhostQuillDM", tab.Run("return document.title;"));
+        tab.Run("release();");
+        Assert.Contains(T("auth.login.title"), tab.Page);
+    }
+
+    [Fact]
+    public void An_answer_from_before_the_user_signed_out_here_does_not_sign_them_in_again()
+    {
+        var tab = Open("#/account");
+        AnswersLate(tab, AskedWho);
+        tab.Run("fire('storage', { key: 'gq.signed-in', newValue: 'now' });");
+        tab.Press(T("nav.logout"));
+        tab.Run("requests.length = 0;");
+
+        tab.Run("late[0]();");
+
+        // Not even until the server refuses what their page would ask for.
+        Assert.Equal("", tab.Run("return requests.join(', ');"));
+        Assert.Equal("#/login", tab.Hash);
+        Assert.Contains(T("auth.login.title"), tab.Page);
+    }
+
+    [Fact]
+    public void An_answer_from_before_the_user_signed_in_here_does_not_send_them_back_to_the_form()
+    {
+        var browser = new SimulatedBrowser(_table.Alice);
+        var tab = Open(browser, "#/account");
+        var other = Open(browser, "#/account");
+        AnswersLate(tab, AskedWho);
+        other.Press(T("nav.logout")).TellOtherTabs();
+        // The server takes its time to say that nobody is signed in; the user does not wait for it.
+        tab.Hash = "#/login";
+        tab.Type("username", "alice").Type("password", Api.Password).Press(T("auth.login.submit"));
+        Assert.Contains(T("adventures.title"), tab.Page);
+
+        tab.Run("late[0]();");
+
+        Assert.Contains(T("adventures.title"), tab.Page);
+        Assert.True(tab.Offers(T("nav.logout")));
+    }
+
+    [Fact]
+    public void A_start_page_that_is_still_loading_when_the_user_signs_out_asks_for_nothing_any_more()
+    {
+        var tab = Open("#/account");
+        AnswersLate(tab, AskedForTheList);
+        tab.Hash = "#/";
+        tab.Press(T("nav.logout"));
+
+        tab.Run("late[0]();");
+        tab.Run("requests.length = 0;");
+        tab.PassMinute();
+
+        Assert.Contains(T("auth.login.title"), tab.Page);
+        Assert.Equal("", tab.Run("return requests.join(', ');"));
+    }
+
     /// <summary>What the adventure list says to the user it is for.</summary>
     private static string Greeting(BrowserTab tab)
     {

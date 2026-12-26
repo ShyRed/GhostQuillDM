@@ -344,6 +344,63 @@ public sealed class AdminFirstStepsTests : IDisposable
     }
 
     [Fact]
+    public async Task What_a_look_finds_after_the_page_was_left_is_not_announced_on_the_next_one()
+    {
+        await SignUpAdmin();
+        await AddProvider();
+        await _admin.CreateAdventureOk();
+        var tab = Open();
+        Assert.Equal("done done next", Steps(tab));
+        await AddUser("bob");
+        HoldAnswer(tab, "/api/admin/users");
+        tab.PassMinute();
+        tab.Hash = "#/account";
+        tab.Heard();
+
+        tab.Run("late();");
+
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task A_look_that_another_one_has_overtaken_never_waits_for_itself()
+    {
+        await SignUpAdmin();
+        var tab = Open("#/account");
+
+        // Rights are gone: the first look asks who is signed in; meanwhile the second one is on its way, and its refusal is the last answer to arrive.
+        var ended = tab.Run("""
+            const { startNotes } = await import('./js/views/first-steps.js');
+            const answers = [];
+            globalThis.fetch = (url) => new Promise((resolve) => {
+              const answer = (status, body) => resolve({ status, ok: status < 400, headers: { get: () => 'application/json' }, json: async () => body });
+              if (url === '/api/admin/users') answers.push(() => answer(403, { error: 'forbidden' }));
+              else answer(200, url === '/api/auth/registration' ? { open: true } : []);
+            });
+            let known = null;
+            const app = { me: { id: 1, username: 'zoe', isAdmin: true }, lookAgain: () => new Promise((resolve) => { known = resolve; }) };
+            const moment = async () => { for (let i = 0; i < 50; i++) await null; };
+            const notes = startNotes(app, document.createElement('h1'));
+            const ends = [];
+            const look = () => notes.update([]).then(() => ends.push('done'), (error) => ends.push(String(error)));
+            look();
+            await moment();
+            answers[0]();
+            await moment();
+            look();
+            await moment();
+            app.me = { ...app.me, isAdmin: false };
+            known();
+            await moment();
+            answers[1]();
+            await moment();
+            return `${ends.join(', ')}; ${notes.node.querySelector('.no-provider') !== null}`;
+            """);
+
+        Assert.Equal("done, done; true", ended);
+    }
+
+    [Fact]
     public async Task A_note_about_a_missing_provider_that_goes_is_announced()
     {
         await SignUpAdmin();
