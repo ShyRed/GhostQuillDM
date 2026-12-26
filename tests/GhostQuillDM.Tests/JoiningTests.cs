@@ -753,6 +753,8 @@ public sealed class JoiningTests : IAsyncLifetime
         }
         tab.Type(started ? "bible" : "premise", "A caravan crosses");
         tab.Run($"named('{(started ? "bible" : "premise")}').focus(); globalThis.box = document.activeElement; scrollTo(0, 400);");
+        // As in a browser, a field that goes away with the cursor in it says that it was changed.
+        tab.Run("const app = document.getElementById('app'); const put = app.replaceChildren; app.replaceChildren = function (...nodes) { if (this.contains(box)) box.dispatch('change'); put.apply(this, nodes); };");
         await EndSession(_table.Alice);
         tab.PassSeconds();
         Assert.Contains(T("error.unauthorized"), tab.Page);

@@ -17,7 +17,7 @@ import { settingsView } from './views/settings.js';
 import { setupView } from './views/setup.js';
 import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
-import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
+import { dropEndedDrafts, endDrafts, hasSetupDraft, leaveDrafts, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
 import { STEPS } from './settings-draft.js';
 
 const main = document.getElementById('app');
@@ -79,6 +79,8 @@ const app = {
     } catch {
       this.me = null;
     }
+    // What stands there may be another user's.
+    clearPage();
     if (this.me) startDrafts(this.me);
     else dropEndedDrafts();
     followInvite();
@@ -242,6 +244,16 @@ async function render(navigated = false, fromTop = false) {
 }
 
 /**
+ * Takes the page of a user who is no longer the one signed in off the screen, before the next one's drafts begin: a browser tells a field that goes
+ * away with the cursor in it that it has changed, and its form would keep the text as a draft of theirs.
+ */
+function clearPage() {
+  app.current?.cleanup?.();
+  app.current = null;
+  main.replaceChildren();
+}
+
+/**
  * Somebody may be signed in again after the session of this tab has ended (#120): the page that stayed goes on for its user, and everybody else gets
  * their own screen, as does the sign-in form. Asks nothing while neither is on the screen, and changes nothing while nobody is signed in.
  */
@@ -256,6 +268,10 @@ async function lookAgain() {
   }
   if (!waits()) return;
   if (app.me?.id !== me.id || app.me.username !== me.username) {
+    if (app.me) {
+      leaveDrafts();
+      clearPage();
+    }
     await app.enter(me);
   } else if (isIn(me)) {
     app.me = me;

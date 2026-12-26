@@ -132,10 +132,15 @@ export function dropEndedDrafts() {
   if (keptCopy()?.session !== read('localStorage', SESSION_KEY)) write('sessionStorage', DRAFTS_KEY, null);
 }
 
-/** At sign-out: drops every draft, in the browser's other tabs too. */
-export function endDrafts() {
+/** This tab's user is no longer the one who is signed in: drops their drafts, and keeps nothing until {@link startDrafts}. */
+export function leaveDrafts() {
   session = null;
   forget();
+}
+
+/** At sign-out: drops every draft, in the browser's other tabs too. */
+export function endDrafts() {
+  leaveDrafts();
   write('localStorage', SESSION_KEY, newSession(''));
 }
 
@@ -143,8 +148,7 @@ export function endDrafts() {
 export function onSessionChange(then) {
   window.addEventListener('storage', (event) => {
     if (event.key !== SESSION_KEY || event.newValue === session) return;
-    session = null;
-    forget();
+    leaveDrafts();
     then();
   });
 }
