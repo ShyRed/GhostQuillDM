@@ -143,6 +143,25 @@ export function keyedRows(list, key, make, change = () => {}) {
   };
 }
 
+/**
+ * The parts of something that is brought up to date: the returned function gives the part `name`, made anew only when what it `shows` has changed; else
+ * `again(node)` brings it up to date.
+ */
+export function keptParts() {
+  const made = new Map();
+  return (name, shows, make, again = () => {}) => {
+    const now = JSON.stringify(shows);
+    const known = made.get(name);
+    if (known && known.shows === now) {
+      again(known.node);
+      return known.node;
+    }
+    const node = make();
+    made.set(name, { shows: now, node });
+    return node;
+  };
+}
+
 /** Changes `part` of the page; the box the user is writing in, if it is another part, stays where it is on the screen. */
 export function holdWriting(part, change) {
   const box = document.activeElement;

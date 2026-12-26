@@ -352,9 +352,9 @@ export function exportPanel(adventure) {
 /**
  * The host's early warning (#19): when this adventure, as it is (its settings, characters and NPCs, its bible at its full share), needs more context
  * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is. `way()` makes the
- * way to where the provider is chosen, if the page has one.
+ * way to where the provider is chosen, if the page has one; `change(alter)` changes the page without moving what the user is at.
  */
-export function contextWarning(id, way = () => null) {
+export function contextWarning(id, way = () => null, change = null) {
   const node = el('div', { 'aria-live': 'polite' });
   let asked = 0;
   let shown = '';
@@ -377,7 +377,9 @@ export function contextWarning(id, way = () => null) {
     const said = kind && message(kind, text);
     const link = kind && way();
     if (link) said.append(' ', link);
-    holdView(node, () => node.replaceChildren(...(said ? [said] : [])));
+    const put = () => node.replaceChildren(...(said ? [said] : []));
+    if (change) change(put);
+    else holdView(node, put);
   };
   node.check();
   return node;
@@ -405,19 +407,18 @@ export function usagePanel(id, told = () => {}) {
 /**
  * The campaign bible, the DM's secret plan. Hidden until the host asks for it, so a host who plays can stay surprised; nothing is
  * loaded before that. The same goes for unsaved changes to it: the panel only says that there are some. In Setup
- * there is one only after a start that failed at the opening: it is kept for the next one.
+ * there is one only after a start that failed at the opening: it is kept for the next one. `answers` is the page's {@link answerBar}.
  */
-export function biblePanel(adventure) {
+export function biblePanel(adventure, { status, show: say }) {
   const url = `/api/adventures/${adventure.id}/bible`;
   const key = `${adventure.id}/bible`;
   const body = el('div', { class: 'bible-body' });
-  const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
   const waiting = waitingDraft(key, () => load(edit));
   const section = el('section', { class: 'card bible' },
     el('h2', {}, t('bible.title')),
     el('p', { class: 'muted' }, t('bible.hint')),
-    waiting.node, status, body,
+    waiting.node, body,
     el('div', { class: 'actions' }, reveal));
 
   function hide() {
@@ -485,7 +486,7 @@ export function biblePanel(adventure) {
       save.disabled = false;
       if (!saved) return;
       show(saved);
-      status.replaceChildren(message('success', t('bible.saved')));
+      say(message('success', t('bible.saved')));
     });
     body.replaceChildren(form);
     waiting.hide();

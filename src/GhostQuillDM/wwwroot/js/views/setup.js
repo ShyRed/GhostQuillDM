@@ -1,5 +1,6 @@
 // The host's setup of an adventure in six steps with a checklist at the end (#99, ADR-0034, docs/spec.md §8). The steps only show the adventure's
 // Setup state in parts; any of them can be opened at any time. What is unsaved, and how it is saved, is in ../settings-draft.js.
+import { answerBar } from '../answers.js';
 import { api } from '../api.js';
 import { deadlineChoice, formatDuration } from '../deadline.js';
 import { el, holdFocus, holdView, keyedRows, message } from '../dom.js';
@@ -76,7 +77,8 @@ function checks({ app, id, adventure, characters, providers }) {
 export async function setupView(app, id, step, loaded = null) {
   const page = { app, id, step, ...(loaded ?? await loadAdventure(app, id)) };
   if (!isHostsSetup(page.adventure)) return adventureView(app, id, { loaded: page });
-  const status = el('div');
+  const answers = answerBar();
+  const { status } = answers;
   const content = el('div', { class: 'stack' });
   const list = stepList(page);
   const title = el('p', { class: 'setup-title' });
@@ -86,7 +88,8 @@ export async function setupView(app, id, step, loaded = null) {
     el('div', { class: 'setup-main stack' },
       el('div', { class: 'setup-head' }, title, saveState,
         el('a', { href: `#/adventures/${id}/feed` }, t('setup.chat'))),
-      status, content));
+      content),
+    answers.node);
   let form = null;
   // On the steps that show the join requests: their `node`, and `update(adventure)`.
   let requests = null;
@@ -96,6 +99,7 @@ export async function setupView(app, id, step, loaded = null) {
   let saves = 0;
   let left = false;
 
+  page.answers = answers;
   page.status = status;
   /** Whether the host is still on this page. While the next one loads this one stands, but what an answer brings is no longer for here. */
   page.isHere = () => {
@@ -158,7 +162,7 @@ export async function setupView(app, id, step, loaded = null) {
   page.reload = async (note = null) => {
     if (!(await page.load())) return false;
     page.show();
-    if (note) status.replaceChildren(note);
+    if (note) answers.show(note);
     focusHeading(content);
     return true;
   };
@@ -192,6 +196,7 @@ export async function setupView(app, id, step, loaded = null) {
   view.cleanup = () => {
     left = true;
     watch?.stop();
+    answers.stop();
     instead?.cleanup?.();
     if (!onScreen) return;
     document.title = 'GhostQuillDM';
@@ -355,7 +360,7 @@ function storyStep(page) {
     premise.node,
     el('div', { class: 'grid-2' }, el('div', {}, genre.node, genres.node), el('div', {}, tone.node, tones.node))], { helpers: [ideas, genres, tones] });
   // After a failed opening the next start uses the bible there is, so the host can read and edit it here.
-  return { ...shown, nodes: kept ? [...shown.nodes, biblePanel(page.adventure)] : shown.nodes };
+  return { ...shown, nodes: kept ? [...shown.nodes, biblePanel(page.adventure, page.answers)] : shown.nodes };
 }
 
 function boundariesStep(page) {

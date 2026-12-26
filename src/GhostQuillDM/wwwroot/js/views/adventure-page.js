@@ -1,8 +1,9 @@
 // The page of an adventure (docs/spec.md §8): for the host once it has started, for its players in any state. It is sorted by what matters now (#126):
 // what waits for the user, playing on, the group, and the rest folded. The host's setup is in setup.js, what both pages show in adventures.js.
+import { answerBar } from '../answers.js';
 import { api } from '../api.js';
 import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
-import { announce, confirmButton, el, field, focusLost, holdFocus, holdOneOf, holdView, message, place } from '../dom.js';
+import { announce, confirmButton, el, field, focusLost, holdFocus, holdOneOf, holdView, keptParts, message, place } from '../dom.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { isHostsSetup } from '../settings-draft.js';
@@ -27,7 +28,8 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   if (isHostsSetup(first.adventure)) return setupView(app, id, 'start', first);
   const isHost = first.adventure.role === 'host';
   const root = el('div', { class: 'adventure-page' });
-  const status = el('div');
+  const answers = answerBar();
+  const { status } = answers;
   const waiting = el('div', { class: 'waiting' });
   const playing = el('section', { class: 'card playing' });
   const group = groupPanel(app.me, run, status);
@@ -41,40 +43,59 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   let requests = null;
   let watch = null;
   let reloads = 0;
+  // Host actions under way.
+  let acting = 0;
   // The host's setup, once it stands here instead.
   let instead = null;
   let left = false;
 
-  async function reload(note) {
+  /** Asks for everything the page shows and brings it up to date, or puts the host's setup in its place; whether the page shows the answer. */
+  async function reload() {
     const mine = ++reloads;
     const fresh = await loadAdventure(app, id);
     // After two quick actions the page shows what the second one brings.
-    if (left || instead || mine !== reloads) return;
+    if (left || instead || mine !== reloads) return false;
     if (isHostsSetup(fresh.adventure)) {
       watch?.stop();
       const setup = await setupView(app, id, 'start', fresh);
-      if (left || instead) return;
+      if (left || instead) return false;
       instead = setup;
       root.replaceWith(instead);
       instead.shown?.();
-      return;
+      return false;
     }
-    change(() => {
-      show(fresh);
-      status.replaceChildren(...(note ? [message('success', note)] : []));
-    });
+    change(() => show(fresh));
     if (requests) watch?.goOn();
     else watch?.stop();
+    return true;
   }
 
   async function run(action, note) {
-    change(() => status.replaceChildren());
+    status.replaceChildren();
+    acting++;
     try {
       await action();
-      await reload(note);
+      if (await reload()) answers.show(message('success', note));
     } catch (error) {
-      change(() => status.replaceChildren(message('error', errorText(error.code))));
+      answers.show(message('error', errorText(error.code)));
+    } finally {
+      acting--;
     }
+  }
+
+  /**
+   * A place was taken or given up elsewhere (#130): the group, its characters and what waits are others too. A host action under way brings them anyway;
+   * if this fails, the page still has the old players, so the next copy of the adventure list leads here again.
+   */
+  async function followGroup() {
+    if (acting > 0) return;
+    try {
+      if (!(await reload())) return;
+    } catch {
+      return;
+    }
+    const { players, maxPlayers } = data.adventure;
+    announce(t('group.title', { count: players.length, max: maxPlayers }));
   }
 
   /**
@@ -125,19 +146,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     }
   }
 
-  const made = new Map();
-  /** The part `name`, made anew only when what it `shows` has changed; else `again(node)` brings it up to date. */
-  function once(name, shows, make, again = () => {}) {
-    const now = JSON.stringify(shows);
-    const known = made.get(name);
-    if (known?.shows === now) {
-      again(known.node);
-      return known.node;
-    }
-    const node = make();
-    made.set(name, { shows: now, node });
-    return node;
-  }
+  const once = keptParts();
 
   /** The way to the provider among the settings. */
   const chooseProvider = () => el('button', { type: 'button', class: 'link', onclick: () => folded.show('settings') }, t('waits.chooseProvider'));
@@ -221,7 +230,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       { unfolded: state === 'setup' })) };
     if (!isHost) return [settings];
     return [
-      { name: 'bible', node: once('bible', finished, () => folded.fold('bible', biblePanel(adventure), t('part.bible'), { draft: `${id}/bible` })) },
+      { name: 'bible', node: once('bible', finished, () => folded.fold('bible', biblePanel(adventure, answers), t('part.bible'), { draft: `${id}/bible` })) },
       ...(finished ? [] : [{ name: 'invite', node: once('invite', inviteCode, () => folded.fold('invite', invitePanel(adventure, run), t('part.invite'))) }]),
       settings,
       { name: 'usage', node: once('usage', null, () => foldedUsage(id, folded), (node) => node.refresh()) },
@@ -240,14 +249,13 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
     else requests = requestsPanel(adventure, run);
     if (!isHost || finished) context = null;
     else if (context) context.check();
-    else context = contextWarning(id, chooseProvider);
+    else context = contextWarning(id, chooseProvider, change);
     chapter?.refresh();
     place(waiting, waits(data));
     play(data);
     group.update(adventure, characters);
     parts = [
       { name: 'head', node: once('head', [adventure.title, adventure.state], () => pageHead(adventure)) },
-      { name: 'status', node: status },
       { name: 'waiting', node: waiting },
       // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
       ...(isHost && finished ? [{ name: 'export', node: once('export', finished, () => exportPanel(adventure)) }] : []),
@@ -255,7 +263,8 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       { name: 'group', node: group.node },
       ...rest(data),
     ];
-    place(root, parts.map((p) => p.node));
+    // The bar is no part: it stands on the screen, not on the page.
+    place(root, [...parts.map((p) => p.node), answers.node]);
   }
 
   show(first);
@@ -263,17 +272,20 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   root.shown = () => {
     if (!requests) return;
     // Only what waits changes: what the host is typing, the focus and what they were asked stay.
-    watch = watchRequests(app, id, () => data.adventure, (changes) => {
+    watch = watchRequests(app, id, () => data.adventure, ({ players, ...changes }) => {
+      const before = data.adventure.players;
       data = { ...data, adventure: { ...data.adventure, ...changes } };
       change(() => {
-        requests.update(data.adventure);
+        requests.update({ ...data.adventure, players });
         place(waiting, waits(data));
       });
+      if (JSON.stringify(players) !== JSON.stringify(before)) followGroup();
     }, status);
   };
   root.cleanup = () => {
     left = true;
     watch?.stop();
+    answers.stop();
     instead?.cleanup?.();
   };
   return root;
@@ -350,6 +362,7 @@ function chapterPart(id) {
   const body = el('div', { 'aria-live': 'polite' });
   const status = el('div');
   let shown = null;
+  let asked = 0;
   const show = (chapter) => {
     status.replaceChildren();
     if (JSON.stringify(chapter) === shown) return;
@@ -357,7 +370,8 @@ function chapterPart(id) {
     const facts = chapterFacts(chapter, async () => {
       status.replaceChildren();
       try {
-        show(await api('POST', `/api/adventures/${id}/chapter/end`));
+        // An answer about the chapter that was asked for before this one is there may still have it open.
+        show(await api('POST', `/api/adventures/${id}/chapter/end`).finally(() => { asked++; }));
       } catch (error) {
         status.replaceChildren(message('error', errorText(error.code)));
       }
@@ -366,7 +380,15 @@ function chapterPart(id) {
     holdView(body, () => holdFocus(body, heading, () => body.replaceChildren(...facts)));
   };
   const node = el('div', { class: 'play-part chapter-panel' }, heading, body, status);
-  node.refresh = () => api('GET', `/api/adventures/${id}/chapter`).then(show).catch((error) => status.replaceChildren(message('error', errorText(error.code))));
+  node.refresh = async () => {
+    const mine = ++asked;
+    try {
+      const chapter = await api('GET', `/api/adventures/${id}/chapter`);
+      if (mine === asked) show(chapter);
+    } catch (error) {
+      if (mine === asked) status.replaceChildren(message('error', errorText(error.code)));
+    }
+  };
   node.refresh();
   return node;
 }

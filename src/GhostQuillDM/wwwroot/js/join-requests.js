@@ -1,7 +1,7 @@
 // The join requests on the host's open page (#116, docs/spec.md §8). The adventure list, which the app asks for anyway, tells that they changed (how
 // many wait, and since when the newest) or that a place was taken or given up; only then is the adventure itself asked for.
 import { api } from './api.js';
-import { announce, holdView, message } from './dom.js';
+import { announce, message } from './dom.js';
 import { errorText, t } from './i18n.js';
 import { watchClosely } from './notify.js';
 
@@ -30,9 +30,9 @@ const upToDate = ({ joinRequests, players, maxPlayers }, item) => joinRequests.l
 
 /**
  * Looks after the join requests on a page of the host's adventure `id` until `stop()`. `shown()` is the adventure as the page has it; when its join
- * requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. When the session has ended, `status` says
- * so and nothing is asked any more, until the app finds the host signed in again (#120) or the server has answered the page: `goOn()`, which does
- * nothing while the page is looking.
+ * requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. When the session has ended, `status`, which
+ * lies over the page (answers.js), says so and nothing is asked any more, until the app finds the host signed in again (#120) or the server has
+ * answered the page: `goOn()`, which does nothing while the page is looking.
  */
 export function watchRequests(app, id, shown, take, status) {
   let watching = false;
@@ -68,8 +68,7 @@ export function watchRequests(app, id, shown, take, status) {
 
   /** Takes away what `status` says about the session: the note, or a host action's own words, if it was refused before a check was. */
   function sayIsIn() {
-    const over = [...status.childNodes].filter((said) => said === note || said.textContent === errorText('unauthorized'));
-    if (over.length > 0) holdView(status, () => over.forEach((said) => said.remove()));
+    for (const said of [...status.childNodes]) if (said === note || said.textContent === errorText('unauthorized')) said.remove();
   }
 
   function failed(error) {
@@ -77,7 +76,7 @@ export function watchRequests(app, id, shown, take, status) {
     pause();
     app.ended = true;
     note = message('error', errorText(error.code));
-    holdView(status, () => status.replaceChildren(note));
+    status.replaceChildren(note);
   }
 
   function start(atOnce) {
