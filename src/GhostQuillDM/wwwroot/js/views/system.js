@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatDate, language, t } from '../i18n.js';
+import { dataTable } from '../table.js';
 import { callLogSection } from './calls.js';
 
 export async function systemView() {
@@ -15,12 +16,11 @@ export async function systemView() {
       el('dt', {}, t('system.aot')), el('dd', {}, yesNo(report.nativeAot)),
       el('dt', {}, t('system.invariant')), el('dd', {}, yesNo(report.invariantGlobalization)),
       el('dt', {}, t('system.sqlite')), el('dd', {}, report.sqliteVersion)),
-    el('div', { class: 'table-wrap' }, el('table', { class: 'table' },
-      el('thead', {}, el('tr', {}, el('th', {}, t('system.check')), el('th', {}, t('system.result')))),
-      el('tbody', {}, report.checks.map((c) => el('tr', {},
-        el('td', { class: 'mono' }, c.name),
-        el('td', {}, el('span', { class: `badge ${c.passed ? 'badge-active' : 'badge-locked'}` },
-          c.passed ? t('system.passed') : t('system.failed')), c.detail ? ` ${c.detail}` : '')))))),
+    dataTable([{ name: t('system.check'), class: 'mono' }, t('system.result')], report.checks.map((c) => [
+      c.name,
+      [el('span', { class: `badge ${c.passed ? 'badge-active' : 'badge-locked'}` }, c.passed ? t('system.passed') : t('system.failed')),
+        c.detail ? ` ${c.detail}` : ''],
+    ])),
     await callLogSection(),
     await backupsSection());
 }

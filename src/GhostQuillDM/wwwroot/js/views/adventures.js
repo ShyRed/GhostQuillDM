@@ -8,6 +8,7 @@ import { askAdventure, newestOf } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
+import { dataTable } from '../table.js';
 import { settleCharacterDrafts } from './characters.js';
 import { noProviderNote, startNotes } from './first-steps.js';
 import { failedJobsSection } from './jobs.js';
@@ -574,7 +575,7 @@ export function adminAdventureRows(adventures, state, sort) {
 /** Admins: every adventure on the server, with its last activity, token totals and given-up work, its call log, memory, export (#26) and delete. */
 export async function adminAdventuresView() {
   const status = el('div');
-  const host = el('div', { class: 'table-wrap' });
+  const host = el('div');
   const jobs = failedJobsSection(() => load());
   let adventures = [];
 
@@ -602,21 +603,18 @@ export async function adminAdventuresView() {
       host.replaceChildren(el('p', { class: 'muted' }, t('adventures.adminNoneInState')));
       return;
     }
-    host.replaceChildren(el('table', { class: 'table' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, t('adventures.field.title')), el('th', {}, t('adventures.host')), el('th', {}, t('users.status')),
-        el('th', {}, t('adventures.playersShort')), el('th', {}, t('adventures.lastActivity')), el('th', { class: 'num' }, t('usage.tokensColumn')),
-        el('th', {}, t('adventures.created')), el('th', {}, t('users.actions')))),
-      el('tbody', {}, shown.map((a) => el('tr', {},
-        el('td', {}, a.title, ' ', failedBadge(a)),
-        el('td', {}, a.hostName),
-        el('td', {}, badge('state', t(`adventures.state.${a.state}`))),
-        el('td', {}, String(a.playerCount)),
-        el('td', {}, formatDate(a.lastActivityAt)),
-        el('td', { class: 'num' }, usageDetails(a.usage)),
-        el('td', {}, formatDate(a.createdAt)),
-        el('td', { class: 'row-actions' },
-          el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
+    host.replaceChildren(dataTable(
+      [t('adventures.field.title'), t('adventures.host'), t('users.status'), t('adventures.playersShort'), t('adventures.lastActivity'),
+        { name: t('usage.tokensColumn'), class: 'num' }, t('adventures.created'), { name: t('users.actions'), class: 'table-actions' }],
+      shown.map((a) => [
+        [a.title, ' ', failedBadge(a)],
+        a.hostName,
+        badge('state', t(`adventures.state.${a.state}`)),
+        String(a.playerCount),
+        formatDate(a.lastActivityAt),
+        usageDetails(a.usage),
+        formatDate(a.createdAt),
+        [el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/calls` }, t('calls.open')),
           el('a', { class: 'btn btn-small', href: `#/admin/adventures/${a.id}/memory` }, t('memory.open')),
           exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/markdown`, t('export.storyShort'), status),
           exportLink('btn btn-small', `/api/admin/adventures/${a.id}/export/json`, t('export.dataShort'), status),
@@ -624,7 +622,8 @@ export async function adminAdventuresView() {
           confirmButton(t('common.delete'), t('common.confirmDelete'), async () => {
             try { await api('DELETE', `/api/admin/adventures/${a.id}`); await load(); await jobs.load(); }
             catch (error) { status.replaceChildren(message('error', errorText(error.code))); }
-          })))))));
+          })],
+      ])));
   }
 
   async function load() {

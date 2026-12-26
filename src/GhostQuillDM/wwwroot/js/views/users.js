@@ -1,10 +1,11 @@
 import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { errorText, formatDate, t } from '../i18n.js';
+import { dataTable } from '../table.js';
 
 export async function usersView(app) {
   const status = el('div');
-  const tableHost = el('div', { class: 'table-wrap' });
+  const tableHost = el('div');
 
   async function run(action, after) {
     status.replaceChildren();
@@ -45,16 +46,15 @@ export async function usersView(app) {
 
   async function load() {
     const users = await api('GET', '/api/admin/users');
-    tableHost.replaceChildren(el('table', { class: 'table' },
-      el('thead', {}, el('tr', {},
-        el('th', {}, t('auth.username')), el('th', {}, t('users.role')), el('th', {}, t('users.status')),
-        el('th', {}, t('users.created')), el('th', {}, t('users.actions')))),
-      el('tbody', {}, users.map((user) => el('tr', {},
-        el('td', {}, user.username, user.id === app.me.id ? el('span', { class: 'muted' }, ` (${t('users.you')})`) : null),
-        el('td', {}, user.isAdmin ? t('users.admin') : t('users.player')),
-        el('td', {}, el('span', { class: `badge badge-${user.status}` }, t(`users.status.${user.status}`))),
-        el('td', {}, formatDate(user.createdAt)),
-        el('td', { class: 'row-actions' }, actionsFor(user)))))));
+    tableHost.replaceChildren(dataTable(
+      [t('auth.username'), t('users.role'), t('users.status'), t('users.created'), { name: t('users.actions'), class: 'table-actions' }],
+      users.map((user) => [
+        [user.username, user.id === app.me.id ? el('span', { class: 'muted' }, ` (${t('users.you')})`) : null],
+        user.isAdmin ? t('users.admin') : t('users.player'),
+        el('span', { class: `badge badge-${user.status}` }, t(`users.status.${user.status}`)),
+        formatDate(user.createdAt),
+        actionsFor(user),
+      ])));
   }
 
   await load();

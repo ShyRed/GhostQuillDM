@@ -226,10 +226,34 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .table-wrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .table th, .table td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
-.table th { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
-.table tr:last-child td { border-bottom: 0; }
+.table thead th { font-size: 0.85rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.table tbody th { font-weight: 400; }
+.table tbody tr:last-child > * { border-bottom: 0; }
 .table .num, .facts .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.row-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.row-actions, .table-actions > .cell { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.table .table-actions { vertical-align: top; }
+/* On a narrow screen (a phone, also in landscape, or a page enlarged to 400 %) each row is a card (table.js): its values one below the other, each beside
+   its column's name, then the buttons. The heading row stays there for screen readers. */
+@media (max-width: 960px) {
+  .table-wrap { overflow-x: visible; }
+  .table { display: block; position: relative; background: none; border: 0; }
+  .table thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .table tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 0.75rem; align-items: start; }
+  .table tbody tr { display: block; padding: 0.6rem 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+  .table tbody :is(th, td) {
+    display: grid; grid-template-columns: minmax(0, min(40%, 11rem)) minmax(0, 1fr); gap: 0 0.75rem; align-items: baseline;
+    padding: 0.3rem 0; border: 0; overflow-wrap: anywhere;
+  }
+  .table tbody .num { text-align: left; white-space: normal; }
+  .table tbody th .cell { font-weight: 600; }
+  .table tbody :is(th, td)::before { font: 600 0.85rem/1.4 var(--font); color: var(--muted); word-break: normal; content: attr(data-label); content: attr(data-label) / ""; }
+  .table tbody .table-actions { display: block; margin-top: 0.4rem; padding: 0.75rem 0 0.35rem; border-top: 1px solid var(--border); }
+  .table tbody .table-actions::before, .table tbody .table-actions:has(.cell:empty) { display: none; }
+  .table-actions > .cell { gap: 0.5rem; }
+  .table .btn, .table .badge-button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding-inline: 0.9rem; }
+  .table summary { padding-block: 0.625rem; }
+  .table .usage-details .usage { min-width: 0; }
+}
 
 .badge { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.55rem; border-radius: 999px; background: var(--surface-2); }
 .badge-active { color: var(--success); }
@@ -251,6 +275,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .error-detail { white-space: pre-wrap; font: 0.85rem var(--mono); color: var(--muted); margin: 0.5rem 0 0; }
 
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1.25rem; margin: 0; }
+@media (max-width: 960px) { .facts { grid-template-columns: fit-content(55%) minmax(0, 1fr); overflow-wrap: anywhere; } }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; }
 
