@@ -67,8 +67,9 @@ public sealed class StoryPanelTests : IDisposable
           focus() {}
         }
         globalThis.Node = Node;
-        globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data), body: { scrollHeight: 0 } };
+        globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data) };
         document.documentElement = new Element('html');
+        document.body = new Element('body');
         globalThis.window = { innerHeight: 0, scrollY: 0 };
         globalThis.requestAnimationFrame = (callback) => { callback(); return 1; };
         globalThis.cancelAnimationFrame = () => {};
