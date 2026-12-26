@@ -304,8 +304,8 @@ a.adventure-title:hover { color: var(--accent); }
 .build-first { border-left: 4px solid var(--accent); }
 
 /* The adventure's page, sorted by what matters now (#126) */
-/* Nothing to say takes no room; the boxes keep their place, as the page asks where they are. */
-.adventure-page > div:empty { margin-top: -1rem; }
+/* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is. */
+.adventure-page > :not(:first-child, :empty) { margin-top: 1rem; }
 .waiting { display: grid; gap: 0.75rem; }
 .waiting > *, .play-part > :last-child { margin-bottom: 0; }
 .msg .link { color: var(--accent); text-decoration: underline; padding: 0; text-align: left; }
@@ -315,7 +315,7 @@ a.adventure-title:hover { color: var(--accent); }
 .playing > .actions + p { margin: 0.75rem 0 0; }
 /* A folded part: its heading, and beside or below it what is inside */
 .part { padding-block: 0; }
-.part + .part { margin-top: -0.4rem; }
+.adventure-page > .part + .part { margin-top: 0.6rem; }
 .part > details > summary { cursor: pointer; padding: 0.8rem 0; overflow-wrap: anywhere; }
 .part > details > summary h2 { display: inline; font-size: 1.1rem; margin: 0; }
 .part-line { display: block; color: var(--muted); font-size: 0.88rem; margin-top: 0.15rem; }

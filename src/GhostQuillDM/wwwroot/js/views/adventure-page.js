@@ -26,7 +26,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
   const first = loaded ?? await loadAdventure(app, id);
   if (isHostsSetup(first.adventure)) return setupView(app, id, 'start', first);
   const isHost = first.adventure.role === 'host';
-  const root = el('div', { class: 'stack adventure-page' });
+  const root = el('div', { class: 'adventure-page' });
   const status = el('div');
   const waiting = el('div', { class: 'waiting' });
   const playing = el('section', { class: 'card playing' });
