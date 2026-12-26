@@ -1167,7 +1167,7 @@
   "adventures.needsCharacter": "You need a character: build one now",
   "characters.buildFirstTitle": "You need a character",
   "characters.buildFirst": "You are one of the players, but there is nobody to play yet. Build your character to take part.",
-  "noProvider.text": "There is no provider yet, the AI model that plays the DM. Without one no adventure can start.",
+  "noProvider.text": "There is no provider yet. That is the AI model that plays the DM, and without one no adventure can start.",
   "noProvider.add": "Add a provider",
   "noProvider.ask": "Ask an admin to set one up.",
   "firstSteps.title": "First steps",
