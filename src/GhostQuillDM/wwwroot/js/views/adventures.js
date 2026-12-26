@@ -89,7 +89,7 @@ export function notificationToggle() {
       state = notificationState();
     }
     show(state);
-    if (NOTES[state]) announce(t(NOTES[state]));
+    if (NOTES[state]) announce(t(NOTES[state]), note);
   });
   return el('div', { class: 'notify-toggle' },
     el('label', { class: 'check' }, box, el('span', {}, t('notify.toggle'))),
@@ -519,7 +519,7 @@ export function invitePanel(adventure, run) {
   const status = el('p', { class: 'hint' });
   const copy = (label, text, shownIn) => el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
     status.textContent = t(await copyText(text, shownIn) ? 'adventures.copied' : 'kept.copyFailed');
-    announce(status.textContent);
+    announce(status.textContent, status);
   } }, t(label));
   return el('section', { class: 'card invite' },
     el('h2', {}, t('adventures.inviteTitle')),

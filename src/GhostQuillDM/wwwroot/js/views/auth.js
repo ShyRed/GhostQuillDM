@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { announce, el, field, message } from '../dom.js';
+import { el, field, message } from '../dom.js';
 import { tellSignIn } from '../drafts.js';
 import { errorText, language, t } from '../i18n.js';
 import { inviteUrl } from '../invite.js';
@@ -81,7 +81,7 @@ export function pendingView(app, invited = false) {
     say('');
     if (me.status !== 'active') return;
     left = true;
-    announce(t('pending.unlocked'));
+    app.sayNext(t('pending.unlocked'));
     await app.signedIn(me);
   }
 
@@ -139,10 +139,12 @@ export function passwordForm(app, { forced = false } = {}) {
     try {
       await api('POST', '/api/auth/password', { currentPassword: current.value, newPassword: next.value });
       form.reset();
-      status.replaceChildren(message('success', t('password.changed')));
       if (forced) {
+        app.sayNext(t('password.changed'));
         tellSignIn();
         await app.refresh();
+      } else {
+        status.replaceChildren(message('success', t('password.changed')));
       }
     } catch (error) {
       status.replaceChildren(message('error', errorText(error.code)));

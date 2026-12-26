@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, focusLost, message } from './dom.js';
+import { announce, el, focusLost, message, pageIs } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { joinView } from './views/joining.js';
@@ -26,6 +26,11 @@ const app = {
   resume: null,
   ended: false,
 
+  /** The next page that is shown announces `text`, for what leads there by itself; if it is still this user's. */
+  sayNext(text) {
+    next = { text, me: this.me };
+  },
+
   /** Asks who is signed in and shows the screen for them; `navigated`: see {@link render}. */
   refresh(navigated = true) {
     return askWho({ show: true, navigated });
@@ -51,6 +56,11 @@ const app = {
     await render(true);
   },
 };
+
+// What the next page is to announce, and for whom.
+let next = null;
+// Whose page is on the screen, and its address: what was announced on it stays while it is shown again, as in another language.
+let shownFor = null;
 
 const isIn = (me) => me?.status === 'active' && !me.mustChangePassword;
 
@@ -197,19 +207,26 @@ async function render(navigated = false) {
   app.current = view;
   main.replaceChildren(view);
   showTitle(view);
+  const here = `${app.me?.id} ${app.me?.username} ${route()}`;
+  pageIs(view, here !== shownFor);
+  shownFor = here;
   if (view.area) markNav();
   view.shown?.();
   const place = isPage ? placeHere() : 0;
   const anew = navigated || seq === 1;
   if (anew) window.scrollTo(0, 0);
   focusStart(view, navigated === true, seq === 1);
+  const said = next;
+  next = null;
+  if (said?.me && app.me && isSame(said.me, app.me)) announce(said.text);
   // After the focus, as the browser scrolls to a field that gets it.
   if (anew && !view.opensAtTop && place > 0) returnTo(place, main);
 }
 
 /**
  * Takes the page off the screen, before the drafts of another user begin: a browser tells a field that goes away with the cursor in it that it has
- * changed, and its form would keep the text as a draft of theirs. Its title goes with it. A page still on its way no longer gets there either.
+ * changed, and its form would keep the text as a draft of theirs. Its title and what was announced go with it. A page still on its way no longer gets
+ * there either.
  */
 function clearPage() {
   renderSeq++;
@@ -218,6 +235,7 @@ function clearPage() {
   keepPlace();
   main.replaceChildren();
   showTitle();
+  pageIs(null);
 }
 
 /** Shows the screen for `me`, who is signed in now, or for nobody. */

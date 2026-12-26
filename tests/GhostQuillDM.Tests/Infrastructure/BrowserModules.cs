@@ -29,6 +29,7 @@ public static class BrowserModules
           }
         }
         globalThis.Node = Node;
+        globalThis.queueMicrotask ??= (callback) => { Promise.resolve().then(callback); };
         globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data) };
         globalThis.window = { addEventListener() {}, removeEventListener() {} };
         """;

@@ -34,7 +34,7 @@ export function joinView(app, invited = '') {
     if (error.code === 'already_joined') {
       const item = await fetchList().then((list) => list.find((a) => a.id === error.adventureId), () => null);
       const says = item ? t(item.role === 'host' ? 'join.yours' : 'join.already', { title: item.title }) : errorText(error.code);
-      announce(says);
+      announce(says, form);
       status.replaceChildren(el('div', { class: 'msg msg-info' }, el('p', {}, says),
         el('div', { class: 'actions' },
           item?.needsCharacter ? el('a', { class: 'btn btn-small btn-primary', href: builderUrl(error.adventureId) }, t('characters.build')) : null,
@@ -114,7 +114,7 @@ export async function waitingView(app, id) {
     }
     end();
     if (item) {
-      if (title !== null) announce(t('join.letIn', { title }));
+      if (title !== null) app.sayNext(t('join.letIn', { title }));
       location.replace(item.needsCharacter ? builderUrl(id) : `#/adventures/${id}`);
       return;
     }
@@ -122,7 +122,8 @@ export async function waitingView(app, id) {
     heading.textContent = t('join.overTitle');
     titled(view, t('join.overTitle'));
     body.textContent = title === null ? t('join.notWaiting') : t('join.declined', { title });
-    announce(body.textContent);
+    // What is said before the page is there would go with the one before.
+    if (view.isConnected) announce(body.textContent);
     note.remove();
     view.querySelector('.hint').remove();
     actions.prepend(el('a', { class: 'btn', href: '#/join' }, t('adventures.join')));
@@ -145,7 +146,10 @@ export async function waitingView(app, id) {
     if (error.status === 401 || error.status === 403) throw error;
     failed(error);
   }
-  view.shown = () => { if (!over) stop = watchClosely(take, failed); };
+  view.shown = () => {
+    if (!over) stop = watchClosely(take, failed);
+    else if (location.hash === here) announce(body.textContent);
+  };
   view.cleanup = end;
   return view;
 }

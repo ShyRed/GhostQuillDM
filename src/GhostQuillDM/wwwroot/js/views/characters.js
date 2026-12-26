@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { confirmButton, el, message } from '../dom.js';
+import { confirmButton, el, holdFocus, message } from '../dom.js';
 import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, refusedAt, textField } from '../fields.js';
 import { errorText, plural, t } from '../i18n.js';
@@ -75,11 +75,12 @@ export function charactersPanel(adventure, characters, me, run) {
   // The host takes a place with their character.
   const build = mine ? null : el('div', { class: 'actions' }, el('a', { class: 'btn btn-primary', href: builderUrl(adventure.id) }, t('characters.build')));
   const place = mine ? null : el('small', { class: 'hint' });
+  const heading = el('h2', {}, t('characters.title'));
   function update(now) {
     if (mine) return;
     const { players, maxPlayers, maxPlayersLimit } = now;
     const full = players.length >= maxPlayers;
-    build.hidden = full;
+    holdFocus(build, heading, () => { build.hidden = full; });
     place.textContent = full ? {
       raise: t('characters.hostFullHint'),
       ceiling: plural('characters.hostFullAtCeiling', maxPlayersLimit, { max: maxPlayersLimit }),
@@ -88,7 +89,7 @@ export function charactersPanel(adventure, characters, me, run) {
   }
   update(adventure);
   const node = el('section', { class: 'card' },
-    el('h2', {}, t('characters.title')),
+    heading,
     characters.length === 0
       ? el('p', { class: 'muted' }, t('characters.none'))
       : el('ul', { class: 'people character-list' }, characters.map((c) => el('li', {},

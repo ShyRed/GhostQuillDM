@@ -1,6 +1,6 @@
 // Where a long page says how an action went (#130, docs/spec.md §8): in a bar at the lower edge of the screen, as what was pressed may stand anywhere on
 // the page, or be gone by then. It lies over the page and moves nothing.
-import { el, headerEdge, message } from './dom.js';
+import { announce, el, headerEdge, message } from './dom.js';
 import { errorText, t } from './i18n.js';
 
 // Long enough for a line to be read. An error stays: until the next action, or until it is closed.
@@ -70,8 +70,11 @@ export function answerBar() {
     return {
       worked(text) {
         signedIn();
+        if (errors !== before && answer?.isConnected) {
+          announce(text);
+          return;
+        }
         const line = message('success', text);
-        if (errors !== before && answer?.isConnected) return;
         show(line);
         setTimeout(() => {
           if (node.contains(document.activeElement)) overdue = line;

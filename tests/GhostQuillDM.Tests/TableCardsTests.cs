@@ -312,6 +312,110 @@ public sealed partial class TableCardsTests : IDisposable
         Assert.Equal("", Note("noor"));
     }
 
+    /// <summary>How often the temporary password for mira is anywhere on the page, and in the line for screen readers.</summary>
+    private string Passwords(BrowserTab tab) => tab.Run($$"""
+        const text = {{JsonSerializer.Serialize(_texts["users.tempPassword"].Split("{password}")[0].Replace("{name}", "mira", StringComparison.Ordinal))}};
+        const all = (n) => [n, ...(n.childNodes ?? []).flatMap(all)];
+        const count = (id) => all(document.getElementById(id)).filter((n) => n.data?.includes(text)).length;
+        return `${count('app')} shown, ${count('announcer')} announced`;
+        """);
+
+    [Theory]
+    [InlineData("location.hash = '#/account'; fire('hashchange');")]
+    [InlineData("press('Menu'); press('Sign out');")]
+    public async Task A_temporary_password_goes_with_the_page_for_screen_readers_too(string leave)
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        Act(tab, "Reset password");
+        Assert.Equal("1 shown, 1 announced", Passwords(tab));
+
+        tab.Run(leave);
+
+        Assert.Equal("0 shown, 0 announced", Passwords(tab));
+    }
+
+    /// <summary>Resets the password of mira; the server's answer comes only at release().</summary>
+    private static async Task ResetLate(BrowserTab tab, HttpClient admin)
+    {
+        var mira = (await admin.GetFromJsonAsync<List<Me>>("/api/admin/users"))!.Single(user => user.Username == "mira");
+        tab.Run($"hold = 'POST /api/admin/users/{mira.Id}/reset-password';");
+        Act(tab, "Reset password");
+    }
+
+    /// <summary>A script: the page that is loading gets its answers only at go(); go(1) answers all but the first question since.</summary>
+    private const string Stuck = """
+        const real = fetch;
+        const waiting = [];
+        globalThis.fetch = (url, init) => ((init?.method ?? 'GET') === 'GET' && url.startsWith('/api/') ? new Promise((resolve) => { waiting.push(() => resolve(real(url, init))); }) : real(url, init));
+        globalThis.go = (from = 0) => { if (from === 0) globalThis.fetch = real; for (const next of waiting.splice(from)) next(); };
+        """;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the next page is still loading when the answer comes
+    public async Task A_temporary_password_that_comes_after_the_page_was_left_is_neither_shown_nor_announced(bool loading)
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        await ResetLate(tab, _admin);
+
+        if (loading) tab.Run(Stuck);
+        tab.Hash = "#/admin/settings";
+        tab.Run("release();");
+        if (loading)
+        {
+            // The page that was left is still on the screen, and gets its list.
+            tab.Run("go(1);");
+            Assert.Equal("h1: Users", tab.Run("const { tag, textContent } = document.getElementById('app').querySelector('h1'); return `${tag}: ${textContent}`;"));
+            Assert.Equal("0 shown, 0 announced", Passwords(tab));
+            tab.Run("go();");
+        }
+
+        Assert.Equal("h1: Server settings", tab.Focused);
+        Assert.Equal("0 shown, 0 announced", Passwords(tab));
+        tab.Hash = "#/admin/users";
+        Assert.Equal("0 shown, 0 announced", Passwords(tab));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the page is still loading in the other language when the answer comes
+    public async Task A_temporary_password_that_comes_after_a_change_of_the_language_is_shown_and_announced_once(bool loading)
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        await ResetLate(tab, _admin);
+
+        if (loading) tab.Run(Stuck);
+        tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+        tab.Run("release();");
+        if (loading) tab.Run("go();");
+
+        _texts = (await _admin.GetFromJsonAsync<Dictionary<string, string>>("/i18n/de.json"))!;
+        Assert.Equal("1 shown, 1 announced", Passwords(tab));
+        Act(tab, _texts["common.close"]);
+        Assert.StartsWith("0 shown", Passwords(tab), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Of_two_resets_only_the_password_that_counts_is_told()
+    {
+        await Fill("en");
+        var tab = Open("#/admin/users");
+        // Pressed twice before the server has answered: that is one reset.
+        await ResetLate(tab, _admin);
+        tab.Run("requests.length = 0;");
+        Act(tab, "Reset password").Run("release();");
+        Assert.DoesNotContain("reset-password", tab.Run("return requests.join();"), StringComparison.Ordinal);
+        Assert.Equal("1 shown, 1 announced", Passwords(tab));
+
+        // And once more: the one before is no longer valid.
+        Act(tab, "Reset password");
+        Assert.Equal("1 shown, 1 announced", Passwords(tab));
+        Assert.Equal("true", tab.Run("return document.getElementById('app').textContent.includes(document.getElementById('announcer').textContent);"));
+    }
+
     [Fact]
     public async Task A_temporary_password_is_shown_even_if_the_list_cannot_be_loaded_again()
     {

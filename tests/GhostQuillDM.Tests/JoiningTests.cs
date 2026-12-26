@@ -740,6 +740,26 @@ public sealed class JoiningTests : IAsyncLifetime
         Assert.Equal(asked, Requests(running, $"GET /api/adventures/{_table.Id}"));
     }
 
+    [Fact]
+    public async Task When_the_last_place_is_taken_elsewhere_the_focus_on_the_way_to_the_hosts_character_goes_to_its_heading()
+    {
+        var max = (await _table.Alice.GetAdventure(_table.Id)).MaxPlayers;
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { maxPlayers = new { from = max, to = 2 } })).EnsureSuccessStatusCode();
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var tab = Open($"{Adventure}/setup/players");
+        tab.Run($"pressable('{T("characters.build")}')[0].focus();");
+        Assert.Equal($"a: {T("characters.build")}", tab.Focused);
+        // A browser takes the focus from what is hidden only later.
+        tab.Run("let at = document.activeElement; Object.defineProperty(document, 'activeElement', { get: () => (at?.isConnected ? at : null), set: (node) => { at = node; } });");
+
+        await Decide(carolMe, "approve");
+        tab.PassSeconds();
+
+        Assert.False(tab.Offers(T("characters.build")));
+        Assert.Equal($"h2: {T("characters.title")}", tab.Focused);
+    }
+
     [Theory]
     [InlineData("en")]
     [InlineData("de")]
@@ -1383,6 +1403,28 @@ public sealed class JoiningTests : IAsyncLifetime
 
         Assert.Contains(T("join.notWaiting"), there);
         Assert.Equal(nowhere, there);
+        Assert.Equal(T("join.notWaiting"), Open(Waiting, carol).Heard());
+    }
+
+    [Fact]
+    public async Task That_a_player_was_let_in_is_not_told_to_the_next_user_of_the_browser()
+    {
+        await User("dave");
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var browser = new SimulatedBrowser(carol);
+        var tab = Open(browser, Waiting);
+        await Decide(carolMe, "approve");
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}';");
+        tab.PassSeconds();
+        Assert.Equal(Builder, tab.Hash);
+
+        Open(browser, "#/").Press(T("nav.logout"));
+        SignInInAnotherTab(browser, "dave");
+        tab.Run("release();");
+
+        Assert.Contains(T("page.error"), tab.Page);
+        Assert.Equal("", tab.Heard());
     }
 
     [Fact]

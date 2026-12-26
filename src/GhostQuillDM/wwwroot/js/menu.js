@@ -42,6 +42,9 @@ export function headerMenu(button, menu, nav) {
     tappedAway = false;
   }, true);
 
+  // The touch became scrolling: no click of it follows.
+  document.addEventListener('pointercancel', () => { tappedAway = false; }, true);
+
   // It lies over the page, so it must not cover what the keyboard goes on to, in either direction: backwards the focus
   // comes to the page's end by way of the browser's own controls.
   const header = button.parentNode;

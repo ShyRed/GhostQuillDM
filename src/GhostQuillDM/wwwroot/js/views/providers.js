@@ -246,7 +246,7 @@ export async function providersView(app) {
           saved?.embeddingKeyForgotten ? t('providers.embeddingKeyForgotten', { name: saved.name }) : null,
         ].filter(Boolean);
         status.replaceChildren(...forgotten.map((text) => message('info', text)));
-        forgotten.forEach(announce);
+        for (const text of forgotten) announce(text, status);
       } catch (error) {
         failed(errorText(error.code));
       } finally {
