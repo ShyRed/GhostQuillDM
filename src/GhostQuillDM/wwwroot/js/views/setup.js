@@ -7,7 +7,7 @@ import { hasDraft, whileShown } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, numberField, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
-import { showTitle, titled } from '../page-title.js';
+import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup, isUnsaved, keepFailure, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
 import {
   adventureView, biblePanel, contextWarning, deletePanel, exportPanel, invitePanel, loadAdventure, playersPanel, requestsPanel, usagePanel,
@@ -138,9 +138,7 @@ export async function setupView(app, id, step, loaded = null) {
     const next = await adventureView(app, id, { loaded: fresh });
     if (left || instead) return false;
     instead = next;
-    view.replaceWith(instead);
-    showTitle(instead);
-    instead.shown?.();
+    putInPlace(view, instead);
     return false;
   };
   page.show = () => {
@@ -180,7 +178,11 @@ export async function setupView(app, id, step, loaded = null) {
   view.shown = () => {
     onScreen = true;
     const failed = takeFailure();
-    if (failed?.id === id) status.append(notSaved(failed));
+    if (failed?.id === id) {
+      status.append(notSaved(failed));
+      // That is at the top, not where the host was on this step.
+      view.opensAtTop = true;
+    }
     // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
     watch = watchRequests(app, id, () => page.adventure, (changes) => {
       page.adventure = { ...page.adventure, ...changes };

@@ -3,7 +3,7 @@ import { confirmButton, el, message } from '../dom.js';
 import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, refusedAt, textField } from '../fields.js';
 import { errorText, t } from '../i18n.js';
-import { showTitle, titled } from '../page-title.js';
+import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup, isUnsaved, setupUrl } from '../settings-draft.js';
 import { builderUrl } from './joining.js';
 
@@ -326,8 +326,8 @@ export async function characterSheetView(app, adventureId, characterId) {
   /** Shows a fresh sheet in place of <form>, with a success note. */
   async function showSaved(form, note) {
     const fresh = await characterSheetView(app, adventureId, characterId);
-    form.replaceWith(fresh);
-    showTitle(fresh);
+    // The user may have gone on meanwhile.
+    if (!putInPlace(form, fresh)) return;
     fresh.firstField?.focus();
     fresh.querySelector('[data-status]')?.replaceChildren(message('success', note));
   }

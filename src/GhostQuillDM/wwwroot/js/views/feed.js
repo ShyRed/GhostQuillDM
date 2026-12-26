@@ -181,8 +181,8 @@ export async function feedView(app, id) {
   const view = el('div', { class: 'stack feed-view' }, head, errors, layout, position.space, position.node);
   position.watch(layout);
   Promise.all([phase.ready, party.ready]).then(() => position.answered());
-  // At its newest round, once that is drawn, not where the user was: the story has gone on.
-  view.opensItself = true;
+  // And then goes to its newest round, not where the user was: the story has gone on.
+  view.opensAtTop = true;
   view.cleanup = () => {
     left = true;
     clearTimeout(opening);

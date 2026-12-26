@@ -92,7 +92,7 @@ public sealed partial class PageTitleTests : IAsyncLifetime
     private sealed record Page(HttpClient? Who, string Path, string English, string German, string? Entry = null);
 
     /// <summary>
-    /// A page for each route of app.js; <see cref="Every_route_has_a_page_in_these_tests"/> fails when one is missing. Alice hosts, and bob plays, an
+    /// A page for each address in routes.js; <see cref="Every_route_has_a_page_in_these_tests"/> fails when one is missing. Alice hosts, and bob plays, an
     /// adventure that has started; alice hosts another one in Setup, which carol has asked to join.
     /// </summary>
     private async Task<List<Page>> Pages()
@@ -144,28 +144,27 @@ public sealed partial class PageTitleTests : IAsyncLifetime
         ];
     }
 
-    [GeneratedRegex(@"^  '(/[^']*)':", RegexOptions.Multiline)]
-    private static partial Regex Route();
-
-    [GeneratedRegex(@"ANONYMOUS_ROUTES = \{ '(/\w+)'")]
-    private static partial Regex AnonymousRoute();
-
-    [GeneratedRegex(@"/(\^\\/.*\$)/\.exec\(path\)")]
-    private static partial Regex ParameterRoute();
+    [GeneratedRegex(@"from '\./views/([\w-]+)\.js'")]
+    private static partial Regex ImportedView();
 
     [Fact]
     public async Task Every_route_has_a_page_in_these_tests()
     {
-        var script = await File.ReadAllTextAsync(Path.Join(BrowserModules.WwwRoot(), "js", "app.js"));
-        var paths = (await Pages()).ConvertAll(page => page.Path);
+        var pages = await Pages();
+        var tab = Open(_app.Browser(), "#/login");
 
-        var plain = Route().Matches(script).Concat(AnonymousRoute().Matches(script)).Select(m => m.Groups[1].Value).ToList();
-        Assert.True(plain.Count >= 11, "The routes of app.js were not found.");
-        Assert.All(plain, route => Assert.Contains(route, paths));
-        var patterns = ParameterRoute().Matches(script).Select(m => m.Groups[1].Value.Replace("\\/", "/", StringComparison.Ordinal)).ToList();
-        Assert.Equal(script.Split(".exec(path)").Length - 2, patterns.Count);
-        Assert.True(patterns.Count >= 10, "The routes with a parameter were not found.");
-        Assert.All(patterns, pattern => Assert.Contains(paths, path => Regex.IsMatch(path, pattern)));
+        string Without(string routes, IEnumerable<Page> visited) => tab.Run($$"""
+            const routes = (await import('./js/routes.js')).{{routes}};
+            const paths = {{System.Text.Json.JsonSerializer.Serialize(visited.Select(page => page.Path))}};
+            if (routes.length === 0) return 'no routes';
+            return routes.map(([route]) => route).filter((route) => !paths.some((path) => (typeof route === 'string' ? route === path : route.test(path)))).join(', ');
+            """);
+
+        Assert.Equal("", Without("ROUTES", pages.Where(page => page.Who is not null)));
+        Assert.Equal("", Without("ANONYMOUS_ROUTES", pages.Where(page => page.Who is null)));
+        // app.js itself shows only what no address leads to: the forms before one is in, and an invite.
+        var script = await File.ReadAllTextAsync(Path.Join(BrowserModules.WwwRoot(), "js", "app.js"));
+        Assert.Equal(["auth", "joining"], ImportedView().Matches(script).Select(m => m.Groups[1].Value));
     }
 
     [Theory]
@@ -380,6 +379,36 @@ public sealed partial class PageTitleTests : IAsyncLifetime
 
         Assert.Equal("A diver", tab.Value("concept"));
         AssertTitle(tab, "Character: Mirabel", Adventure);
+    }
+
+    [Fact]
+    public async Task A_sheet_that_was_saved_late_changes_nothing_on_the_page_its_player_went_to()
+    {
+        var mira = (await _table.Bob.Characters(_table.Id)).Single(c => c.Name == "Mira").Id;
+        var tab = Open(_table.Bob, $"#/adventures/{_table.Id}/characters/{mira}");
+        tab.Press("Edit character").Type("name", "Mirabel");
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/characters/{mira}';");
+        tab.Press("Save");
+        tab.Hash = "#/account";
+        tab.Heard();
+
+        tab.Run("release();");
+
+        AssertTitle(tab, "Account");
+        Assert.Contains("Change password", tab.Page);
+        Assert.Equal("", tab.Heard());
+        Assert.Equal("Mirabel", (await _table.Bob.Characters(_table.Id)).Single(c => c.Id == mira).Name);
+    }
+
+    [Fact]
+    public void A_call_that_cannot_be_loaded_still_marks_an_area()
+    {
+        var tab = Open(_table.Admin, "#/account");
+
+        tab.Hash = "#/admin/calls/999";
+
+        AssertTitle(tab, "This page could not be opened");
+        Assert.Equal("All adventures: true", Marked(tab));
     }
 
     // ---- The user goes

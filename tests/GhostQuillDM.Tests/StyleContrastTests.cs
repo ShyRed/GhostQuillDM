@@ -110,6 +110,20 @@ public sealed partial class StyleContrastTests
     }
 
     [Fact]
+    public void Every_background_of_the_stylesheet_is_one_of_those()
+    {
+        // What a field is filled with when it is chosen, a button's and a bar's own colours: nothing with a border or grey text stands on them.
+        string[] fillings = ["--accent", "--accent-text", "--control", "--danger", "--success"];
+
+        var used = Background().Matches(Css).Select(m => m.Groups[1].Value).Distinct().ToList();
+
+        Assert.True(used.Count >= Backgrounds.Length, "The backgrounds were not found.");
+        Assert.All(used, colour => Assert.Contains(colour, Backgrounds.Concat(fillings)));
+        // And no colour that is no variable, which the other tests would not see.
+        Assert.DoesNotMatch(@"(background|color)(-color)?: (#|rgb|hsl)", Css);
+    }
+
+    [Fact]
     public void Everything_that_can_be_filled_in_has_that_border_and_nothing_makes_it_paler()
     {
         var rules = Rule().Matches(Css).Select(m => (Selectors: m.Groups[1].Value.Trim().Split(',').Select(s => s.Trim()).ToList(), Body: m.Groups[2].Value)).ToList();
@@ -121,19 +135,19 @@ public sealed partial class StyleContrastTests
         Assert.True(fields.Count > 10, "The rules for fields were not found.");
         Assert.All(fields.SelectMany(rule => Border().Matches(rule.Body)), border =>
             Assert.Matches(@"var\(--(control|danger|accent)\)", border.Value));
-        Assert.All(fields.Concat(rules.Where(rule => rule.Selectors.Any(s => Holder().IsMatch(s)))), rule =>
-            Assert.DoesNotMatch(@"opacity: (?!1;)", rule.Body));
+        // Only a button that cannot be pressed is paler, and the cursor of the text that is being written blinks.
+        Assert.All(rules.Where(rule => Regex.IsMatch(rule.Body, @"opacity: (?!1;)")), rule =>
+            Assert.All(rule.Selectors, selector => Assert.Matches(@"btn:disabled$|^50%$", selector)));
         // Dividers and cards stay as quiet as they were.
         Assert.Contains(rules, rule => rule.Selectors.SequenceEqual([".card"]) && rule.Body.Contains("var(--border)", StringComparison.Ordinal));
     }
 
-    // The last part of a selector is a field, not something in it or beside it.
-    [GeneratedRegex(@"(^|[\s>(])(input|select|textarea)(\[[^\]]*\]|:(?!:)[\w-]+|\))*$|^\.(invite-link|code-input|input-short)$|\.input-short$")]
+    // The last part of a selector is a field, by its tag with whatever classes, attributes or states, or by one of the classes only fields have.
+    [GeneratedRegex(@"(^|[\s>(,])(input|select|textarea)(\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+|\))*$|\.(invite-link|code-input|input-short)$")]
     private static partial Regex Field();
 
-    // What fields stand in, a whole form or a part of one.
-    [GeneratedRegex(@"\[inert\]$|\.field\)?$|(^|\s)\.(field|fieldset|choice|check|card|setup-step)$")]
-    private static partial Regex Holder();
+    [GeneratedRegex(@"background(?:-color)?: [^;]*?var\((--[\w-]+)\)")]
+    private static partial Regex Background();
 
     [GeneratedRegex(@"border(-color)?: [^;]+;")]
     private static partial Regex Border();

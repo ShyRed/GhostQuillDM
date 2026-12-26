@@ -8,7 +8,7 @@ import { inviteLink, onlyHereText } from '../invite.js';
 import { askAdventure, newestOf, watchRequests } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
-import { showTitle, titled } from '../page-title.js';
+import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
 import { noProviderLine, noProviderNote, startNotes } from './first-steps.js';
@@ -268,9 +268,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
       const setup = await setupView(app, id, 'start', fresh);
       if (left || instead) return;
       instead = setup;
-      root.replaceWith(instead);
-      showTitle(instead);
-      instead.shown?.();
+      putInPlace(root, instead);
       return;
     }
     show(fresh, draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null);

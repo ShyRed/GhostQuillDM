@@ -2,70 +2,18 @@ import { api } from './api.js';
 import { el, focusLost, message } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
-import { accountView } from './views/home.js';
-import { adminAdventuresView, adventureListView, adventureView, newAdventureView } from './views/adventures.js';
-import { joinView, waitingView } from './views/joining.js';
-import { feedView } from './views/feed.js';
-import { characterBuilderView, characterSheetView } from './views/characters.js';
-import { usersView } from './views/users.js';
-import { providersView } from './views/providers.js';
-import { systemView } from './views/system.js';
-import { callDetailView, callLogView } from './views/calls.js';
-import { memoryView } from './views/memory.js';
-import { codexView } from './views/codex.js';
-import { settingsView } from './views/settings.js';
-import { setupView } from './views/setup.js';
+import { joinView } from './views/joining.js';
 import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
 import { dropEndedDrafts, endDrafts, hasSetupDraft, leaveDrafts, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
 import { showTitle, titled } from './page-title.js';
-import { keepPlace, newlyVisited, placeHere, returnTo } from './scroll-place.js';
-import { STEPS } from './settings-draft.js';
+import { ANONYMOUS_ROUTES, pageOf, ROUTES } from './routes.js';
+import { keepPlace, markVisit, placeHere, placesOf, returnTo } from './scroll-place.js';
 
 const main = document.getElementById('app');
 const nav = document.getElementById('nav');
 const langSelect = document.getElementById('lang');
 const themeButton = document.getElementById('theme');
-
-const ROUTES = {
-  '/': adventureListView,
-  '/adventures/new': newAdventureView,
-  '/join': (app) => joinView(app),
-  '/account': accountView,
-  '/admin/users': usersView,
-  '/admin/settings': settingsView,
-  '/admin/providers': providersView,
-  '/admin/adventures': adminAdventuresView,
-  '/admin/system': systemView,
-  '/admin/calls': (app) => callLogView(app, null),
-};
-
-/** Routes with a parameter, e.g. #/adventures/12, a step of its setup #/adventures/12/setup/story, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
-function paramRoute(path) {
-  const calls = /^\/admin\/adventures\/(\d+)\/calls$/.exec(path);
-  if (calls) return (app) => callLogView(app, Number(calls[1]));
-  const memory = /^\/admin\/adventures\/(\d+)\/memory$/.exec(path);
-  if (memory) return (app) => memoryView(app, Number(memory[1]));
-  const call = /^\/admin\/calls\/(\d+)$/.exec(path);
-  if (call) return (app) => callDetailView(app, Number(call[1]));
-  const adventure = /^\/adventures\/(\d+)$/.exec(path);
-  if (adventure) return (app) => adventureView(app, Number(adventure[1]));
-  const setup = /^\/adventures\/(\d+)\/setup(?:\/(.*))?$/.exec(path);
-  // A step that does not exist leads to the checklist, which has the way to every step.
-  if (setup) return (app) => setupView(app, Number(setup[1]), STEPS.find((step) => step === setup[2]) ?? 'start');
-  const waiting = /^\/adventures\/(\d+)\/waiting$/.exec(path);
-  if (waiting) return (app) => waitingView(app, Number(waiting[1]));
-  const feed = /^\/adventures\/(\d+)\/feed$/.exec(path);
-  if (feed) return (app) => feedView(app, Number(feed[1]));
-  const codex = /^\/adventures\/(\d+)\/codex$/.exec(path);
-  if (codex) return (app) => codexView(app, Number(codex[1]));
-  const builder = /^\/adventures\/(\d+)\/characters\/new$/.exec(path);
-  if (builder) return (app) => characterBuilderView(app, Number(builder[1]));
-  const sheet = /^\/adventures\/(\d+)\/characters\/(\d+)$/.exec(path);
-  return sheet ? (app) => characterSheetView(app, Number(sheet[1]), Number(sheet[2])) : null;
-}
-// Screens for signed-out visitors. Routing only picks a screen; the server enforces every rule.
-const ANONYMOUS_ROUTES = { '/register': registerView };
 
 const app = {
   me: null,
@@ -124,14 +72,15 @@ function followInvite() {
 
 /** The address whose page is shown at `path`: one that leads nowhere, and an admin's for anybody else, shows the start page. */
 function pageAt(path) {
-  const known = path in ROUTES || paramRoute(path) !== null || inviteAt(path) !== null;
+  const known = pageOf(ROUTES, path) !== null || inviteAt(path) !== null;
   return known && (app.me.isAdmin || !path.startsWith('/admin/')) ? path : '/';
 }
 
-/** The entry of the menu that the page at `path` belongs to; a single call says so itself, once it is known whether it has an adventure. */
+/** The entry of the menu that the page at `path` belongs to; a single call without an adventure says so itself, once that is known. */
 function areaOf(path) {
   if (path === '/account') return path;
-  if (path.startsWith('/admin/calls')) return path === '/admin/calls' ? '/admin/system' : null;
+  if (path === '/admin/calls') return '/admin/system';
+  if (path.startsWith('/admin/calls/')) return '/admin/adventures';
   return /^\/admin\/\w+/.exec(path)?.[0] ?? '/';
 }
 
@@ -205,12 +154,13 @@ function focusStart(view, navigated, first) {
 
 /**
  * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its beginning
- * ({@link focusStart}); `fromTop`: it was not visited before, so it starts at its top, not where the user was on it.
+ * ({@link focusStart}), and the user is where they were on it, if they have been there, else at its top.
  */
-async function render(navigated = false, fromTop = false) {
+async function render(navigated = false) {
   const seq = ++renderSeq;
   if (app.current?.cleanup) app.current.cleanup();
   app.current = null;
+  placesOf(app.me);
   renderNav();
   // Browser notifications (#28) run for a signed-in user who opted in in this browser, on every screen.
   if (isIn(app.me)) startNotifications(app.me.id);
@@ -219,24 +169,27 @@ async function render(navigated = false, fromTop = false) {
   const path = route();
   const invite = inviteAt(path);
   let view;
+  // Whether it is a page of the user's, not a form they have to get past or an error: only then its place is kept.
+  let isPage = isIn(app.me);
   try {
     if (!app.me && invite) view = await (invite.register ? registerView : loginView)(app, invite);
-    else if (!app.me) view = await (ANONYMOUS_ROUTES[path] ?? loginView)(app);
+    else if (!app.me) view = await (pageOf(ANONYMOUS_ROUTES, path) ?? loginView)(app);
     else if (app.me.status !== 'active') {
       if (invite) keepInvite(app.me, invite.code);
       view = pendingView(app, invite !== null || keptInvite(app.me) !== null);
     }
     else if (app.me.mustChangePassword) view = passwordForm(app, { forced: true });
     else if (invite) view = joinView(app, invite.code);
-    else view = await (ROUTES[pageAt(path)] ?? paramRoute(path))(app);
+    else view = await pageOf(ROUTES, pageAt(path))(app);
   } catch (error) {
     if (seq !== renderSeq) return;
     if (error.status === 401) {
       app.me = null;
       clearPage();
-      return render(true, true);
+      return render(true);
     }
     view = errorPage(error);
+    isPage = false;
   }
   // A newer render started while this one was loading: drop this view (and stop anything it started).
   if (seq !== renderSeq) {
@@ -249,12 +202,12 @@ async function render(navigated = false, fromTop = false) {
   showTitle(view);
   if (view.area) markNav();
   view.shown?.();
-  const place = placeHere();
+  const place = isPage ? placeHere() : 0;
   const anew = navigated || seq === 1;
   if (anew) window.scrollTo(0, 0);
   focusStart(view, navigated === true, seq === 1);
   // After the focus, as the browser scrolls to a field that gets it.
-  if (anew && !fromTop && !view.opensItself && place > 0) returnTo(place, main);
+  if (anew && !view.opensAtTop && place > 0) returnTo(place, main);
 }
 
 /**
@@ -281,7 +234,7 @@ async function showFor(me, navigated = true) {
   if (me && (location.hash === '#/login' || location.hash === '#/register')) location.hash = '#/';
   followInvite();
   if (me && me.uiLanguage !== language()) await applyLanguage(me.uiLanguage, false);
-  await render(navigated, navigated);
+  await render(navigated);
 }
 
 let asked = 0;
@@ -360,7 +313,7 @@ function updateThemeButton() {
 
 themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]));
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
-window.addEventListener('hashchange', () => render(true, newlyVisited()));
+window.addEventListener('hashchange', () => { markVisit(); render(true); });
 onSessionChange(() => {
   // The sign-in form stays as it is, with what is typed in it, unless somebody has signed in.
   const signedOut = app.me !== null;
@@ -380,5 +333,5 @@ for (const type of ['focus', 'online']) window.addEventListener(type, whenSeen);
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);
-newlyVisited();
+markVisit();
 await app.refresh(false);
