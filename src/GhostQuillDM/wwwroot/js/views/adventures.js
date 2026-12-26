@@ -4,12 +4,13 @@ import { copyText } from '../copy.js';
 import { announce, confirmButton, el, field, holdFocus, holdView, keyedRows, message } from '../dom.js';
 import { draftOpen, dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
-import { inviteLink } from '../invite.js';
+import { inviteLink, onlyHereText } from '../invite.js';
 import { askAdventure, newestOf, watchRequests } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
 import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
+import { noProviderLine, noProviderNote, startNotes } from './first-steps.js';
 import { failedJobsSection } from './jobs.js';
 import { builderUrl, waitingUrl } from './joining.js';
 import { rebuildButton } from './memory.js';
@@ -106,18 +107,24 @@ function tellAnswers(before, after) {
 /**
  * Home: the adventures the user hosts, plays in, or waits to join, with what waits for them (#28). The list comes from the notifications'
  * copy of it (notify.js), which is asked for every minute while it is shown and when the user comes back to the tab; an older answer
- * arriving late never replaces a newer one.
+ * arriving late never replaces a newer one. Above it stand an admin's first steps, or that there is no provider yet (#122); the page waits for that too, so nothing
+ * appears late or for a moment only.
  */
 export async function adventureListView(app) {
   const holder = el('div');
+  const heading = el('h1', {}, t('adventures.title'));
+  const notes = startNotes(app, heading);
+  let noted = null;
   let shown = [];
   const unwatch = watchList((adventures) => {
     tellAnswers(shown, adventures);
     shown = adventures;
     holder.replaceChildren(adventureList(adventures));
+    noted = notes.update(adventures);
   });
   try {
     settleDraftsByList(await fetchList());
+    await noted;
   } catch (error) {
     unwatch();
     throw error;
@@ -140,12 +147,12 @@ export async function adventureListView(app) {
   const view = el('div', { class: 'stack' },
     el('div', { class: 'page-head' },
       el('div', {},
-        el('h1', {}, t('adventures.title')),
+        heading,
         el('p', { class: 'muted' }, t('home.title', { name: app.me.username }))),
       el('div', { class: 'actions' },
         el('a', { class: 'btn btn-primary', href: '#/adventures/new' }, t('adventures.new')),
         el('a', { class: 'btn', href: '#/join' }, t('adventures.join')))),
-    holder,
+    el('div', {}, notes.node, holder),
     notificationToggle());
   view.cleanup = () => {
     unwatch();
@@ -156,16 +163,22 @@ export async function adventureListView(app) {
 }
 
 /** The first step of the setup, before there is an adventure: its title and its language, which cannot change later. */
-export function newAdventureView() {
+export function newAdventureView(app) {
   const status = el('div');
   const title = titleField();
   const lang = el('select', { name: 'language' },
     LANGUAGES.map((code) => el('option', { value: code, selected: code === language() }, t(`adventures.language.${code}`))));
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' }, t('setup.create'));
+  // Only worth knowing, as the adventure can be prepared without one: below the fields, so that it moves none of them when it comes.
+  const provider = el('div', { 'aria-live': 'polite' });
+  api('GET', '/api/adventures/providers').then((providers) => {
+    if (providers.length === 0) provider.replaceChildren(noProviderNote(app));
+  }).catch(() => {});
   const form = el('form', { class: 'card narrow', novalidate: true },
     ...firstStepHead(),
     title.node,
     field(t('adventures.field.language'), lang, t('adventures.languageFixedHint')),
+    provider,
     status);
   const draft = keepDraft(form, 'new-adventure', {
     saved: { title: '', language: language() },
@@ -306,7 +319,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
     if (isHost && finished) parts.push(exportPanel(adventure));
     if (isHost) {
       if (!finished) parts.push(contextWarning(id));
-      parts.push(hostControls(adventure, run, providers), usagePanel(id));
+      parts.push(hostControls(app, adventure, run, providers), usagePanel(id));
       if (!finished) parts.push(deadlinePanel(adventure, round, run), chapterPanel(id));
       parts.push(biblePanel(adventure, reopenBible));
       if (requests) parts.push(invitePanel(adventure, run), requests.node);
@@ -454,7 +467,7 @@ export function exportPanel(adventure) {
 }
 
 /** The host's controls for the adventure's life once it has started: pause and resume it, and finish it for good. */
-function hostControls(adventure, run, providers) {
+function hostControls(app, adventure, run, providers) {
   const id = adventure.id;
   const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
   const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
@@ -468,7 +481,7 @@ function hostControls(adventure, run, providers) {
     adventure.providerId == null ? el('option', { value: '', selected: true }, t('adventures.noProvider')) : null,
     providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
   const providerForm = el('form', { class: 'inline-form provider-form', novalidate: true },
-    field(t('adventures.field.provider'), provider, t('lifecycle.providerHint')),
+    field(t('adventures.field.provider'), provider, providers.length === 0 ? noProviderLine(app, t('noProvider.running')) : t('lifecycle.providerHint')),
     el('button', { type: 'submit', class: 'btn' }, t('common.save')));
   providerForm.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -689,6 +702,7 @@ export function biblePanel(adventure, reopen = false) {
 export function invitePanel(adventure, run) {
   const link = el('input', { class: 'invite-link', readonly: true, id: 'invite-link', onfocus: () => link.select() });
   link.value = inviteLink(adventure.inviteCode);
+  const onlyHere = onlyHereText();
   const status = el('p', { class: 'hint' });
   const copy = (label, text, shownIn) => el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
     status.textContent = t(await copyText(text, shownIn) ? 'adventures.copied' : 'kept.copyFailed');
@@ -697,6 +711,7 @@ export function invitePanel(adventure, run) {
   return el('section', { class: 'card invite' },
     el('h2', {}, t('adventures.inviteTitle')),
     el('p', { class: 'muted' }, t('adventures.inviteHint')),
+    onlyHere ? el('p', { class: 'msg msg-info' }, onlyHere) : null,
     el('label', { class: 'field-label', for: 'invite-link' }, t('invite.link')),
     el('div', { class: 'invite-row' }, link, copy('invite.copyLink', link.value, link)),
     el('p', { class: 'field-label' }, t('adventures.field.code')),

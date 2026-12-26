@@ -3,6 +3,8 @@
 // (`…/register` is the same link with the other form), so nothing is kept for somebody who only looked. Only the code of a user who waits for an
 // admin is kept in localStorage too, for a later sign-in in this browser. It belongs to that user: nobody else who signs in here is led to it.
 
+import { t } from './i18n.js';
+
 const KEY = 'gq.invite';
 // What a user waits for an admin for is not what they want weeks later.
 const KEPT_MS = 14 * 24 * 60 * 60 * 1000;
@@ -14,6 +16,11 @@ export const inviteUrl = (code, register = false) => `#/join/${code}${register ?
 
 /** The whole link, from the address this browser shows: behind a reverse proxy the server does not know it. */
 export const inviteLink = (code) => `${location.origin}${location.pathname}${inviteUrl(code)}`;
+
+const ONLY_HERE = /^(localhost|.+\.localhost|127\..+|\[::1\])$/;
+
+/** What to say beside an address or a link for others when it works on this computer only (the app is open at localhost), else null. */
+export const onlyHereText = () => (ONLY_HERE.test(location.hostname) ? t('invite.onlyHere') : null);
 
 /** What an invite link's `path` (the part behind the #) says, as `{ code, register }`; null for any other. */
 export function inviteAt(path) {
