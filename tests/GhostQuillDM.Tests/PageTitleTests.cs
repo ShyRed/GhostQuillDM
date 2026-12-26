@@ -127,7 +127,7 @@ public sealed partial class PageTitleTests : IAsyncLifetime
             new(admin, "/admin/providers", "LLM providers", "LLM-Anbieter", "/admin/providers"),
             new(admin, "/admin/adventures", "All adventures", "Alle Abenteuer", "/admin/adventures"),
             new(admin, "/admin/system", "System checks", "Systemprüfung", "/admin/system"),
-            new(admin, "/admin/calls", "Call log: provider tests", "Aufrufprotokoll: Provider-Tests", "/admin/system"),
+            new(admin, "/admin/calls", "Call log: provider tests", "Aufrufprotokoll: Anbietertests", "/admin/system"),
             new(admin, $"/admin/calls/{test}", $"Call #{test}", $"Aufruf #{test}", "/admin/system"),
             new(admin, $"/admin/calls/{call}", $"Call #{call} · {Adventure}", $"Aufruf #{call} · {Adventure}", "/admin/adventures"),
             new(admin, $"/admin/adventures/{id}/calls", $"Call log · {Adventure}", $"Aufrufprotokoll · {Adventure}", "/admin/adventures"),

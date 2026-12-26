@@ -403,7 +403,12 @@ public sealed class StoryPanelTests : IDisposable
         Assert.DoesNotContain("story.hostMechanics.unreadable", withoutError);
         _engine.Execute("story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable', unresolved: '[[hp: Zed | -1]]' });");
         var text = _engine.Evaluate("visible(story.node)").AsString();
-        Assert.Equal(sees, text.Contains("story.hostMechanics.unresolved [[hp: Zed | -1]]", StringComparison.Ordinal));
+        Assert.Equal(sees, text.Contains("story.hostMechanics.unresolved.one [[hp: Zed | -1]]", StringComparison.Ordinal));
+        Assert.Equal(sees, text.Contains("story.hostMechanics.hint.one", StringComparison.Ordinal));
+        var several = _engine.Evaluate("story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]\\n[[hp: Mira | -1]]' }); visible(story.node)").AsString();
+        Assert.Equal(sees, several.Contains("story.hostMechanics.hint", StringComparison.Ordinal));
+        Assert.DoesNotContain("story.hostMechanics.hint.one", several);
+        _engine.Execute("story.setEditWindow({ round: 1, attempt: 1, kind: 'generated', mechanics: '[[hp: Mira | -3]]', mechanicsError: 'mechanics_unreadable', unresolved: '[[hp: Zed | -1]]' });");
         Assert.Equal(sees, text.Contains("[[hp: Mira | -3]]", StringComparison.Ordinal));
         Assert.Equal(sees, text.Contains("story.hostMechanics.unreadable", StringComparison.Ordinal));
         if (sees)

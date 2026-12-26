@@ -1,6 +1,6 @@
 // The join requests on the host's open page (#116, docs/spec.md §8). The adventure list, which the app asks for anyway, tells that they changed (how
-// many wait, and since when the newest), that the players are others or have other characters (#130), or that another greatest number of players was
-// saved; only then is the adventure itself asked for.
+// many wait, and since when the newest), that the players are others or have other characters (#130), or that another greatest number of players or
+// another state of the adventure is there (#134); only then is the adventure itself asked for.
 import { api } from './api.js';
 import { announce } from './dom.js';
 import { t } from './i18n.js';
@@ -24,10 +24,10 @@ export async function askAdventure(id) {
   return newestOf(adventure);
 }
 
-/** Whether the list's `item` says the same of the join requests and the places as the page. */
-const upToDate = ({ joinRequests, maxPlayers }, item) => joinRequests.length === (item.joinRequestCount ?? 0)
+/** Whether the list's `item` says the same of the join requests, the places and the adventure's state as the page. */
+const upToDate = ({ joinRequests, maxPlayers, state }, item) => joinRequests.length === (item.joinRequestCount ?? 0)
   && (joinRequests.length === 0 || joinRequests.at(-1).requestedAt === item.newestJoinRequestAt)
-  && maxPlayers === item.maxPlayers;
+  && maxPlayers === item.maxPlayers && state === item.state;
 
 /** Whether the list's `item` has the same players as the page, and, on a page that shows them, with the same characters. */
 function sameGroup({ players, characters }, item) {
@@ -37,8 +37,8 @@ function sameGroup({ players, characters }, item) {
 
 /**
  * Looks after the join requests on a page of the host's adventure `id` until `stop()`. `shown()` is the adventure as the page has it, with its
- * `characters` if they are shown; when its join requests, players or characters are others by now, `take(changes, group)` gets the requests and
- * players, and whether the `group` is another, and screen readers are told who is new. When the session has ended, the page's `answers`
+ * `characters` if they are shown; when its join requests, players, characters or state are others by now, `take(changes, group)` gets the requests,
+ * the players, the most there may be and the state, and whether the `group` is another, and screen readers are told who is new. When the session has ended, the page's `answers`
  * ({@link answerBar}) say so and nothing is asked any more, until the app finds the host signed in again (#120) or the server has answered the page:
  * `goOn()`, which does nothing while the page is looking.
  */
@@ -66,10 +66,10 @@ export function watchRequests(app, id, shown, take, answers) {
       return; // The next copy of the list tries again.
     }
     if (!watching) return;
-    const { joinRequests, players, maxPlayers } = adventure;
+    const { joinRequests, players, maxPlayers, maxPlayersLimit, state } = adventure;
     const known = new Set(shown().joinRequests.map((r) => r.userId));
     const names = joinRequests.filter((r) => !known.has(r.userId)).map((r) => r.username);
-    take({ joinRequests, players, maxPlayers }, !sameGroup(shown(), item));
+    take({ joinRequests, players, maxPlayers, maxPlayersLimit, state }, !sameGroup(shown(), item));
     if (names.length > 0) announce(t('setup.check.requests', { names: names.join(', ') }));
   }
 

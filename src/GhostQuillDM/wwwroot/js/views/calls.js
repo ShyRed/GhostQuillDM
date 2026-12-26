@@ -2,7 +2,7 @@
 // prompt and reply. Prompts and replies are shown as plain text only: they are model and player text, never Markdown or HTML here.
 import { api } from '../api.js';
 import { el, message } from '../dom.js';
-import { errorText, formatDate, formatNumber, t } from '../i18n.js';
+import { errorText, formatDate, formatNumber, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
 import { usageFacts } from './usage.js';
 
@@ -55,7 +55,7 @@ function context(call) {
 
 /** The note every view of the call log shows: what is stored and for how long. */
 export function storedNotice(days) {
-  return message('info', t('calls.notice', { days }));
+  return message('info', plural('calls.notice', days, { days }));
 }
 
 /** #/admin/adventures/{id}/calls, or #/admin/calls for the calls without an adventure (provider tests). */

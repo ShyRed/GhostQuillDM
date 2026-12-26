@@ -5,7 +5,7 @@
 import { api } from '../api.js';
 import { el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, draftValues, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
-import { errorText, t } from '../i18n.js';
+import { chapterRounds, errorText, t } from '../i18n.js';
 import { titled } from '../page-title.js';
 
 const KINDS = ['npc', 'place', 'item', 'faction', 'quest'];
@@ -80,7 +80,7 @@ function chaptersSection(codex, query, handlers) {
     chapters.length === 0 ? el('p', { class: 'muted' }, t('codex.noChapters')) : el('ol', { class: 'codex-list' }, chapters.map((c) => el('li', { class: 'codex-entry' },
       el('div', { class: 'memory-head' },
         el('h3', {}, t('codex.chapter', { number: c.number })),
-        el('span', { class: 'muted' }, t('codex.chapterRounds', { first: c.firstRound, last: c.lastRound })),
+        el('span', { class: 'muted' }, chapterRounds(c.firstRound, c.lastRound)),
         codex.host && c.pinned ? pinnedBadge() : null),
       c.summary ? el('p', { class: 'codex-text' }, c.summary) : el('p', { class: 'muted' }, t('codex.chapterNoSummary')),
       hostTools(codex, handlers, 'chapter', c)))));
@@ -419,7 +419,7 @@ export async function codexView(app, id) {
       // The rounds too: a chapter that was closed again with other rounds is another one, whatever its summary says.
       values: (chapter) => ({ text: chapter.summary, firstRound: chapter.firstRound, lastRound: chapter.lastRound }),
       beside: (chapter) => newVersion(
-        el('p', { class: 'muted' }, t('codex.chapterRounds', { first: chapter.firstRound, last: chapter.lastRound })),
+        el('p', { class: 'muted' }, chapterRounds(chapter.firstRound, chapter.lastRound)),
         el('p', { class: 'codex-text' }, chapter.text || t('codex.chapterNoSummary'))),
       send: (values, now) => api('PUT', `${base}/chapters/${now.firstRound}`, { ...values, lastRound: now.lastRound }),
       done: 'codex.saved',

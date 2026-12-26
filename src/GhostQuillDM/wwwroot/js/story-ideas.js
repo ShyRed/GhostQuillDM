@@ -42,7 +42,7 @@ export const STORY_IDEAS = {
       {
         title: 'Die Salzstraße',
         line: 'Eine Karawane, ein trockenes Meer, ein Verräter',
-        premise: 'Eine Karawane quert ein ausgetrocknetes Meer. Unter dem Salz lebt noch etwas, und jemand in der Karawane verkauft den Weg dorthin. Die Charaktere sind als Wachen angeheuert.',
+        premise: 'Eine Karawane durchquert ein ausgetrocknetes Meer. Unter dem Salz lebt noch etwas, und jemand in der Karawane verkauft den Weg dorthin. Die Charaktere sind als Wachen angeheuert.',
         genre: 'Fantasy',
         tone: 'Spannend',
       },

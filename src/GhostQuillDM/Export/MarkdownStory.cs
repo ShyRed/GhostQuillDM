@@ -22,22 +22,23 @@ public static class MarkdownStory
     private sealed record Words(string Characters, string Chapter, string Opening, string Round, string HoldsBack, string Rolled, string Success,
         string Failure, string PlayerJoined, string PlayerLeft, string PlayerKicked, string PlayerDeleted, string CharacterJoined,
         string CharacterReplaces, string CharacterNpc, string CharacterWrittenOut, string CharacterDied, string CodexCard, string CodexChapter,
-        string CodexSynopsis, string CodexChanged);
+        string CodexChapterOfOneRound, string CodexSynopsis, string CodexChanged);
 
     private static readonly Words English = new("Characters", "Chapter {0}", "Opening", "Round {0}", "{0} holds back.",
         "{0} rolled {1}: {2} {3} = {4} against {5}, {6}.", "success", "failure",
         "{0} joined the adventure.", "{0} left the adventure.", "{0} was kicked out of the adventure.", "{0} is no longer on this server.",
         "{0} joins the party, played by {1}.", "{0} joins the party, played by {1}, in place of {2}.", "{0} stays in the story as an NPC.",
         "{0} is written out of the story.", "{0} has died.", "The host updated {0} in the Codex.",
-        "The host rewrote the chapter of rounds {0}–{1} in the Codex.", "The host rewrote the synopsis in the Codex.", "The host updated the Codex.");
+        "The host rewrote the chapter of rounds {0}–{1} in the Codex.", "The host rewrote the chapter of round {0} in the Codex.",
+        "The host rewrote the synopsis in the Codex.", "The host updated the Codex.");
 
     private static readonly Words German = new("Charaktere", "Kapitel {0}", "Eröffnung", "Runde {0}", "{0} hält sich zurück.",
         "{0} würfelt auf {1}: {2} {3} = {4} gegen {5}, {6}.", "Erfolg", "Fehlschlag",
         "{0} ist dem Abenteuer beigetreten.", "{0} hat das Abenteuer verlassen.", "{0} wurde aus dem Abenteuer geworfen.",
         "{0} ist nicht mehr auf diesem Server.", "{0} stößt zur Gruppe, gespielt von {1}.", "{0} stößt zur Gruppe, gespielt von {1}, an Stelle von {2}.",
-        "{0} bleibt als Nichtspielerfigur in der Geschichte.", "{0} wird aus der Geschichte geschrieben.", "{0} ist gestorben.",
+        "{0} bleibt als Nichtspielercharakter (NSC) in der Geschichte.", "{0} wird aus der Geschichte geschrieben.", "{0} ist gestorben.",
         "Der Host hat {0} im Kodex überarbeitet.", "Der Host hat das Kapitel der Runden {0}–{1} im Kodex neu geschrieben.",
-        "Der Host hat die Synopsis im Kodex neu geschrieben.", "Der Host hat den Kodex überarbeitet.");
+        "Der Host hat das Kapitel der Runde {0} im Kodex neu geschrieben.", "Der Host hat die Synopsis im Kodex neu geschrieben.", "Der Host hat den Kodex überarbeitet.");
 
     private const string HoldingBack = "holding_back";
     private const string Done = "done";
@@ -144,6 +145,7 @@ public static class MarkdownStory
     {
         string Name(string property) => SubsetMarkdown.Escape(Text(e.Data, property) ?? "");
         string Status(string name) => Format(Text(e.Data, "status") == CharacterStatuses.Npc ? words.CharacterNpc : words.CharacterWrittenOut, name);
+        string Chapter(int first, int last) => Format(first == last ? words.CodexChapterOfOneRound : words.CodexChapter, first, last);
         switch (e.Type)
         {
             case CastEventTypes.PlayerJoined:
@@ -163,7 +165,7 @@ public static class MarkdownStory
                 return Text(e.Data, "entry") switch
                 {
                     CodexEvents.Card => Format(words.CodexCard, Name("name")),
-                    CodexEvents.Chapter => Format(words.CodexChapter, Number(e.Data, "firstRound") ?? 0, Number(e.Data, "lastRound") ?? 0),
+                    CodexEvents.Chapter => Chapter(Number(e.Data, "firstRound") ?? 0, Number(e.Data, "lastRound") ?? 0),
                     CodexEvents.Synopsis => words.CodexSynopsis,
                     _ => words.CodexChanged,
                 };

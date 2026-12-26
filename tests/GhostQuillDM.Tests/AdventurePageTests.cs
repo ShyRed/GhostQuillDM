@@ -191,7 +191,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
         if (host)
         {
             offers.AddRange([T("export.story"), T("export.data"), T("adventures.delete"), T("adventures.unblock"), T("bible.reveal")]);
-            says.AddRange([T("adventures.blockedTitle"), T("adventures.blockedHint"), "erin", T("usage.hostHint"), T("usage.total"), T("usage.calls"), T("export.hint"),
+            says.AddRange([T("adventures.blockedTitle"), T("adventures.blockedHint.one"), "erin", T("usage.hostHint"), T("usage.total"), T("usage.calls"), T("export.hint"),
                 T(open ? "export.intro" : "export.finishedIntro"), T("adventures.deleteHint"), T("bible.hint")]);
         }
         else
@@ -207,7 +207,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
             offers.AddRange([T(state == "active" ? "lifecycle.pause" : "lifecycle.resume"), T("lifecycle.finish"), T("invite.copyLink"), T("adventures.copy"), T("adventures.regenerate"),
                 T("adventures.approve"), T("adventures.reject"), T("adventures.kick"), T("characters.build"), T("characters.makeNpc")]);
             says.AddRange(["frank", T("adventures.requestsTitle"), T("adventures.inviteHint"), (await _table.Alice.GetAdventure(_table.Id)).InviteCode!, T("lifecycle.providerHint"),
-                T("deadline.hint"), T("chapter.open", ("number", "1"), ("from", "0"), ("rounds", "1")), T("chapter.justStarted"), T("chapter.hint", ("fallback", "10")),
+                T("deadline.hint"), T("chapter.open.one", ("number", "1"), ("from", "0"), ("rounds", "1")), T("chapter.justStarted"), T("chapter.hint", ("fallback", "10")),
                 T("adventures.kickCharacter", ("name", "Mira")), T("adventures.kickWrittenOut"), T("adventures.kickNpc"), T("adventures.kickBlock"),
                 T("characters.departureHint"), T("characters.hostBuildHint")]);
             says.Add(T(state == "paused" ? "lifecycle.pausedHint" : "lifecycle.activeHint"));
@@ -354,6 +354,24 @@ public sealed class AdventurePageTests : IAsyncLifetime
             Assert.Contains(T("deadline.setHint", ("duration", "1")), tab.Page);
             Assert.Contains(T(line).Split('{')[0], tab.Page);
         }
+    }
+
+    [Theory]
+    [InlineData("en", "days|hours|minutes", "day|hour|minute")]
+    [InlineData("de", "Tage|Stunden|Minuten", "Tag|Stunde|Minute")]
+    public async Task The_units_of_a_turn_deadline_go_with_its_number(string language, string many, string one)
+    {
+        await Speak(language);
+        await StartedAsync();
+        var tab = Open(Adventure);
+        string Units() => tab.Run("return named('turnDeadlineUnit').childNodes.map((o) => o.textContent).join('|');");
+
+        Deadline(tab, "1");
+        Assert.Equal(one, Units());
+        Deadline(tab, "5");
+        Assert.Equal(many, Units());
+        Deadline(tab, "");
+        Assert.Equal(many, Units());
     }
 
     [Fact]
@@ -731,7 +749,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
             release();
             """);
 
-        Assert.Contains(T("chapter.open", ("number", "1"), ("from", "0"), ("rounds", "1")), tab.Page);
+        Assert.Contains(T("chapter.open.one", ("number", "1"), ("from", "0"), ("rounds", "1")), tab.Page);
         Assert.Equal($"{scrolled + moved}", tab.Run("return scrollY;"));
     }
 

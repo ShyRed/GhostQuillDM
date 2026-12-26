@@ -2,9 +2,9 @@ import { api } from '../api.js';
 import { confirmButton, el, message } from '../dom.js';
 import { draftOpen, dropDrafts, dropIfGone, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, refusedAt, textField } from '../fields.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, plural, t } from '../i18n.js';
 import { putInPlace, titled } from '../page-title.js';
-import { isHostsSetup, isUnsaved, setupUrl } from '../settings-draft.js';
+import { isHostsSetup, isUnsaved, setupUrl, whenFull } from '../settings-draft.js';
 import { builderUrl } from './joining.js';
 
 /** Attribute values with a real minus sign, e.g. +2, 0, −1. */
@@ -68,12 +68,26 @@ export const characterBadges = (character) => [
 /**
  * The setup's list of characters, with the host's way into the character builder; once the adventure has started, group.js shows them with their
  * players. <run> lets the host decide whether a departed player's character is written out or an NPC (#14).
+ * Gives the card as `node`, and `update(adventure)`, which changes only whether there is a place for the host.
  */
 export function charactersPanel(adventure, characters, me, run) {
   const mine = characters.some((c) => c.player?.id === me.id);
   // The host takes a place with their character.
-  const full = adventure.players.length >= adventure.maxPlayers;
-  return el('section', { class: 'card' },
+  const build = mine ? null : el('div', { class: 'actions' }, el('a', { class: 'btn btn-primary', href: builderUrl(adventure.id) }, t('characters.build')));
+  const place = mine ? null : el('small', { class: 'hint' });
+  function update(now) {
+    if (mine) return;
+    const { players, maxPlayers, maxPlayersLimit } = now;
+    const full = players.length >= maxPlayers;
+    build.hidden = full;
+    place.textContent = full ? {
+      raise: t('characters.hostFullHint'),
+      ceiling: plural('characters.hostFullAtCeiling', maxPlayersLimit, { max: maxPlayersLimit }),
+      running: t('characters.hostFullLaterHint'),
+    }[whenFull(now)] : t('characters.hostBuildHint');
+  }
+  update(adventure);
+  const node = el('section', { class: 'card' },
     el('h2', {}, t('characters.title')),
     characters.length === 0
       ? el('p', { class: 'muted' }, t('characters.none'))
@@ -81,8 +95,8 @@ export function charactersPanel(adventure, characters, me, run) {
         characterLine(adventure.id, c),
         el('span', { class: 'adventure-meta' }, ...characterBadges(c), playerLabel(c, me), departureToggle(adventure.id, c, run))))),
     characters.some((c) => c.departureOpen) ? el('small', { class: 'hint' }, t('characters.departureHint')) : null,
-    mine || full ? null : el('div', { class: 'actions' }, el('a', { class: 'btn btn-primary', href: builderUrl(adventure.id) }, t('characters.build'))),
-    mine ? null : el('small', { class: 'hint' }, t(full ? 'characters.hostFullHint' : 'characters.hostBuildHint')));
+    build, place);
+  return { node, update };
 }
 
 const detailsOf = ({ name, concept, appearance, background }) => ({ name, concept, appearance, background });

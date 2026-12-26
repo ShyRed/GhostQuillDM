@@ -421,6 +421,18 @@ public sealed class FeedViewTests : IDisposable
         """;
 
     [Fact]
+    public void A_chapter_of_the_opening_alone_and_one_of_a_single_round_are_named_as_such()
+    {
+        Run("chapters = [{ number: 1, firstRound: 0, lastRound: 0, closed: true }, { number: 2, firstRound: 1, lastRound: 1, closed: false }]; told(30); openFeed();");
+        Assert.Equal("The story so far: 1 chapter, only the opening", Text("find(soFar(), (n) => n.tag === 'summary').textContent"));
+
+        Run("openSoFar();");
+
+        Assert.Contains("Chapter 2 (now) round 1 ", Text("visible(soFar()).replace(/\\s+/g, ' ').trim()"));
+        Assert.Contains("Chapter 1 only the opening ", Text("visible(soFar()).replace(/\\s+/g, ' ').trim()"));
+    }
+
+    [Fact]
     public void The_story_so_far_shows_the_synopsis_and_every_run_of_rounds_and_asks_for_them_only_when_it_is_opened()
     {
         Run(Chapters + "told(30); openFeed();");

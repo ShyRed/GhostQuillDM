@@ -26,6 +26,15 @@ const NUMBERS = new Set(['maxPlayers', 'maxHp', 'providerId', 'attributeMin', 'a
 /** Whether the user prepares this adventure: then its page is the setup, which starts it. */
 export const isHostsSetup = (adventure) => adventure.role === 'host' && adventure.state === 'setup';
 
+/**
+ * What can be done about a full adventure: 'raise' max players, which only the setup can, and only below the server's limit; else nothing but wait for a
+ * place, at that limit ('ceiling') or because the adventure has started ('running').
+ */
+export function whenFull({ state, maxPlayers, maxPlayersLimit }) {
+  if (state !== 'setup') return 'running';
+  return maxPlayers < maxPlayersLimit ? 'raise' : 'ceiling';
+}
+
 export const setupUrl = (id, step) => `#/adventures/${id}/setup/${step}`;
 
 const url = (id) => `/api/adventures/${id}`;
