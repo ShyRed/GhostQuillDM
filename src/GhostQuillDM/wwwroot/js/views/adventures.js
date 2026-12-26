@@ -1,29 +1,28 @@
 import { api, FALLBACK } from '../api.js';
-import { deadlineForm, deadlineLine, formatDuration } from '../deadline.js';
 import { copyText } from '../copy.js';
 import { announce, confirmButton, el, field, holdFocus, holdView, keyedRows, message } from '../dom.js';
-import { draftOpen, dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
+import { dropIfGone, keepDraft, settleDrafts, settleDraftsByList, waitingDraft } from '../drafts.js';
 import { errorText, formatDate, formatNumber, language, t } from '../i18n.js';
 import { inviteLink, onlyHereText } from '../invite.js';
-import { askAdventure, newestOf, watchRequests } from '../join-requests.js';
+import { askAdventure, newestOf } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
-import { charactersPanel, settleCharacterDrafts, signed } from './characters.js';
-import { noProviderLine, noProviderNote, startNotes } from './first-steps.js';
+import { settleCharacterDrafts } from './characters.js';
+import { noProviderNote, startNotes } from './first-steps.js';
 import { failedJobsSection } from './jobs.js';
 import { builderUrl, waitingUrl } from './joining.js';
 import { rebuildButton } from './memory.js';
-import { firstStepHead, setupView, titleField } from './setup.js';
+import { firstStepHead, titleField } from './setup.js';
 import { usageDetails, usageFacts, usageLoader } from './usage.js';
 
 const LANGUAGES = ['de', 'en'];
 
-function badge(kind, text) {
+export function badge(kind, text) {
   return el('span', { class: `badge badge-${kind}` }, text);
 }
 
-function roleBadge(role) {
+export function roleBadge(role) {
   return badge(role === 'requested' ? 'pending' : 'active', t(`adventures.role.${role}`));
 }
 
@@ -238,132 +237,10 @@ export async function loadAdventure(app, id) {
   return { adventure, providers, characters, round };
 }
 
-/**
- * One adventure: the host manages it, players see its settings; for the host of one in Setup its checklist. `loaded` is what {@link loadAdventure}
- * gave, if it was asked already. After a host action the same page is filled anew, so whatever belongs to it (the watch for join requests) is there
- * once and ends with it.
- */
-export async function adventureView(app, id, { loaded = null } = {}) {
-  const first = loaded ?? await loadAdventure(app, id);
-  if (isHostsSetup(first.adventure)) return setupView(app, id, 'start', first);
-  const root = el('div', { class: 'stack' });
-  const status = el('div');
-  // The adventure as the page shows it, and the card with its join requests, if it has one.
-  let current = null;
-  let requests = null;
-  let watch = null;
-  let reloads = 0;
-  // The host's setup, once it stands here instead.
-  let instead = null;
-  let left = false;
-
-  async function reload(note) {
-    const mine = ++reloads;
-    const fresh = await loadAdventure(app, id);
-    // After two quick actions the page shows what the second one brings.
-    if (left || instead || mine !== reloads) return;
-    if (isHostsSetup(fresh.adventure)) {
-      watch?.stop();
-      const setup = await setupView(app, id, 'start', fresh);
-      if (left || instead) return;
-      instead = setup;
-      root.replaceWith(instead);
-      instead.shown?.();
-      return;
-    }
-    show(fresh, draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null);
-    status.replaceChildren(note ? message('success', note) : '');
-    if (requests) watch?.goOn();
-    else watch?.stop();
-  }
-
-  async function run(action, note) {
-    status.replaceChildren();
-    try {
-      await action();
-      await reload(note);
-    } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
-    }
-  }
-
-  /** Fills the page; `reopenBible`: while the host was editing the campaign bible. */
-  function show({ adventure, providers, characters, round }, reopenBible = false) {
-    const isHost = adventure.role === 'host';
-    const head = el('div', { class: 'page-head' },
-      el('div', {},
-        el('h1', {}, adventure.title),
-        el('div', { class: 'adventure-meta' },
-          roleBadge(adventure.role),
-          badge('state', t(`adventures.state.${adventure.state}`)),
-          el('span', {}, t(`adventures.language.${adventure.language}`)),
-          el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })))),
-      el('div', { class: 'actions' },
-        el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/feed` }, t('feed.open')),
-        adventure.state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
-        el('a', { class: 'btn', href: '#/' }, t('adventures.back'))));
-
-    current = adventure;
-    requests = isHost && adventure.state !== 'finished' ? requestsPanel(adventure, run) : null;
-    // Put in place only once it is complete: what a note says that is on the page already is not read out again.
-    const parts = [head, status];
-    // First of all a player needs somebody to play (#116); the host may do without.
-    if (!isHost && adventure.state !== 'finished' && !characters.some((c) => c.player?.id === app.me.id)) parts.push(buildFirst(id));
-    if (adventure.state === 'setup') parts.push(message('info', t('setup.playerNote')));
-    // Your turn: the player phase is open and this user's character has not acted yet.
-    // Fields without a value are left out of the JSON, so a user without a character has myCharacterId undefined.
-    if (adventure.state === 'active' && round.phase === 'players' && round.myCharacterId != null && !round.myAction) {
-      parts.push(el('p', { class: 'msg msg-info your-turn-hint', role: 'status' },
-        el('strong', {}, t('phase.yourTurn')), ' ',
-        el('a', { href: `#/adventures/${id}/feed` }, t('phase.goWrite', { number: round.round }))));
-    }
-    const finished = adventure.state === 'finished';
-    // A finished adventure is read-only: taking its story along is what is left to do, so the export comes first.
-    if (isHost && finished) parts.push(exportPanel(adventure));
-    if (isHost) {
-      if (!finished) parts.push(contextWarning(id));
-      parts.push(hostControls(app, adventure, run, providers), usagePanel(id));
-      if (!finished) parts.push(deadlinePanel(adventure, round, run), chapterPanel(id));
-      parts.push(biblePanel(adventure, reopenBible));
-      if (requests) parts.push(invitePanel(adventure, run), requests.node);
-    }
-    if (!isHost && !finished) parts.push(deadlinePanel(adventure, round, null));
-    parts.push(charactersPanel(adventure, characters, app.me, run), playersPanel(adventure, characters, run, status));
-    parts.push(settingsSummary(adventure, providers));
-    if (isHost) {
-      if (!finished) parts.push(exportPanel(adventure));
-      parts.push(deletePanel(id, status));
-    }
-    root.replaceChildren(...parts);
-  }
-
-  show(first);
-  root.shown = () => {
-    if (!requests) return;
-    // Only the card with the requests changes: what the host is typing, the focus and what they were asked stay.
-    watch = watchRequests(app, id, () => current, (changes) => {
-      current = { ...current, ...changes };
-      holdView(requests.node, () => requests.update(current));
-    }, status);
-  };
-  root.cleanup = () => {
-    left = true;
-    watch?.stop();
-    instead?.cleanup?.();
-  };
-  return root;
-}
-
-/** What a player without a character does next, at the top of the adventure's page. */
-const buildFirst = (id) => el('section', { class: 'card build-first' },
-  el('h2', {}, t('characters.buildFirstTitle')),
-  el('p', {}, t('characters.buildFirst')),
-  el('div', { class: 'actions' }, el('a', { class: 'btn btn-primary', href: builderUrl(id) }, t('characters.build'))));
-
-/** Deletes the adventure for good, after a second click; a refusal is said in `status`. */
-export function deletePanel(id, status) {
-  return el('section', { class: 'card danger-zone' },
-    el('h2', {}, t('adventures.deleteTitle')),
+/** Deletes the adventure for good, after a second click; a refusal is said in `status`. `heading` names it. */
+export function deleteParts(id, status, heading) {
+  return [
+    el(heading, {}, t('adventures.deleteTitle')),
     el('p', { class: 'muted' }, t('adventures.deleteHint')),
     confirmButton(t('adventures.delete'), t('common.confirmDelete'), async () => {
       try {
@@ -372,8 +249,11 @@ export function deletePanel(id, status) {
       } catch (error) {
         status.replaceChildren(message('error', errorText(error.code)));
       }
-    }));
+    }),
+  ];
 }
+
+export const deletePanel = (id, status) => el('section', { class: 'card danger-zone' }, deleteParts(id, status, 'h2'));
 
 // The object URL of the newest export handed to the browser. iOS Safari reads it only once the user confirms the download, so it is revoked a
 // minute later, or when the next export starts, whichever comes first.
@@ -469,147 +349,71 @@ export function exportPanel(adventure) {
     note);
 }
 
-/** The host's controls for the adventure's life once it has started: pause and resume it, and finish it for good. */
-function hostControls(app, adventure, run, providers) {
-  const id = adventure.id;
-  const action = (name) => () => api('POST', `/api/adventures/${id}/${name}`);
-  const section = el('section', { class: 'card host-controls' }, el('h2', {}, t('lifecycle.title')));
-  if (adventure.state === 'finished') {
-    section.append(el('p', { class: 'muted' }, t('lifecycle.finishedHint')));
-    return section;
-  }
-  const paused = adventure.state === 'paused';
-  // The provider is the one setting the host may change after the start, e.g. when an admin deleted the one in use.
-  const provider = el('select', { name: 'providerId', 'aria-label': t('adventures.field.provider') },
-    adventure.providerId == null ? el('option', { value: '', selected: true }, t('adventures.noProvider')) : null,
-    providers.map((p) => el('option', { value: p.id, selected: p.id === adventure.providerId }, p.name)));
-  const providerForm = el('form', { class: 'inline-form provider-form', novalidate: true },
-    field(t('adventures.field.provider'), provider, providers.length === 0 ? noProviderLine(app, t('noProvider.running')) : t('lifecycle.providerHint')),
-    el('button', { type: 'submit', class: 'btn' }, t('common.save')));
-  providerForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    run(() => api('PUT', `/api/adventures/${id}/provider`, { providerId: provider.value ? Number(provider.value) : null }),
-      t('lifecycle.providerSaved'));
-  });
-  section.append(
-    el('p', { class: 'muted' }, t(paused ? 'lifecycle.pausedHint' : 'lifecycle.activeHint')),
-    providerForm,
-    el('div', { class: 'actions' },
-      paused
-        ? el('button', { type: 'button', class: 'btn btn-primary', onclick: () => run(action('resume'), t('lifecycle.resumed')) }, t('lifecycle.resume'))
-        : el('button', { type: 'button', class: 'btn', onclick: () => run(action('pause'), t('lifecycle.pausedNote')) }, t('lifecycle.pause')),
-      confirmButton(t('lifecycle.finish'), t('lifecycle.confirmFinish'), () => run(action('finish'), t('lifecycle.finishedNote')))));
-  return section;
-}
-
 /**
  * The host's early warning (#19): when this adventure, as it is (its settings, characters and NPCs, its bible at its full share), needs more context
- * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is.
+ * than its provider has, every DM turn would fail as "context too small". Loads on its own; a failure leaves the page as it is. `way()` makes the
+ * way to where the provider is chosen, if the page has one.
  */
-export function contextWarning(id) {
-  const host = el('div', { 'aria-live': 'polite' });
-  api('GET', `/api/adventures/${id}/dm-context`).then((check) => {
-    if (check.tooSmall) {
-      host.replaceChildren(message('error', t('adventures.contextTooSmall', { size: formatNumber(check.contextSize), minimum: formatNumber(check.minimum) })));
-    } else if (check.cramped) {
-      host.replaceChildren(message('info', t('adventures.contextCramped', { size: formatNumber(check.contextSize), limit: formatNumber(check.readLimit) })));
+export function contextWarning(id, way = () => null) {
+  const node = el('div', { 'aria-live': 'polite' });
+  let asked = 0;
+  let shown = '';
+  /** Looks again; the same warning stays the same node, so it is not read out again. */
+  node.check = async () => {
+    const mine = ++asked;
+    let check;
+    try {
+      check = await api('GET', `/api/adventures/${id}/dm-context`);
+    } catch {
+      return;
     }
-  }).catch(() => {});
-  return host;
+    if (mine !== asked) return;
+    const [kind, says] = check.tooSmall
+      ? ['error', t('adventures.contextTooSmall', { size: formatNumber(check.contextSize), minimum: formatNumber(check.minimum) })]
+      : check.cramped ? ['info', t('adventures.contextCramped', { size: formatNumber(check.contextSize), limit: formatNumber(check.readLimit) })] : [null, ''];
+    const text = says && `${says} ${t('adventures.contextMeans')}`;
+    if (shown === text) return;
+    shown = text;
+    const said = kind && message(kind, text);
+    const link = kind && way();
+    if (link) said.append(' ', link);
+    holdView(node, () => node.replaceChildren(...(said ? [said] : [])));
+  };
+  node.check();
+  return node;
 }
 
 /**
  * The host's view of the adventure's token totals: numbers only, never the prompts or calls behind them (#29, ADR-0020). Only the host
  * may read them (players get 403), so only the host asks. The card fills itself, so the rest of the page neither waits for the request
- * nor breaks when it fails.
+ * nor breaks when it fails. `told(usage)` hears of each answer; the section's `refresh()` asks again.
  */
-export function usagePanel(id) {
-  const usage = usageLoader(() => api('GET', `/api/adventures/${id}/usage`), usageFacts);
+export function usagePanel(id, told = () => {}) {
+  const usage = usageLoader(() => api('GET', `/api/adventures/${id}/usage`), (answer) => {
+    told(answer);
+    return usageFacts(answer);
+  });
   usage.refresh();
-  return el('section', { class: 'card usage-panel' },
+  const section = el('section', { class: 'card usage-panel' },
     el('h2', {}, t('usage.title')),
     el('p', { class: 'muted' }, t('usage.hostHint')),
     usage.node);
-}
-
-/**
- * The turn deadline (#12): the host's setting, which they may change here once it has started (run is null for players, who only see
- * it), and the time left in the round's player phase, counting down live.
- */
-function deadlinePanel(adventure, round, run) {
-  // The page has no feed: when the countdown reaches zero, and every minute, it asks for the round again (the turn may have started, or the
-  // deadline found nobody acting), until the page is left.
-  const refresh = async () => {
-    if (!section.isConnected) return;
-    try {
-      line.update((await api('GET', `/api/adventures/${adventure.id}/round`)).deadline ?? null);
-    } catch {
-      // Keep what is shown; the next refresh tries again.
-    }
-  };
-  const line = deadlineLine(() => setTimeout(refresh, 2000));
-  const section = el('section', { class: 'card deadline-panel' },
-    el('h2', {}, t('deadline.title')),
-    el('p', { class: 'muted' }, adventure.turnDeadlineSeconds == null
-      ? t('deadline.noneHint')
-      : t('deadline.setHint', { duration: formatDuration(adventure.turnDeadlineSeconds) })),
-    line.node,
-    run ? deadlineForm(adventure, run) : null);
-  line.update(adventure.state === 'setup' ? null : round.deadline ?? null);
-  if (adventure.state !== 'setup') {
-    const poll = setInterval(() => (section.isConnected ? refresh() : clearInterval(poll)), 60_000);
-  }
+  section.refresh = usage.refresh;
   return section;
 }
 
 /**
- * The host's chapter control (#21, ADR-0027): the open chapter (its number, where it began, its rounds so far) and "end chapter", which closes it
- * with the next round to become final; the summary and the synopsis are written in the background then. Players see none of it. The card fills
- * itself, so the rest of the page neither waits for it nor breaks when it fails.
- */
-function chapterPanel(id) {
-  const body = el('div', { 'aria-live': 'polite' });
-  const status = el('div');
-  const show = (chapter) => body.replaceChildren(...chapterFacts(chapter, async () => {
-    status.replaceChildren();
-    try {
-      show(await api('POST', `/api/adventures/${id}/chapter/end`));
-    } catch (error) {
-      status.replaceChildren(message('error', errorText(error.code)));
-    }
-  }));
-  api('GET', `/api/adventures/${id}/chapter`).then(show).catch((error) => status.replaceChildren(message('error', errorText(error.code))));
-  return el('section', { class: 'card chapter-panel' }, el('h2', {}, t('chapter.title')), body, status);
-}
-
-/**
- * The open chapter's lines, and "end chapter" (a second click confirms; `end` runs then), or the round the host ended it with, or, while none of its
- * rounds is final yet, that it has just begun (ending it then would make a chapter of one round).
- */
-export function chapterFacts(chapter, end) {
-  return [
-    el('p', {}, t('chapter.open', { number: chapter.number, from: chapter.fromRound, rounds: chapter.rounds })),
-    el('p', { class: 'muted' }, t('chapter.hint', { fallback: chapter.fallbackRounds })),
-    chapter.endsWith != null
-      ? message('info', t('chapter.ending', { round: chapter.endsWith }))
-      : chapter.canEnd
-        ? el('div', { class: 'actions' }, confirmButton(t('chapter.end'), t('chapter.endConfirm'), end, 'btn'))
-        : el('p', { class: 'muted' }, t('chapter.justStarted')),
-  ];
-}
-
-/**
  * The campaign bible, the DM's secret plan. Hidden until the host asks for it, so a host who plays can stay surprised; nothing is
- * loaded before that. The same goes for unsaved changes to it: the panel only says that there are some, unless the page is rebuilt under the
- * open editor (`reopen`). In Setup there is one only after a start that failed at the opening: it is kept for the next one.
+ * loaded before that. The same goes for unsaved changes to it: the panel only says that there are some. In Setup
+ * there is one only after a start that failed at the opening: it is kept for the next one.
  */
-export function biblePanel(adventure, reopen = false) {
+export function biblePanel(adventure) {
   const url = `/api/adventures/${adventure.id}/bible`;
   const key = `${adventure.id}/bible`;
   const body = el('div', { class: 'bible-body' });
   const status = el('div');
   const reveal = el('button', { type: 'button', class: 'btn' }, t('bible.reveal'));
-  const waiting = waitingDraft(key, () => load(editNow), { opening: reopen });
+  const waiting = waitingDraft(key, () => load(edit));
   const section = el('section', { class: 'card bible' },
     el('h2', {}, t('bible.title')),
     el('p', { class: 'muted' }, t('bible.hint')),
@@ -649,13 +453,7 @@ export function biblePanel(adventure, reopen = false) {
     body.replaceChildren(
       el('div', { class: 'bible-text' }, renderMarkdown(bible.text)),
       bible.editedAt ? el('small', { class: 'hint' }, t('bible.edited', { date: formatDate(bible.editedAt) })) : '',
-      editable ? el('div', { class: 'actions' }, el('button', { type: 'button', class: 'btn btn-small', onclick: () => editNow(bible) }, t('common.edit'))) : '');
-  }
-
-  /** Opens the editor for a host who asked for it, not for a rebuild of the page, which leaves the focus alone. */
-  function editNow(bible) {
-    edit(bible);
-    body.querySelector('textarea').focus();
+      editable ? el('div', { class: 'actions' }, el('button', { type: 'button', class: 'btn btn-small', onclick: () => edit(bible) }, t('common.edit'))) : '');
   }
 
   function edit(bible) {
@@ -691,10 +489,10 @@ export function biblePanel(adventure, reopen = false) {
     });
     body.replaceChildren(form);
     waiting.hide();
+    text.focus();
   }
 
   reveal.onclick = () => load();
-  if (reopen) load(edit);
   return section;
 }
 
@@ -720,7 +518,7 @@ export function invitePanel(adventure, run) {
     el('p', { class: 'field-label' }, t('adventures.field.code')),
     el('div', { class: 'invite-row' }, el('code', { class: 'invite-code' }, adventure.inviteCode),
       copy('adventures.copy', adventure.inviteCode),
-      el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
+      el('button', { type: 'button', class: 'btn btn-small', name: 'newCode', onclick: () => run(
         () => api('POST', `/api/adventures/${adventure.id}/invite-code`), t('adventures.regenerated')) },
       t('adventures.regenerate'))),
     status);
@@ -755,93 +553,6 @@ export function requestsPanel(adventure, run) {
 
   show(adventure);
   return { node: el('section', { class: 'card' }, heading, none, list, fullHint), update };
-}
-
-/**
- * The players (#14): the host kicks a player, deciding whether their character is written out or kept as an NPC, and may block them from
- * asking to join again; the users blocked so far can be let back in. A player leaves, after confirming. The host cannot leave: they finish
- * or delete the adventure instead.
- */
-export function playersPanel(adventure, characters, run, status) {
-  const isHost = adventure.role === 'host';
-  const open = adventure.state !== 'finished';
-  const characterOf = (userId) => characters.find((c) => c.player?.id === userId);
-  const section = el('section', { class: 'card' },
-    el('h2', {}, t('adventures.playersTitle', { count: adventure.players.length, max: adventure.maxPlayers })),
-    adventure.players.length === 0
-      ? el('p', { class: 'muted' }, t('adventures.playersNone'))
-      : el('ul', { class: 'people' }, adventure.players.map((p) => el('li', { class: 'player-row' },
-        el('span', {}, p.username),
-        p.id === adventure.host.id ? badge('active', t('adventures.role.host')) : null,
-        isHost && open && p.id !== adventure.host.id ? kickForm(adventure, p, characterOf(p.id), run) : null))),
-    el('small', { class: 'hint' }, t('adventures.hostPlaysHint')));
-  if (isHost && (adventure.blocked ?? []).length > 0) {
-    section.append(
-      el('h3', { class: 'sheet-subhead' }, t('adventures.blockedTitle')),
-      el('p', { class: 'muted' }, t('adventures.blockedHint')),
-      el('ul', { class: 'people' }, adventure.blocked.map((b) => el('li', {},
-        el('span', {}, b.username),
-        el('button', { type: 'button', class: 'btn btn-small', onclick: () => run(
-          () => api('DELETE', `/api/adventures/${adventure.id}/blocks/${b.id}`), t('adventures.unblocked', { name: b.username })) },
-        t('adventures.unblock'))))));
-  }
-  if (!isHost && open) {
-    section.append(el('div', { class: 'leave-box' },
-      el('p', { class: 'muted' }, t('adventures.leaveHint')),
-      confirmButton(t('adventures.leave'), t('adventures.leaveConfirm'), async () => {
-        status.replaceChildren();
-        try {
-          await api('POST', `/api/adventures/${adventure.id}/leave`);
-          location.hash = '#/';
-        } catch (error) {
-          status.replaceChildren(message('error', errorText(error.code)));
-        }
-      })));
-  }
-  return section;
-}
-
-/** The host's kick for one player, folded away until opened: written out (the default) or NPC, an optional block, and a confirmation. */
-function kickForm(adventure, player, character, run) {
-  const name = `kick-${player.id}`;
-  const choice = (value, label, checked) => el('label', { class: 'check' },
-    el('input', { type: 'radio', name, value, checked }), el('span', {}, label));
-  const block = el('input', { type: 'checkbox', name: `${name}-block` });
-  const form = el('div', { class: 'kick-form' },
-    character ? el('fieldset', { class: 'fieldset' },
-      el('legend', { class: 'field-label' }, t('adventures.kickCharacter', { name: character.name })),
-      choice('written_out', t('adventures.kickWrittenOut'), true),
-      choice('npc', t('adventures.kickNpc'), false)) : null,
-    el('label', { class: 'check' }, block, el('span', {}, t('adventures.kickBlock'))),
-    el('div', { class: 'actions' }, confirmButton(t('adventures.kick'), t('adventures.kickConfirm', { name: player.username }), () => {
-      const npc = form.querySelector(`input[name="${name}"]:checked`)?.value === 'npc';
-      run(() => api('POST', `/api/adventures/${adventure.id}/players/${player.id}/kick`, { npc, block: block.checked }),
-        t('adventures.kicked', { name: player.username }));
-    })));
-  return el('details', { class: 'kick' }, el('summary', {}, t('adventures.kickOpen')), form);
-}
-
-function providerName(providers, id) {
-  return providers.find((p) => p.id === id)?.name ?? t('adventures.noProvider');
-}
-
-function settingsSummary(adventure, providers) {
-  const row = (label, value) => [el('dt', {}, label), el('dd', {}, value || '—')];
-  return el('section', { class: 'card' },
-    el('h2', {}, t('adventures.settingsTitle')),
-    el('dl', { class: 'facts' },
-      row(t('adventures.field.premise'), adventure.premise),
-      row(t('adventures.field.genre'), adventure.genre),
-      row(t('adventures.field.tone'), adventure.tone),
-      row(t('adventures.field.lines'), adventure.lines),
-      row(t('adventures.field.veils'), adventure.veils),
-      row(t('adventures.field.provider'), providerName(providers, adventure.providerId)),
-      row(t('adventures.field.deathMode'), t(`adventures.death.${adventure.deathMode}`)),
-      row(t('adventures.field.attributes'),
-        `${adventure.attributes.join(', ')} (${signed(adventure.attributeMin)} … ${signed(adventure.attributeMax)})`),
-      row(t('adventures.field.maxPlayers'), String(adventure.maxPlayers)),
-      row(t('adventures.field.maxHp'), String(adventure.maxHp)),
-      row(t('deadline.field'), adventure.turnDeadlineSeconds == null ? t('deadline.none') : formatDuration(adventure.turnDeadlineSeconds))));
 }
 
 // The admins' list of every adventure (#30): filtered by state and sorted by last activity (the server's order), creation or title, in the

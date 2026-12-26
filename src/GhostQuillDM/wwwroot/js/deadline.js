@@ -137,7 +137,7 @@ export function deadlineForm(adventure, run) {
   choice.set(adventure.turnDeadlineSeconds ?? null);
   const form = el('form', { class: 'inline-form deadline-form', novalidate: true },
     field(t('deadline.field'), choice.node, t('deadline.hint')),
-    el('button', { type: 'submit', class: 'btn' }, t('common.save')));
+    el('button', { type: 'submit', class: 'btn', name: 'saveDeadline' }, t('common.save')));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     const seconds = choice.value();

@@ -80,6 +80,29 @@ export function holdStill(anchor, change) {
 }
 
 /**
+ * Changes the page around the user: the first of `anchors` that stands on the page before and after stays where it is on the screen. Each is a function
+ * that gives the node, as the change may put another one in its place.
+ */
+export function holdOneOf(anchors, change) {
+  const { style } = document.documentElement;
+  style.overflowAnchor = 'none';
+  const before = anchors.map((node) => node()?.getBoundingClientRect().top);
+  change();
+  const held = anchors.findIndex((node, i) => before[i] !== undefined && node()?.isConnected);
+  if (held >= 0) window.scrollBy(0, anchors[held]().getBoundingClientRect().top - before[held]);
+  requestAnimationFrame(() => { style.overflowAnchor = ''; });
+}
+
+/** Makes `nodes` the children of `parent`. Those that are there already are not taken out, so they keep the focus and what is in them. */
+export function place(parent, nodes) {
+  for (const child of [...parent.childNodes]) if (!nodes.includes(child)) child.remove();
+  nodes.forEach((node, i) => {
+    const there = parent.childNodes[i] ?? null;
+    if (there !== node) parent.insertBefore(node, there);
+  });
+}
+
+/**
  * Changes `part` of the page by itself, while the user may be anywhere on it: what they are at (the control with the focus, if it can be seen), or
  * else what stands below a part they have scrolled past, does not move on the screen.
  */
@@ -109,19 +132,14 @@ export function keyedRows(list, key, make, change = () => {}) {
   const rows = new Map();
   return (items) => {
     const keys = new Set(items.map(key));
-    for (const [k, row] of [...rows]) {
-      if (keys.has(k)) continue;
-      row.remove();
-      rows.delete(k);
-    }
-    items.forEach((item, i) => {
+    for (const k of [...rows.keys()]) if (!keys.has(k)) rows.delete(k);
+    place(list, items.map((item) => {
       const k = key(item);
       const row = rows.get(k) ?? make(item);
       rows.set(k, row);
       change(row, item);
-      const there = list.childNodes[i] ?? null;
-      if (there !== row) list.insertBefore(row, there);
-    });
+      return row;
+    }));
   };
 }
 

@@ -64,6 +64,17 @@ public sealed class TestApp(
         command.ExecuteNonQuery();
     }
 
+    /// <summary>Changes the database directly (<c>$id</c> is <paramref name="id"/>), for states that take long to reach through the API.</summary>
+    public void Execute(string sql, long id)
+    {
+        using var connection = new SqliteConnection($"Data Source={DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$id", id);
+        command.ExecuteNonQuery();
+    }
+
     /// <summary>Counts the rows of a table (a constant name), for effects no API can observe.</summary>
     public long Count(string table)
     {

@@ -3,7 +3,8 @@ import { el, focusLost, message } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { accountView } from './views/home.js';
-import { adminAdventuresView, adventureListView, adventureView, newAdventureView } from './views/adventures.js';
+import { adminAdventuresView, adventureListView, newAdventureView } from './views/adventures.js';
+import { adventureView } from './views/adventure-page.js';
 import { joinView, waitingView } from './views/joining.js';
 import { feedView } from './views/feed.js';
 import { characterBuilderView, characterSheetView } from './views/characters.js';
@@ -39,7 +40,7 @@ const ROUTES = {
 };
 const ADMIN_ROUTES = new Set(['/admin/users', '/admin/settings', '/admin/providers', '/admin/adventures', '/admin/system', '/admin/calls']);
 
-/** Routes with a parameter, e.g. #/adventures/12, a step of its setup #/adventures/12/setup/story, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
+/** Routes with a parameter, e.g. #/adventures/12, a part of its page #/adventures/12/invite, a step of its setup #/adventures/12/setup/story, its feed #/adventures/12/feed, its Codex #/adventures/12/codex, or #/adventures/12/characters/3. */
 function paramRoute(path) {
   const calls = /^\/admin\/adventures\/(\d+)\/calls$/.exec(path);
   if (calls) return (app) => callLogView(app, Number(calls[1]));
@@ -47,8 +48,16 @@ function paramRoute(path) {
   if (memory) return (app) => memoryView(app, Number(memory[1]));
   const call = /^\/admin\/calls\/(\d+)$/.exec(path);
   if (call) return (app) => callDetailView(app, Number(call[1]));
-  const adventure = /^\/adventures\/(\d+)$/.exec(path);
-  if (adventure) return (app) => adventureView(app, Number(adventure[1]));
+  const adventure = /^\/adventures\/(\d+)(?:\/(invite|settings))?$/.exec(path);
+  if (adventure) {
+    const [, id, part] = adventure;
+    return async (app) => {
+      const view = await adventureView(app, Number(id), { part });
+      // The address leads to the part, and is the page's own once that is there: the same link works again, and coming back does not jump there.
+      if (part && route() === path) setAddress(`#/adventures/${id}`);
+      return view;
+    };
+  }
   const setup = /^\/adventures\/(\d+)\/setup(?:\/(.*))?$/.exec(path);
   // A step that does not exist leads to the checklist, which has the way to every step.
   if (setup) return (app) => setupView(app, Number(setup[1]), STEPS.find((step) => step === setup[2]) ?? 'start');

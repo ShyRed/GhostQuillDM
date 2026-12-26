@@ -5,7 +5,7 @@ using Jint;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// The chapters in the browser (#21): the host's chapter card on the adventure page (the open chapter and "end chapter", or the round it ends with)
+/// The chapters in the browser (#21): the host's open chapter on the adventure page (the open chapter and "end chapter", or the round it ends with)
 /// and the admins' memory view of the chapters and the synopsis with its history, in German and English. Runs the real ES modules in Jint with canned
 /// API replies, as <see cref="AdminToolingUiTests"/> does.
 /// </summary>
@@ -42,7 +42,7 @@ public sealed class ChapterUiTests
             $$"""
             import { setLanguage } from './js/i18n.js';
             import { el } from './js/dom.js';
-            import { chapterFacts } from './js/views/adventures.js';
+            import { chapterFacts } from './js/views/adventure-page.js';
             import { memoryView } from './js/views/memory.js';
             export const shown = setLanguage(lang).then(async () => { {{script}} });
             """);
