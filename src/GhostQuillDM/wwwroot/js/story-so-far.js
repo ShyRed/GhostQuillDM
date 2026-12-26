@@ -28,7 +28,9 @@ export function storySoFar(adventureId, { showFrom, change }) {
   function title(chapters) {
     const closed = chapters.filter((c) => c.closed);
     if (closed.length === 0) return t('soFar.title');
-    return t(closed.length === 1 ? 'soFar.chapter' : 'soFar.chapters', { count: closed.length, last: closed.at(-1).lastRound });
+    const last = closed.at(-1).lastRound;
+    if (last === 0) return t('soFar.chapterOpening');
+    return t(closed.length === 1 ? 'soFar.chapter' : 'soFar.chapters', { count: closed.length, last });
   }
 
   /** A button that goes to `round`; what goes wrong is said below it. */

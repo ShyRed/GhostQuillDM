@@ -191,7 +191,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
         if (host)
         {
             offers.AddRange([T("export.story"), T("export.data"), T("adventures.delete"), T("adventures.unblock"), T("bible.reveal")]);
-            says.AddRange([T("adventures.blockedTitle"), T("adventures.blockedHint"), "erin", T("usage.hostHint"), T("usage.total"), T("usage.calls"), T("export.hint"),
+            says.AddRange([T("adventures.blockedTitle"), T("adventures.blockedHint.one"), "erin", T("usage.hostHint"), T("usage.total"), T("usage.calls"), T("export.hint"),
                 T(open ? "export.intro" : "export.finishedIntro"), T("adventures.deleteHint"), T("bible.hint")]);
         }
         else

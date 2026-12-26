@@ -49,8 +49,9 @@ export function plural(key, count, vars) {
   return t(count === 1 ? `${key}.one` : key, vars);
 }
 
-/** The rounds of a chapter: "rounds 3–5", or "round 3" for a single one. */
+/** The rounds of a chapter: "rounds 3–5", "round 3" for a single one, or that it is only the opening. */
 export function chapterRounds(first, last) {
+  if (last === 0) return t('codex.chapterOpening');
   return first === last ? t('codex.chapterRound', { round: first }) : t('codex.chapterRounds', { first, last });
 }
 

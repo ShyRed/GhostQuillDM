@@ -9,7 +9,7 @@ import { askAdventure, newestOf } from '../join-requests.js';
 import { renderMarkdown } from '../markdown.js';
 import { fetchList, notificationState, setNotifications, watchList } from '../notify.js';
 import { titled } from '../page-title.js';
-import { isHostsSetup, savesDone, setupUrl } from '../settings-draft.js';
+import { isHostsSetup, savesDone, setupUrl, whenFull } from '../settings-draft.js';
 import { dataTable, holdRow } from '../table.js';
 import { settleCharacterDrafts } from './characters.js';
 import { noProviderNote, startNotes } from './first-steps.js';
@@ -542,7 +542,7 @@ export function requestsPanel(adventure, run) {
   const heading = el('h2', {}, t('adventures.requestsTitle'));
   const none = el('p', { class: 'muted' }, t('adventures.requestsNone'));
   const list = el('ul', { class: 'people' });
-  const fullHint = el('small', { class: 'hint' }, t(adventure.state === 'setup' ? 'adventures.fullHint' : 'adventures.fullRunning'));
+  const fullHint = el('small', { class: 'hint' });
   let full = false;
   const rows = keyedRows(list, (r) => `${r.userId} ${r.requestedAt}`, (r) => el('li', {},
     el('span', {}, el('strong', {}, r.username), el('small', { class: 'muted' }, ` · ${formatDate(r.requestedAt)}`)),
@@ -551,11 +551,17 @@ export function requestsPanel(adventure, run) {
       el('button', { type: 'button', class: 'btn btn-small', onclick: () => decide(r, 'reject', 'adventures.rejected') }, t('adventures.reject')))),
   (row) => { row.querySelector('.approve').disabled = full; });
 
-  function show({ joinRequests, players, maxPlayers }) {
+  function show(now) {
+    const { joinRequests, players, maxPlayers, maxPlayersLimit } = now;
     full = players.length >= maxPlayers;
     rows(joinRequests);
     none.hidden = joinRequests.length > 0;
     fullHint.hidden = !full || joinRequests.length === 0;
+    fullHint.textContent = {
+      raise: t('adventures.fullHint'),
+      ceiling: plural('adventures.fullAtCeiling', maxPlayersLimit, { max: maxPlayersLimit }),
+      running: t('adventures.fullRunning'),
+    }[whenFull(now)];
   }
 
   function update(fresh) {

@@ -6,7 +6,7 @@ import { deadlineChoice, formatDuration } from '../deadline.js';
 import { el, holdFocus, holdView, keyedRows, message } from '../dom.js';
 import { hasDraft, whileShown } from '../drafts.js';
 import { allRight, areaField, checkedField, noInput, numberField, refusedAt, textField } from '../fields.js';
-import { errorText, t } from '../i18n.js';
+import { errorText, plural, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup, isUnsaved, keepFailure, keepSettings, saveSteps, setupUrl, STEPS, takeFailure, unsavedSteps } from '../settings-draft.js';
@@ -63,11 +63,11 @@ function checks({ app, id, adventure, characters, providers }) {
   else add('miss', 'rules', t('setup.check.noProvider'), providers.length === 0 ? whoAddsProvider(app) : t('setup.check.noProviderHint'));
   if (cast.length > 0) add('ok', 'players', t('setup.check.characters', { names: names(cast) }));
   else add('miss', 'players', t('setup.check.noCharacter'), t('setup.check.noCharacterHint'));
-  if (old.length > 0) add('miss', 'players', t('setup.check.outdated', { names: names(old) }), t('setup.check.outdatedHint'));
+  if (old.length > 0) add('miss', 'players', t('setup.check.outdated', { names: names(old) }), plural('setup.check.outdatedHint', old.length));
   const requests = adventure.joinRequests ?? [];
   if (requests.length > 0) add('note', 'players', t('setup.check.requests', { names: requests.map((r) => r.username).join(', ') }), t('setup.check.requestsHint'), 'requests');
   const building = adventure.players.filter((p) => !cast.some((c) => c.player.id === p.id));
-  if (building.length > 0) add('note', 'players', t('setup.check.building', { names: building.map((p) => p.username).join(', ') }), t('setup.check.buildingHint'));
+  if (building.length > 0) add('note', 'players', t('setup.check.building', { names: building.map((p) => p.username).join(', ') }), plural('setup.check.buildingHint', building.length));
   return list;
 }
 
@@ -488,7 +488,7 @@ function attributesBlock(page) {
     const apply = el('button', { type: 'button', class: 'btn btn-primary', onclick: () => save() }, t('setup.attributesApply'));
     const cast = played(page.characters);
     const editor = el('div', { class: 'attributes-editor' },
-      cast.length > 0 ? message('info', t('setup.attributesWarn', { names: names(cast) })) : null,
+      cast.length > 0 ? message('info', plural('setup.attributesWarn', cast.length, { names: names(cast) })) : null,
       fields[0].node, add, el('div', { class: 'range-row' }, fields[1].node, fields[2].node));
     const draft = keepSettings(editor, id, 'attributes', page.adventure, {
       read: readAll(fields), write: writeAll(fields), ask: askAbout(fields), fresh: page.fresh, refocus: () => apply.focus(),
@@ -531,7 +531,7 @@ function attributesBlock(page) {
         page.characters = await api('GET', `/api/adventures/${id}/characters`);
         if (isLeft(false)) return;
         const old = outdated(page.characters);
-        show(message('success', old.length > 0 ? t('setup.attributesOutdated', { names: names(old) }) : t('setup.attributesApplied'))).focus();
+        show(message('success', old.length > 0 ? plural('setup.attributesOutdated', old.length, { names: names(old) }) : t('setup.attributesApplied'))).focus();
         page.changed();
       } catch (error) {
         if (isLeft(true, error.code) || refusedAt(fields, error, ERROR_AT)) return;
@@ -557,9 +557,14 @@ function attributesBlock(page) {
 function playersStep(page) {
   const { app, adventure, characters, run } = page;
   const requests = requestsPanel(adventure, run);
-  return { requests, nodes: [
+  const cast = charactersPanel(adventure, characters, app.me, run);
+  const update = (now) => {
+    requests.update(now);
+    cast.update(now);
+  };
+  return { requests: { node: requests.node, update }, nodes: [
     el('section', { class: 'card' }, el('h1', {}, t('setup.playersTitle')), el('p', { class: 'muted' }, t('setup.playersIntro'))),
-    charactersPanel(adventure, characters, app.me, run),
+    cast.node,
     invitePanel(adventure, run),
     requests.node,
     playersPanel(adventure, characters, run),

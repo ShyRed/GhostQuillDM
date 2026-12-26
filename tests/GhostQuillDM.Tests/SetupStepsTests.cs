@@ -892,7 +892,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
     public async Task Attributes_are_changed_only_by_applying_them_and_the_page_names_who_needs_new_values()
     {
         var tab = Open(Step("rules")).Press("Change attributes");
-        Assert.Contains("These characters already have values: Mira.", tab.Page);
+        Assert.Contains("This character already has values: Mira.", tab.Page);
         tab.Press("Add attribute");
         TypeAttribute(tab, -1, "Lore");
 
@@ -910,7 +910,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         GoTo(tab, "rules");
         tab.Press("Apply attributes");
         Assert.Contains("Lore", (await Saved()).Attributes);
-        Assert.Contains("Attributes changed. These characters need new values: Mira.", tab.Page);
+        Assert.Contains("Attributes changed. This character needs new values: Mira.", tab.Page);
         Assert.Contains("1 open", StepLink(tab, "players"));
         Assert.Equal("button: Change attributes", tab.Focused);
         GoTo(tab, "start");
@@ -956,7 +956,7 @@ public sealed class SetupStepsTests : IAsyncLifetime
         Assert.Equal("Lore,Wits", AttributeNames(tab));
         Assert.Empty(tab.SessionStorage);
         tab.Press("Apply attributes");
-        Assert.Contains("Attributes changed. These characters need new values: Mira.", tab.Page);
+        Assert.Contains("Attributes changed. This character needs new values: Mira.", tab.Page);
         Assert.Contains("Lore, Wits", tab.Page);
         Assert.DoesNotContain("Strength", tab.Page);
     }

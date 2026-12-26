@@ -1,5 +1,7 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using GhostQuillDM.Adventures;
 using GhostQuillDM.Export;
 using GhostQuillDM.Tests.Infrastructure;
 using Jint;
@@ -7,8 +9,8 @@ using Jint;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// One German word per thing (#134) in the texts people read: the UI's dictionary, the ready-made story ideas and the export's own lines. The words
-/// that were given up stand in <c>CONTEXT.md</c>, "German words". Also that a text with a number has a form for exactly one.
+/// One German word per thing (#134) in the texts people read: the UI's dictionary, the ready-made story ideas, the export's own words and the default
+/// attributes. The words that were given up stand in <c>CONTEXT.md</c>, "German words". Also that a text with a number has a form for exactly one.
 /// </summary>
 public sealed partial class GermanWordingTests
 {
@@ -21,30 +23,77 @@ public sealed partial class GermanWordingTests
     private static readonly Dictionary<string, string> German = Dictionary("de");
     private static readonly Dictionary<string, string> English = Dictionary("en");
 
+    /// <summary>What only looks like a given-up word: it is taken out of a text before the words are looked for.</summary>
+    [GeneratedRegex("""
+        \{\w+\}                                                # a placeholder
+        | [Kk]onfigur\w*                                        # Figur
+        | \w*[Ss]pielerin(?!nen)\w+                             # Spielerin: "Spielerinventar"
+        | \b(?:[Aa]m|[Zz]um|[Vv]or|[Nn]ach|[Bb]is|[Bb]eim|[Dd]as|[Dd]es|[Dd]em)\ Spielendes?\b   # Spielende: the end of the game
+        | [Bb]enutzer                                           # Nutzer
+        | \w*(?:[Ff]r|[Rr]e|[Ii]nter|[Rr]ed|[Tt]rans|tr)aktion           # Aktion: "Fraktion", "Reaktion", "Attraktion"
+        | \b\w*(?:Finale[ns]?\b(?!\ \p{Lu})|\Bfinale[ns]?\b)   # final: "das große Finale", "Halbfinale", but not "Finale Runden"
+        | [Ss]pielmechanik\w* | [Mm]echaniker\w*                # Mechanik
+        | [Vv]erschleier\w*                                     # Schleier
+        """, RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant)]
+    private static partial Regex LooksAlike();
+
     [Fact]
     public void No_german_text_brings_back_a_word_that_was_given_up()
     {
-        var words = GivenUp();
-        Assert.Contains("Figur", words);
-        Assert.Contains("um Beitritt", words);
+        var words = GivenUp(File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "..", "..", "..", "CONTEXT.md")));
 
-        var found = German.Concat(StoryIdeas())
+        var found = German.Concat(StoryIdeas()).Concat(ServerWords())
             .SelectMany(text => words.Where(word => Uses(text.Value, word)).Select(word => (text.Key, Word: word, text.Value)))
             .ToList();
 
-        Assert.Empty(found.Where(f => Exceptions.GetValueOrDefault(f.Key) != f.Word).Select(f => $"{f.Key}: \"{f.Word}\" in \"{f.Value}\""));
+        var wrong = found.Where(f => Exceptions.GetValueOrDefault(f.Key) != f.Word).Select(f => $"{f.Key}: \"{f.Word}\" in \"{f.Value}\"").ToList();
+        Assert.True(wrong.Count == 0, string.Join('\n', wrong));
         // An exception nobody needs any more goes.
         Assert.Equal(Exceptions.Keys.Order(), found.Select(f => f.Key).Distinct().Order());
     }
 
     [Theory]
-    [InlineData("Deine Figur ist tot.", "Figur", true)]
-    [InlineData("Alle Figuren", "Figur", true)]
-    [InlineData("Die Konfiguration", "Figur", false)]
-    [InlineData("Eine Fraktion", "Aktion", false)]
-    [InlineData("Benutzer", "Nutzer", false)]
-    [InlineData("Verdichtete Handlung", "verdicht", true)]
-    public void A_given_up_word_is_found_where_a_word_begins_with_it(string text, string word, bool found) => Assert.Equal(found, Uses(text, word));
+    [InlineData("Figur", "Deine Figur ist tot.|Alle Figuren|Die Hauptfigur|eine Nichtspielerfigur", "Die Konfiguration|konfigurieren")]
+    [InlineData("Spielerin", "eine Spielerin|alle Mitspielerinnen", "Das Spielerinventar|ein Spieler")]
+    [InlineData("Spielende", "die spielende Person|drei Spielende|Mitspielende|den Spielenden", "Am Spielende gibt es Punkte|bis zum Spielende")]
+    [InlineData("Nutzer", "Diese Nutzer|Endnutzer", "Benutzer|Neue Benutzernamen")]
+    [InlineData("Aktion", "Letzte Aktion|Spieleraktion|Gruppenaktionen", "Eine Fraktion|Fraktionen|Ihre Reaktion|Interaktion|Attraktion|Transaktion|Redaktion")]
+    [InlineData("final", "sobald sie final ist|jede finale Runde|Finale Runden", "Das große Finale|Das Halbfinale|des Finales")]
+    [InlineData("Mechanik", "Die Mechaniken|Kampfmechanik", "Die Spielmechanik|Ein Mechaniker")]
+    [InlineData("Schleier", "Die Schleier", "verschleiert")]
+    [InlineData("verdicht", "Verdichtete Handlung|verdichten", "Der Verdacht")]
+    [InlineData("auszuschreib", "um sie auszuschreiben", "um sie zu schreiben")]
+    [InlineData("um Beitritt", "Er bittet um Beitritt", "Zum Beitritt brauchst du einen Code")]
+    [InlineData("um den Beitritt", "Bitte um den Beitritt", "warum den Beitritt anfragen")]
+    [InlineData("Tokenlimit", "Das Tokenlimit", "Die Token-Grenze")]
+    public void A_given_up_word_is_found_in_its_forms_and_compounds_and_not_in_what_looks_alike(string word, string uses, string looksAlike)
+    {
+        Assert.All(uses.Split('|'), text => Assert.True(Uses(text, word), text));
+        Assert.All(looksAlike.Split('|'), text => Assert.False(Uses(text, word), text));
+    }
+
+    private const string Table = "# X\n\n| a | b | Nope |\n\n## German words\n\nText.\n\n| Thing | German | Given up |\n| --- | --- | --- |\n| Player | Spieler | Spielerin, zu Boden |\n| Faction | Fraktion | |\n";
+
+    [Fact]
+    public void The_words_are_read_from_their_own_table_only() =>
+        Assert.Equal(["Spielerin", "zu Boden"], GivenUp(Table + "\n## Later\n\n| Other | Heading |\n| --- | --- |\n| x | Charakter |\n"));
+
+    [Theory]
+    [InlineData("| User | Benutzer | Nutzer (außer im Protokoll) |")]
+    [InlineData("| User | Benutzer | \"Nutzer\" |")]
+    [InlineData("| User | Benutzer | Nutzer; Anwender |")]
+    [InlineData("| User | Benutzer | Nutzer, |")]
+    [InlineData("| User | Nutzer |")]
+    [InlineData("| User | Benutzer | Nutzer | alt |")]
+    public void A_row_that_cannot_be_understood_fails(string row) => Assert.Contains(row, Assert.Throws<FormatException>(() => GivenUp(Table + row + "\n")).Message);
+
+    [Fact]
+    public void A_missing_or_renamed_table_fails()
+    {
+        Assert.Throws<FormatException>(() => GivenUp("# X\n"));
+        Assert.Throws<FormatException>(() => GivenUp(Table.Replace("Given up", "Notes", StringComparison.Ordinal)));
+        Assert.Throws<FormatException>(() => GivenUp("## German words\n\nText.\n\n## Later\n\n| Thing | German | Given up |\n| --- | --- | --- |\n| a | b | c |\n"));
+    }
 
     [Theory]
     [InlineData("de")]
@@ -105,6 +154,8 @@ public sealed partial class GermanWordingTests
     [InlineData("de", "plural('adventures.requestsWaiting', 3, { count: 3 })", "3 warten auf Beitritt")]
     [InlineData("de", "chapterRounds(3, 3)", "Runde 3")]
     [InlineData("en", "chapterRounds(3, 5)", "rounds 3–5")]
+    [InlineData("de", "chapterRounds(0, 2)", "Runden 0–2")]
+    [InlineData("de", "chapterRounds(0, 0)", "nur die Eröffnung")]
     public void A_number_and_its_noun_agree(string language, string expression, string expected)
     {
         using var engine = new Engine(options => options.EnableModules(BrowserModules.WwwRoot()));
@@ -116,17 +167,47 @@ public sealed partial class GermanWordingTests
         Assert.Equal(expected, engine.Modules.Import("harness").Get("said").UnwrapIfPromise().AsString());
     }
 
-    /// <summary>Whether a word of the text begins with <paramref name="word"/>, whatever its case: that covers the inflected forms.</summary>
-    private static bool Uses(string text, string word) => Regex.IsMatch(text, $@"\b{Regex.Escape(word)}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    /// <summary>
+    /// Whether the text uses the given-up <paramref name="word"/>, whatever its case: one word also inside another, which covers its forms and compounds;
+    /// two words only as they stand.
+    /// </summary>
+    private static bool Uses(string text, string word) =>
+        Regex.IsMatch(LooksAlike().Replace(text, "…"), (word.Contains(' ') ? @"\b" : "") + Regex.Escape(word), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    /// <summary>The last column of the table "German words" in <c>CONTEXT.md</c>.</summary>
-    private static List<string> GivenUp()
+    /// <summary>
+    /// The last column of the table under "German words" in <paramref name="context"/>, the text of <c>CONTEXT.md</c>: the first table there and nothing
+    /// after it. A row or cell that is not just words and commas throws, so that no word is lost unseen.
+    /// </summary>
+    private static List<string> GivenUp(string context)
     {
-        var context = File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "..", "..", "..", "CONTEXT.md"));
-        return [.. context[context.IndexOf("## German words", StringComparison.Ordinal)..].Split('\n')
-            .Where(line => line.StartsWith('|')).Skip(2)
-            .SelectMany(line => line.Trim().Trim('|').Split('|')[^1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-            .Distinct()];
+        var rows = context.ReplaceLineEndings("\n").Split('\n').SkipWhile(line => line != "## German words").Skip(1)
+            .TakeWhile(line => !line.StartsWith('#')).SkipWhile(line => !line.StartsWith('|')).TakeWhile(line => line.StartsWith('|')).ToList();
+        if (rows.Count < 3 || rows[0] != "| Thing | German | Given up |")
+        {
+            throw new FormatException("CONTEXT.md has no table \"Thing, German, Given up\" under \"German words\".");
+        }
+        return [.. rows.Skip(2).SelectMany(row =>
+        {
+            var cells = row.Trim().Split('|');
+            var words = cells.Length == 5 ? cells[3].Trim() : "?";
+            return words == "" ? [] : Words().IsMatch(words) ? words.Split(", ") : throw new FormatException($"Not understood in \"German words\": {row}");
+        })];
+    }
+
+    [GeneratedRegex(@"^[\p{L}-]+( [\p{L}-]+)*(, [\p{L}-]+( [\p{L}-]+)*)*$")]
+    private static partial Regex Words();
+
+    /// <summary>What the server writes in German for people: every fixed word of the story export (<see cref="MarkdownStory"/>) and the default attributes.</summary>
+    private static Dictionary<string, string> ServerWords()
+    {
+        var words = typeof(MarkdownStory).GetField("German", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        var texts = words.GetType().GetProperties().Where(p => p.PropertyType == typeof(string)).ToDictionary(p => $"MarkdownStory.{p.Name}", p => (string)p.GetValue(words)!);
+        Assert.Equal("Charaktere", texts["MarkdownStory.Characters"]);
+        foreach (var (i, name) in AdventureRules.DefaultAttributes("de").Index())
+        {
+            texts[$"DefaultAttributes[{i}]"] = name;
+        }
+        return texts;
     }
 
     /// <summary>Every text of the ready-made German ideas and suggestions, by where it stands.</summary>

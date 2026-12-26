@@ -536,15 +536,16 @@ export function storyPanel(adventure, tell = () => {}) {
       turn.mechanics.replaceChildren();
       return;
     }
+    const count = (text) => text.trim().split('\n').length;
     // replaceChildren would show a null as text: only the parts there are.
     turn.mechanics.replaceChildren(...[
       unreadable ? message('error', t('story.hostMechanics.unreadable')) : null,
       unresolved ? el('div', { class: 'host-unresolved', role: 'alert' },
-        message('error', t('story.hostMechanics.unresolved')), el('pre', { class: 'host-mechanics-lines' }, unresolved)) : null,
+        message('error', plural('story.hostMechanics.unresolved', count(unresolved))), el('pre', { class: 'host-mechanics-lines' }, unresolved)) : null,
       lines ? el('details', { class: 'host-mechanics' },
         el('summary', {}, t('story.hostMechanics.title')),
         el('pre', { class: 'host-mechanics-lines' }, lines),
-        el('small', { class: 'hint' }, t('story.hostMechanics.hint'))) : null,
+        el('small', { class: 'hint' }, plural('story.hostMechanics.hint', count(lines)))) : null,
     ].filter(Boolean));
   }
 
