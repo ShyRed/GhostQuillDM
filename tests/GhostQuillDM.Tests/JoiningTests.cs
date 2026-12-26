@@ -740,6 +740,24 @@ public sealed class JoiningTests : IAsyncLifetime
         Assert.Equal(asked, Requests(running, $"GET /api/adventures/{_table.Id}"));
     }
 
+    [Fact]
+    public async Task When_the_last_place_is_taken_elsewhere_the_focus_on_the_way_to_the_hosts_character_goes_to_its_heading()
+    {
+        var max = (await _table.Alice.GetAdventure(_table.Id)).MaxPlayers;
+        (await _table.Alice.PatchAsJsonAsync($"/api/adventures/{_table.Id}", new { maxPlayers = new { from = max, to = 2 } })).EnsureSuccessStatusCode();
+        var (carol, carolMe) = await User("carol");
+        await Ask(carol);
+        var tab = Open($"{Adventure}/setup/players");
+        tab.Run($"pressable('{T("characters.build")}')[0].focus();");
+        Assert.Equal($"a: {T("characters.build")}", tab.Focused);
+
+        await Decide(carolMe, "approve");
+        tab.PassSeconds();
+
+        Assert.False(tab.Offers(T("characters.build")));
+        Assert.Equal($"h2: {T("characters.title")}", tab.Focused);
+    }
+
     [Theory]
     [InlineData("en")]
     [InlineData("de")]

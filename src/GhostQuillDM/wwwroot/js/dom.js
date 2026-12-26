@@ -19,27 +19,39 @@ export function field(label, input, hint) {
   return el('label', { class: 'field' }, el('span', { class: 'field-label' }, label), input, hint ? el('small', { class: 'hint' }, hint) : null);
 }
 
-// Long enough for a screen reader to notice the line; then it goes, so nobody finds it later on another page.
+// Long enough for a screen reader to notice the line; then it goes, so nobody finds it later.
 const ANNOUNCED_MS = 5000;
 
 /**
  * Says something to screen readers without showing it. The page itself is no live region, so what changes in place (an answer, a button that
  * asks again) is read out only when it is said here, stands in an alert, or changes in a status line that was there before: many screen
  * readers miss a status line that appears together with its text. Each announcement is a line of its own, so the same text can be said twice.
+ *
+ * It belongs to the page it is made on, and goes with it ({@link hush}). What comes after a wait may come when the page is gone: `about`, a node of that
+ * page, says then that there is nobody to tell. What the next page is to say goes to `app.sayNext`.
  */
-export function announce(text) {
+export function announce(text, about = null) {
   const announcer = document.getElementById?.('announcer');
-  if (!announcer) return;
+  if (!announcer || about?.isConnected === false) return;
   const line = el('p', {}, text);
   announcer.append(line);
   setTimeout(() => line.remove(), ANNOUNCED_MS);
+  return line;
 }
 
-/** A message for the user. A success is the answer to something they just did, so it is announced; announce() an info that is one too. */
+/** Takes away what was announced: its page is gone, or its user. */
+export const hush = () => document.getElementById('announcer').replaceChildren();
+
+/**
+ * A message for the user, to be put on the page at once. A success is the answer to something they just did, so it is announced, unless the page it is put
+ * on is gone by now; announce() an info that is one too.
+ */
 export function message(kind, text) {
   if (kind === 'success') {
-    announce(text);
-    return el('p', { class: `msg msg-${kind}` }, text);
+    const node = el('p', { class: `msg msg-${kind}` }, text);
+    const line = announce(text);
+    queueMicrotask(() => { if (node.isConnected === false) line?.remove(); });
+    return node;
   }
   return el('p', { class: `msg msg-${kind}`, role: kind === 'error' ? 'alert' : 'status' }, text);
 }
@@ -156,11 +168,12 @@ export function holdView(part, change) {
   else change();
 }
 
-/** Changes `part` of the page; if what has the focus in it goes away, the focus goes to `heading`. */
+/** Changes `part` of the page; if what has the focus in it goes away or is hidden, the focus goes to `heading`. */
 export function holdFocus(part, heading, change) {
   const within = part.contains(document.activeElement);
   change();
-  if (!within || !focusLost()) return;
+  // A browser takes the focus from what is hidden only later.
+  if (!within || !(focusLost() || document.activeElement.getClientRects().length === 0)) return;
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
 }

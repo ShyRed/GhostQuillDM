@@ -83,7 +83,7 @@ export async function settingsView() {
         const body = changedSettings(settings, { ...typed, ...Object.fromEntries(NUMBERS.map((s) => [s.name, Number(typed[s.name])])) });
         if (Object.keys(body).length === 0) {
           status.replaceChildren(message('info', t('settings.unchanged')));
-          announce(t('settings.unchanged'));
+          announce(t('settings.unchanged'), status);
         } else {
           settings = await api('PUT', '/api/admin/settings', body);
           status.replaceChildren(message('success', t('users.settingsSaved')));

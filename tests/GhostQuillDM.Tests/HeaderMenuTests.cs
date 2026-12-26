@@ -183,6 +183,20 @@ public sealed class HeaderMenuTests : IDisposable
     }
 
     [Fact]
+    public async Task A_touch_that_became_scrolling_costs_no_later_click()
+    {
+        var tab = await Open("#/admin/users");
+        tab.Press("Menu");
+
+        // The browser takes the touch for scrolling and says so. The next click comes without a touch of its own, as from a screen reader or a script.
+        tab.Run("document.querySelector('h1').dispatch('pointerdown'); document.querySelector('h1').dispatch('pointercancel');");
+        Assert.Equal("false", Expanded(tab));
+
+        Assert.Equal("false", tab.Run("return pressable('Menu')[0].dispatch('click', { detail: 1 }).defaultPrevented;"));
+        Assert.Equal("true", Expanded(tab));
+    }
+
+    [Fact]
     public async Task Leaving_the_header_with_the_keyboard_closes_the_menu_and_the_focus_goes_on()
     {
         var tab = await Open("#/adventures/new");

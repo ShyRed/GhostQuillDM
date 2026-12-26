@@ -1674,7 +1674,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.id });
       render();
       const rolled = round.myChecks?.find((c) => c.id === check.id && c.roll);
-      if (rolled) announce(rollText(rolled));
+      if (rolled) announce(rollText(rolled), node);
     } catch (error) {
       checksErrors.replaceChildren(message('error', errorText(error.code)));
       button.disabled = false;

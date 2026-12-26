@@ -32,10 +32,17 @@ function kickForm(adventure, player, character, run) {
   const choice = (value, label, checked) => el('label', { class: 'check' },
     el('input', { type: 'radio', name, value, checked }), el('span', {}, label));
   const legend = el('legend', { class: 'field-label' });
-  const becomes = el('fieldset', { class: 'fieldset' }, legend,
-    choice('written_out', t('adventures.kickWrittenOut'), true), choice('npc', t('adventures.kickNpc'), false));
+  const writtenOut = choice('written_out', t('adventures.kickWrittenOut'), true);
+  const asNpc = choice('npc', t('adventures.kickNpc'), false);
+  const becomes = el('fieldset', { class: 'fieldset' }, legend, writtenOut, asNpc);
   const update = (now) => {
     becomes.hidden = !now;
+    // The server always writes a dead character out.
+    asNpc.hidden = Boolean(now?.dead);
+    if (asNpc.hidden) {
+      asNpc.querySelector('input').checked = false;
+      writtenOut.querySelector('input').checked = true;
+    }
     legend.textContent = now ? t('adventures.kickCharacter', { name: now.name }) : '';
   };
   update(character);

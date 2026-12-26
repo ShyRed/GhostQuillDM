@@ -601,6 +601,78 @@ public sealed class NavigationTests : IAsyncLifetime
 
     // ---- Announced: what answers a click without being a success message
 
+    /// <summary>What is in the line for screen readers, without emptying it.</summary>
+    private static string Announced(BrowserTab tab) => tab.Run("return document.getElementById('announcer').textContent;");
+
+    [Fact]
+    public void What_was_announced_goes_with_its_page_and_stays_through_a_change_of_the_language()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Admin), "#/admin/settings");
+        tab.Heard();
+        tab.Press("Save");
+        Assert.Equal("Nothing changed.", Announced(tab));
+
+        tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+        Assert.Equal("Nothing changed.", Announced(tab));
+
+        tab.Hash = "#/account";
+        Assert.Equal("", Announced(tab));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_was_announced_goes_when_the_user_signs_out(bool elsewhere)
+    {
+        var browser = new SimulatedBrowser(_table.Admin);
+        using var tab = new BrowserTab(browser, "#/admin/settings");
+        using var other = new BrowserTab(browser, "#/account");
+        tab.Press("Save");
+
+        if (elsewhere) other.Press("Sign out").TellOtherTabs();
+        else tab.Press("Sign out");
+
+        Assert.Contains("No account yet?", tab.Page);
+        Assert.Equal("", Announced(tab));
+    }
+
+    [Fact]
+    public void A_success_that_comes_after_its_page_was_left_is_not_announced()
+    {
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Admin), "#/admin/settings");
+        tab.Run("hold = 'PUT /api/admin/settings';");
+        tab.Run("const ceiling = [...document.getElementById('app').querySelectorAll('input')].find((n) => n.attributes.id === 'setting-maxPlayersCeiling'); ceiling.value = '5'; ceiling.dispatch('input');");
+        tab.Press("Save");
+        tab.Hash = "#/account";
+        tab.Heard();
+
+        tab.Run("release();");
+
+        Assert.Equal("5", _app.Scalar("SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_players_ceiling'").ToString());
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task That_the_password_was_changed_is_announced_on_the_page_it_leads_to()
+    {
+        var reset = await _table.Admin.PostAsync($"/api/admin/users/{_table.AliceMe.Id}/reset-password", null);
+        var temporary = (await reset.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<TempPassword>())!.TemporaryPassword;
+        using var tab = new BrowserTab(new SimulatedBrowser(_app.Browser()), "#/");
+        tab.Type("username", "alice").Type("password", temporary).Press("Sign in");
+        tab.Heard();
+        tab.Run($$"""
+            const [current, next, repeat] = document.getElementById('app').querySelectorAll('input');
+            current.value = '{{temporary}}'; next.value = 'another-password-1'; repeat.value = 'another-password-1';
+            """);
+
+        tab.Press("Save");
+
+        Assert.Equal("h1: Your adventures", tab.Focused);
+        Assert.Equal("Password changed.", tab.Heard());
+        tab.Press("Sign out");
+        Assert.Equal("", Announced(tab));
+    }
+
     [Fact]
     public void Copying_the_invite_code_is_announced()
     {

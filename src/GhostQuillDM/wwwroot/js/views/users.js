@@ -10,9 +10,11 @@ export async function usersView(app) {
   const tableHost = el('div');
   const answers = answerBar();
   let users = [];
-  // The temporary passwords, by their user's id: { name, password, node }. Each stays in its user's row until it is closed or the page is left, and is
-  // nowhere but on the page, so the same page in another language takes them from the one it replaces.
-  const passwords = document.getElementById('app').childNodes[0]?.temporaryPasswords ?? new Map();
+  // The temporary passwords, by their user's id: { name, password, node, told }. Each stays in its user's row until it is closed or the page is left, and
+  // is nowhere but on the page, so the same page in another language takes them from the one it replaces, with those the server has yet to answer:
+  // `tell` is what the page on the screen does with a new one.
+  const temporary = document.getElementById('app').childNodes[0]?.temporaryPasswords ?? { passwords: new Map(), tell: null };
+  const { passwords } = temporary;
 
   async function run(action, after) {
     const answer = answers.begin();
@@ -28,13 +30,16 @@ export async function usersView(app) {
 
   const passwordText = ({ name, password }) => t('users.tempPassword', { name, password });
 
-  /** It comes into view beside what was pressed, also when the list cannot be loaded again after that. */
-  function showPassword(user, password) {
-    const shown = { name: user.username, password };
-    passwords.set(user.id, shown);
-    announce(passwordText(shown));
+  /** A new password comes into view beside what was pressed, also when the list cannot be loaded again after that; not once the page was left. */
+  function tellNew() {
+    const news = [...passwords.values()].filter((shown) => !shown.told);
+    if (news.length === 0) return;
     show();
-    shown.node.scrollIntoView?.({ block: 'nearest' });
+    for (const shown of news) {
+      shown.told = true;
+      announce(passwordText(shown));
+      shown.node?.scrollIntoView?.({ block: 'nearest' });
+    }
   }
 
   function passwordOf(user) {
@@ -65,7 +70,10 @@ export async function usersView(app) {
     buttons.push(el('button', { type: 'button', class: 'btn btn-small',
       onclick: () => run(
         () => api('POST', `/api/admin/users/${user.id}/reset-password`),
-        (result) => showPassword(user, result.temporaryPassword)) },
+        (result) => {
+          passwords.set(user.id, { name: user.username, password: result.temporaryPassword });
+          temporary.tell?.();
+        }) },
       t('users.resetPassword')));
     buttons.push(confirmButton(t('common.delete'), t('common.confirmDelete'),
       () => run(() => api('DELETE', `/api/admin/users/${user.id}`))), passwordOf(user));
@@ -96,7 +104,14 @@ export async function usersView(app) {
     el('p', { class: 'muted' }, t('users.settingsMoved'), ' ', el('a', { href: '#/admin/settings' }, t('settings.title'))),
     tableHost,
     answers.node);
-  view.temporaryPasswords = passwords;
-  view.cleanup = answers.stop;
+  view.temporaryPasswords = temporary;
+  view.shown = () => {
+    temporary.tell = tellNew;
+    tellNew();
+  };
+  view.cleanup = () => {
+    if (temporary.tell === tellNew) temporary.tell = null;
+    answers.stop();
+  };
   return titled(view, t('users.title'));
 }

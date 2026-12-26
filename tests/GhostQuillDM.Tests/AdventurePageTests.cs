@@ -1346,6 +1346,32 @@ public sealed class AdventurePageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Of_a_dead_character_the_host_is_offered_only_what_the_server_does()
+    {
+        await StartedAsync();
+        var kick = $"kick-{_table.BobMe.Id}";
+        var tab = Open(Adventure).Unfold(T("adventures.kickOpen"));
+        Assert.Contains(T("adventures.kickNpc"), tab.Page);
+        // The host has begun already when the character dies.
+        tab.Run($"for (const radio of document.getElementById('app').querySelectorAll('[name=\"{kick}\"]')) radio.checked = radio.attributes.value === 'npc';");
+        _app.Execute("UPDATE characters SET dead = 1, hp = 0 WHERE adventure_id = $id AND name = 'Mira'", _table.Id);
+        tab.Press(T("lifecycle.pause"));
+
+        Assert.Contains(T("adventures.kickCharacter", ("name", "Mira")), tab.Page);
+        Assert.Contains(T("adventures.kickWrittenOut"), tab.Page);
+        Assert.DoesNotContain(T("adventures.kickNpc"), tab.Page);
+        Assert.Equal("written_out", tab.Run($"return [...document.getElementById('app').querySelectorAll('[name=\"{kick}\"]')].filter((r) => r.checked).map((r) => r.attributes.value).join();"));
+
+        tab.Run("const real = fetch; globalThis.fetch = (url, init) => { if (url.endsWith('/kick')) globalThis.sent = init.body; return real(url, init); };");
+        tab.Press(T("adventures.kick")).Press(T("adventures.kickConfirm", ("name", "bob")));
+
+        Assert.Equal("{\"npc\":false,\"block\":false}", tab.Run("return sent;"));
+        Assert.Contains(T("characters.formerlyPlayedBy", ("name", "bob")), tab.Page);
+        // Nor afterwards.
+        Assert.False(tab.Offers(T("characters.makeNpc")));
+    }
+
+    [Fact]
     public async Task What_the_host_has_chosen_and_not_saved_stays_when_something_else_was_saved_elsewhere()
     {
         await StartedAsync();

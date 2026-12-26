@@ -13,7 +13,7 @@ export function keptText(says, label, text, discard) {
   const status = el('small', { class: 'hint' });
   const button = el('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
     status.textContent = t(await copyText(text, area) ? 'kept.copied' : 'kept.copyFailed');
-    announce(status.textContent);
+    announce(status.textContent, status);
   } }, t('kept.copy'));
   const node = el('div', { class: 'kept-text' },
     message('info', says), area,
