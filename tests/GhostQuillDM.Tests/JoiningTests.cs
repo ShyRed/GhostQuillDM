@@ -1023,7 +1023,7 @@ public sealed class JoiningTests : IAsyncLifetime
         var browser = new SimulatedBrowser(_app.Browser());
         var tab = Open(browser, "#/login");
         var other = Open(browser, "#/login");
-        AnswersLate(tab, AskedWho);
+        AnswersLate(tab, AskedWho, times: 9);
         other.Type("username", "alice").Type("password", Api.Password).Press(T("auth.login.submit"));
         other.TellOtherTabs();
         other.Press(T("nav.logout")).TellOtherTabs();
@@ -1032,11 +1032,14 @@ public sealed class JoiningTests : IAsyncLifetime
         other.Hash = "#/adventures/new";
         other.Type("title", "Dave's own");
 
+        // The first answer still says alice.
         tab.Run("late[0]();");
         tab.TellOtherTabs();
 
+        Assert.Contains(T("auth.login.title"), tab.Page);
         Assert.Equal("Dave's own", other.Value("title"));
         Assert.Contains(other.SessionStorage, kept => kept.Value.Contains("Dave's own", StringComparison.Ordinal));
+        tab.Run("late.slice(1).forEach((answer) => answer());");
         Assert.Equal(T("home.title", ("name", "dave")), Greeting(tab));
     }
 
