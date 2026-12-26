@@ -398,7 +398,7 @@ public sealed class UnsavedFormsTests : IAsyncLifetime
         }
         Assert.Contains(Newer, tab.Page);
         // Which setting, and what it is now; not the ones only this admin or only the other one changed.
-        Assert.Equal("Saved now for the settings you changed Keep call log entries for (days): 55", tab.Run("return visible(document.getElementById('app').querySelector('.draft-newer')).replace(/\\s+/g, ' ').trim();"));
+        Assert.Equal("Currently saved (your changes are not yet) Keep call log entries for (days): 55", tab.Run("return visible(document.getElementById('app').querySelector('.draft-newer')).replace(/\\s+/g, ' ').trim();"));
         Assert.Equal(55, await SettingAsync("callLogRetentionDays"));
         tab.Press("Save");
         Assert.Equal(88, await SettingAsync("callLogRetentionDays"));
