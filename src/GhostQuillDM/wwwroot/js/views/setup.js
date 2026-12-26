@@ -519,7 +519,6 @@ function attributesBlock(page) {
     }
 
     async function save() {
-      page.answers.begin();
       status.replaceChildren();
       fields.forEach((f) => f.say(null));
       try {

@@ -5,9 +5,12 @@ import { errorText, t } from './i18n.js';
 
 // Long enough for a line to be read. An error stays: until the next action, or until it is closed.
 const SUCCESS_MS = 10_000;
-// What stays free between the header and the bar, so that a button can be scrolled there; and what the bar needs around its text.
+// What stays free between the header and the bar, so that a button can be scrolled there: with some room around it, and at the least. What the bar needs
+// around its text, and the least for that: two lines, the longer ones scroll.
 const FREE_PX = 56;
+const BUTTON_PX = 44;
 const AROUND_PX = 26;
+const TEXT_PX = 56;
 
 /**
  * The bar's `node`, for the end of the page. Beside the answer to the last action it has room for notes that stay for as long as what they say is so.
@@ -54,9 +57,9 @@ export function answerBar() {
     session = put(message('error', errorText(error.code)), true);
   }
 
-  // The success whose time was over while the focus was on the button: it goes with the focus.
+  // The success whose time was over while the focus was in the bar: it goes with the focus.
   let overdue = null;
-  close.addEventListener('blur', () => overdue?.remove());
+  node.addEventListener('focusout', (event) => { if (!node.contains(event.relatedTarget)) overdue?.remove(); });
 
   function begin(isAction = true) {
     const before = errors;
@@ -71,7 +74,7 @@ export function answerBar() {
         if (errors !== before && answer?.isConnected) return;
         show(line);
         setTimeout(() => {
-          if (document.activeElement === close) overdue = line;
+          if (node.contains(document.activeElement)) overdue = line;
           else line.remove();
         }, SUCCESS_MS);
       },
@@ -102,7 +105,7 @@ export function answerBar() {
   close.addEventListener('mousedown', (event) => event.preventDefault());
   close.addEventListener('focus', (event) => { cameFrom = event.relatedTarget; });
   close.addEventListener('click', shut);
-  // The button is the last one on the page, so the key works everywhere on it.
+  // The button is the last one on the page, so the key works from everywhere.
   const byKey = (event) => { if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && said.childNodes.length > 0) shut(); };
   window.addEventListener('keydown', byKey);
 
@@ -114,14 +117,25 @@ export function answerBar() {
   function fit() {
     if (!node.isConnected) return;
     const seen = visualViewport ?? { offsetTop: 0, height: window.innerHeight };
-    raised = Math.max(0, Math.round(node.getBoundingClientRect().bottom + raised - seen.offsetTop - seen.height));
-    node.style.bottom = `${raised}px`;
-    const free = seen.height - Math.max(0, headerEdge() - seen.offsetTop);
-    said.style.maxHeight = `${Math.max(FREE_PX, Math.floor(free - FREE_PX - AROUND_PX))}px`;
+    const header = Math.max(0, headerEdge() - seen.offsetTop);
+    const free = seen.height - header;
+    // Where the header leaves too little for both a button and the bar (a small screen, or one that is zoomed in), the bar lies over the header.
+    const isOver = free < BUTTON_PX + AROUND_PX + TEXT_PX && header > free;
+    node.classList.toggle('answer-bar-over', isOver);
+    if (isOver) {
+      node.style.top = `${seen.offsetTop}px`;
+      node.style.bottom = 'auto';
+    } else {
+      node.style.top = '';
+      node.style.bottom = `${raised}px`;
+      raised = Math.max(0, Math.round(node.getBoundingClientRect().bottom + raised - seen.offsetTop - seen.height));
+      node.style.bottom = `${raised}px`;
+    }
+    said.style.maxHeight = `${Math.max(TEXT_PX, Math.floor(isOver ? header - AROUND_PX : free - FREE_PX - AROUND_PX))}px`;
     // Some browsers let the keyboard scroll only what can have the focus.
     if (said.scrollHeight > said.clientHeight) said.tabIndex = 0;
     else said.removeAttribute('tabindex');
-    room = Math.max(room, Math.ceil(node.getBoundingClientRect().height));
+    if (!isOver) room = Math.max(room, Math.ceil(node.getBoundingClientRect().height));
     document.documentElement.style.setProperty('--answer-room', `${room}px`);
   }
   for (const type of ['resize', 'scroll']) visualViewport?.addEventListener(type, fit);
