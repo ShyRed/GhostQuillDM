@@ -1,8 +1,8 @@
 // The join requests on the host's open page (#116, docs/spec.md §8). The adventure list, which the app asks for anyway, tells that they changed (how
 // many wait, and since when the newest) or that a place was taken or given up; only then is the adventure itself asked for.
 import { api } from './api.js';
-import { announce } from './dom.js';
-import { t } from './i18n.js';
+import { announce, holdView, message } from './dom.js';
+import { errorText, t } from './i18n.js';
 import { watchClosely } from './notify.js';
 
 let asked = 0;
@@ -29,13 +29,17 @@ const upToDate = ({ joinRequests, players, maxPlayers }, item) => joinRequests.l
   && players.length === item.playerCount && maxPlayers === item.maxPlayers;
 
 /**
- * Looks after the join requests on a page of the host's adventure `id` until the returned function is called. `shown()` is the adventure as the page
- * has it; when its join requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. `ended(error)` is
- * told when the session has ended: nothing is asked any more, and no request would show up.
+ * Looks after the join requests on a page of the host's adventure `id` until `stop()`. `shown()` is the adventure as the page has it; when its join
+ * requests or places are others by now, `take(changes)` gets them, and screen readers are told who is new. When the session has ended, `status` says
+ * so and nothing is asked any more; the page goes on once its host is signed in again (#120), which the app finds out, or the page itself, when the
+ * server has answered it: `resume()`, which does nothing while the page is looking.
  */
-export function watchRequests(id, shown, take, ended) {
-  let stopped = false;
-  const unwatch = watchClosely(async (adventures) => {
+export function watchRequests(app, id, shown, take, status) {
+  let watching = false;
+  let unwatch = () => {};
+  let note = null;
+
+  async function look(adventures) {
     const item = adventures.find((a) => a.id === id);
     if (item?.role !== 'host' || upToDate(shown(), item)) return;
     let adventure;
@@ -44,20 +48,42 @@ export function watchRequests(id, shown, take, ended) {
     } catch {
       return; // The next copy of the list tries again.
     }
-    if (stopped) return;
+    if (!watching) return;
     const { joinRequests, players, maxPlayers } = adventure;
     const known = new Set(shown().joinRequests.map((r) => r.userId));
     const names = joinRequests.filter((r) => !known.has(r.userId)).map((r) => r.username);
     take({ joinRequests, players, maxPlayers });
     if (names.length > 0) announce(t('setup.check.requests', { names: names.join(', ') }));
-  }, (error) => {
+  }
+
+  function failed(error) {
     if (error.status !== 401 && error.status !== 403) return;
     stop();
-    ended(error);
-  });
-  function stop() {
-    stopped = true;
-    unwatch();
+    note = message('error', errorText(error.code));
+    holdView(status, () => status.replaceChildren(note));
+    app.resume = resume;
   }
-  return stop;
+
+  function start(atOnce) {
+    watching = true;
+    unwatch = watchClosely(look, failed, { atOnce });
+  }
+
+  function stop() {
+    watching = false;
+    unwatch();
+    if (app.resume === resume) app.resume = null;
+  }
+
+  function resume() {
+    if (watching) return;
+    if (app.resume === resume) app.resume = null;
+    // A host action that was refused meanwhile has said the same in its own words.
+    const over = [...status.childNodes].filter((said) => said === note || said.textContent === errorText('unauthorized'));
+    if (over.length > 0) holdView(status, () => over.forEach((said) => said.remove()));
+    start(true);
+  }
+
+  start(false);
+  return { stop, resume };
 }

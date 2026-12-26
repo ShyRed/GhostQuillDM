@@ -30,7 +30,7 @@ function credentialsForm({ title, submitLabel, onSubmit, extra = [], footer }) {
       submit.disabled = false;
     }
   });
-  queueMicrotask(() => username.focus());
+  form.firstField = username;
   return form;
 }
 

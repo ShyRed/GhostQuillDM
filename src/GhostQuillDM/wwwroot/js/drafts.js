@@ -9,6 +9,8 @@ import { errorText, t } from './i18n.js';
 
 const DRAFTS_KEY = 'gq.drafts';
 const SESSION_KEY = 'gq.session';
+// Changes with every sign-in, also of the same user after a session that only expired, which leaves gq.session as it is.
+const SIGN_IN_KEY = 'gq.signed-in';
 // Attribute values and settings can be changed only until the adventure has started.
 const SETUP_ONLY = /^\d+\/(?:settings\/\w+|characters\/\d+\/attributes)$/;
 const OF_ADVENTURE = /^\d+\//;
@@ -145,6 +147,14 @@ export function onSessionChange(then) {
     forget();
     then();
   });
+}
+
+/** Tells the browser's other tabs that somebody has signed in here. */
+export const tellSignIn = () => write('localStorage', SIGN_IN_KEY, String(Date.now()));
+
+/** Calls `then` when somebody has signed in in another tab. */
+export function onSignIn(then) {
+  window.addEventListener('storage', (event) => { if (event.key === SIGN_IN_KEY) then(); });
 }
 
 export const hasDraft = (key) => key in drafts;

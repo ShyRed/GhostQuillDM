@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { el, message } from './dom.js';
+import { el, focusLost, message } from './dom.js';
 import { errorText, initialLanguage, language, setLanguage, t } from './i18n.js';
 import { loginView, passwordForm, pendingView, registerView } from './views/auth.js';
 import { accountView } from './views/home.js';
@@ -17,7 +17,7 @@ import { settingsView } from './views/settings.js';
 import { setupView } from './views/setup.js';
 import { inviteAt, inviteUrl, keepInvite, keptInvite } from './invite.js';
 import { startNotifications, stopNotifications, watchList } from './notify.js';
-import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, settleDrafts, startDrafts } from './drafts.js';
+import { dropEndedDrafts, endDrafts, hasSetupDraft, onSessionChange, onSignIn, settleDrafts, startDrafts, tellSignIn } from './drafts.js';
 import { STEPS } from './settings-draft.js';
 
 const main = document.getElementById('app');
@@ -69,6 +69,8 @@ const ANONYMOUS_ROUTES = { '/register': registerView };
 const app = {
   me: null,
   current: null,
+  // Set by a page that stays although the session has ended, and taken back by it: what it does once its user is signed in again (see lookAgain).
+  resume: null,
 
   /** Asks who is signed in and shows the screen for them; `navigated`: see {@link render}. */
   async refresh(navigated = true) {
@@ -84,7 +86,15 @@ const app = {
     await render(navigated);
   },
 
+  /** Somebody has signed in or registered in this tab. */
   async signedIn(me) {
+    const shown = this.enter(me);
+    tellSignIn();
+    await shown;
+  },
+
+  /** Shows the screen for `me`, who is signed in now. */
+  async enter(me) {
     this.me = me;
     startDrafts(me);
     if (location.hash === '#/login' || location.hash === '#/register') location.hash = '#/';
@@ -172,8 +182,24 @@ function newlyVisited() {
 }
 
 /**
- * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its heading;
- * `fromTop`: it was not visited before, so it starts at its top.
+ * Puts the focus where a screen starts: at its `firstField`, for one that is there to be typed into, else at its heading. The first page of the tab
+ * takes the focus only for such a field, and only if the user has not put it anywhere yet; the same screen shown again leaves it alone.
+ */
+function focusStart(view, navigated, first) {
+  if (main.contains(document.activeElement)) return;
+  if (view.firstField && (navigated || (first && focusLost()))) {
+    view.firstField.focus();
+    return;
+  }
+  const heading = navigated ? main.querySelector('h1') : null;
+  if (!heading) return;
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+
+/**
+ * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its beginning
+ * ({@link focusStart}); `fromTop`: it was not visited before, so it starts at its top.
  */
 async function render(navigated = false, fromTop = false) {
   const seq = ++renderSeq;
@@ -212,10 +238,42 @@ async function render(navigated = false, fromTop = false) {
   main.replaceChildren(view);
   view.shown?.();
   if (fromTop) window.scrollTo(0, 0);
-  const heading = navigated === true ? main.querySelector('h1') : null;
-  if (heading && !main.contains(document.activeElement)) {
-    heading.tabIndex = -1;
-    heading.focus({ preventScroll: true });
+  focusStart(view, navigated === true, seq === 1);
+}
+
+/**
+ * Somebody may be signed in again after the session of this tab has ended (#120): the page that stayed goes on for its user, and everybody else gets
+ * their own screen, as does the sign-in form. Asks nothing while neither is on the screen, and changes nothing while nobody is signed in.
+ */
+async function lookAgain() {
+  const waits = () => !app.me || app.resume !== null;
+  if (!waits()) return;
+  let me;
+  try {
+    me = await api('GET', '/api/auth/me');
+  } catch {
+    return;
+  }
+  if (!waits()) return;
+  if (app.me?.id !== me.id || app.me.username !== me.username) {
+    await app.enter(me);
+  } else if (isIn(me)) {
+    app.me = me;
+    startNotifications(me.id);
+    app.resume();
+  }
+}
+
+// Without site data the other tab cannot tell, so a page that stayed also looks when the user comes back to it. The sign-in form does not: after a
+// sign-out that never reached the server it would sign them in again.
+let looking = false;
+async function whenSeen() {
+  if (looking || !app.resume || document.visibilityState !== 'visible') return;
+  looking = true;
+  try {
+    await lookAgain();
+  } finally {
+    looking = false;
   }
 }
 
@@ -249,10 +307,19 @@ themeButton.addEventListener('click', () => applyTheme(THEMES[(THEMES.indexOf(cu
 langSelect.addEventListener('change', async () => { await applyLanguage(langSelect.value, true); await render(); });
 window.addEventListener('hashchange', () => render(true, newlyVisited()));
 onSessionChange(() => {
+  // The sign-in form stays as it is, with what is typed in it, unless somebody has signed in.
+  if (!app.me) {
+    lookAgain();
+    return;
+  }
   // The invite was for whoever was signed in here, not for the next user of this browser.
-  if (app.me && inviteAt(route())) setAddress('#/');
+  if (inviteAt(route())) setAddress('#/');
+  app.resume = null;
   app.refresh();
 });
+onSignIn(lookAgain);
+document.addEventListener('visibilitychange', whenSeen);
+for (const type of ['focus', 'online']) window.addEventListener(type, whenSeen);
 
 applyTheme(currentTheme());
 await applyLanguage(initialLanguage(), false);

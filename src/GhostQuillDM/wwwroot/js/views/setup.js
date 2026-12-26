@@ -87,7 +87,7 @@ export async function setupView(app, id, step, loaded = null) {
   let form = null;
   // On the steps that show the join requests: their `node`, and `update(adventure)`.
   let requests = null;
-  let unwatch = () => {};
+  let watch = null;
   // The adventure's page, once it stands here instead.
   let instead = null;
   let saves = 0;
@@ -126,9 +126,12 @@ export async function setupView(app, id, step, loaded = null) {
     // After two quick actions the adventure's page may stand here already.
     if (!page.isHere() || instead) return false;
     Object.assign(page, fresh);
-    if (isHostsSetup(fresh.adventure)) return true;
+    if (isHostsSetup(fresh.adventure)) {
+      watch?.resume();
+      return true;
+    }
     form = null;
-    unwatch();
+    watch?.stop();
     document.title = 'GhostQuillDM';
     const next = await adventureView(app, id, { loaded: fresh });
     if (left || instead) return false;
@@ -177,15 +180,15 @@ export async function setupView(app, id, step, loaded = null) {
     if (failed?.id === id) status.append(notSaved(failed));
     document.title = `${stepLabel(step)} · ${page.adventure.title} · GhostQuillDM`;
     // Only the lines about them change: what the host is typing, the focus and what they were asked stay.
-    unwatch = watchRequests(id, () => page.adventure, (changes) => {
+    watch = watchRequests(app, id, () => page.adventure, (changes) => {
       page.adventure = { ...page.adventure, ...changes };
       if (requests) holdView(requests.node, () => requests.update(page.adventure));
       page.changed();
-    }, (error) => holdView(status, () => status.replaceChildren(message('error', errorText(error.code)))));
+    }, status);
   };
   view.cleanup = () => {
     left = true;
-    unwatch();
+    watch?.stop();
     instead?.cleanup?.();
     if (!onScreen) return;
     document.title = 'GhostQuillDM';

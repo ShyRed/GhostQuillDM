@@ -202,7 +202,7 @@ export function newAdventureView() {
       if (form.contains(focused)) focused.focus();
     }
   });
-  setTimeout(() => title.focus()); // after the router has attached the view
+  form.firstField = title;
   return form;
 }
 
@@ -236,7 +236,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
   // The adventure as the page shows it, and the card with its join requests, if it has one.
   let current = null;
   let requests = null;
-  let unwatch = () => {};
+  let watch = null;
   let reloads = 0;
   // The host's setup, once it stands here instead.
   let instead = null;
@@ -248,7 +248,7 @@ export async function adventureView(app, id, { loaded = null } = {}) {
     // After two quick actions the page shows what the second one brings.
     if (left || instead || mine !== reloads) return;
     if (isHostsSetup(fresh.adventure)) {
-      unwatch();
+      watch?.stop();
       const setup = await setupView(app, id, 'start', fresh);
       if (left || instead) return;
       instead = setup;
@@ -257,8 +257,9 @@ export async function adventureView(app, id, { loaded = null } = {}) {
       return;
     }
     show(fresh, draftOpen(`${id}/bible`) && root.querySelector('.bible-form') !== null);
-    if (!requests) unwatch();
     status.replaceChildren(note ? message('success', note) : '');
+    if (requests) watch?.resume();
+    else watch?.stop();
   }
 
   async function run(action, note) {
@@ -325,14 +326,14 @@ export async function adventureView(app, id, { loaded = null } = {}) {
   root.shown = () => {
     if (!requests) return;
     // Only the card with the requests changes: what the host is typing, the focus and what they were asked stay.
-    unwatch = watchRequests(id, () => current, (changes) => {
+    watch = watchRequests(app, id, () => current, (changes) => {
       current = { ...current, ...changes };
       holdView(requests.node, () => requests.update(current));
-    }, (error) => holdView(status, () => status.replaceChildren(message('error', errorText(error.code)))));
+    }, status);
   };
   root.cleanup = () => {
     left = true;
-    unwatch();
+    watch?.stop();
     instead?.cleanup?.();
   };
   return root;
