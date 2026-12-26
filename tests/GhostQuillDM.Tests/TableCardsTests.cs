@@ -108,9 +108,9 @@ public sealed partial class TableCardsTests : IDisposable
         await Fill(language);
         string[] adventure = ["calls.open", "memory.open", "export.storyShort", "export.dataShort", "memory.rebuild", "common.delete"];
 
-        foreach (var (page, name, actions) in new[]
+        foreach (var (page, name, actions) in new (string Page, string Name, string[] Actions)[]
         {
-            ("users", "mira", (string[])["users.lock", "users.makeAdmin", "users.resetPassword", "common.delete"]),
+            ("users", "mira", ["users.lock", "users.makeAdmin", "users.resetPassword", "common.delete"]),
             ("providers", "local", ["providers.test", "common.edit", "common.delete"]),
             ("adventures", "The Sunken Crown", adventure),
         })
