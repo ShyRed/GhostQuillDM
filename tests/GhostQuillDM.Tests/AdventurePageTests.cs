@@ -716,7 +716,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
     [Theory]
     [InlineData(150, 180)] // it ends behind the header: what stands below it is what the host sees
     [InlineData(50, 0)] // its end can be seen
-    public async Task The_chapter_that_comes_late_moves_nothing_below_the_header(int scrolled, int moved)
+    public async Task The_chapter_that_comes_late_is_made_up_for_only_where_it_ends_behind_the_header(int scrolled, int moved)
     {
         await StartedAsync();
         var tab = Open(Adventure, before: $"hold = 'GET /api/adventures/{_table.Id}/chapter';");
@@ -1743,7 +1743,7 @@ public sealed class AdventurePageTests : IAsyncLifetime
         Assert.Contains(".answer-box:has(> .answer:empty) { display: none; }", css, StringComparison.Ordinal);
         Assert.Contains(".adventure-page, .setup, .table-page { padding-bottom: max(3rem, var(--answer-room, 0px)); }", css, StringComparison.Ordinal);
         Assert.Contains(".topbar:has(> .menu-button[aria-expanded=\"true\"]) { z-index: 12; }", css, StringComparison.Ordinal);
-        // Lying over the header, it stands at the very top: the gap between the parts of the page is not for it.
+        // Else the gap would push it down where it lies over the header.
         Assert.Contains(".adventure-page > :not(:first-child, :empty, .answer-bar) { margin-top: 1rem; }", css, StringComparison.Ordinal);
     }
 

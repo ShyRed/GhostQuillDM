@@ -401,7 +401,8 @@ a.adventure-title:hover { color: var(--accent); }
 .build-first { border-left: 4px solid var(--accent); }
 
 /* The adventure's page, sorted by what matters now (#126) */
-/* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is. */
+/* No grid: a box with nothing to say takes no room and no gap, but keeps its place, as the page asks where it is.
+   The bar with the answers is no part of the page: the gap would push it down where it lies over the header. */
 .adventure-page > :not(:first-child, :empty, .answer-bar) { margin-top: 1rem; }
 .adventure-page > .waiting > :not(:first-child, :empty) { margin-top: 0.75rem; }
 .adventure-page > .waiting .msg, .play-part > :last-child { margin-bottom: 0; }

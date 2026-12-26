@@ -267,6 +267,32 @@ public sealed class NavigationTests : IAsyncLifetime
         Assert.Equal("auto auto", tab.Run("return anchors();"));
     }
 
+    [Theory]
+    [InlineData("release();", "const chapter = root.querySelector('.chapter-panel').childNodes[1]; chapter.replaceChildren = broken; chapter.getBoundingClientRect = () => ({ top: -200, bottom: -100, height: 100 });")]
+    [InlineData("press('Pause');", "release(); root.querySelector('.playing').insertBefore = broken;")]
+    public async Task An_error_while_the_page_changes_does_not_leave_the_browsers_correction_off(string change, string breaks)
+    {
+        await _table.StartOk();
+        await _table.WaitForOpeningAsync();
+        using var tab = new BrowserTab(new SimulatedBrowser(_table.Alice), Adventure, before: Layout + $$"""
+            hold = 'GET /api/adventures/{{_table.Id}}/chapter';
+            globalThis.frames = [];
+            globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return 1; };
+            globalThis.frame = () => { for (const callback of frames.splice(0)) callback(); };
+            globalThis.broke = 0;
+            globalThis.broken = () => { broke++; throw new Error('made up'); };
+            """);
+        tab.Run($"const root = document.getElementById('app').childNodes[0]; {breaks}");
+        tab.Run("frame();");
+        Assert.Equal("auto auto", tab.Run("return anchors();"));
+
+        tab.Run(change);
+
+        Assert.Equal("1|none none", tab.Run("return `${broke}|${anchors()}`;"));
+        tab.Run("frame();");
+        Assert.Equal("auto auto", tab.Run("return anchors();"));
+    }
+
     [Fact]
     public async Task An_address_of_a_part_leads_there_past_the_sign_in_and_so_does_going_back()
     {

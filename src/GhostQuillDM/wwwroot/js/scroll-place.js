@@ -2,7 +2,7 @@
 // would scroll the page that still stands while the one they go back to is loading. So the app does it for every page, and each entry of the browser's
 // history has a mark to know it by. The places belong to the signed-in user and go with them. For a reload they are kept in the tab's sessionStorage,
 // with nothing but the user, these marks and numbers.
-import { leaveHoldTo, letAnchor } from './dom.js';
+import { leaveHoldTo, resumeAnchoring, stopAnchoring } from './dom.js';
 
 const KEY = 'gq.scroll';
 // How long parts of a page may come in after it: until then, or until the user does something, a page they came back to is held at their place.
@@ -84,13 +84,13 @@ export function returnTo(place, content) {
     returned = { place, at: window.scrollY };
   };
   // Else some browsers move along with what comes in above.
-  letAnchor(false);
+  stopAnchoring();
   const observer = new ResizeObserver(() => (hasMoved() ? endHold() : go()));
   const onScroll = () => { if (hasMoved()) endHold(); };
   holding = true;
   endHold = () => {
     holding = false;
-    letAnchor(true);
+    resumeAnchoring();
     observer.disconnect();
     clearTimeout(timer);
     window.removeEventListener('scroll', onScroll);
