@@ -312,6 +312,8 @@ a.adventure-title:hover { color: var(--accent); }
 .play-part { margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--border); }
 .play-part h3 { font-size: 1rem; line-height: 1.2; margin: 0 0 0.4rem; }
 .play-part p { margin-bottom: 0.5rem; }
+/* The heading right above says it already. */
+.deadline-panel .deadline-form .field > .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .playing > .actions + p { margin: 0.75rem 0 0; }
 /* A folded part: its heading, and beside or below it what is inside */
 .part { padding-block: 0; }
@@ -320,6 +322,7 @@ a.adventure-title:hover { color: var(--accent); }
 .part > details > summary h2 { display: inline; font-size: 1.1rem; margin: 0; }
 .part-line { display: block; color: var(--muted); font-size: 0.88rem; margin-top: 0.15rem; }
 .part-body { padding: 0.3rem 0 1.25rem; }
+.provider-form + .facts { margin-top: 1rem; }
 .part-body > h3 { font-size: 1rem; margin: 1.25rem 0 0.5rem; }
 .part > details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
