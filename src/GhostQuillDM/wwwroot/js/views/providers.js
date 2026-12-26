@@ -22,7 +22,7 @@ function formValues(provider) {
 export async function providersView(app) {
   const status = el('div');
   // The way on after the first provider.
-  const onward = el('div');
+  const onward = el('div', { class: 'onward' });
   const listHost = el('div', { class: 'table-wrap' });
   const formHost = el('div');
   const testHost = el('div', { class: 'stack' });

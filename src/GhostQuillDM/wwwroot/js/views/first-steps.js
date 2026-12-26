@@ -99,7 +99,7 @@ function stepsCard(steps, onHide) {
  * cannot be told is not shown, or stays as it was. `heading` gets the focus when what had it goes away.
  */
 export function startNotes(app, heading) {
-  const node = el('div');
+  const node = el('div', { class: 'start-notes' });
   const user = app.me;
   const wantsSteps = () => isAdmin(app) && !isHidden(user);
   let done = null;

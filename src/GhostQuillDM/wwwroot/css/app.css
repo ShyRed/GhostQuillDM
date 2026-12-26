@@ -792,5 +792,7 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 .first-steps > .actions { border-top: 1px solid var(--border); padding-top: 0.8rem; margin-top: 0; }
 .first-steps > .hint { margin: 0.35rem 0 0; }
 .no-provider, .after-provider p { margin: 0; }
+/* Nothing to say takes no room. */
+.start-notes:empty, .onward:empty { display: none; }
 /* One main button is enough. */
 .stack:has(> div > .first-steps) > .page-head .btn-primary { background: var(--surface-2); border-color: var(--border); color: var(--text); }
