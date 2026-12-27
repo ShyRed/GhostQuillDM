@@ -13,6 +13,12 @@ public sealed record OocMessageRequest(string? Text);
 
 public sealed record OocPostResponse(long EventId);
 
+/// <summary>
+/// What a page tells of its reader (<see cref="ReadingReport"/>): the round they have read (<see cref="Round"/>, the <see cref="Attempt"/> of its DM turn,
+/// and <see cref="From"/>, the first round of that page), how far they have caught up on their gap, and up to where they have given unread rounds up.
+/// </summary>
+public sealed record ReadRequest(int? Round, int? Attempt, int? From, int? CaughtUp, int? Dismissed);
+
 public static class FeedEndpoints
 {
     /// <summary>Rate limit for OOC messages, per signed-in user.</summary>
@@ -33,6 +39,7 @@ public static class FeedEndpoints
         adventures.MapPost("/{id:long}/ooc", PostOoc).RequireRateLimiting(OocRateLimit);
         adventures.MapGet("/{id:long}/ooc", OlderOoc);
         adventures.MapGet("/{id:long}/story", Story);
+        adventures.MapPut("/{id:long}/read", MarkRead);
     }
 
     /// <summary>
@@ -65,19 +72,20 @@ public static class FeedEndpoints
     }
 
     /// <summary>
-    /// A slice of the story (ADR-0032): <c>?last=3</c>, <c>?before={round}&amp;count=10</c> (count is 10 without it) or <c>?chapterOf={round}</c>. Any
+    /// A slice of the story (ADR-0032): <c>?last=3</c>, also with <c>&amp;unread=10</c>, <c>?before={round}&amp;count=10</c> (count is 10 without it) or <c>?chapterOf={round}</c>. Any
     /// other combination, a value that is no number, or a number of rounds outside 1 to <see cref="StorySlices.MaxRounds"/>, is an
     /// <c>invalid_request</c>. They come as text, so that one that cannot be read gets that answer too.
     /// </summary>
     private static async Task<Results<Ok<StorySlice>, JsonHttpResult<ApiError>>> Story(
-        long id, string? last, string? before, string? count, string? chapterOf, HttpContext http, StoryStore story, CancellationToken ct)
+        long id, string? last, string? unread, string? before, string? count, string? chapterOf, HttpContext http, StoryStore story, CancellationToken ct)
     {
-        StoryRange? range = (last, before, count, chapterOf) switch
+        StoryRange? range = (last, unread, before, count, chapterOf) switch
         {
-            ({ } text, null, null, null) when TryRounds(text, out var rounds) => new StoryRange.Last(rounds),
-            (null, { } text, null, null) when TryNumber(text, out var round) => new StoryRange.Before(round, StorySlices.MaxRounds),
-            (null, { } text, { } many, null) when TryNumber(text, out var round) && TryRounds(many, out var rounds) => new StoryRange.Before(round, rounds),
-            (null, null, null, { } text) when TryNumber(text, out var round) => new StoryRange.ChapterOf(round),
+            ({ } text, null, null, null, null) when TryRounds(text, out var rounds) => new StoryRange.Last(rounds),
+            ({ } text, { } more, null, null, null) when TryRounds(text, out var rounds) && TryRounds(more, out var most) => new StoryRange.Last(rounds, most),
+            (null, null, { } text, null, null) when TryNumber(text, out var round) => new StoryRange.Before(round, StorySlices.MaxRounds),
+            (null, null, { } text, { } many, null) when TryNumber(text, out var round) && TryRounds(many, out var rounds) => new StoryRange.Before(round, rounds),
+            (null, null, null, null, { } text) when TryNumber(text, out var round) => new StoryRange.ChapterOf(round),
             _ => null,
         };
         if (range is null)
@@ -89,6 +97,23 @@ public static class FeedEndpoints
 
         static bool TryNumber(string text, out int number) => int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out number);
         static bool TryRounds(string text, out int rounds) => TryNumber(text, out rounds) && rounds is >= 1 and <= StorySlices.MaxRounds;
+    }
+
+    /// <summary>
+    /// What the user has read (#146). Answers with their position as it is now; a report about something before it changes nothing.
+    /// </summary>
+    private static async Task<Results<Ok<ReadingPosition>, JsonHttpResult<ApiError>>> MarkRead(
+        long id, ReadRequest request, HttpContext http, ReadingPositionStore positions, CancellationToken ct)
+    {
+        (int, int, int)? read = request is { Round: >= 0 and var round, Attempt: >= 1 and var attempt, From: >= 0 and var from } && from <= round
+            ? (round, attempt, from) : null;
+        var isWhole = read is not null || request is { Round: null, Attempt: null, From: null } and not { CaughtUp: null, Dismissed: null };
+        if (!isWhole || request.CaughtUp < 0 || request.Dismissed < 0)
+        {
+            return Problem(Outcome<ReadingPosition>.Fail(Failure.Invalid, FeedErrors.InvalidRequest));
+        }
+        var outcome = await positions.MoveAsync(UserId(http), id, new ReadingReport(read, request.CaughtUp, request.Dismissed), ct);
+        return outcome.Value is { } position ? TypedResults.Ok(position) : Problem(outcome);
     }
 
     /// <summary>The <see cref="StorySlices.OocMessages"/> OOC messages before event <paramref name="before"/>, for paging back from a slice's.</summary>

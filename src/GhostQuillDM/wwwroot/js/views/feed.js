@@ -1,18 +1,21 @@
 import { api, ApiError } from '../api.js';
 import { deadlineLine } from '../deadline.js';
-import { announce, confirmButton, el, focusLost, holdStill, holdWriting, message } from '../dom.js';
+import { announce, confirmButton, el, focusLost, headerEdge, holdStill, holdWriting, message } from '../dom.js';
 import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, tellNote, waitingDraft } from '../drafts.js';
 import { errorText, formatTime, plural, t } from '../i18n.js';
 import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
 import { checkSoon, turnShown } from '../notify.js';
 import { titled } from '../page-title.js';
-import { readingPosition } from '../reading-position.js';
+import { forgetUnsaved, readingPosition, skippedOf, unsavedReport, withUnsaved } from '../reading-position.js';
 import { isLine, modifier, storyRounds, storyUrl } from '../story-rounds.js';
 import { storySoFar } from '../story-so-far.js';
+import { turnBar } from '../turn-bar.js';
 
-// The playing page (docs/spec.md §8, ADR-0032): it opens with the newest rounds, and "Show rounds …" adds a few more.
+// The playing page (docs/spec.md §8, ADR-0032): it opens with the newest rounds, more of them if the user has not read those (#146), and "Show rounds …"
+// adds a few more.
 const ROUNDS_SHOWN = 3;
+const UNREAD_SHOWN = 10;
 const ROUNDS_MORE = 5;
 // Long enough for screen readers to have passed over messages that came in above, before new ones are read out again.
 const PAST_MESSAGES_MS = 1000;
@@ -60,7 +63,12 @@ function fill(area, text) {
  * box, and the OOC chat panel. It loads a slice of the feed (ADR-0032) and goes on live over the adventure's one stream from where that ends.
  */
 export async function feedView(app, id) {
-  const load = () => Promise.all([api('GET', `/api/adventures/${id}`), api('GET', `/api/adventures/${id}/story?last=${ROUNDS_SHOWN}`)]);
+  async function load() {
+    const waiting = unsavedReport(app, id);
+    const [fresh, newest] = await Promise.all([
+      api('GET', `/api/adventures/${id}`), api('GET', `/api/adventures/${id}/story?last=${ROUNDS_SHOWN}&unread=${UNREAD_SHOWN}`)]);
+    return [fresh, withUnsaved(newest, waiting)];
+  }
   const [adventure, slice] = await load().catch(dropIfGone(`${id}/`));
   settleDrafts({ id, state: adventure.state });
   const stateBadge = el('span', { class: 'badge badge-state' });
@@ -68,16 +76,23 @@ export async function feedView(app, id) {
   const errors = el('div');
   /** The reader went to another page: what arrives now must not scroll that one, or be read out there. */
   let left = false;
-  const story = storyPanel(adventure, (text) => { if (!left) announce(text); });
+  const story = storyPanel(adventure, (text) => { if (!left) announce(text); }, {
+    wrote: (round, attempt) => position.knows(round, attempt),
+    dismiss: (round) => {
+      position.dismiss(round);
+      position.look();
+    },
+  });
   // The round's view says whether the latest DM turn is still in its edit window; the story shows it there.
   const phase = phasePanel(adventure, (round) => {
     // Before the round is there, nothing is known about the window; "none" would mean that the turn is final.
     if (round) story.setEditWindow(round.editWindow ?? null);
-    position.roundChanged();
+    bar.roundChanged();
   }, (round, characterId) => story.actionIn(round, characterId));
   const party = partyPanel(app, adventure);
   const chat = oocPanel(app, adventure);
-  const position = readingPosition({ story, phase });
+  const bar = turnBar({ story, phase });
+  const position = readingPosition(app, id, slice.read, { turns: story.all, bottomEdge: bar.bottomEdge, looked: story.setRead });
   const soFar = storySoFar(id, {
     // The card stands above the story: what changes in it must not move the text.
     change: (change) => holdStill(story.node, change),
@@ -108,7 +123,8 @@ export async function feedView(app, id) {
   }
 
   function open() {
-    position.open();
+    bar.open();
+    position.start(layout);
     chat.setLive(true);
   }
 
@@ -128,7 +144,7 @@ export async function feedView(app, id) {
       el('a', { class: 'btn', href: `#/adventures/${id}` }, t('feed.details'))));
 
   show(adventure.state, slice);
-  // The page opens at its newest round as soon as the app has put it on the screen.
+  // The page opens at its first unread round, or the newest, as soon as the app has put it on the screen.
   const opening = setTimeout(open, 0);
 
   const connection = feedConnection(app, id, slice.through, {
@@ -138,10 +154,12 @@ export async function feedView(app, id) {
     },
     /** The server's database was restored: the page is drawn anew. */
     async reload() {
+      forgetUnsaved(app, id);
       const [fresh, newest] = await load();
       if (left) return newest.through;
       heading.textContent = fresh.title;
       titled(view, t('feed.open'), fresh.title);
+      position.restart(newest.read);
       show(fresh.state, newest);
       open();
       phase.refreshSoon();
@@ -159,12 +177,15 @@ export async function feedView(app, id) {
       if (type === 'dm_turn' && current === 'active') turnShown(id, data);
       // A chapter closes in the background once a turn is final, and the feed does not say so.
       if (type === 'dm_turn_started' || type === 'dm_turn') soFar.refreshSoon();
-      position.event(type, data);
+      if (type === 'dm_turn') position.look();
+      bar.event(type, data);
     },
     failed(text, gone) {
       errors.replaceChildren(message('error', text));
       chat.disable();
-      if (gone) dropDrafts(`${id}/`);
+      if (!gone) return;
+      dropDrafts(`${id}/`);
+      position.end();
     },
     info(text) {
       errors.replaceChildren(text ? message('info', text) : '');
@@ -172,11 +193,12 @@ export async function feedView(app, id) {
   });
 
   const layout = el('div', { class: 'feed-layout' }, el('div', { class: 'feed-main' }, soFar.node, story.node, phase.node, party.node), chat.node);
-  const view = el('div', { class: 'stack feed-view' }, head, errors, layout, position.space, position.node);
-  position.watch(layout);
-  Promise.all([phase.ready, party.ready]).then(() => position.answered());
-  // And then goes to its newest round, not where the user was: the story has gone on.
+  const view = el('div', { class: 'stack feed-view' }, head, errors, layout, bar.space, bar.node);
+  bar.watch(layout);
+  Promise.all([phase.ready, party.ready]).then(() => bar.answered());
+  // And then goes to what is new, not where the user was: the story has gone on.
   view.opensAtTop = true;
+  view.leaving = position.leaving;
   view.cleanup = () => {
     left = true;
     clearTimeout(opening);
@@ -184,6 +206,7 @@ export async function feedView(app, id) {
     story.stop();
     soFar.stop();
     position.stop();
+    bar.stop();
     phase.stop();
     party.stop();
   };
@@ -329,8 +352,12 @@ function feedConnection(app, id, through, on) {
  *
  * It shows a slice of the story (`show()`) and what the stream brings after it (`handle()`). Earlier rounds come in above on request, each slice as
  * a story of its own: they are over, so of the stream only late events reach them (a turn's mechanics can be applied long after it).
+ *
+ * The slice says how far the user has read (#146), `setRead()` how far by now: a line stands above their first unread round, with the way to the rounds
+ * they have skipped, and the round whose DM turn was written again since says so. `wrote(round, attempt)` is called when they have written a round's DM
+ * turn themselves, `dismiss(round)` when they give up the unread rounds up to that one.
  */
-export function storyPanel(adventure, tell = () => {}) {
+export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismiss = () => {} } = {}) {
   const isHost = adventure.role === 'host';
   // The host's unsaved edits (#101), one per turn: `{adventure}/turn/{round}`.
   const edits = `${adventure.id}/turn/`;
@@ -350,6 +377,12 @@ export function storyPanel(adventure, tell = () => {}) {
   /** Drawing a slice: nothing in it is news. */
   let drawing = false;
   let loadingMore = false;
+  /** How far the user has read, as last heard. */
+  let position = null;
+  /** The round where the page opens with a line above it, that line, and its way to the skipped rounds { link, button, through }; each null without one. */
+  let lineAt = null;
+  let line = null;
+  let readOn = null;
 
   const placeholder = el('p', { class: 'muted story-placeholder' });
   const preparing = el('p', { class: 'story-preparing', role: 'status' }, t('story.preparing'));
@@ -386,14 +419,15 @@ export function storyPanel(adventure, tell = () => {}) {
   /** What the playing page adds to a round: its state while its DM turn is written or may still change, and the places for what is said and done about it. */
   function added(turn) {
     const badge = el('span', { class: 'badge turn-window', hidden: true });
+    const changed = el('span', { class: 'turn-changed', hidden: true }, t('story.changed'));
     const mechanics = el('div', { class: 'turn-mechanics' });
     const controls = el('div', { class: 'turn-controls' });
     const note = el('div', { class: 'turn-note' });
     const kept = el('div', { class: 'turn-kept' });
-    turn.head.append(badge);
+    turn.head.append(changed, badge);
     turn.article.append(mechanics, controls, note, kept);
     Object.assign(turn, { attempt: 0, settled: false, text: '', kind: 'generated', regenerating: null, retrying: false, waits: false,
-      retryable: false, retryButton: null, editing: false, editor: null, mechanics, controls, badge, note, kept, keptText: null, frame: 0 });
+      retryable: false, retryButton: null, editing: false, editor: null, mechanics, controls, changed, badge, note, kept, keptText: null, frame: 0 });
   }
 
   /**
@@ -405,9 +439,113 @@ export function storyPanel(adventure, tell = () => {}) {
     for (const turn of turns.values()) {
       if (!latest || turn.round > latest.round) latest = turn;
     }
-    if (!latest) return null;
-    const failed = state === 'finished' || (latest.text === '' && !latest.retrying && (latest.failed ?? 0) > 0);
-    return { round: latest.round, article: latest.article, heading: latest.heading, state: latest.good ? 'here' : failed ? 'started' : 'writing' };
+    return latest && place(latest);
+  }
+
+  /** A round as the bar wants it. */
+  function place(turn) {
+    const failed = state === 'finished' || (turn.text === '' && !turn.retrying && (turn.failed ?? 0) > 0);
+    return { round: turn.round, article: turn.article, heading: turn.heading, state: turn.good ? 'here' : failed ? 'started' : 'writing' };
+  }
+
+  /** The round the page opens at: the one below the line for what is new, or the newest. */
+  const opensAt = () => (lineAt ? place(lineAt) : newest());
+
+  /**
+   * The line above the round where the page opens: what is new begins there, or the user can read on where they have skipped rounds, or both. With more
+   * unread rounds than the page has it stands above its first one. It stays while the page is open.
+   */
+  function showLine(read) {
+    const unread = read?.firstUnread;
+    const skipped = skippedOf(read, firstRound);
+    lineAt = unread !== undefined || skipped ? turnOf(unread === undefined ? newest().round : Math.max(unread, firstRound)) : null;
+    line = null;
+    readOn = null;
+    if (!lineAt) return;
+    line = el('p', { id: 'story-new', class: 'story-new' }, unread === undefined ? null : el('span', {}, t('story.new')));
+    if (skipped) {
+      const link = el('a', { id: 'story-read-on' });
+      const button = el('button', { type: 'button', class: 'btn btn-small', 'aria-describedby': link.id, onclick: () => giveUp() }, t('story.dismiss'));
+      readOn = { link, button, through: skipped.through };
+      // The spaces are for who hears the line in one go.
+      line.append(' ', link, ' ', button);
+      setReadOn(read);
+    }
+    lineAt.article.prepend(line);
+    describe(lineAt);
+  }
+
+  /** The way back to the first round the user has skipped, while there is one. */
+  function setReadOn(read) {
+    if (!readOn) return;
+    const skipped = skippedOf(read, firstRound);
+    if (skipped) {
+      readOn.through = skipped.through;
+      readOn.link.setAttribute('href', storyUrl(adventure.id, skipped.first));
+      const label = skipped.first === 0 ? t('story.readOnOpening') : t('story.readOn', { round: skipped.first });
+      if (readOn.link.textContent !== label) readOn.link.textContent = label;
+      return;
+    }
+    const { link, button } = readOn;
+    readOn = null;
+    const hadFocus = line.contains(document.activeElement);
+    holdReader(lineAt, line, () => {
+      link.remove();
+      button.remove();
+      if (line.childElementCount === 0) {
+        line.remove();
+        line = null;
+      }
+      describe(lineAt);
+    });
+    if (hadFocus) lineAt.heading.focus({ preventScroll: true });
+  }
+
+  function giveUp() {
+    dismiss(readOn.through);
+    tell(t('story.dismissed'));
+  }
+
+  /** The keyboard's focus goes to a round's heading, between the line and the label: a screen reader reads them with it. */
+  function describe(turn) {
+    const about = [turn === lineAt && line ? line.id : null, turn.changed.hidden ? null : turn.changed.id].filter(Boolean).join(' ');
+    if (about) turn.heading.setAttribute('aria-describedby', about);
+    else turn.heading.removeAttribute('aria-describedby');
+  }
+
+  /**
+   * Changes something above a round's text, `part` of its article, that takes a line of its own: the text of somebody who reads further down does not
+   * move, nor the box they write in.
+   */
+  function holdReader(turn, part, change) {
+    const { top } = part.getBoundingClientRect();
+    if (top < headerEdge() && node.isConnected) holdStill(turn.body, change);
+    else holdWriting(node, change);
+  }
+
+  /**
+   * Marks the round whose DM turn is a newer version than the one the user has read, `read` being their position. The label stays until they have seen
+   * the new version, and while they are still at it: with a short turn they would never see it otherwise.
+   */
+  function setChanged(read) {
+    for (const turn of all()) {
+      const isNewer = read?.round === turn.round && turn.good?.attempt > read.attempt && !turn.editing;
+      if (isNewer === !turn.changed.hidden) continue;
+      const { top, bottom } = turn.article.getBoundingClientRect();
+      if (!isNewer && !turn.editing && bottom > headerEdge() && top < window.innerHeight) continue;
+      holdReader(turn, turn.head, () => {
+        turn.changed.id = `turn-changed-${turn.round}`;
+        turn.changed.hidden = !isNewer;
+        describe(turn);
+      });
+    }
+  }
+
+  /** Shows what the user's position says about the rounds on the page. */
+  function setRead(read) {
+    position = read;
+    setReadOn(read);
+    setChanged(read);
   }
 
   /** The latest DM turn shown: the round's with the highest number that has a finished attempt. */
@@ -645,6 +783,7 @@ export function storyPanel(adventure, tell = () => {}) {
         const saved = await draft.save(async ({ attempt, text: typed }) => {
           const answer = await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt, text: typed });
           ownAttempt = answer?.editWindow?.attempt ?? null;
+          if (ownAttempt !== null) wrote(turn.round, ownAttempt);
           return { attempt: ownAttempt ?? attempt, text: typed };
         });
         // The edited version arrives through the stream as a dm_turn event, for everyone alike.
@@ -920,6 +1059,8 @@ export function storyPanel(adventure, tell = () => {}) {
     // In the order they come: a rewritten opening stands where the opening stood, not where its id would put it.
     for (const event of slice.events) draw(event.type, event.data);
     drawing = false;
+    showLine(slice.read);
+    setRead(slice.read);
     refresh();
     renderWindow();
     renderEarlier();
@@ -956,6 +1097,7 @@ export function storyPanel(adventure, tell = () => {}) {
     for (const e of waited) if (e.id > slice.through) part.story.handle(e.type, e.data);
     unshown = unshown.filter((e) => !waited.includes(e));
     earlier.unshift(part);
+    setChanged(position);
   }
 
   function tellAbove({ first, last }) {
@@ -991,6 +1133,9 @@ export function storyPanel(adventure, tell = () => {}) {
     if (failure) moreErrors.replaceChildren(failure);
   }
 
+  /** Every round on the page, the earliest first. */
+  const all = () => [...earlier.flatMap((part) => part.story.all()), ...turns.values()];
+
   /** What a character did in a round, once its DM turn has started: its text, or undefined when it held back or the round is not shown. */
   const actionIn = (round, characterId) => shownTurn(round)?.told?.find((a) => a.characterId === characterId && !a.holdingBack)?.text;
 
@@ -1006,7 +1151,7 @@ export function storyPanel(adventure, tell = () => {}) {
   }
 
   refresh();
-  return { node, list, handle, show, setEditWindow, newest, turnOf, actionIn, rounds: () => turns.size, earlierRounds, stop };
+  return { node, list, handle, show, setEditWindow, setRead, newest, opensAt, all, turnOf, actionIn, rounds: () => turns.size, earlierRounds, stop };
 }
 
 /**

@@ -16,12 +16,14 @@ export class ApiError extends Error {
 /** The error code of a refused request that names none, by its status. */
 export const FALLBACK = { 401: 'unauthorized', 403: 'forbidden', 404: 'not_found', 429: 'too_many_requests' };
 
-export async function api(method, url, body) {
+/** `keepalive`: the request goes on when its page is closed. */
+export async function api(method, url, body, { keepalive = false } = {}) {
   let response;
   try {
     response = await fetch(url, {
       method,
       credentials: 'same-origin',
+      keepalive,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });

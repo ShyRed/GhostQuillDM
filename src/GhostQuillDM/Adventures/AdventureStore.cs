@@ -596,6 +596,12 @@ public sealed class AdventureStore(Db db)
         {
             await remove.ExecuteNonQueryAsync(ct);
         }
+        // Who joins again starts from nothing (#146).
+        await using (var forget = connection.Command("DELETE FROM reading_positions WHERE adventure_id = $adventure AND user_id = $user", transaction)
+            .With("$adventure", adventureId).With("$user", userId))
+        {
+            await forget.ExecuteNonQueryAsync(ct);
+        }
         if (kicked && block)
         {
             await using var insert = connection.Command(

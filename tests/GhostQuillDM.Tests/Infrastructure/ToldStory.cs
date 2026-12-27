@@ -29,6 +29,13 @@ public static class ToldStory
         }
     });
 
+    /// <summary>The round's DM turn is written again: <paramref name="attempt"/> takes the place of the version before.</summary>
+    public static void Rewrite(Table table, int round, int attempt) => InTransaction(table, run => Event(run, "dm_turn", Rewritten(round, attempt)));
+
+    /// <summary>The payload of the event that says so.</summary>
+    public static string Rewritten(int round, int attempt) =>
+        $$"""{"roundId":{{1000 + round}},"round":{{round}},"attempt":{{attempt}},"text":"The DM tells round {{round}} again.","kind":"regenerated",{{At}}}""";
+
     private static string Of(int round) => $"\"roundId\":{1000 + round},\"round\":{round},\"attempt\":1";
 
     private static string Started(int round) =>

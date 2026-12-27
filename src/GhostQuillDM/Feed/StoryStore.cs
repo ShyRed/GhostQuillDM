@@ -26,14 +26,16 @@ public sealed class StoryStore(Db db)
         var newest = await NewestRoundAsync(connection, transaction, adventureId, ct);
         // Before the opening is written there is no round to list, only what happened in Setup, which reads as round 0's.
         var chapters = newest is { } told ? StorySlices.Contents(await ChaptersAsync(connection, transaction, adventureId, ct), told) : [];
-        if (Rounds(range, newest ?? 0, chapters) is not { } rounds)
+        // Not with the rounds before one: the page that asks for them has it already.
+        var read = range is StoryRange.Before ? null : await ReadingPositionStore.ReadAsync(connection, transaction, userId, adventureId, ct);
+        if (Rounds(range, newest ?? 0, chapters, read?.FirstUnread) is not { } rounds)
         {
             return Outcome<StorySlice>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
         }
         var events = await EventsAsync(connection, transaction, adventureId, rounds.First, rounds.Last, ct);
         var ooc = range is StoryRange.Last ? await OocAsync(connection, transaction, adventureId, long.MaxValue, ct) : null;
         return Outcome<StorySlice>.Ok(new StorySlice(rounds.First, rounds.Last, newest ?? 0, chapters, StorySlices.Current(events),
-            await ThroughAsync(connection, transaction, adventureId, ct), ooc));
+            await ThroughAsync(connection, transaction, adventureId, ct), ooc, read));
     }
 
     /// <summary>The newest OOC messages before event <paramref name="before"/>; NotFound unless the user is the host or a player.</summary>
@@ -47,16 +49,16 @@ public sealed class StoryStore(Db db)
     }
 
     /// <summary>The rounds <paramref name="range"/> asks for; null when it names a round not told yet, or none before it.</summary>
-    private static (int First, int Last)? Rounds(StoryRange range, int newest, List<StoryChapter> chapters) => range switch
+    private static (int First, int Last)? Rounds(StoryRange range, int newest, List<StoryChapter> chapters, int? firstUnread) => range switch
     {
-        StoryRange.Last(var rounds) => (Math.Max(0, newest - rounds + 1), newest),
+        StoryRange.Last(var rounds, var unread) => (Math.Max(0, newest - Math.Max(rounds, Math.Min(unread, newest - (firstUnread ?? newest) + 1)) + 1), newest),
         StoryRange.Before(var round, var count) when round >= 1 && round <= newest + 1 => (Math.Max(0, round - count), round - 1),
         StoryRange.ChapterOf(var round) when chapters.Find(c => c.FirstRound <= round && round <= c.LastRound) is { } chapter =>
             StorySlices.PartOf(chapter, round),
         _ => null,
     };
 
-    private static async Task<bool> MayReadAsync(SqliteConnection connection, SqliteTransaction transaction, long userId, long adventureId,
+    internal static async Task<bool> MayReadAsync(SqliteConnection connection, SqliteTransaction transaction, long userId, long adventureId,
         CancellationToken ct) =>
         await AdventureStore.RoleAsync(connection, transaction, adventureId, userId, ct) is AdventureRole.Host or AdventureRole.Player;
 
