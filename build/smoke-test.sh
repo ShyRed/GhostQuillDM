@@ -576,14 +576,17 @@ grep -qE '"through":[1-9][0-9]*' "$WORK/last.json" || fail "the slice does not s
 story "ooc?before=$((FIRST_ID + 1))" | grep_q '^{"messages":\[{"id":'"${FIRST_ID}"',.*first-ooc.*\],"more":false}$' || fail "older OOC messages cannot be read"
 STATUS="$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/adventures/${ADVENTURE_ID}/story?last=3")"
 [[ "$STATUS" == "401" ]] || fail "an anonymous story request returned $STATUS instead of 401"
-# The reading position (#146): the player has read round 3's first version, the host nothing.
+# The reading position (#146): the player has read the opening and then round 3's first version, the host nothing.
 READ_URL="$URL/api/adventures/${ADVENTURE_ID}/read"
 if grep -q '"read":' "$WORK/last.json"; then fail "a reader nothing is known of has a reading position"; fi
-curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":1}' "$READ_URL" | grep_q '^{"round":3,"attempt":1}$' || fail "the reading position was not stored"
-story 'story?last=1&unread=10' | grep_q '"read":{"round":3,"attempt":1,"firstUnread":3}' || fail "round 3 was edited since, but is not unread"
-curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":3}' "$READ_URL" >/dev/null || fail "the reading position did not move"
-curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":1,"attempt":1}' "$READ_URL" | grep_q '^{"round":3,"attempt":3}$' || fail "the reading position moved back"
-curl -sS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":99,"attempt":1}' "$READ_URL" | grep_q '"error":"invalid_round"' || fail "a round there is not could be read"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":0,"attempt":1,"from":0}' "$READ_URL" | grep_q '^{"round":0,"attempt":1}$' || fail "the reading position was not stored"
+# Rounds 1 and 2 were not on the page, then round 1 was read.
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":1,"from":3}' "$READ_URL" | grep_q '^{"round":3,"attempt":1,"gap":{"first":1,"last":2}}$' || fail "the skipped rounds are no gap"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"caughtUp":1}' "$READ_URL" | grep_q '"gap":{"first":2,"last":2}' || fail "the gap was not closed from its start"
+story 'story?last=1&unread=10' | grep_q '"read":{"round":3,"attempt":1,"firstUnread":3,"gap":{"first":2,"last":2}}' || fail "round 3 was edited since, but is not unread"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":3,"from":3,"dismissed":2}' "$READ_URL" | grep_q '^{"round":3,"attempt":3}$' || fail "the reading position did not move, or the gap was not given up"
+curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":1,"attempt":1,"from":0}' "$READ_URL" | grep_q '^{"round":3,"attempt":3}$' || fail "the reading position moved back"
+curl -sS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":99,"attempt":1,"from":99}' "$READ_URL" | grep_q '"error":"invalid_round"' || fail "a round there is not could be read"
 if curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/story?last=3&unread=10" | grep_q '"read":'; then fail "the host gets a player's reading position"; fi
 
 echo "== DM failures: a turn failing once is retried by itself, one failing twice waits for the host's Retry (#11, new SSE event under AOT)"

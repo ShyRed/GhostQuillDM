@@ -247,8 +247,12 @@ The page of one chapter, to be read and nothing else: its rounds as the playing 
 _Avoid_: Chapter page, archive, story page
 
 **Reading position**:
-The last round a user has read in an adventure, and which version of its DM turn. A round is **read** once the end of its DM turn was on their screen; the rounds after the position whose DM turn is written are **unread**, and so is the position's own round while its DM turn is a newer version than the one they saw. It holds on all their devices, only moves forward, and is theirs alone: nobody else ever learns it, the host and the admins included.
+The newest round a user has read in an adventure, and which version of its DM turn. What they skipped before it is their **reading gap**. A round is **read** once the end of its DM turn was on their screen; the rounds after the position whose DM turn is written are **unread**, and so is the position's own round while its DM turn is a newer version than the one they saw. It holds on all their devices, only moves forward, and is theirs alone: nobody else ever learns it, the host and the admins included.
 _Avoid_: Bookmark, progress, last seen
+
+**Reading gap**:
+The rounds before a user's reading position that they still have to catch up on, because the page they read on did not have them: after a long absence it has only the newest ones. There is at most one, and it is as private as the position. Reading closes it from its start; **dismissing** it gives its rounds up. Rounds that were on the page and passed over are no gap.
+_Avoid_: Backlog, missed rounds, unread (those are the rounds after the position)
 
 **The story so far**:
 The folded card on the playing page with the synopsis and the list of chapters, each leading to its reading page.

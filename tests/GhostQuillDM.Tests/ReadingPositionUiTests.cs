@@ -991,6 +991,24 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_report_that_is_overtaken_by_the_next_pages_leaves_no_gap_between_them()
+    {
+        Told(1, 30, (0, 11), (12, 24));
+        await HasRead(10);
+        var tab = Open(Story(0));
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/read'; readTo(11);");
+        tab.Press("Next chapter");
+        tab.Heard();
+
+        // The server hears of round 12 first.
+        tab.Run("readTo(12);");
+        Assert.Equal(new ReadRow(12, 1, 13), await PositionAndVersion());
+        tab.Run("release();");
+
+        Assert.Equal(new ReadRow(12, 1, 13), await PositionAndVersion());
+    }
+
+    [Fact]
     public async Task What_never_got_there_is_sent_by_the_next_page_of_the_adventure()
     {
         Told(1, 30, (0, 24));
