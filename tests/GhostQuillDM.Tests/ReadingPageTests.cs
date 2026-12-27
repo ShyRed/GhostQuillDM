@@ -526,10 +526,11 @@ public sealed class ReadingPageTests : IAsyncLifetime
             _app.SetState(_table.Id, "finished");
         }
 
-        var tab = Open($"#/adventures/{_table.Id}/story/{round}");
+        var tab = Open($"#/adventures/{_table.Id}/story/{round}.");
 
         Assert.Equal(heading, Heading(tab));
         Assert.Equal($"{heading} · {Adventure} · GhostQuillDM", tab.Run("return document.title;"));
+        Assert.EndsWith($"/story/{round}", tab.Hash, StringComparison.Ordinal);
         Assert.Contains(hint, tab.Page);
         Assert.Contains(Adventure, tab.Page);
         var (beginning, feed) = language == "de" ? ("Von Anfang an lesen", "Geschichte & Chat") : ("Read from the beginning", "Story & chat");
@@ -756,6 +757,98 @@ public sealed class ReadingPageTests : IAsyncLifetime
         tab.Run("copied();");
 
         Assert.Equal("", tab.Heard());
+    }
+
+    /// <summary>The app may be open at /index.html: that is the link's address too.</summary>
+    [Fact]
+    public void The_link_has_the_path_the_app_is_open_at()
+    {
+        Told(1, 5);
+        var tab = Open(Story(0), before: Clipboard + "location.pathname = '/index.html';");
+
+        tab.Press("Copy link to round 3");
+
+        Assert.Equal($"https://play.example/index.html{Story(3)}", tab.Run("return copied;"));
+    }
+
+    /// <summary>The message and the link stand below the heading, which may be the last line on the screen (of 800 px here).</summary>
+    [Theory]
+    [InlineData(760, 2385)]
+    [InlineData(500, 2300)]
+    public void A_link_shown_for_copying_by_hand_comes_into_view_and_moves_nothing_if_it_is_there(int top, int scrolled)
+    {
+        Told(1, 24, (0, 11), (12, 24));
+        var tab = Open(Story(12), before: $$"""
+            document.execCommand = () => false;
+            const wholePage = Element.prototype.getBoundingClientRect;
+            Element.prototype.getBoundingClientRect = function () {
+              if (!this.classes.has('copy-by-hand') || this.childNodes.length === 0) return wholePage.call(this);
+              const at = 2300 + {{top}} - scrollY;
+              return { top: at, bottom: at + 125, height: 125 };
+            };
+            Element.prototype.scrollIntoView = function ({ block } = {}) {
+              const { top, bottom } = this.getBoundingClientRect();
+              if (block !== 'nearest' || top < 0) scrollY += top;
+              else if (bottom > innerHeight) scrollY += bottom - innerHeight;
+            };
+            """);
+        tab.Run("scrollTo(0, 2300);");
+
+        tab.Press("Copy link to round 14");
+
+        Assert.Equal("Link to round 14", tab.Run("return document.activeElement.attributes['aria-label'];"));
+        Assert.Equal($"{scrolled}", ScrollY(tab));
+    }
+
+    [Fact]
+    public void That_the_browser_did_not_copy_is_not_said_once_there_is_no_link_to_copy_by_hand()
+    {
+        Told(1, 5);
+        var tab = Open(Story(0), before: "document.execCommand = () => false; navigator.clipboard = { writeText: () => new Promise((resolve, reject) => { globalThis.refuse = reject; }) };");
+        tab.Press("Copy link to round 3");
+        // The page is drawn anew.
+        tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+
+        tab.Run("refuse(new Error('NotAllowedError'));");
+
+        Assert.Equal("", tab.Heard());
+    }
+
+    /// <summary>Chat apps like to add something to a link, or take what stands behind it for a part of it.</summary>
+    [Theory]
+    [InlineData(".")]
+    [InlineData("/")]
+    [InlineData(")")]
+    [InlineData("?x=1")]
+    [InlineData("/2.")]
+    public void A_link_with_something_added_leads_to_the_round_and_the_address_is_clean(string added)
+    {
+        Told(1, 24, (0, 11), (12, 24));
+        var tab = Open("#/account");
+        tab.Hash = Story(14) + added;
+        Assert.Equal((Story(14), "h3: Round 14", "2500"), (tab.Hash, tab.Focused, ScrollY(tab)));
+
+        // It is the same page in the history, and has its place there.
+        tab.Run("scrollTo(0, 4100);");
+        tab.Press("Codex");
+        tab.Run("history.back();");
+        Assert.Equal((Story(14), "4100"), (tab.Hash, ScrollY(tab)));
+        tab.Run("history.back();");
+        Assert.Equal("#/account", tab.Hash);
+
+        // Past the sign-in, too.
+        var visitor = Open(Story(14) + added, _app.Browser());
+        visitor.Type("username", "alice").Type("password", Api.Password).Press("Sign in");
+        Assert.Equal((Story(14), "h3: Round 14", "2500"), (visitor.Hash, visitor.Focused, ScrollY(visitor)));
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("-1")]
+    [InlineData("")]
+    public void An_address_without_a_round_is_the_start_page(string round)
+    {
+        Assert.Equal("Your adventures · GhostQuillDM", Open($"#/adventures/{_table.Id}/story/{round}").Run("return document.title;"));
     }
 
     [Fact]

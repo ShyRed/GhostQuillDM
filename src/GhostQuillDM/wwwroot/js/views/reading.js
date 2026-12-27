@@ -127,6 +127,8 @@ export async function readingView(app, id, round, moveTo) {
         status.textContent = '';
         byHand.replaceChildren();
       };
+      // The page was drawn anew meanwhile: there is no link on it to be copied by hand.
+      if (!copied && !article.isConnected) return;
       const said = t(copied ? 'reading.linkCopied' : 'kept.copyFailed');
       announce(said, article);
       if (copied) {
@@ -137,6 +139,7 @@ export async function readingView(app, id, round, moveTo) {
       byHand.replaceChildren(el('p', { class: 'hint' }, said), field);
       field.focus({ preventScroll: true });
       field.select();
+      byHand.scrollIntoView({ block: 'nearest' });
     } }), status);
     article.insertBefore(byHand, actions);
   }

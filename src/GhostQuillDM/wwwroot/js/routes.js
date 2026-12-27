@@ -36,6 +36,8 @@ async function adventureAt(app, id, part) {
 
 /** The reading page with `round`. As more of its chapter is loaded its address goes along, so that a reload and going back find the reader's place again. */
 function storyAt(app, id, round) {
+  // Without what a chat app has added behind the link.
+  setAddress(storyUrl(id, round));
   let path = route();
   return readingView(app, Number(id), Number(round), (next) => {
     // Not once the user has gone elsewhere.
@@ -65,7 +67,8 @@ export const ROUTES = [
   [/^\/adventures\/(\d+)\/setup(?:\/(.*))?$/, (app, id, name) => setupView(app, Number(id), STEPS.find((step) => step === name) ?? 'start')],
   [/^\/adventures\/(\d+)\/waiting$/, (app, id) => waitingView(app, Number(id))],
   [/^\/adventures\/(\d+)\/feed$/, (app, id) => feedView(app, Number(id))],
-  [/^\/adventures\/(\d+)\/story\/(\d+)$/, storyAt],
+  // Made to be sent, so only what a number can hold is taken from it: chat apps like to add a full stop, a slash, or a parameter of their own.
+  [/^\/adventures\/(\d+)\/story\/(\d+)(?:\D.*)?$/, storyAt],
   [/^\/adventures\/(\d+)\/codex$/, (app, id) => codexView(app, Number(id))],
   [/^\/adventures\/(\d+)\/characters\/new$/, (app, id) => characterBuilderView(app, Number(id))],
   [/^\/adventures\/(\d+)\/characters\/(\d+)$/, (app, id, character) => characterSheetView(app, Number(id), Number(character))],
