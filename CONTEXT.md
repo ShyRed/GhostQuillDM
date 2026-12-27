@@ -247,7 +247,7 @@ The page of one chapter, to be read and nothing else: its rounds as the playing 
 _Avoid_: Chapter page, archive, story page
 
 **Reading position**:
-The last round a user has read in an adventure, and which version of its DM turn. A round is **read** once the end of its DM turn was on their screen; the told rounds after the position are **unread**, and so is the position's own round while its DM turn is a newer version than the one they saw. It holds on all their devices, only moves forward, and is theirs alone: nobody else ever learns it, the host and the admins included.
+The last round a user has read in an adventure, and which version of its DM turn. A round is **read** once the end of its DM turn was on their screen; the rounds after the position whose DM turn is written are **unread**, and so is the position's own round while its DM turn is a newer version than the one they saw. It holds on all their devices, only moves forward, and is theirs alone: nobody else ever learns it, the host and the admins included.
 _Avoid_: Bookmark, progress, last seen
 
 **The story so far**:

@@ -31,8 +31,8 @@ public sealed record EmbeddingTestRow(string? RequestedModel, int? ConfiguredDim
 /// </summary>
 public sealed class EmbeddingTests(ITestOutputHelper output) : IAsyncDisposable
 {
-    /// <summary>Takes back what migration 0023 (the reading positions, #146) added.</summary>
-    private const string UndoMigration0023 = "DROP TABLE reading_positions;";
+    /// <summary>What takes a database back from migration 0023 (the reading positions, #146). The undo of a later migration goes in front of it.</summary>
+    public const string UndoMigration0023 = "DROP TABLE reading_positions;";
 
     /// <summary>What takes a database back from migration 0022 (what the secret guard withheld, #68).</summary>
     private const string UndoMigration0022 = UndoMigration0023 + " ALTER TABLE round_archives DROP COLUMN withheld;";

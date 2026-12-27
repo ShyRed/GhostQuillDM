@@ -13,7 +13,11 @@ public sealed record OocMessageRequest(string? Text);
 
 public sealed record OocPostResponse(long EventId);
 
-public sealed record ReadRequest(int? Round, int? Attempt);
+/// <summary>
+/// What a page tells of its reader (<see cref="ReadingReport"/>): the round they have read (<see cref="Round"/>, the <see cref="Attempt"/> of its DM turn,
+/// and <see cref="From"/>, the first round of that page), how far they have caught up on their gap, and up to where they have given unread rounds up.
+/// </summary>
+public sealed record ReadRequest(int? Round, int? Attempt, int? From, int? CaughtUp, int? Dismissed);
 
 public static class FeedEndpoints
 {
@@ -96,17 +100,19 @@ public static class FeedEndpoints
     }
 
     /// <summary>
-    /// The user has read as far as this round, and this version of its DM turn (#146). Answers with their position as it is now; one that names
-    /// something before it changes nothing.
+    /// What the user has read (#146). Answers with their position as it is now; a report about something before it changes nothing.
     /// </summary>
     private static async Task<Results<Ok<ReadingPosition>, JsonHttpResult<ApiError>>> MarkRead(
         long id, ReadRequest request, HttpContext http, ReadingPositionStore positions, CancellationToken ct)
     {
-        if (request is not { Round: >= 0 and var round, Attempt: >= 1 and var attempt })
+        (int, int, int)? read = request is { Round: >= 0 and var round, Attempt: >= 1 and var attempt, From: >= 0 and var from } && from <= round
+            ? (round, attempt, from) : null;
+        var isWhole = read is not null || request is { Round: null, Attempt: null, From: null } and not { CaughtUp: null, Dismissed: null };
+        if (!isWhole || request.CaughtUp < 0 || request.Dismissed < 0)
         {
             return Problem(Outcome<ReadingPosition>.Fail(Failure.Invalid, FeedErrors.InvalidRequest));
         }
-        var outcome = await positions.MoveAsync(UserId(http), id, new ReadingPosition(round, attempt), ct);
+        var outcome = await positions.MoveAsync(UserId(http), id, new ReadingReport(read, request.CaughtUp, request.Dismissed), ct);
         return outcome.Value is { } position ? TypedResults.Ok(position) : Problem(outcome);
     }
 

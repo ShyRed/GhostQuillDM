@@ -6,7 +6,7 @@ import { announce, el, focusLost, holdOneOf, holdStill, message, place } from '.
 import { dropIfGone } from '../drafts.js';
 import { chapterRounds, errorText, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
-import { readingPosition, unsavedPosition, withUnsaved } from '../reading-position.js';
+import { readingPosition, unsavedReport, withUnsaved } from '../reading-position.js';
 import { storyRounds, storyUrl } from '../story-rounds.js';
 
 // Parts of a long chapter that are asked for side by side.
@@ -84,7 +84,7 @@ function nothingToRead(id, round, { title, state }) {
  * of the chapter was loaded, a reload and going back bring that much again.
  */
 export async function readingView(app, id, round, moveTo) {
-  const waiting = unsavedPosition(app, id);
+  const waiting = unsavedReport(app, id);
   const [adventure, loaded] = await Promise.all([
     api('GET', `/api/adventures/${id}`),
     chapterUpTo(id, round).catch((error) => {

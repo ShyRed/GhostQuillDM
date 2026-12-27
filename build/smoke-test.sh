@@ -583,7 +583,7 @@ curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":1}' "$RE
 story 'story?last=1&unread=10' | grep_q '"read":{"round":3,"attempt":1,"firstUnread":3}' || fail "round 3 was edited since, but is not unread"
 curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":3,"attempt":3}' "$READ_URL" >/dev/null || fail "the reading position did not move"
 curl -fsS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":1,"attempt":1}' "$READ_URL" | grep_q '^{"round":3,"attempt":3}$' || fail "the reading position moved back"
-curl -sS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":99,"attempt":1}' "$READ_URL" | grep_q '"error":"invalid_round"' || fail "a round nobody has told could be read"
+curl -sS -b "$PLAYER_JAR" -X PUT "${JSON[@]}" -d '{"round":99,"attempt":1}' "$READ_URL" | grep_q '"error":"invalid_round"' || fail "a round there is not could be read"
 if curl -fsS -b "$JAR" "$URL/api/adventures/${ADVENTURE_ID}/story?last=3&unread=10" | grep_q '"read":'; then fail "the host gets a player's reading position"; fi
 
 echo "== DM failures: a turn failing once is retried by itself, one failing twice waits for the host's Retry (#11, new SSE event under AOT)"

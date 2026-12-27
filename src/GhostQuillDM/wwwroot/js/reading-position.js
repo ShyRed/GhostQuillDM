@@ -1,6 +1,10 @@
-// How far the user has read in an adventure (#146, docs/spec.md §8, ADR-0032): the last round whose DM turn they have seen to its end, and which version
-// of it. The server keeps it for them alone and it only moves forward, so what is sent twice, late or by two devices does no harm. No page waits for it
-// or says that it could not be stored.
+// How far the user has read in an adventure (#146, docs/spec.md §8, ADR-0032): the newest round whose DM turn they have seen to its end, and which version
+// of it; and the gap they left on the way, the rounds they skipped because the page did not have them. The server keeps both for them alone, and nothing
+// takes them back, so what is sent twice, late or by two devices does no harm. No page waits for it or says that it could not be stored.
+//
+// A position is { round, attempt, firstUnread, gap: { first, last } }, as in a slice of the story; `firstUnread` and `gap` only if there is such a thing.
+// What a page has to tell is a report: { round, attempt, from } for a round read, `from` being the first round of its page; `caughtUp`, the round up to
+// which the gap was read from its start; `dismissed`, the round up to which the unread ones are given up.
 import { api } from './api.js';
 import { headerEdge } from './dom.js';
 
@@ -9,33 +13,86 @@ const PAUSE_MS = 1000;
 // A line of the story has to be on the screen, not only its lower edge.
 const LINE_PX = 20;
 
-/** What the server has not confirmed yet, by user and adventure: { round, attempt, sent, failed }, `sent` while its request is under way. */
+/** What the server has not confirmed yet, by user and adventure: { report, sent, failed }, `sent` while its request is under way. */
 const unsaved = new Map();
 const keyOf = ({ me }, id) => `${me?.id}.${me?.username}/${id}`;
 
 const isLater = (a, b) => !b || a.round > b.round || (a.round === b.round && a.attempt > b.attempt);
 
-/** The position on its way to the server now; to be asked for before a slice of the story is ({@link withUnsaved}). */
-export const unsavedPosition = (app, id) => unsaved.get(keyOf(app, id)) ?? null;
+/** What is left of a gap once its rounds up to `round` are read or given up. */
+const gapAfter = (gap, round) => (!gap || round >= gap.last ? undefined : round < gap.first ? gap : { first: round + 1, last: gap.last });
+
+/**
+ * The position after a report, by the rules of ReadingPositionStore.MoveAsync. `written` are the DM turns the page knows, { round, attempt } each, in their
+ * order: they tell what is unread then.
+ */
+function after(position, { round, attempt, from, caughtUp, dismissed }, written) {
+  let now = position;
+  // Which version of a round given up there is does not matter: they do not want it.
+  if (now && dismissed !== undefined) {
+    const isBehind = now.round < dismissed || (now.round === dismissed && now.firstUnread === dismissed);
+    now = isBehind ? { round: dismissed, attempt: Infinity } : { ...now, gap: gapAfter(now.gap, dismissed) };
+  }
+  if (round !== undefined && isLater({ round, attempt }, now)) {
+    const first = now?.firstUnread ?? (now ? now.round + 1 : from);
+    now = { round, attempt, gap: first < from ? { first: now.gap?.first ?? first, last: from - 1 } : now?.gap };
+  }
+  if (now && caughtUp !== undefined) now = { ...now, gap: gapAfter(now.gap, caughtUp) };
+  return !now || (now.round === position?.round && now.attempt === position.attempt) ? now : withFirstUnread(now, written);
+}
+
+/** A position with its first unread round, by the rule of ReadingPositionStore.ReadAsync, as far as the page knows. */
+function withFirstUnread(position, written) {
+  const isChanged = written.some((turn) => turn.round === position.round && turn.attempt > position.attempt);
+  const { round } = position;
+  return { ...position, firstUnread: isChanged ? round : round < (written.at(-1)?.round ?? -1) ? round + 1 : undefined };
+}
+
+/** Two reports in one, `next` being the later one. */
+function together(last, next) {
+  const max = (name) => (last[name] === undefined ? next[name] : next[name] === undefined ? last[name] : Math.max(last[name], next[name]));
+  const read = next.round === undefined ? last : next;
+  // What was read on the page before leads up to this one: there is no gap between them.
+  const from = next.round !== undefined && last.round !== undefined && next.from <= last.round + 1 ? last.from : read.from;
+  return { round: read.round, attempt: read.attempt, from, caughtUp: max('caughtUp'), dismissed: max('dismissed') };
+}
+
+/** What the page knows and what the server has said, which may be older: neither takes the other back. */
+function newer(known, stored) {
+  if (!stored) return known;
+  if (!known || isLater(stored, known) || (stored.round === known.round && known.attempt === Infinity)) return stored;
+  if (stored.round !== known.round || stored.attempt !== known.attempt || !known.gap) return known;
+  return { ...known, gap: gapAfter(stored.gap, known.gap.first - 1) };
+}
+
+/** What is on its way to the server now; to be asked for before a slice of the story is ({@link withUnsaved}). */
+export const unsavedReport = (app, id) => unsaved.get(keyOf(app, id))?.report ?? null;
 
 /** The server's database was restored: what it had not confirmed belongs to another story. */
 export const forgetUnsaved = (app, id) => unsaved.delete(keyOf(app, id));
 
-/** A slice as it would be if the server had had the position `waiting` already: the page before this one may have sent it a moment ago. */
-export function withUnsaved(slice, waiting) {
-  if (!waiting || !isLater(waiting, slice.read)) return slice;
+/** A slice as it would be if the server had had `report` already: the page before this one may have sent it a moment ago. */
+export function withUnsaved(slice, report) {
+  if (!report) return slice;
   const written = slice.events.filter((e) => e.type === 'dm_turn').map((e) => e.data);
-  const hasChanged = written.some((turn) => turn.round === waiting.round && turn.attempt > waiting.attempt);
-  const isLast = waiting.round >= Math.max(-1, ...written.map((turn) => turn.round));
-  const { round, attempt } = waiting;
-  return { ...slice, read: { round, attempt, firstUnread: hasChanged ? round : isLast ? undefined : round + 1 } };
+  return { ...slice, read: after(slice.read, report, written) };
+}
+
+/**
+ * Where the user can read on, on a page whose rounds began with `from` when it was opened: { first, through }, the first round they skipped and the last
+ * one the page did not have. null when there is neither a gap nor more unread rounds than the page had.
+ */
+export function skippedOf(position, from) {
+  const through = position?.firstUnread < from ? from - 1 : position?.gap?.last;
+  return through === undefined ? null : { first: position.gap?.first ?? position.firstUnread, through };
 }
 
 /**
  * Follows what the user reads on a page and has the server know. `read` is the position when the page was loaded, or null. `turns()` gives the page's
  * rounds in their order, as story-rounds.js draws them. A round is read once the end of its DM turn is on the screen, between the header and
  * `bottomEdge()`, in a tab that is seen. With `readingOn` only the round after the position counts, and the position's own in a newer version: who looks
- * something up elsewhere has not read what is in between. `looked(position)` is called whenever the page has looked.
+ * something up elsewhere has not read what is in between. The first round of the gap counts everywhere. `looked(position)` is called whenever the page
+ * has looked.
  *
  * It begins at `start(content)`, when the page is where it opens: what was on the screen before was not read. `content` holds the rounds.
  */
@@ -60,6 +117,10 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
     return from >= top + LINE_PX && y <= bottom + 1;
   }
 
+  // Not one that is being written, nor the editor in its place.
+  const isThere = (turn) => turn.good && turn.settled !== false && !turn.editing;
+  const written = () => turns().filter((turn) => turn.good).map((turn) => ({ round: turn.round, attempt: turn.good.attempt }));
+
   function look() {
     if (!started) return;
     if (document.visibilityState === 'visible') {
@@ -67,15 +128,14 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
       const zoomed = window.visualViewport;
       const top = Math.max(headerEdge(), zoomed?.offsetTop ?? 0);
       const bottom = Math.min(bottomEdge(), zoomed ? zoomed.offsetTop + zoomed.height : Infinity);
-      let next = known;
-      for (const turn of turns()) {
-        // Not one that is being written, nor the editor in its place.
-        if (!turn.good || turn.settled === false || turn.editing) continue;
+      const all = turns();
+      for (const turn of all.filter(isThere)) {
         const at = { round: turn.round, attempt: turn.good.attempt };
-        if (!isLater(at, next) || (readingOn && !(next && at.round <= next.round + 1))) continue;
-        if (isAtEnd(turn, top, bottom)) next = at;
+        const isInGap = turn.round === known?.gap?.first;
+        const isNext = isLater(at, known) && (!readingOn || (known && at.round <= known.round + 1));
+        if ((isInGap || isNext) && isAtEnd(turn, top, bottom)) tell(isInGap ? { caughtUp: turn.round } : { ...at, from: all[0].round });
       }
-      move(next);
+      sendSoon();
     }
     looked(known);
   }
@@ -85,12 +145,17 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
     frame = requestAnimationFrame(look);
   }
 
-  function move(next) {
-    if (!next || !isLater(next, known)) return;
-    known = next;
+  /** Takes a report into the position, and among what the server is still to hear. */
+  function tell(report) {
+    known = after(known, report, written());
     if (gone) return;
-    unsaved.set(key, { round: next.round, attempt: next.attempt, sent: false });
-    if (timer === null) send();
+    const last = unsaved.get(key);
+    unsaved.set(key, { report: last ? together(last.report, report) : report });
+  }
+
+  /** Sends what there is, unless something was sent a moment ago: then it goes with the next. */
+  function sendSoon() {
+    if (timer === null && !unsaved.get(key)?.failed) send();
   }
 
   /** Sends what the server does not have yet; not when somebody else is signed in by now. */
@@ -101,19 +166,24 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
     clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      if (!unsaved.get(key)?.failed) send();
+      sendSoon();
     }, PAUSE_MS);
     // The request goes on when the tab is closed.
-    api('PUT', `/api/adventures/${id}/read`, { round: mine.round, attempt: mine.attempt }, { keepalive: true }).then((stored) => {
+    api('PUT', `/api/adventures/${id}/read`, mine.report, { keepalive: true }).then((stored) => {
       if (unsaved.get(key) === mine) unsaved.delete(key);
-      // Another device may have been further.
-      if (stored && isLater(stored, known)) known = stored;
+      learn(stored);
     }, ({ status }) => {
       // The server does not take it: they are no longer in the adventure, or signed in. Anything else is tried again with the next round, or on leaving.
       if (status >= 400 && status < 500) {
         if (unsaved.get(key) === mine) unsaved.delete(key);
       } else Object.assign(mine, { sent: false, failed: true });
     });
+  }
+
+  /** The page has heard from the server again; another device may have been further. */
+  function learn(stored) {
+    const now = newer(known, stored);
+    known = now && now !== known && now.firstUnread === undefined ? withFirstUnread(now, written()) : now;
   }
 
   function onVisibility() {
@@ -138,12 +208,17 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
     look,
     /** The user knows this version of a round's DM turn without having looked at it: they wrote it. */
     knows(round, attempt) {
-      move({ round, attempt });
+      if (!isLater({ round, attempt }, known)) return;
+      tell({ round, attempt, from: turns()[0].round });
+      sendSoon();
     },
-    /** The page has heard from the server again. */
-    learn(stored) {
-      if (stored && isLater(stored, known)) known = stored;
+    /** The user gives up the unread rounds up to `round`: nothing leads to them any more, on any device. */
+    dismiss(round) {
+      tell({ dismissed: round });
+      // Pressed once, not with every round read.
+      send();
     },
+    learn,
     /** The page is drawn anew, after the server's database was restored; `stored` is what that one says. */
     restart(stored) {
       known = stored ?? null;

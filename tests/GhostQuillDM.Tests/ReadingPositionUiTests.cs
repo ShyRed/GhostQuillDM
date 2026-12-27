@@ -78,7 +78,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
     }
 
     private async Task HasRead(int round, int attempt = 1, HttpClient? who = null) =>
-        (await (who ?? _table.Bob).PutAsJsonAsync($"/api/adventures/{_table.Id}/read", new { round, attempt })).EnsureSuccessStatusCode();
+        (await (who ?? _table.Bob).PutAsJsonAsync($"/api/adventures/{_table.Id}/read", new { round, attempt, from = 0 })).EnsureSuccessStatusCode();
 
     /// <summary>The round the server has for the user, or null.</summary>
     private async Task<int?> Position(HttpClient? who = null) => (await PositionAndVersion(who))?.Round;
@@ -98,7 +98,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
     /// <summary>What a screen reader reads with the heading that has the focus.</summary>
     private static string Described(BrowserTab tab) => tab.Run("""
         return (document.activeElement.attributes['aria-describedby'] ?? '').split(' ').filter(Boolean)
-          .map((id) => all(document.body, (n) => n.id === id && shown(n))[0].textContent).join(' + ');
+          .map((id) => all(document.body, (n) => n.id === id && shown(n))[0].textContent.trim()).join(' + ');
         """);
 
     private const string Line = "New since your last visit";
@@ -139,7 +139,9 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
 
         Assert.Equal(From(21, 30), Rounds(tab));
         Assert.Equal(("h3: Round 21", "392"), (tab.Focused, ScrollY(tab)));
-        Assert.Contains($"{Line} Read on from round 6 Round 21 ", tab.Page);
+        Assert.Contains($"{Line} Read on from round 6 Dismiss Round 21 ", tab.Page);
+        // The link and the button stand before the heading with the focus, so a screen reader hears of them with that.
+        Assert.Equal($"{Line} Read on from round 6 Dismiss", Described(tab));
         // Only what has been on the screen to its end counts, and the way to the rounds before is no such thing.
         Assert.Equal(5, await Position());
         tab.Press("Read on from round 6");
@@ -179,7 +181,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         Assert.Equal(("0", 10), (Sent(tab), await Position()));
 
         // The one before it is.
-        await _table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/read", new { round = 9, attempt = 1 });
+        await _table.Alice.PutAsJsonAsync($"/api/adventures/{_table.Id}/read", new { round = 9, attempt = 1, from = 0 });
         Assert.Contains($"{Line} Round 10 ", Open(Feed, _table.Alice).Page);
     }
 
@@ -311,6 +313,12 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         tab.Run("globalThis.visualViewport = { offsetTop: 0, height: 500 }; readTo(29, 200);");
         Assert.Equal(28, await Position());
 
+        // What the screen shows can begin further down in the window, too. The reader comes from below.
+        tab.Run("visualViewport.offsetTop = 300; readTo(29, 1600); readTo(29, 520);");
+        Assert.Equal(28, await Position());
+        tab.Run("visualViewport.offsetTop = 0; readTo(29, 200);");
+        Assert.Equal(28, await Position());
+
         tab.Run("readTo(29, 310);");
 
         Assert.Equal(29, await Position());
@@ -420,6 +428,63 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task One_that_only_comes_in_with_earlier_rounds_says_so_there()
+    {
+        Told(1, 5);
+        await HasRead(5);
+        ToldStory.Rewrite(_table, 5, 2);
+        Told(6, 30, (0, 11));
+        var tab = Open(Feed);
+        Assert.Contains($"{Line} Read on from round 5 Dismiss Round 21 ", tab.Page);
+        Assert.DoesNotContain(Changed, tab.Page);
+
+        foreach (var rounds in new[] { "16–20", "11–15", "6–10", "0–5" })
+        {
+            tab.Press($"Show rounds {rounds}");
+        }
+
+        Assert.Contains($"Round 5 {Changed} ", tab.Page);
+        Assert.Equal(2, tab.Page.Split(Changed).Length);
+        tab.Run("readTo(5); scrollTo(0, 0); fire('scroll');");
+        Assert.DoesNotContain(Changed, tab.Page);
+        Assert.Equal(new ReadRow(5, 2, 6), await PositionAndVersion());
+    }
+
+    /// <summary>The label takes a line of 28 px between the round's heading and its text. The action box stands below the story.</summary>
+    private const string LabelTakesALine = """
+        const label = () => shownRounds().some((n) => all(n, (x) => x.classes.has('turn-changed') && !x.hidden).length > 0) ? 28 : 0;
+        Object.defineProperty(heights, 30, { get: () => 1000 + label() });
+        const laidOut = Element.prototype.getBoundingClientRect;
+        Element.prototype.getBoundingClientRect = function () {
+          const box = laidOut.call(this);
+          if (this.classes.has('turn-body')) return { top: box.top + 60 + label(), bottom: box.bottom, height: box.height };
+          return this.id === 'action-text' ? boxAt(3600 + label(), 200) : box;
+        };
+        """;
+
+    [Theory]
+    // They have the round's text before them, but not its beginning; or they write, with the round's beginning on the screen.
+    [InlineData("scrollTo(0, 2900);", "document.body.querySelector('.turn-body')")]
+    [InlineData("scrollTo(0, 2300); named('action').focus();", "named('action')")]
+    public async Task The_label_that_appears_does_not_move_what_the_user_is_at(string where, string at)
+    {
+        Told(1, 30);
+        await HasRead(30);
+        var tab = Open(Feed, before: LabelTakesALine);
+        tab.Run($"{where} fire('scroll');");
+        at = at.Replace("document.body.querySelector('.turn-body')", "shownRounds().at(-1).querySelector('.turn-body')", StringComparison.Ordinal);
+        var stood = tab.Run($"return {at}.getBoundingClientRect().top;");
+        // Its end is not on the screen when it changes.
+        tab.Run("globalThis.innerHeight = 500;");
+
+        ToldStory.Rewrite(_table, 30, 2);
+        tab.Receive([("dm_turn", ToldStory.Rewritten(30, 2), 100_001)]);
+
+        Assert.Contains(Changed, tab.Page);
+        Assert.Equal(stood, tab.Run($"return {at}.getBoundingClientRect().top;"));
+    }
+
+    [Fact]
     public async Task What_somebody_never_read_has_not_changed_for_them()
     {
         Told(1, 30);
@@ -449,6 +514,267 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         Assert.Equal(new ReadRow(0, 2), await PositionAndVersion(_table.Alice));
     }
 
+    [Fact]
+    public async Task A_turn_whose_editor_is_open_is_not_there_to_be_read()
+    {
+        // Too long for the screen, until the editor takes the place of its text.
+        var tab = Open(Feed, _table.Alice, before: "heights = { 0: 3000 };");
+        tab.Press("Edit").Run("heights = { 0: 200 }; fire('scroll');");
+        Assert.Equal("0", Sent(tab));
+
+        tab.Press("Back");
+        tab.Run("fire('scroll');");
+
+        Assert.Equal(new ReadRow(0, 1), await PositionAndVersion(_table.Alice));
+    }
+
+    // ---- The gap: rounds that were skipped because the page did not have them
+
+    private async Task HasReadOnlyThe(int from, int round) =>
+        (await _table.Bob.PutAsJsonAsync($"/api/adventures/{_table.Id}/read", new { round, attempt = 1, from })).EnsureSuccessStatusCode();
+
+    [Fact]
+    public async Task A_short_first_round_that_is_read_at_once_does_not_lose_the_place()
+    {
+        Told(1, 30, (0, 11), (12, 24));
+        await HasRead(5);
+        var tab = Open(Feed, before: "heights = { 21: 200 };");
+        Assert.Equal(new ReadRow(21, 1, 22, new(6, 20)), await PositionAndVersion());
+        Assert.Contains($"{Line} Read on from round 6 Dismiss Round 21 ", tab.Page);
+
+        tab.Press("Read on from round 6");
+        tab.Heard();
+        tab.Run("readTo(6); readTo(7); readTo(9);");
+        tab.PassSecond();
+        Assert.Equal(new ReadRow(21, 1, 22, new(8, 20)), await PositionAndVersion());
+
+        // Another day, on the phone.
+        var phone = Open(Feed);
+        Assert.Equal("h3: Round 22", phone.Focused);
+        Assert.Contains($"{Line} Read on from round 8 Dismiss Round 22 ", phone.Page);
+        phone.Press("Read on from round 8");
+        phone.Heard();
+        phone.Run("for (let round = 8; round <= 11; round++) readTo(round);");
+        phone.Press("Next chapter");
+        phone.Heard();
+        phone.Run("for (let round = 12; round <= 24; round++) readTo(round);");
+        phone.PassSecond();
+        // Where the gap ends the position goes on.
+        Assert.Equal(new ReadRow(24, 1, 25), await PositionAndVersion());
+        Assert.DoesNotContain("Read on from", Open(Feed).Page);
+    }
+
+    [Fact]
+    public async Task Who_goes_straight_to_the_newest_round_can_read_on_later_also_when_nothing_is_new()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        var tab = Open(Feed);
+        tab.Press("Read it ↓");
+        tab.Run("readTo(30);");
+        Assert.Equal(new ReadRow(30, 1, null, new(6, 20)), await PositionAndVersion());
+
+        tab = Open(Feed);
+
+        Assert.Equal(From(28, 30), Rounds(tab));
+        Assert.Equal(("h3: Round 30", "2392"), (tab.Focused, ScrollY(tab)));
+        Assert.Contains("Read on from round 6 Dismiss Round 30 ", tab.Page);
+        Assert.DoesNotContain(Line, tab.Page);
+        Assert.Equal("Read on from round 6 Dismiss", Described(tab));
+        Assert.Equal("", tab.Heard());
+        Assert.Equal(Story(6), tab.Run("return pressable('Read on from round 6')[0].attributes.href;"));
+    }
+
+    [Fact]
+    public async Task Rounds_that_were_on_the_page_and_passed_over_make_no_gap()
+    {
+        Told(1, 30);
+        await HasRead(25);
+        var tab = Open(Feed);
+
+        tab.Run("readTo(30);");
+
+        Assert.Equal(new ReadRow(30, 1), await PositionAndVersion());
+        Assert.DoesNotContain("Read on from", Open(Feed).Page);
+    }
+
+    [Fact]
+    public async Task Playing_on_while_catching_up_keeps_both_places()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        await HasReadOnlyThe(21, 30);
+        var playing = Open(Feed);
+        var reading = Open(Story(6));
+
+        foreach (var round in new[] { 31, 32 })
+        {
+            Told(round, round);
+            playing.Receive([("dm_turn_started", $$"""{"roundId":{{1000 + round}},"round":{{round}},"actions":[],"at":"2026-12-01T00:00:00Z"}""", 100_000 + (2 * round)),
+                ("dm_turn", ToldStory.Rewritten(round, 1), 100_001 + (2 * round))]);
+            playing.Run($"readTo({round});");
+            playing.PassSecond();
+            reading.Run($"readTo({round - 25});");
+            reading.PassSecond();
+        }
+
+        Assert.Equal(new ReadRow(32, 1, null, new(8, 20)), await PositionAndVersion());
+    }
+
+    [Fact]
+    public async Task On_the_playing_page_the_gap_is_closed_from_its_start_too()
+    {
+        Told(1, 30);
+        await HasRead(17);
+        await HasReadOnlyThe(20, 30);
+        var tab = Open(Feed);
+        tab.Press("Show rounds 23–27");
+        tab.Press("Show rounds 18–22");
+        // Not from its middle.
+        tab.Run("readTo(19);");
+        Assert.Equal(new GapRow(18, 19), (await PositionAndVersion())!.Gap);
+        Assert.Contains("Read on from round 18", tab.Page);
+
+        tab.Run("scrollY = 0; readTo(18);");
+        Assert.Contains("Read on from round 19 Dismiss Round 30 ", tab.Page);
+        tab.Run("readTo(19);");
+        tab.PassSecond();
+
+        Assert.Equal(new ReadRow(30, 1), await PositionAndVersion());
+        Assert.DoesNotContain("Read on from", tab.Page);
+        Assert.False(tab.Offers("Dismiss"));
+    }
+
+    [Fact]
+    public async Task Dismiss_gives_the_skipped_rounds_up_on_every_device()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        var phone = Open(Feed);
+        var tab = Open(Feed);
+        tab.Run("readTo(21);");
+        tab.PassSecond();
+
+        tab.Press("Dismiss");
+
+        Assert.Equal(("The skipped rounds are no longer offered.", "h3: Round 21", Line), (tab.Heard(), tab.Focused, Described(tab)));
+        Assert.Contains($"{Line} Round 21 ", tab.Page);
+        Assert.False(tab.Offers("Dismiss"));
+        Assert.Equal(new ReadRow(21, 1, 22), await PositionAndVersion());
+        // The other device had opened the page before, and reads on.
+        phone.Run("readTo(23);");
+        phone.PassSecond();
+        Assert.Equal(new ReadRow(23, 1, 24), await PositionAndVersion());
+        Assert.DoesNotContain("Read on from", Open(Feed).Page);
+    }
+
+    [Fact]
+    public async Task Before_anything_was_read_dismiss_gives_up_what_the_page_does_not_have()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        var tab = Open(Feed);
+
+        tab.Press("Dismiss");
+
+        Assert.Equal(new ReadRow(20, 1, 21), await PositionAndVersion());
+        tab = Open(Feed);
+        Assert.Equal(From(21, 30), Rounds(tab));
+        Assert.Contains($"{Line} Round 21 ", tab.Page);
+        Assert.DoesNotContain("Read on from", tab.Page);
+    }
+
+    [Fact]
+    public async Task With_nothing_new_the_whole_line_goes_when_it_is_dismissed()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        await HasReadOnlyThe(21, 30);
+        var tab = Open(Feed);
+
+        // Without a connection: it says nothing of that, and gets there with the next page.
+        tab.Run("offline = true; pressable('Dismiss')[0].focus(); press('Dismiss');");
+        Assert.Equal(("h3: Round 30", "", "0"), (tab.Focused, Described(tab), tab.Run("return document.body.querySelectorAll('.story-new').length;")));
+        tab.Run("offline = false;");
+        tab.Hash = Story(3);
+        tab.Heard();
+
+        Assert.Equal(new ReadRow(30, 1), await PositionAndVersion());
+    }
+
+    [Fact]
+    public async Task A_page_that_is_quicker_than_the_server_knows_the_gap_all_the_same()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        var tab = Open(Feed);
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/read'; readTo(21);");
+
+        tab.Press("Read on from round 6");
+        tab.Heard();
+        tab.Run("readTo(6);");
+        tab.Run("release();");
+        tab.PassSecond();
+
+        Assert.Equal(new ReadRow(21, 1, 22, new(7, 20)), await PositionAndVersion());
+    }
+
+    [Fact]
+    public async Task A_second_long_absence_keeps_the_place_of_the_first()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        await HasReadOnlyThe(21, 30);
+        Told(31, 60);
+
+        var tab = Open(Feed);
+        Assert.Contains($"{Line} Read on from round 6 Dismiss Round 51 ", tab.Page);
+        tab.Run("readTo(51);");
+
+        Assert.Equal(new ReadRow(51, 1, 52, new(6, 50)), await PositionAndVersion());
+        tab.PassSecond();
+        tab.Press("Dismiss");
+        Assert.Equal(new ReadRow(51, 1, 52), await PositionAndVersion());
+    }
+
+    [Fact]
+    public async Task The_hosts_own_edit_of_the_newest_turn_keeps_their_place_in_the_gap()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5, who: _table.Alice);
+        // The rounds are in the feed only, so the page is told here that the newest one is in its edit window, and that the edit was stored.
+        var tab = Open(Feed, _table.Alice, before: """
+            const real = fetch;
+            globalThis.fetch = async (url, init) => {
+              const edited = url.endsWith('/turn');
+              if (!edited && !url.endsWith('/round')) return real(url, init);
+              const body = { roundId: 1031, round: 31, phase: 'players', characters: [], actionMaxLength: 100, editWindow: { round: 30, attempt: edited ? 2 : 1, kind: 'generated' } };
+              return { status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => body };
+            };
+            """);
+        ToldStory.Rewrite(_table, 30, 2);
+
+        tab.Press("Edit").Type("turn-edit-30", "The DM tells round 30, as the host has it.").Press("Save turn");
+
+        Assert.Equal(new ReadRow(30, 2, null, new(6, 20)), await PositionAndVersion(_table.Alice));
+        Assert.Contains("Read on from round 6", tab.Page);
+    }
+
+    [Fact]
+    public async Task After_a_restore_the_gap_is_the_one_that_database_has()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        await HasReadOnlyThe(21, 30);
+        var tab = Open(Feed);
+        _app.Execute("UPDATE reading_positions SET round = 28, gap_first = 3, gap_last = 9", 0);
+
+        tab.Run("streams.at(-1).handlers.reset();");
+        tab.Heard();
+
+        Assert.Contains($"{Line} Read on from round 3 Dismiss Round 29 ", tab.Page);
+    }
+
     // ---- The reading pages
 
     [Fact]
@@ -476,7 +802,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         Assert.Equal(35, await Position());
         // On another device it goes on from there.
         var phone = Open(Feed);
-        Assert.Contains($"{Line} Read on from round 36 Round 39 ", phone.Page);
+        Assert.Contains($"{Line} Read on from round 36 Dismiss Round 39 ", phone.Page);
     }
 
     [Theory]
@@ -632,6 +958,95 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task What_was_on_its_way_when_the_database_was_restored_says_nothing_about_that_one()
+    {
+        Told(1, 30);
+        await HasRead(25);
+        var tab = Open(Feed);
+        tab.Run("offline = true; readTo(29);");
+        Assert.Equal(25, await Position());
+
+        tab.Run("offline = false; streams.at(-1).handlers.reset();");
+        tab.Heard();
+
+        Assert.Equal("h3: Round 26", tab.Focused);
+        Assert.Equal(25, await Position());
+    }
+
+    [Fact]
+    public async Task A_reading_page_goes_on_from_a_position_that_is_still_on_its_way()
+    {
+        Told(1, 30, (0, 11), (12, 24));
+        await HasRead(9);
+        var tab = Open(Story(0));
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/read'; readTo(10); readTo(11);");
+        tab.Press("Next chapter");
+        tab.Heard();
+        Assert.Equal(11, await Position());
+
+        tab.PassSecond();
+        tab.Run("readTo(12);");
+
+        Assert.Equal(new ReadRow(12, 1, 13), await PositionAndVersion());
+    }
+
+    [Fact]
+    public async Task What_never_got_there_is_sent_by_the_next_page_of_the_adventure()
+    {
+        Told(1, 30, (0, 24));
+        await HasRead(20);
+        var tab = Open(Feed);
+        tab.Run("offline = true; readTo(22);");
+        tab.Run("location.hash = '#/account';");
+        tab.Run("offline = false;");
+        Assert.Equal(20, await Position());
+
+        tab.Hash = Story(3);
+        tab.Heard();
+
+        Assert.Equal(22, await Position());
+    }
+
+    [Fact]
+    public async Task What_is_on_its_way_is_not_sent_twice_and_what_was_refused_not_again()
+    {
+        Told(1, 30);
+        await HasRead(20);
+        var tab = Open(Feed);
+        tab.Run($"hold = 'PUT /api/adventures/{_table.Id}/read'; readTo(21); show(false); show(true);");
+        Assert.Equal("1", Sent(tab));
+        tab.Run("release();");
+        Assert.Equal(21, await Position());
+        tab.PassSecond();
+
+        // The adventure is gone for them, and the page has not heard of it.
+        (await _table.Bob.PostAsync($"/api/adventures/{_table.Id}/leave", null)).EnsureSuccessStatusCode();
+        tab.Run("readTo(22);");
+        tab.PassSecond();
+        tab.Run("show(false); show(true);");
+
+        Assert.Equal("2", Sent(tab));
+    }
+
+    [Fact]
+    public async Task A_page_that_knows_that_its_user_is_gone_keeps_no_position_for_them_any_more()
+    {
+        Told(1, 30);
+        await HasRead(20);
+        var tab = Open(Feed);
+        (await _table.Bob.PostAsync($"/api/adventures/{_table.Id}/leave", null)).EnsureSuccessStatusCode();
+        // The page's stream ends, and it asks why.
+        tab.Run("EventSource.CONNECTING = 0; const real = fetch; globalThis.fetch = async (url, init) => { const answer = await real(url, init); return answer; }; const stream = streams.at(-1); stream.readyState = 2; stream.handlers.error();");
+        Assert.Contains("no longer", tab.Page);
+        await _table.Bob.JoinOk(_table.Alice, await _table.Alice.GetAdventure(_table.Id), _table.BobMe);
+
+        tab.Run("readTo(22);");
+        tab.Hash = "#/account";
+
+        Assert.Null(await Position());
+    }
+
+    [Fact]
     public async Task Who_is_kicked_while_the_page_is_open_leaves_nothing_behind()
     {
         Told(1, 30);
@@ -653,7 +1068,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         (await _table.Bob.PutAsJsonAsync("/api/auth/me/language", new { language = "de" })).EnsureSuccessStatusCode();
         Told(1, 30, (0, 11));
         await HasRead(5);
-        Assert.Contains("Neu seit deinem letzten Besuch Ab Runde 6 weiterlesen Runde 21 ", Open(Feed, before: "Object.freeze(heights);").Page);
+        Assert.Contains("Neu seit deinem letzten Besuch Ab Runde 6 weiterlesen Überspringen Runde 21 ", Open(Feed, before: "Object.freeze(heights);").Page);
         await HasRead(30);
         ToldStory.Rewrite(_table, 30, 2);
 

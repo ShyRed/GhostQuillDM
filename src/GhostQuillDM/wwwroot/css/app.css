@@ -557,7 +557,7 @@ html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 
   .copy-link { width: 2.75rem; height: 2.75rem; margin-block: -0.8rem; }
   .chapter-nav { column-gap: 0.35rem; }
   .chapter-nav .btn { padding-inline: 0.55rem; }
-  .story-new a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+  .story-new a, .story-new .btn { display: inline-flex; align-items: center; min-height: 2.75rem; }
   .so-far .btn, .chapter-nav .btn, .reading .page-head .btn, .reading-more .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; }
 }
 
@@ -569,8 +569,8 @@ html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 
 .story-more { margin-bottom: 1.1rem; }
 .story-earlier { display: grid; gap: 1.1rem; margin-bottom: 1.1rem; }
 .turn { min-width: 0; }
-/* What is new for the reader starts here (#146) */
-.story-new { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 1rem; margin: 0 0 0.75rem; padding-top: 0.4rem; border-top: 2px solid var(--accent); font-size: 0.9rem; font-weight: 600; color: var(--accent); }
+/* What is new for the reader starts here (#146), or where they can read on what they have skipped */
+.story-new { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; margin: 0 0 0.75rem; padding-top: 0.4rem; border-top: 2px solid var(--accent); font-size: 0.9rem; font-weight: 600; color: var(--accent); }
 .turn-title { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.35rem; }
 .turn-body { font: 1.07rem/1.65 var(--font-story); overflow-wrap: anywhere; }
 .turn-body.streaming .md > :last-child::after {

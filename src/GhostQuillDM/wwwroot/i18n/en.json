@@ -377,6 +377,8 @@
   "story.new": "New since your last visit",
   "story.readOn": "Read on from round {round}",
   "story.readOnOpening": "Read on from the opening",
+  "story.dismiss": "Dismiss",
+  "story.dismissed": "The skipped rounds are no longer offered.",
   "story.changed": "Changed since you read it",
   "story.startFailed": "The DM could not begin: {reason}",
   "story.startFailedHost": "Fix the cause and start the adventure again under “Adventure details”.",

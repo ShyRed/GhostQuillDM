@@ -4,7 +4,7 @@ using Jint;
 namespace GhostQuillDM.Tests;
 
 /// <summary>
-/// Where the feed screen opens and its bar (wwwroot/js/turn-bar.js): the page opens at the newest round once the newest rounds are drawn,
+/// Where the feed screen opens and its bar (wwwroot/js/turn-bar.js): the page opens at its first unread or its newest round once the newest rounds are drawn,
 /// never moves by itself afterwards, and the bar leads to a new round or to the action box. The real module runs with the real story panel in
 /// a JavaScript engine; each round is 1000 px high on a screen of 800 px, below a header of 100 px.
 /// </summary>
