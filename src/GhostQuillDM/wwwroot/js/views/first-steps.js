@@ -1,6 +1,7 @@
 // An admin's first steps on a new server (#122, docs/spec.md §8): add a provider, create an adventure, invite people. The start page shows them as a
 // list until all of them are done, judged by what the server has, or until the admin hides it. Also what a page says while there is no provider yet.
 import { api } from '../api.js';
+import { linkTo } from '../copy.js';
 import { announce, el, holdFocus, holdView } from '../dom.js';
 import { t } from '../i18n.js';
 import { onlyHereText } from '../invite.js';
@@ -65,7 +66,7 @@ function stepsOf(done, adventures) {
   const invite = mine && [isHostsSetup(mine) ? setupUrl(mine.id, 'players') : `#/adventures/${mine.id}/invite`, t('firstSteps.toInvite')];
   const onlyHere = onlyHereText();
   const register = !done.open ? t('firstSteps.people.closed')
-    : onlyHere ? t('firstSteps.people.serverHere') : t('firstSteps.people.server', { address: `${location.origin}${location.pathname}` });
+    : onlyHere ? t('firstSteps.people.serverHere') : t('firstSteps.people.server', { address: linkTo('') });
   return [
     { name: 'provider', done: done.provider, says: [t('firstSteps.provider.why')], links: [[PROVIDERS, t('firstSteps.toProviders')]] },
     { name: 'adventure', done: done.adventure, says: [t('firstSteps.adventure.why')], links: [[NEW_ADVENTURE, t('adventures.new')]] },

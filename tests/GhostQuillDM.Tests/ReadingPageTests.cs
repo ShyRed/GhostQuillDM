@@ -173,7 +173,7 @@ public sealed class ReadingPageTests : IAsyncLifetime
         {
             var tab = Open(Story(round), role == "host" ? _table.Alice : _table.Bob);
 
-            Assert.Equal("0", tab.Run("return [...document.getElementById('app').querySelectorAll('textarea, input, button')].filter(shown).length;"));
+            Assert.Equal("0", tab.Run("return [...document.getElementById('app').querySelectorAll('textarea, input, button')].filter((n) => shown(n) && !n.classes.has('copy-link')).length;"));
             Assert.Equal("0", tab.Run("return streams.length;"));
             Assert.DoesNotContain("Edit window", tab.Page);
             Assert.DoesNotContain("Message 9", tab.Page);
@@ -631,6 +631,151 @@ public sealed class ReadingPageTests : IAsyncLifetime
         }
     }
 
+    // ---- The link to a round (#144)
+
+    private const string Clipboard = "navigator.clipboard = { writeText: async (text) => { globalThis.copied = text; } };";
+
+    private string Link(int round) => $"https://play.example/{Story(round)}";
+
+    [Theory]
+    [InlineData("en", "Copy link to the opening", "Copy link to round ", "Round ")]
+    [InlineData("de", "Link zur Eröffnung kopieren", "Link zu Runde {0} kopieren", "Runde ")]
+    public async Task Every_round_has_a_button_named_after_it_outside_of_its_heading(string language, string opening, string round, string heading)
+    {
+        await Speak(language);
+        Told(1, 24, (0, 11));
+        string Name(int number) => number == 0 ? opening : round.Contains("{0}", StringComparison.Ordinal) ? round.Replace("{0}", $"{number}", StringComparison.Ordinal) : $"{round}{number}";
+        var tab = Open(Story(0));
+
+        const string names = "return [...document.body.querySelectorAll('.copy-link')].map((n) => n.attributes['aria-label']).join('|');";
+        Assert.Equal(string.Join('|', From(0, 11).Select(Name)), tab.Run(names));
+        tab.Hash = Story(12);
+        tab.Press(language == "de" ? "Runden 22–24 zeigen" : "Show rounds 22–24");
+        Assert.Equal(string.Join('|', From(12, 24).Select(Name)), tab.Run(names));
+        // The heading and the round are called what they were.
+        Assert.Equal(string.Join('|', From(12, 24).Select(n => $"{heading}{n}")), tab.Run("return [...document.body.querySelectorAll('.turn-title')].map((n) => n.textContent).join('|');"));
+        Assert.Equal(From(12, 24), Rounds(tab));
+        Assert.Equal("true", tab.Run("return [...document.body.querySelectorAll('.copy-link')].every((n) => n.tag === 'button' && n.attributes.type === 'button' && n.attributes.title === n.attributes['aria-label']);"));
+
+        // The playing page stays as it is.
+        Assert.Equal("", Open(Feed, _table.Alice).Run(names));
+    }
+
+    [Fact]
+    public void The_link_of_the_rounds_own_number_is_copied_and_nothing_else_changes()
+    {
+        Told(1, 24, (0, 11), (12, 24));
+        var tab = Open(Story(12), before: Clipboard);
+        tab.Run("scrollTo(0, 2300); pressable('Copy link to round 14')[0].focus();");
+        tab.Heard();
+
+        tab.Press("Copy link to round 14");
+
+        Assert.Equal(Link(14), tab.Run("return copied;"));
+        Assert.Contains("Round 14 Link copied Mira", tab.Page);
+        Assert.Equal("Link copied", tab.Heard());
+        Assert.Equal((Story(12), "2300"), (tab.Hash, ScrollY(tab)));
+        Assert.Equal("Copy link to round 14", tab.Run("return document.activeElement.attributes['aria-label'];"));
+
+        // Only the last one says so.
+        tab.Press("Copy link to round 20");
+        Assert.Equal(Link(20), tab.Run("return copied;"));
+        Assert.Contains("Round 20 Link copied Mira", tab.Page);
+        Assert.Equal(2, tab.Page.Split("Link copied").Length);
+        Assert.Equal("Link copied", tab.Heard());
+    }
+
+    [Theory]
+    [InlineData("en", "Copy link to round 14", "Link copied", "Link to round 14", "The browser did not copy it. Select the text and copy it yourself.")]
+    [InlineData("de", "Link zu Runde 14 kopieren", "Link kopiert", "Link zu Runde 14", "Der Browser hat nicht kopiert. Markiere den Text und kopiere ihn selbst.")]
+    public async Task Without_a_clipboard_it_is_copied_the_older_way_and_shown_if_that_fails_too(string language, string button, string done, string field, string failed)
+    {
+        await Speak(language);
+        Told(1, 24, (0, 11), (12, 24));
+        var tab = Open(Story(12), before: "document.execCommand = () => { globalThis.copied = `selected ${document.selected.value}`; return true; };");
+        tab.Run($"scrollTo(0, 2300); pressable('{button}')[0].focus();");
+        tab.Heard();
+
+        tab.Press(button);
+        Assert.Equal($"selected {Link(14)}", tab.Run("return copied;"));
+        Assert.Equal(done, tab.Heard());
+        Assert.Equal(button, tab.Run("return document.activeElement.attributes['aria-label'];"));
+
+        const string fields = "return [...document.getElementById('app').querySelectorAll('input')].map((n) => `${n.attributes['aria-label']}: ${n.value}`).join('|');";
+        Assert.Equal("", tab.Run(fields));
+        tab.Run("document.execCommand = () => false; document.selected = null;");
+        tab.Press(button);
+
+        Assert.Equal($"{field}: {Link(14)}", tab.Run(fields));
+        Assert.Equal($"{field} true", tab.Run("return `${document.activeElement.attributes['aria-label']} ${document.selected === document.activeElement}`;"));
+        Assert.Contains(failed, tab.Page);
+        Assert.Equal(failed, tab.Heard());
+        Assert.Equal((Story(12), "2300"), (tab.Hash, ScrollY(tab)));
+
+        // Once it works the link is no longer needed.
+        tab.Run("document.execCommand = () => true;");
+        tab.Press(button);
+        Assert.Equal("", tab.Run(fields));
+        Assert.DoesNotContain(failed, tab.Page);
+    }
+
+    [Fact]
+    public void A_link_shown_further_up_goes_without_moving_the_round_whose_link_is_copied()
+    {
+        Told(1, 24, (0, 11), (12, 24));
+        // A link shown for copying by hand takes 90 px from its round on.
+        var tab = Open(Story(12), before: """
+            const boxOf = Element.prototype.getBoundingClientRect;
+            Element.prototype.getBoundingClientRect = function () {
+              const turn = shownRounds().find((n) => n.contains(this));
+              if (!turn) return boxOf.call(this);
+              const shownAt = shownRounds().findIndex((n) => n.querySelector('input'));
+              const { top, bottom, height } = boxOf.call(turn);
+              const below = shownAt >= 0 && shownRounds().indexOf(turn) > shownAt ? 90 : 0;
+              return { top: top + below, bottom: bottom + below, height };
+            };
+            """);
+        tab.Press("Copy link to round 14");
+        Assert.Equal("1", tab.Run("return document.getElementById('app').querySelectorAll('input').length;"));
+        tab.Run("scrollTo(0, 7590); document.execCommand = () => true;");
+
+        tab.Press("Copy link to round 19");
+
+        Assert.Equal("0", tab.Run("return document.getElementById('app').querySelectorAll('input').length;"));
+        Assert.Equal("7500", ScrollY(tab));
+    }
+
+    [Fact]
+    public void A_copy_that_ends_after_the_page_was_left_is_not_announced()
+    {
+        Told(1, 5);
+        var tab = Open(Story(0), before: "navigator.clipboard = { writeText: () => new Promise((resolve) => { globalThis.copied = resolve; }) };");
+        tab.Press("Copy link to round 3");
+        tab.Hash = "#/account";
+
+        tab.Run("copied();");
+
+        Assert.Equal("", tab.Heard());
+    }
+
+    [Fact]
+    public async Task A_copied_link_leads_to_the_round_also_past_the_sign_in_and_tells_others_nothing()
+    {
+        Told(1, 24, (0, 11), (12, 24));
+        var reader = Open(Story(12), before: Clipboard);
+        var hash = reader.Press("Copy link to round 14").Run("return copied;").Split('/', 4)[3];
+
+        var tab = Open(hash, _app.Browser());
+        tab.Type("username", "alice").Type("password", Api.Password).Press("Sign in");
+        Assert.Equal(("h3: Round 14", "2500", Story(14)), (tab.Focused, ScrollY(tab), tab.Hash));
+
+        var (carol, _) = await _app.ActiveUser(_table.Admin, "carol");
+        (await carol.PutAsJsonAsync("/api/auth/me/language", new { language = "en" })).EnsureSuccessStatusCode();
+        var outside = Open(hash, carol).Page;
+        Assert.Equal(outside, Open("#/adventures/9999/story/14", carol).Page);
+        Assert.DoesNotContain(Adventure, outside);
+    }
+
     // ---- Around it
 
     [Fact]
@@ -720,6 +865,47 @@ public sealed class ReadingPageTests : IAsyncLifetime
         Assert.Equal(("h3: Round 45", "1500"), (tab.Focused, ScrollY(tab)));
     }
 
+    /// <summary>The page that said the round is not there yet kept a place too, but not one in the story.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Who_opened_the_link_before_the_round_was_told_comes_back_to_the_round(bool reload)
+    {
+        Told(1, 27, (0, 24));
+        var browser = new SimulatedBrowser(_table.Bob);
+        var tab = Open(Story(28), browser);
+        Assert.Equal("There is no round 28 yet", Heading(tab));
+        if (reload)
+        {
+            tab.Run("fire('pagehide');");
+            var state = tab.Run("return JSON.stringify(history.state);");
+            Told(28, 28);
+            tab = new BrowserTab(browser, tab.Hash, tab.SessionStorage, before: Layout + $"history.replaceState({state}, '');");
+            _tabs.Add(tab);
+        }
+        else
+        {
+            tab.Press("Codex");
+            Told(28, 28);
+            tab.Run("history.back();");
+        }
+
+        Assert.Equal(("h3: Round 28", "3500"), (tab.Focused, ScrollY(tab)));
+    }
+
+    [Fact]
+    public void Who_has_scrolled_past_the_last_round_comes_back_there()
+    {
+        Told(1, 27, (0, 24));
+        var tab = Open(Story(26));
+        tab.Run("scrollTo(0, 3600);");
+
+        tab.Press("Codex");
+        tab.Run("history.back();");
+
+        Assert.Equal("3600", ScrollY(tab));
+    }
+
     [Fact]
     public void Going_back_brings_the_parts_the_reader_had_loaded()
     {
@@ -776,6 +962,9 @@ public sealed class ReadingPageTests : IAsyncLifetime
     {
         NarrowStyles.AssertHasEverywhere(".reading { width: 100%; max-width: 44rem; margin-inline: auto; overflow-wrap: anywhere; }");
         NarrowStyles.AssertHasEverywhere(".chapter-nav { display: flex; flex-wrap: wrap;");
+        NarrowStyles.AssertHasEverywhere(".reading .turn-head { flex-wrap: nowrap;");
+        NarrowStyles.AssertHas(".copy-link", "width: 2.75rem; height: 2.75rem");
+        NarrowStyles.AssertHasEverywhere(".copy-link:focus-visible { outline: 2px solid var(--accent);");
         // An action's text keeps the same distance to both edges of its box.
         NarrowStyles.AssertHasEverywhere(".action { border-left: 3px solid var(--accent); padding: 0.3rem 0.7rem;");
         NarrowStyles.AssertHas(".so-far .btn, .chapter-nav .btn, .reading .page-head .btn, .reading-more .btn", "min-height: 2.75rem");

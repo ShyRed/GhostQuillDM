@@ -60,10 +60,11 @@ const isCutOff = () => window.scrollY < returned.at && window.scrollY + window.i
 // on the page, and the hold would take that scrolling for the user's own.
 leaveHoldTo(() => holding && !hasMoved());
 
-/** Where the user is on the page: at its first landmark that the header does not cover, if it has any. */
+/** Where the user is on the page: at its first landmark that the header does not cover, or past the last one, if it has any. */
 function placeNow() {
   const edge = headerEdge();
-  const at = landmarks?.().find(([, node]) => node.getBoundingClientRect().bottom > edge);
+  const marks = landmarks?.() ?? [];
+  const at = marks.find(([, node]) => node.getBoundingClientRect().bottom > edge) ?? marks.at(-1);
   return at ? [at[0], at[1].getBoundingClientRect().top] : window.scrollY;
 }
 
@@ -87,11 +88,15 @@ export function keepPlace() {
   landmarks = null;
 }
 
-/** The page of the current address is on the screen: `view`. Returns the user's place on it, or null if they have not been there. */
+/**
+ * The page of the current address is on the screen: `view`. Returns the user's place on it, or null if they have not been there. A number is no place on a
+ * page with landmarks: at that address another page stood then, such as one that said that there was nothing yet.
+ */
 export function placeHere(view) {
   shown = mark();
   landmarks = view.landmarks ?? null;
-  return places.get(shown) ?? null;
+  const place = places.get(shown) ?? null;
+  return landmarks && typeof place === 'number' ? null : place;
 }
 
 /**
