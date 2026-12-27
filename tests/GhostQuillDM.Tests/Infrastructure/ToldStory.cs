@@ -7,40 +7,35 @@ public static class ToldStory
 {
     private const string At = "\"at\":\"2026-12-01T00:00:00Z\"";
 
-    /// <summary>
-    /// Tells rounds <paramref name="from"/> to <paramref name="to"/>, an OOC message each, and adds <paramref name="chapters"/>, given by their rounds. The
-    /// action and the DM turn of a round name it; <paramref name="actionLength"/> and <paramref name="turnLength"/> make them longer.
-    /// </summary>
-    public static void Write(Table table, int from, int to, (int First, int Last)[] chapters, int actionLength = 0, int turnLength = 0)
+    /// <summary>Tells rounds <paramref name="from"/> to <paramref name="to"/>, an OOC message each, and adds <paramref name="chapters"/>, given by their rounds.</summary>
+    public static void Write(Table table, int from, int to, (int First, int Last)[] chapters) => InTransaction(table, run =>
     {
-        InTransaction(table, run =>
+        for (var round = from; round <= to; round++)
         {
-            void Event(string type, string data) =>
-                run($"INSERT INTO feed_events (adventure_id, type, data, created_at) VALUES ($id, '{type}', $data, '2026-12-01T00:00:00Z')", data);
-            for (var round = from; round <= to; round++)
-            {
-                var action = $"Action {round}.".PadRight(actionLength, 'a');
-                var turn = $"The DM tells round {round}.".PadRight(turnLength, 't');
-                Event("dm_turn_started", $$"""{"roundId":{{1000 + round}},"round":{{round}},"attempt":1,"forced":false,"actions":[{"characterName":"Mira","holdingBack":false,"text":"{{action}}"}],{{At}}}""");
-                Event("dm_turn", $$"""{"roundId":{{1000 + round}},"round":{{round}},"attempt":1,"text":"{{turn}}","kind":"generated",{{At}}}""");
-                Event("ooc", $$"""{"author":"bob","authorId":{{table.BobMe.Id}},"text":"Message {{round}}",{{At}}}""");
-            }
-            Add(run, chapters);
-        });
-    }
+            Event(run, "dm_turn_started", Started(round));
+            Event(run, "dm_turn", $$"""{{{Of(round)}},"text":"The DM tells round {{round}}.","kind":"generated",{{At}}}""");
+            Event(run, "ooc", $$"""{"author":"bob","authorId":{{table.BobMe.Id}},"text":"Message {{round}}",{{At}}}""");
+        }
+        Add(run, chapters);
+    });
 
     /// <summary>The next round's DM turn has started, but there is none: it is being written, or, with <paramref name="failed"/>, it has failed.</summary>
     public static void Start(Table table, int round, bool failed = false) => InTransaction(table, run =>
     {
-        const string insert = "INSERT INTO feed_events (adventure_id, type, data, created_at) VALUES ($id, '{0}', $data, '2026-12-01T00:00:00Z')";
-        run(insert.Replace("{0}", "dm_turn_started", StringComparison.Ordinal),
-            $$"""{"roundId":{{1000 + round}},"round":{{round}},"attempt":1,"forced":false,"actions":[{"characterName":"Mira","holdingBack":false,"text":"Action {{round}}."}],{{At}}}""");
+        Event(run, "dm_turn_started", Started(round));
         if (failed)
         {
-            run(insert.Replace("{0}", "dm_turn_failed", StringComparison.Ordinal),
-                $$"""{"roundId":{{1000 + round}},"round":{{round}},"attempt":1,"error":"timeout","regeneration":false,"autoRetry":true,{{At}}}""");
+            Event(run, "dm_turn_failed", $$"""{{{Of(round)}},"error":"timeout","regeneration":false,"autoRetry":true,{{At}}}""");
         }
     });
+
+    private static string Of(int round) => $"\"roundId\":{1000 + round},\"round\":{round},\"attempt\":1";
+
+    private static string Started(int round) =>
+        $$"""{{{Of(round)}},"forced":false,"actions":[{"characterName":"Mira","holdingBack":false,"text":"Action {{round}}."}],{{At}}}""";
+
+    private static void Event(Action<string, string?> run, string type, string data) =>
+        run($"INSERT INTO feed_events (adventure_id, type, data, created_at) VALUES ($id, '{type}', $data, '2026-12-01T00:00:00Z')", data);
 
     /// <summary>The closed chapters are these from now on, as a rebuild leaves them, or the background work that closes one.</summary>
     public static void Close(Table table, params (int First, int Last)[] chapters) => InTransaction(table, run =>

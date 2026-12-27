@@ -113,6 +113,26 @@ public sealed class PlayingPageTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_dm_turn_that_arrives_in_front_of_the_user_counts_as_told_unless_the_adventure_is_paused()
+    {
+        var browser = new SimulatedBrowser(_table.Bob);
+        browser.LocalStorage[$"gq.notifications.{_table.BobMe.Id}"] = "on";
+        var tab = new BrowserTab(browser, Feed, before: "globalThis.Notification = class {}; Notification.permission = 'granted';");
+        _tabs.Add(tab);
+        string Told() => browser.LocalStorage.GetValueOrDefault("gq.notifications.told", "");
+        static (string, string, long) Turn(int round, long id) => ("dm_turn", $$"""{"roundId":{{1000 + round}},"round":{{round}},"attempt":1,"text":"Turn {{round}}.","kind":"generated","at":"2026-12-01T00:00:00Z"}""", id);
+        Assert.DoesNotContain($"{_table.Id}:1.1:", Told());
+
+        tab.Receive([Turn(1, 100_001)]);
+        Assert.Contains($"{_table.Id}:1.1:your_turn", Told());
+        Assert.Contains($"{_table.Id}:1.1:dm_turn", Told());
+
+        // It is news again when the adventure goes on.
+        tab.Receive([("adventure_state", """{"state":"paused","at":"2026-12-01T00:00:00Z"}""", 100_002), Turn(2, 100_003)]);
+        Assert.DoesNotContain($"{_table.Id}:2.1:", Told());
+    }
+
+    [Fact]
     public async Task An_adventure_that_has_not_begun_and_one_that_has_ended_open_too()
     {
         var waiting = (await _table.Alice.CreateAdventureOk()).Id;

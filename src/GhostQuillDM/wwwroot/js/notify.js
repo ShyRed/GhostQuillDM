@@ -358,6 +358,15 @@ export function stopNotifications() {
   schedule();
 }
 
+/**
+ * The open feed of adventure `id` shows DM turn `turn` ({ round, attempt }), which has just arrived. Who looked at it need not be told, also when they have
+ * gone on by the time the list has it.
+ */
+export function turnShown(id, turn) {
+  if (notificationState() !== 'on' || !covers(showing(), id)) return;
+  for (const kind of ['your_turn', 'dm_turn']) recordTold(noticeKey({ id, turn, kind }));
+}
+
 /** An open adventure feed saw a DM turn start, be written or fail: asks for the list shortly, once for a burst of events. */
 export function checkSoon() {
   if (soonTimer !== null || notificationState() !== 'on') return;

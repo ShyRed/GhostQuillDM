@@ -40,7 +40,7 @@ function storyAt(app, id, round) {
   return readingView(app, Number(id), Number(round), (next) => {
     // Not once the user has gone elsewhere.
     if (route() !== path) return;
-    setAddress(storyUrl(id, next));
+    app.moveTo(storyUrl(id, next));
     path = route();
   });
 }

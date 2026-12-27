@@ -319,6 +319,70 @@ public sealed class ReadingPageTests : IAsyncLifetime
     }
 
     [Fact]
+    public void What_was_announced_stays_through_a_change_of_the_language()
+    {
+        Told(1, 48, (0, 24));
+        var tab = Open(Story(25));
+        tab.Press("Show rounds 35–44");
+
+        tab.Run("const lang = document.getElementById('lang'); lang.value = 'de'; lang.dispatch('change');");
+
+        Assert.Equal("Rounds 35–44 are below now.", tab.Heard());
+    }
+
+    [Fact]
+    public void Who_has_gone_elsewhere_on_the_page_while_a_part_was_loading_keeps_the_focus()
+    {
+        Told(1, 48, (0, 24));
+        var tab = Open(Story(25));
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/story?chapterOf=35';");
+        tab.Press("Show rounds 35–44");
+        tab.Run("pressable('Codex')[0].focus();");
+
+        tab.Run("release();");
+
+        Assert.Equal(From(25, 44), Rounds(tab));
+        Assert.Equal("a: Codex", tab.Focused);
+        Assert.Equal("Rounds 35–44 are below now.", tab.Heard());
+    }
+
+    [Fact]
+    public void Pressing_again_while_a_part_is_loading_asks_for_nothing_more()
+    {
+        Told(1, 48, (0, 24));
+        var tab = Open(Story(25));
+        tab.Run($"hold = 'GET /api/adventures/{_table.Id}/story?chapterOf=35';");
+        tab.Press("Show rounds 35–44");
+
+        tab.Press("Loading…");
+        tab.Run("release();");
+
+        Assert.Equal("chapterOf=25 chapterOf=35", Asked(tab));
+        Assert.Equal(From(25, 44), Rounds(tab));
+    }
+
+    [Fact]
+    public void The_text_stays_where_it_is_when_what_stands_above_it_gets_another_height_with_a_part()
+    {
+        Told(1, 50, (0, 24));
+        // The way to the playing page takes a line more than the one to the next chapter, which is there once the chapter has closed.
+        var tab = Open(Story(25), before: """
+            const roundBox = Element.prototype.getBoundingClientRect;
+            Element.prototype.getBoundingClientRect = function () {
+              const box = roundBox.call(this);
+              if (!shownRounds().includes(this) || pressable('Next chapter').length > 0) return box;
+              return { top: box.top + 52, bottom: box.bottom + 52, height: box.height };
+            };
+            """);
+        tab.Run("scrollTo(0, 9752);");
+        ToldStory.Close(_table, (0, 24), (25, 47));
+
+        tab.Press("Show rounds 35–44");
+
+        Assert.Equal("9700", ScrollY(tab));
+    }
+
+    [Fact]
     public void A_single_round_that_is_left_is_named()
     {
         Told(1, 35, (0, 24));
@@ -444,20 +508,33 @@ public sealed class ReadingPageTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("49")]
-    [InlineData("99999999999")]
-    [InlineData("999999999999999999999999")]
-    public void A_round_that_does_not_exist_gets_a_message_with_ways_on(string round)
+    [InlineData("en", "49", false, "There is no round 49 yet", "It may not have been played yet, or the link is wrong.")]
+    [InlineData("de", "49", false, "Runde 49 gibt es noch nicht", "Vielleicht wurde sie noch nicht gespielt, oder der Link stimmt nicht.")]
+    [InlineData("en", "99999999999", false, "There is no round 99999999999 yet", "It may not have been played yet, or the link is wrong.")]
+    // No round will ever have a number that long, and the browser would not write it as it stands in the link.
+    [InlineData("en", "999999999999999999999999", false, "There is no such round", "The link may be wrong.")]
+    [InlineData("de", "999999999999999999999999", false, "Diese Runde gibt es nicht", "Vielleicht stimmt der Link nicht.")]
+    // Nothing more will be played once the adventure has ended.
+    [InlineData("en", "49", true, "There is no round 49", "The link may be wrong.")]
+    [InlineData("de", "49", true, "Runde 49 gibt es nicht", "Vielleicht stimmt der Link nicht.")]
+    public async Task A_round_that_does_not_exist_gets_a_message_with_ways_on(string language, string round, bool finished, string heading, string hint)
     {
+        await Speak(language);
         Told(1, 48, (0, 24));
+        if (finished)
+        {
+            _app.SetState(_table.Id, "finished");
+        }
 
         var tab = Open($"#/adventures/{_table.Id}/story/{round}");
 
-        Assert.StartsWith("There is no round ", Heading(tab), StringComparison.Ordinal);
-        Assert.StartsWith("There is no round ", tab.Run("return document.title;"), StringComparison.Ordinal);
+        Assert.Equal(heading, Heading(tab));
+        Assert.Equal($"{heading} · {Adventure} · GhostQuillDM", tab.Run("return document.title;"));
+        Assert.Contains(hint, tab.Page);
         Assert.Contains(Adventure, tab.Page);
-        Assert.Equal((Story(0), Feed), (Links(tab, "Read from the beginning"), Links(tab, "Story & chat")));
-        tab.Press("Read from the beginning");
+        var (beginning, feed) = language == "de" ? ("Von Anfang an lesen", "Geschichte & Chat") : ("Read from the beginning", "Story & chat");
+        Assert.Equal((Story(0), Feed), (Links(tab, beginning), Links(tab, feed)));
+        tab.Press(beginning);
         Assert.Equal(From(0, 24), Rounds(tab));
     }
 
@@ -489,6 +566,21 @@ public sealed class ReadingPageTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task What_somebody_had_typed_goes_when_the_page_says_that_they_are_no_longer_in_the_adventure()
+    {
+        var tab = Open(Feed);
+        tab.Type("action", "Mira hides the lantern.");
+        tab.Hash = "#/account";
+        Assert.Contains("Mira hides the lantern.", string.Join(' ', tab.SessionStorage.Values));
+        (await _table.Alice.PostAsJsonAsync($"/api/adventures/{_table.Id}/players/{_table.BobMe.Id}/kick", new { npc = false, block = false })).EnsureSuccessStatusCode();
+
+        tab.Hash = Story(0);
+
+        Assert.Contains("Not found.", tab.Page);
+        Assert.DoesNotContain("Mira hides the lantern.", string.Join(' ', tab.SessionStorage.Values));
+    }
+
     // ---- The ways there
 
     [Fact]
@@ -518,6 +610,7 @@ public sealed class ReadingPageTests : IAsyncLifetime
 
         var tab = Open($"#/adventures/{_table.Id}/codex").Press(link);
 
+        Assert.Equal(Story(12), tab.Hash);
         Assert.Equal(From(12, 24), Rounds(tab));
     }
 
@@ -570,6 +663,61 @@ public sealed class ReadingPageTests : IAsyncLifetime
         var state = tab.Run("return JSON.stringify(history.state);");
         using var reloaded = new BrowserTab(browser, tab.Hash, tab.SessionStorage, before: Layout + $"history.replaceState({state}, '');");
         Assert.Equal($"{place}", ScrollY(reloaded));
+    }
+
+    /// <summary>
+    /// The page may start with another round when the reader is back: the open chapter has closed before the part its address names, or a rebuild has given the
+    /// chapter more rounds at its start. Where the reader was is a round, not a number of pixels.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 25, 44)]
+    [InlineData(true, 25, 44)]
+    [InlineData(false, 20, 49)]
+    [InlineData(true, 20, 49)]
+    public void Going_back_and_a_reload_find_the_scene_also_when_the_chapters_start_has_changed(bool reload, int first, int last)
+    {
+        Told(1, 49, (0, 24));
+        var browser = new SimulatedBrowser(_table.Bob);
+        var tab = Open(Story(25), browser);
+        tab.Press("Show rounds 35–44").Press("Show rounds 45–49");
+        // 200 px into round 46.
+        tab.Run($"scrollTo(0, {500 + (21 * 1000) + 200});");
+        const string seen = "const n = shownRounds().find((r) => r.getBoundingClientRect().bottom > 0); return `${n.attributes['aria-label']} ${n.getBoundingClientRect().top}`;";
+        Assert.Equal("Round 46 -200", tab.Run(seen));
+
+        if (reload)
+        {
+            tab.Run("fire('pagehide');");
+            var state = tab.Run("return JSON.stringify(history.state);");
+            ToldStory.Close(_table, [(0, first - 1), (first, last)]);
+            tab = new BrowserTab(browser, tab.Hash, tab.SessionStorage, before: Layout + $"history.replaceState({state}, '');");
+            _tabs.Add(tab);
+        }
+        else
+        {
+            tab.Press("Codex");
+            ToldStory.Close(_table, [(0, first - 1), (first, last)]);
+            tab.Run("history.back();");
+        }
+
+        Assert.Equal(last == 44 ? From(45, 49) : From(20, 49), Rounds(tab));
+        Assert.Equal("Round 46 -200", tab.Run(seen));
+    }
+
+    [Fact]
+    public void Who_was_at_a_round_that_is_on_another_page_by_now_comes_back_to_the_round_of_the_address()
+    {
+        Told(1, 49, (0, 24));
+        var tab = Open(Story(25));
+        tab.Press("Show rounds 35–44").Press("Show rounds 45–49");
+        tab.Run("scrollTo(0, 3000);");
+        tab.Press("Codex");
+        ToldStory.Close(_table, (0, 24), (25, 43));
+
+        tab.Run("history.back();");
+
+        Assert.Equal(From(44, 49), Rounds(tab));
+        Assert.Equal(("h3: Round 45", "1500"), (tab.Focused, ScrollY(tab)));
     }
 
     [Fact]
@@ -628,6 +776,8 @@ public sealed class ReadingPageTests : IAsyncLifetime
     {
         NarrowStyles.AssertHasEverywhere(".reading { width: 100%; max-width: 44rem; margin-inline: auto; overflow-wrap: anywhere; }");
         NarrowStyles.AssertHasEverywhere(".chapter-nav { display: flex; flex-wrap: wrap;");
+        // An action's text keeps the same distance to both edges of its box.
+        NarrowStyles.AssertHasEverywhere(".action { border-left: 3px solid var(--accent); padding: 0.3rem 0.7rem;");
         NarrowStyles.AssertHas(".so-far .btn, .chapter-nav .btn, .reading .page-head .btn, .reading-more .btn", "min-height: 2.75rem");
     }
 }

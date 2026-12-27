@@ -3,7 +3,7 @@
 import { api, ApiError } from '../api.js';
 import { announce, el, focusLost, holdOneOf, message, place } from '../dom.js';
 import { dropIfGone } from '../drafts.js';
-import { chapterRounds, errorText, t } from '../i18n.js';
+import { chapterRounds, errorText, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
 import { storyRounds, storyUrl } from '../story-rounds.js';
 
@@ -49,7 +49,7 @@ async function chapterUpTo(id, round) {
 function chapterName({ number, firstRound, lastRound }) {
   if (number != null) return t('reading.chapter', { number, rounds: chapterRounds(firstRound, lastRound) });
   if (lastRound === 0) return t('story.opening');
-  return firstRound === lastRound ? t('story.round', { number: firstRound }) : t('reading.rounds', { first: firstRound, last: lastRound });
+  return plural('reading.rounds', lastRound - firstRound + 1, { first: firstRound, last: lastRound });
 }
 
 const feedUrl = (id) => `#/adventures/${id}/feed`;
@@ -62,13 +62,18 @@ const pageHead = (id, heading, title, ...links) => el('div', { class: 'page-head
     el('a', { class: 'btn', href: feedUrl(id) }, t('feed.open')),
     el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open'))));
 
-/** Nothing has been told of `round` yet: says so, with the ways on. */
+/** Nothing has been told of `round`: says so, with the ways on. */
 function nothingToRead(id, round, { title, state }) {
-  const begun = round > 0 && state !== 'setup';
-  const name = begun ? t('reading.noRound', { round }) : t('reading.notBegun');
+  const isOver = state === 'finished';
+  const begun = isOver || (round > 0 && state !== 'setup');
+  // A longer number would not be shown as it stands in the link, and the opening has none.
+  const isNumber = round > 0 && Number.isSafeInteger(round);
+  const mayCome = isNumber && !isOver;
+  const name = !begun ? t('reading.notBegun')
+    : !isNumber ? t('reading.noSuchRound') : t(mayCome ? 'reading.noRoundYet' : 'reading.noRound', { round });
   return titled(el('div', { class: 'stack reading' },
-    pageHead(id, el('h1', {}, name), title, begun ? el('a', { class: 'btn', href: storyUrl(id, 0) }, t('soFar.beginning')) : null),
-    message('info', t(begun ? 'reading.noRoundHint' : 'reading.notBegunHint'))), name, title);
+    pageHead(id, el('h1', {}, name), title, begun && round > 0 ? el('a', { class: 'btn', href: storyUrl(id, 0) }, t('soFar.beginning')) : null),
+    message('info', t(!begun ? 'reading.notBegunHint' : mayCome ? 'reading.noRoundYetHint' : 'reading.noRoundHint'))), name, title);
 }
 
 /**
@@ -136,7 +141,7 @@ export async function readingView(app, id, round, moveTo) {
     moreBox.hidden = lastRound >= now.lastRound;
     // The next part is as long as this one, or ends with the chapter.
     const [first, last] = [lastRound + 1, Math.min(lastRound + 1 + lastRound - firstRound, now.lastRound)];
-    more.textContent = first === last ? t('reading.moreRound', { round: first }) : t('reading.more', { first, last });
+    more.textContent = plural('reading.more', last - first + 1, { first, last });
   }
 
   /**
@@ -165,7 +170,7 @@ export async function readingView(app, id, round, moveTo) {
       });
       moveTo(next);
       if (goesOn) turnOf(next).heading.focus({ preventScroll: true });
-      announce(next === slice.lastRound ? t('reading.shownRound', { round: next }) : t('reading.shown', { first: next, last: slice.lastRound }));
+      announce(plural('reading.shown', slice.lastRound - next + 1, { first: next, last: slice.lastRound }));
     } catch (error) {
       failure = message('error', errorText(error.code));
     } finally {
@@ -182,6 +187,8 @@ export async function readingView(app, id, round, moveTo) {
     view.startsAt = article;
     view.firstField = { focus: () => name.focus({ preventScroll: true }) };
   }
+  // What the page starts with may be another round when the reader is back, so their place on it is a round's.
+  view.landmarks = () => parts.flatMap((part) => [...part.turns.values()].map((turn) => [turn.round, turn.article]));
   view.cleanup = () => { left = true; };
   return view;
 }

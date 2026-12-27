@@ -704,6 +704,29 @@ public sealed class FeedViewTests : IDisposable
     }
 
     [Fact]
+    public void Earlier_rounds_that_fail_after_a_restore_say_nothing_in_the_new_story()
+    {
+        Run("told(20); openFeed();");
+        Run("""
+            const real = fetch;
+            fetch = async (url, options) => {
+              const answer = await real(url, options);
+              return url.includes('before=18') ? { ...answer, status: 500, ok: false, json: async () => ({ error: 'server_error' }) } : answer;
+            };
+            holdStory = true; click('Show rounds 13–17');
+            """);
+        Run("restore(); told(8); stream.send('reset');");
+        Run("heldAnswers.pop()();");
+
+        Run("release();");
+
+        Assert.Equal("6 7 8", Text("rounds()"));
+        Assert.DoesNotContain("Something went wrong", Text("pageText()"));
+        Run("click('Show rounds 0–5');");
+        Assert.Equal("Opening 1 2 3 4 5 6 7 8", Text("rounds()"));
+    }
+
+    [Fact]
     public void A_restored_server_that_does_not_answer_yet_is_asked_again()
     {
         Run("told(20); openFeed();");

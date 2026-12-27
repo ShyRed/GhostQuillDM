@@ -5,7 +5,7 @@ import { draftKeys, draftOf, dropDrafts, dropIfGone, hasDraft, keepDraft, settle
 import { errorText, formatTime, plural, t } from '../i18n.js';
 import { keptText } from '../kept-text.js';
 import { renderMarkdown } from '../markdown.js';
-import { checkSoon } from '../notify.js';
+import { checkSoon, turnShown } from '../notify.js';
 import { titled } from '../page-title.js';
 import { readingPosition } from '../reading-position.js';
 import { isLine, modifier, storyRounds, storyUrl } from '../story-rounds.js';
@@ -83,7 +83,10 @@ export async function feedView(app, id) {
     change: (change) => holdStill(story.node, change),
   });
 
+  let current = adventure.state;
+
   function setState(state) {
+    current = state;
     stateBadge.textContent = t(`adventures.state.${state}`);
     settleDrafts({ id, state });
     chat.setState(state);
@@ -152,6 +155,8 @@ export async function feedView(app, id) {
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
       if (SHEET_CHANGES.has(type)) party.refreshSoon();
       if (NOTIFY_CHANGES.has(type)) checkSoon();
+      // One written during a pause is told when the adventure goes on: that is news again.
+      if (type === 'dm_turn' && current === 'active') turnShown(id, data);
       // A chapter closes in the background once a turn is final, and the feed does not say so.
       if (type === 'dm_turn_started' || type === 'dm_turn') soFar.refreshSoon();
       position.event(type, data);
