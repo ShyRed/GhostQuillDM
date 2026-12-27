@@ -450,7 +450,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         Assert.Equal(new ReadRow(5, 2, 6), await PositionAndVersion());
     }
 
-    /// <summary>The label takes a line of 28 px between the round's heading and its text. The action box stands below the story.</summary>
+    /// <summary>The label takes a line of 28 px between the round's heading and its text. The action box stands on the screen with it.</summary>
     private const string LabelTakesALine = """
         const label = () => shownRounds().some((n) => all(n, (x) => x.classes.has('turn-changed') && !x.hidden).length > 0) ? 28 : 0;
         Object.defineProperty(heights, 30, { get: () => 1000 + label() });
@@ -458,7 +458,7 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         Element.prototype.getBoundingClientRect = function () {
           const box = laidOut.call(this);
           if (this.classes.has('turn-body')) return { top: box.top + 60 + label(), bottom: box.bottom, height: box.height };
-          return this.id === 'action-text' ? boxAt(3600 + label(), 200) : box;
+          return this.id === 'action-text' ? boxAt(2700 + label(), 200) : box;
         };
         """;
 

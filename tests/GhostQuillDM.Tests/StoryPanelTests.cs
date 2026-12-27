@@ -56,6 +56,9 @@ public sealed class StoryPanelTests : IDisposable
           }
           setAttribute(name, value) { this.attributes[name] = value; if (name === 'hidden') this.hidden = true; if (name === 'id') this.id = value; }
           getAttribute(name) { return this.attributes[name]; }
+          removeAttribute(name) { delete this.attributes[name]; }
+          getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
+          getBoundingClientRect() { return { top: 0, bottom: 0, height: 0 }; }
           addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
           dispatch(type) { for (const listener of this.listeners[type] ?? []) listener({ preventDefault() {} }); }
           get childElementCount() { return this.childNodes.filter((c) => c instanceof Element).length; }

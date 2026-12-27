@@ -137,7 +137,7 @@ public sealed partial class StyleContrastTests
             Assert.Matches(@"var\(--(control|danger|accent)\)", border.Value));
         // Only a button that cannot be pressed is paler, and the cursor of the text that is being written blinks.
         Assert.All(rules.Where(rule => Regex.IsMatch(rule.Body, @"opacity: (?!1;)")), rule =>
-            Assert.All(rule.Selectors, selector => Assert.Matches(@"btn:disabled$|^50%$", selector)));
+            Assert.All(rule.Selectors, selector => Assert.Matches(@"btn(:disabled|\[aria-disabled=.true.\])$|^50%$", selector)));
         // Dividers and cards stay as quiet as they were.
         Assert.Contains(rules, rule => rule.Selectors.SequenceEqual([".card"]) && rule.Body.Contains("var(--border)", StringComparison.Ordinal));
     }

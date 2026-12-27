@@ -77,7 +77,10 @@ export async function feedView(app, id) {
   /** The reader went to another page: what arrives now must not scroll that one, or be read out there. */
   let left = false;
   const story = storyPanel(adventure, (text) => { if (!left) announce(text); }, {
-    wrote: (round, attempt) => position.knows(round, attempt),
+    wrote: (round, attempt) => {
+      position.knows(round, attempt);
+      phase.wrote(round, attempt);
+    },
     dismiss: (round) => {
       position.dismiss(round);
       position.look();
@@ -149,8 +152,10 @@ export async function feedView(app, id) {
 
   const connection = feedConnection(app, id, slice.through, {
     status(state) {
-      status.className = `conn conn-${state}`;
-      status.textContent = t(`ooc.status.${state}`);
+      holdWriting(() => {
+        status.className = `conn conn-${state}`;
+        status.textContent = t(`ooc.status.${state}`);
+      });
     },
     /** The server's database was restored: the page is drawn anew. */
     async reload() {
@@ -167,9 +172,11 @@ export async function feedView(app, id) {
       return newest.through;
     },
     event(type, data, eventId) {
-      if (type === 'ooc') chat.append(data, eventId);
-      else story.handle(type, data, eventId);
-      if (type === 'adventure_state') setState(data.state);
+      holdWriting(() => {
+        if (type === 'ooc') chat.append(data, eventId);
+        else story.handle(type, data, eventId);
+        if (type === 'adventure_state') setState(data.state);
+      });
       if (PHASE_CHANGES.has(type)) phase.refreshSoon();
       if (SHEET_CHANGES.has(type)) party.refreshSoon();
       if (NOTIFY_CHANGES.has(type)) checkSoon();
@@ -181,14 +188,14 @@ export async function feedView(app, id) {
       bar.event(type, data);
     },
     failed(text, gone) {
-      errors.replaceChildren(message('error', text));
+      holdWriting(() => errors.replaceChildren(message('error', text)));
       chat.disable();
       if (!gone) return;
       dropDrafts(`${id}/`);
       position.end();
     },
     info(text) {
-      errors.replaceChildren(text ? message('info', text) : '');
+      holdWriting(() => errors.replaceChildren(text ? message('info', text) : ''));
     },
   });
 
@@ -520,7 +527,7 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
   function holdReader(turn, part, change) {
     const { top } = part.getBoundingClientRect();
     if (top < headerEdge() && node.isConnected) holdStill(turn.body, change);
-    else holdWriting(node, change);
+    else holdWriting(change);
   }
 
   /**
@@ -917,7 +924,7 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
     turn.label.textContent = '';
     turn.body.classList.add('streaming');
     cancelAnimationFrame(turn.frame);
-    turn.frame = requestAnimationFrame(() => turn.body.replaceChildren(renderMarkdown(turn.text)));
+    turn.frame = requestAnimationFrame(() => holdWriting(() => turn.body.replaceChildren(renderMarkdown(turn.text))));
   }
 
   /**
@@ -1147,7 +1154,7 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
   function setEditWindow(next) {
     editWindow = next;
     windowKnown = true;
-    holdWriting(node, renderWindow);
+    holdWriting(renderWindow);
   }
 
   refresh();
@@ -1184,6 +1191,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const yourTurn = el('p', { class: 'your-turn', hidden: true }, t('phase.yourTurn'));
   const text = el('textarea', { name: 'action', id: 'action-text', rows: 5, 'aria-label': t('phase.actionLabel'), placeholder: t('phase.placeholder') });
   const counter = el('small', { class: 'hint phase-counter', 'aria-live': 'polite' });
+  // While the DM writes the turn before again, the player goes on writing, and only sending waits; then, that it is another turn now.
+  const turnNote = el('p', { class: 'phase-turn-note', id: 'action-turn-note', hidden: true });
   const readLimit = el('small', { class: 'hint phase-read-limit', hidden: true });
   const replaceNote = el('small', { class: 'hint phase-read-limit', hidden: true }, t('phase.condensed.replaceAuthor'));
   const submit = el('button', { type: 'submit', class: 'btn btn-primary' });
@@ -1192,6 +1201,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     el('label', { class: 'field-label', for: 'action-text' }, t('phase.actionLabel')),
     text,
     el('div', { class: 'action-form-foot' }, counter, submit),
+    // Below the button, which stays under the finger when this comes.
+    turnNote,
     actionNote,
     readLimit,
     replaceNote,
@@ -1246,6 +1257,13 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   const askingFor = () => `${round.roundId}:${round.myCharacterId}`;
   /** Runs while the question has only just been asked. */
   let justAsked = null;
+  /** The action is on its way to the server. */
+  let sending = false;
+  /** The turn before as the round's view last had it, { round, attempt }; the version of it the user wrote themselves; and whether it changed while they wrote. */
+  let answered = null;
+  let own = null;
+  let isAnother = false;
+  let waited = false;
   /** The form of the round's shorter version: { round, form, draft, known }, `known` being the version it stands on. */
   let shorter = null;
   /** Unsaved shorter versions of rounds that are over: their key → the node that shows it, or null while the server is asked whether it has it. */
@@ -1259,6 +1277,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   /** What the server answered to a request about a round; an answer about an earlier round than the page knows by now is late. */
   const take = (answer) => { if ((answer.round ?? 0) >= (round.round ?? 0)) round = answer; };
   const playing = () => state === 'active' && round?.phase === 'players';
+  /** Whether the DM writes the turn before again: the server takes no action until that is done. */
+  const waits = () => state === 'active' && round?.phase === 'regenerating';
 
   /** Characters as the server counts them: Unicode code points, so an emoji counts once (the string iterator walks code points). */
   const length = (value) => [...value].length;
@@ -1277,6 +1297,36 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   function updateSubmit() {
     submit.textContent = carried() && asked === askingFor() ? t('phase.sendCarried', { round: round.round })
       : round.myAction ? t('phase.saveEdit') : t('phase.submit');
+    submit.disabled = sending;
+    // It keeps the focus of who is at it, and can say why.
+    if (waits()) {
+      submit.setAttribute('aria-disabled', 'true');
+      submit.setAttribute('aria-describedby', turnNote.id);
+    } else {
+      submit.removeAttribute('aria-disabled');
+      submit.removeAttribute('aria-describedby');
+    }
+  }
+
+  /** Says at the box, to whoever is writing, that sending waits, and that the turn they answer is another one by now. */
+  function renderTurnNote(canWrite) {
+    const turn = round.editWindow ?? null;
+    const isNext = round.round !== (answered?.of ?? round.round);
+    const hasChanged = !isNext && answered && turn && turn.round === answered.round && turn.attempt > answered.attempt;
+    const isWriting = canWrite && (dirty() || form.contains(document.activeElement));
+    const isTold = [];
+    if (waited && !waits() && isWriting && playing()) isTold.push(t('phase.sendAgain'));
+    if (isNext || round.myAction || !canWrite) isAnother = false;
+    else if (hasChanged && isWriting && !(own?.round === turn.round && own.attempt === turn.attempt)) {
+      isAnother = true;
+      isTold.push(t('phase.turnChanged'));
+    }
+    waited = waits();
+    // While the turn is written again it is not said which version there is.
+    if (turn || isNext) answered = turn && { of: round.round, round: turn.round, attempt: turn.attempt };
+    turnNote.textContent = waits() ? t('phase.sendWaits') : t('phase.turnChanged');
+    turnNote.hidden = !(waits() || isAnother);
+    if (isTold.length > 0) announce(isTold.join(' '), node);
   }
 
   function keepAction() {
@@ -1369,7 +1419,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       leftTop = box.getBoundingClientRect().top;
     }
     dropSentAction();
-    const kept = renderActionOver(submit.disabled ? null : t('kept.finished'));
+    const kept = renderActionOver(sending ? null : t('kept.finished'));
     if (shorter && !shorter.busy()) {
       condensedForm.replaceChildren();
       shorter = null;
@@ -1387,18 +1437,18 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   }
 
   /** The action box follows the round, and what is typed in it stays; while the user cannot act, the page says that their text is kept. */
-  function renderAction(canAct) {
+  function renderAction(canWrite) {
     dropSentAction();
-    if (canAct) {
+    if (canWrite) {
       if (actionDraft) actionDraft.follow(actionOf(round));
       else actionDraft = keepAction();
       updateSubmit();
       // No maxLength: it would cut a long paste silently; the counter and the server's action_too_long say so instead.
       updateCounter();
     }
-    const dead = !canAct && !submit.disabled && round.myCharacterDead === true;
+    const dead = !canWrite && !sending && round.myCharacterDead === true;
     renderActionOver(dead ? t('phase.keptDead') : null);
-    if (!canAct && !submit.disabled && !dead) actionKept.update();
+    if (!canWrite && !sending && !dead) actionKept.update();
     else actionKept.hide();
   }
 
@@ -1525,12 +1575,12 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       });
       shorterKept.set(key, kept.node);
       if (state === 'finished') {
-        holdWriting(node, renderFinished);
+        holdWriting(renderFinished);
         goOnIn(condensedBox, kept);
         return;
       }
     }
-    holdWriting(node, state === 'finished' ? renderFinished : renderShorterKept);
+    holdWriting(state === 'finished' ? renderFinished : renderShorterKept);
   }
 
   /** Before an edit of the full text replaces the author's own shorter version, say so (saving still replaces it). */
@@ -1655,7 +1705,10 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     return el('span', { class: 'badge' }, t('phase.holdingBack'));
   }
 
-  function render() {
+  /** Shows the round as it is known now. The box somebody writes in stays where it is, whatever comes above it. */
+  const render = () => holdWriting(draw);
+
+  function draw() {
     onRound(round);
     // Notes about the previous round or phase (e.g. "saved") no longer apply.
     const shown = round ? `${round.roundId}:${round.phase}` : '';
@@ -1673,7 +1726,9 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     deadline.update(visible ? round.deadline ?? null : null);
     if (!visible) return;
     title.textContent = t('story.round', { number: round.round });
-    statusLine.textContent = statusText();
+    // Given the same words again, a status line is read out again.
+    const status = statusText();
+    if (statusLine.textContent !== status) statusLine.textContent = status;
     people.replaceChildren(...round.characters.map((c) => el('li', { class: c.id != null && c.id === round.myCharacterId ? 'own' : null },
       el('span', {}, el('strong', {}, c.name), c.player ? el('small', { class: 'muted' }, ` · ${c.player}`) : null),
       badgeFor(c))));
@@ -1683,6 +1738,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     // A dead or Down character (#13) cannot act or roll: it holds back, and its player is told why.
     const out = round.myCharacterDead === true ? 'dead' : round.myCharacterDown === true ? 'down' : null;
     const canAct = playing() && round.myCharacterId != null && !out;
+    const canWrite = canAct || (waits() && round.myCharacterId != null && !out);
     deadNote.hidden = !(out && playing());
     if (!deadNote.hidden) {
       const mine = round.characters.find((c) => c.id === round.myCharacterId);
@@ -1692,8 +1748,9 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     renderChecks(canAct);
     const writing = [form, condensedBox].find((box) => !box.hidden && box.contains(document.activeElement));
     tellShorter = writing === condensedBox;
-    form.hidden = !canAct;
-    renderAction(canAct);
+    form.hidden = !canWrite;
+    renderAction(canWrite);
+    renderTurnNote(canWrite);
     yourTurn.hidden = !(canAct && !round.myAction);
     renderCondensed(canAct);
     updateReplaceNote();
@@ -1714,13 +1771,13 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     timer = null;
     try {
       round = await api('GET', `/api/adventures/${id}/round`);
-      if (!stopped) holdWriting(node, render);
+      if (!stopped) render();
     } catch (error) {
       if (stopped) return;
       errors.replaceChildren(message('error', errorText(error.code)));
       if (state === 'finished') {
         unanswered = true;
-        holdWriting(node, render);
+        render();
       }
     }
   }
@@ -1731,7 +1788,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   }
 
   async function send() {
-    if (submit.disabled || !round || !actionDraft) return;
+    if (sending || !round || !actionDraft || waits()) return;
     if (carried() && asked !== askingFor()) {
       asked = askingFor();
       clearTimeout(justAsked);
@@ -1741,7 +1798,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       return;
     }
     if (justAsked !== null) return;
-    submit.disabled = true;
+    sending = true;
+    updateSubmit();
     errors.replaceChildren();
     try {
       const saved = await actionDraft.save(async (values, version) => {
@@ -1751,7 +1809,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
         return actionOf(answer);
       });
       if (stopped) return;
-      submit.disabled = false;
+      sending = false;
       render();
       if (saved) {
         if (round.phase === 'players') errors.replaceChildren(message('success', t('phase.saved')));
@@ -1761,7 +1819,8 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       errors.replaceChildren(message('error', errorText(error.code)));
       refreshSoon();
     } finally {
-      submit.disabled = false;
+      sending = false;
+      updateSubmit();
     }
   }
 
@@ -1818,10 +1877,17 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       form.scrollIntoView({ block: 'start' });
       text.focus({ preventScroll: true });
     },
+    /** The user has written this version of a round's DM turn themselves: it is no news to them. */
+    wrote(of, attempt) {
+      own = { round: of, attempt };
+      if (!isAnother || answered?.round !== of || answered.attempt !== attempt) return;
+      isAnother = false;
+      render();
+    },
     setState(next) {
       const changed = state !== next;
       state = next;
-      holdWriting(node, render);
+      render();
       if (state === 'finished' && changed && round?.phase !== 'finished') refreshSoon();
     },
     stop() {
@@ -1875,11 +1941,14 @@ export function partyPanel(app, adventure) {
     try {
       const characters = (await api('GET', `/api/adventures/${id}/characters`)).filter((c) => c.player);
       if (stopped) return;
-      node.hidden = characters.length === 0;
-      list.replaceChildren(...characters.map(row));
-      errors.replaceChildren();
+      // On a phone the chat stands below.
+      holdWriting(() => {
+        node.hidden = characters.length === 0;
+        list.replaceChildren(...characters.map(row));
+        errors.replaceChildren();
+      });
     } catch (error) {
-      if (!stopped) errors.replaceChildren(message('error', errorText(error.code)));
+      if (!stopped) holdWriting(() => errors.replaceChildren(message('error', errorText(error.code))));
     }
   }
 
