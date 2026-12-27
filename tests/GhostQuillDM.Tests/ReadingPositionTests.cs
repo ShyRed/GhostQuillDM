@@ -260,6 +260,55 @@ public sealed class ReadingPositionTests : IAsyncDisposable
         Assert.Equal(new GapRow(31, 50), (await After(table.Bob, new { caughtUp = 30 })).Gap);
     }
 
+    /// <summary>Two devices of a reader at round 5, each with what was read on one page. The server may hear of it in either order.</summary>
+    [Theory]
+    // A chapter on a reading page, and the newest rounds on the playing page.
+    [InlineData(11, 0, 31, 31, 12, 30)]
+    [InlineData(11, 6, 31, 31, 12, 30)]
+    // All of it was read or on the page.
+    [InlineData(30, 0, 31, 31, null, null)]
+    // Two playing pages, opened at different times, or one with more rounds than the other.
+    [InlineData(33, 31, 35, 31, 6, 30)]
+    [InlineData(33, 31, 35, 28, 6, 27)]
+    [InlineData(30, 21, 31, 31, 6, 20)]
+    [InlineData(33, 31, 51, 51, 6, 50)]
+    public async Task The_gap_is_the_same_in_whatever_order_two_devices_report(int round, int from, int laterRound, int laterFrom, int? first, int? last)
+    {
+        var table = await Playing();
+        ToldStory.Write(table, 1, 60, []);
+        await Read(table.Bob, 5);
+        await Read(table.Alice, 5);
+        var (one, other) = (new { round, attempt = 1, from }, new { round = laterRound, attempt = 1, from = laterFrom });
+        var expected = new ReadRow(laterRound, 1, Gap: first is { } start ? new(start, last!.Value) : null);
+
+        await After(table.Bob, one);
+        Assert.Equal(expected, await After(table.Bob, other));
+
+        await After(table.Alice, other);
+        Assert.Equal(expected, await After(table.Alice, one));
+        // Heard twice it says nothing more.
+        Assert.Equal(expected, await After(table.Alice, one));
+        Assert.Equal(expected, await After(table.Alice, other));
+    }
+
+    [Fact]
+    public async Task A_late_report_of_rounds_read_before_never_takes_the_gaps_start_back_or_brings_it_back()
+    {
+        var table = await Playing();
+        ToldStory.Write(table, 1, 60, []);
+        await Read(table.Bob, 5);
+        await After(table.Bob, new { round = 31, attempt = 1, from = 31 });
+        await After(table.Bob, new { caughtUp = 14 });
+
+        // From before the 14 rounds.
+        Assert.Equal(new GapRow(15, 30), (await After(table.Bob, new { round = 11, attempt = 1, from = 0 })).Gap);
+        await After(table.Bob, new { dismissed = 30 });
+        foreach (var (round, from) in new[] { (11, 0), (20, 15), (30, 21), (31, 31) })
+        {
+            Assert.Equal(new ReadRow(31, 1), await After(table.Bob, new { round, attempt = 1, from }));
+        }
+    }
+
     [Fact]
     public async Task A_gap_that_was_given_up_stays_away_whatever_comes_late()
     {
