@@ -57,8 +57,7 @@ public sealed class WritingWhileTheTurnChangesTests : IAsyncLifetime
         globalThis.wide = false;
         const chatOf = (node) => { let n = node; while (n && !n.classes?.has('ooc')) n = n.parentNode; return n; };
         globalThis.getComputedStyle = (node) => ({ position: wide && node.classes.has('ooc') ? 'sticky' : 'static' });
-        const heightOf = (node) => (node instanceof Text ? node.data.length : node.hidden || isFolded(node) ? 0 : node.tag === 'textarea' ? 100
-          : Math.max(parseFloat(node.style.minHeight) || 0, node.childNodes.reduce((sum, c) => sum + heightOf(c), 0)));
+        const heightOf = (node) => (node instanceof Text ? node.data.length : node.hidden || isFolded(node) ? 0 : node.tag === 'textarea' ? 100 : node.childNodes.reduce((sum, c) => sum + heightOf(c), 0));
         const topOf = (node) => { let y = 0; for (let n = node; n.parentNode; n = n.parentNode) for (const c of n.parentNode.childNodes) { if (c === n) break; y += heightOf(c); } return y; };
         Element.prototype.getBoundingClientRect = function () {
           if (this.classes.has('topbar')) return { top: 0, bottom: 100, height: 100 };
@@ -260,25 +259,6 @@ public sealed class WritingWhileTheTurnChangesTests : IAsyncLifetime
         tab.Type(name, "I bar the door, and wait.");
         tab.Run($"press({(name == Action ? "pressable('Submit action').length ? 'Submit action' : 'Save changes'" : "'Send'")});");
         Assert.Equal(Untouched, Box(tab));
-    }
-
-    [Fact]
-    public async Task While_it_is_written_again_the_turn_keeps_the_room_it_had()
-    {
-        const string height = "return document.body.querySelector('.turn-body').getBoundingClientRect().height;";
-        (await _table.EditTurn(0, "The tide turns, and it takes the bridge, the boats and the lower road with it.")).EnsureSuccessStatusCode();
-        var tab = Open(_table.Bob);
-        var before = tab.Run(height);
-        var written = await RewriteAsync("It ebbs.");
-        Hear(tab);
-
-        tab.Run($$"""streams.at(-1).handlers.dm_turn_delta({ data: JSON.stringify({ roundId: {{_app.Scalar("SELECT id FROM rounds WHERE number = 0")}}, round: 0, attempt: 3, text: 'It ' }), lastEventId: '' });""");
-        Assert.DoesNotContain("the lower road with it.", tab.Page);
-        Assert.Equal(before, tab.Run(height));
-
-        await FinishAsync(written);
-        Hear(tab);
-        Assert.Equal("8", tab.Run(height));
     }
 
     [Fact]

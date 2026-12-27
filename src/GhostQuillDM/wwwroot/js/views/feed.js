@@ -859,7 +859,6 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
     turn.body.classList.remove('streaming');
     if (turn.editing) return;
     turn.editor = null;
-    turn.body.style.minHeight = '';
     rounds.showTurn(turn);
   }
 
@@ -927,8 +926,6 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
       if (turn.regenerating !== null) turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
       else turn.note.replaceChildren();
     }
-    // The version before goes with the first word of the new one, but not its room: what stands below would come up and go down again.
-    if (turn.settled) turn.body.style.minHeight = `${turn.body.getBoundingClientRect().height}px`;
     turn.attempt = data.attempt;
     turn.settled = false;
     turn.text = text;
