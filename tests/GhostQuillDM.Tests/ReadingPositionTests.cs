@@ -1,312 +1,329 @@
+using System.Net;
+using System.Net.Http.Json;
+using GhostQuillDM.Data;
 using GhostQuillDM.Tests.Infrastructure;
-using Jint;
+using Microsoft.Data.Sqlite;
+using static GhostQuillDM.Tests.Infrastructure.FakeLlmServer;
 
 namespace GhostQuillDM.Tests;
 
+public sealed record ReadRow(int Round, int Attempt, int? FirstUnread = null);
+public sealed record ReadSliceRow(int FirstRound, int LastRound, int NewestRound, List<StoryEventRow> Events, ReadRow? Read = null);
+
 /// <summary>
-/// Where the feed screen opens and its bar (wwwroot/js/reading-position.js): the page opens at the newest round once the newest rounds are drawn,
-/// never moves by itself afterwards, and the bar leads to a new round or to the action box. The real module runs with the real story panel in
-/// a JavaScript engine; each round is 1000 px high on a screen of 800 px, below a header of 100 px.
+/// The reading position (#146, spec §8, ADR-0032): how far a user has read in an adventure, kept by the server for them alone. Here its rules on the
+/// server; what the pages make of it is in <see cref="ReadingPositionUiTests"/>.
 /// </summary>
-public sealed class ReadingPositionTests : IDisposable
+public sealed class ReadingPositionTests : IAsyncDisposable
 {
-    internal const string Harness =
-        """
-        globalThis.timers = new Map();
-        let timerIds = 0;
-        globalThis.setTimeout = (callback, ms) => { timerIds += 1; timers.set(timerIds, { callback, ms }); return timerIds; };
-        globalThis.clearTimeout = (id) => { timers.delete(id); };
-        // Runs the timers due within `ms`.
-        globalThis.pass = (ms) => { for (const [id, timer] of [...timers]) if (timer.ms <= ms) { timers.delete(id); timer.callback(); } };
-        globalThis.localStorage = { getItem: () => null, setItem: () => {} };
-        globalThis.navigator = { language: 'en' };
-        globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => dictionary });
+    private readonly string _directory = Path.Join(Path.GetTempPath(), "ghostquill-tests", Guid.NewGuid().ToString("N"));
+    private readonly TaskCompletionSource _written = new();
+    private TestApp _app;
+    private Table? _table;
 
-        globalThis.listeners = {};
-        globalThis.scrolls = 0;
-        globalThis.window = {
-          innerHeight: 800, scrollY: 0,
-          addEventListener: (type, listener) => { (listeners[type] ??= new Set()).add(listener); },
-          removeEventListener: (type, listener) => { listeners[type]?.delete(listener); },
-          scrollTo: (x, y) => { scrolls += 1; window.scrollY = y; },
-          scrollBy: (x, y) => { window.scrollY += y; },
-        };
-        globalThis.fire = (type) => { for (const listener of listeners[type] ?? []) listener({}); };
-        globalThis.readerScrollsTo = (y) => { fire('wheel'); window.scrollY = y; fire('scroll'); };
-        const boxAt = (top, height) => ({ top: top - window.scrollY, bottom: top - window.scrollY + height, height });
-        const topbar = { getBoundingClientRect: () => ({ top: 0, bottom: 100, height: 100 }) };
-        const announcer = document.createElement('div');
-        document.querySelector = () => topbar;
-        document.getElementById = (id) => (id === 'announcer' ? announcer : null);
-        globalThis.said = () => announcer.childNodes.map((line) => line.textContent).join(' | ');
-        const roundsIn = (node, found = []) => { for (const c of node.childNodes) { if (c.classes?.has('turn')) found.push(c); else roundsIn(c, found); } return found; };
-        // Rounds stand below each other from 500 px on.
-        Element.prototype.getBoundingClientRect = function () {
-          let top = this;
-          while (top.parentNode) top = top.parentNode;
-          const rounds = roundsIn(top);
-          if (this.classes.has('story-earlier')) return boxAt(500, 1000 * roundsIn(this).length);
-          const index = rounds.indexOf(this);
-          return index < 0 ? { top: 740, bottom: 800, height: this.hidden ? 0 : 60 } : boxAt(500 + 1000 * index, 1000);
-        };
-        globalThis.focused = null;
-        Element.prototype.focus = function () { globalThis.focused = this; document.activeElement = this; };
+    public ReadingPositionTests() => _app = new(dataDirectory: _directory);
 
-        // The feed screen's parts: the real story, and a stand-in for the round's panel whose action box is below the whole story.
-        globalThis.open = (state, round) => {
-          globalThis.round = null;
-          globalThis.waiting = false;
-          globalThis.wrote = false;
-          globalThis.opened = false;
-          globalThis.story = storyPanel({ id: 1, role: 'player', state });
-          const phase = {
-            round: () => globalThis.round,
-            awaitsAction: () => waiting,
-            actionBox: { getBoundingClientRect: () => boxAt(600 + 1000 * story.rounds(), 200) },
-            write: () => { globalThis.wrote = true; },
-          };
-          globalThis.position = readingPosition({ story, phase });
-          if (round) roundIs(round, 'players');
-        };
-        globalThis.roundIs = (number, phase) => { globalThis.round = { round: number, phase }; position.roundChanged(); };
-        // The page's newest rounds are drawn: it opens.
-        globalThis.drawn = () => { opened = true; position.open(); };
-        // What the page loaded is only drawn; what the stream brings after it was opened also reaches the bar.
-        globalThis.event = (type, data) => { story.handle(type, data); if (opened) position.event(type, data); };
-        globalThis.at = '2026-12-20T10:00:00Z';
-        globalThis.starts = (n) => event('dm_turn_started', { roundId: n + 1, round: n, actions: [], at });
-        globalThis.streams = (n) => event('dm_turn_delta', { roundId: n + 1, round: n, attempt: 1, text: 'The door opens.' });
-        globalThis.ends = (n) => event('dm_turn', { roundId: n + 1, round: n, attempt: 1, text: 'Text.', kind: 'generated', at });
-        globalThis.replay = (from, to) => { for (let n = from; n <= to; n++) { if (n > 0) starts(n); ends(n); } };
-        // What the bar says and offers; empty while it is hidden.
-        globalThis.bar = () => visible(position.node).replace(/\s+/g, ' ').trim();
-        globalThis.press = () => find(position.node, (n) => n.tag === 'button').dispatch('click');
-        """;
-
-    private readonly Engine _engine = new(options => options.EnableModules(BrowserModules.WwwRoot()));
-
-    public ReadingPositionTests()
+    public async ValueTask DisposeAsync()
     {
-        _engine.Execute(StoryPanelTests.FakeDom);
-        _engine.SetValue("dictionaryJson", File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "i18n", "en.json")));
-        _engine.Execute("globalThis.dictionary = JSON.parse(dictionaryJson);");
-        _engine.Execute(Harness);
-        _engine.Modules.Add("harness", """
-            import { storyPanel } from './js/views/feed.js';
-            import { readingPosition } from './js/reading-position.js';
-            import { setLanguage } from './js/i18n.js';
-            import { announce, confirmButton } from './js/dom.js';
-            globalThis.announce = announce;
-            globalThis.confirmButton = confirmButton;
-            globalThis.storyPanel = storyPanel;
-            globalThis.readingPosition = readingPosition;
-            await setLanguage('en');
-            """);
-        _engine.Modules.Import("harness");
+        _written.TrySetResult();
+        if (_table is not null)
+        {
+            await _table.DisposeAsync();
+        }
+        _app.Dispose();
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort; the OS temp folder is cleaned eventually.
+        }
     }
 
-    public void Dispose() => _engine.Dispose();
-
-    private void Run(string script) => _engine.Execute(script);
-
-    private string Text(string expression) => _engine.Evaluate(expression).AsString();
-
-    private double Number(string expression) => _engine.Evaluate(expression).AsNumber();
-
-    // The top of a round's article (its index is its number here), 8 px below the header.
-    private static double TopOf(int round) => 500 + (1000.0 * round) - 100 - 8;
-
-    [Fact]
-    public void The_page_opens_at_the_top_of_the_newest_round()
+    /// <summary>A started adventure in round 1's player phase, whose DM answers with <paramref name="turns"/> after the opening.</summary>
+    private async Task<Table> Playing(params Func<Microsoft.AspNetCore.Http.HttpContext, Task>[] turns)
     {
-        Run("open('active', 6); replay(0, 5);");
-        Assert.Equal(0, Number("scrolls"));
-
-        Run("drawn();");
-
-        Assert.Equal(TopOf(5), Number("window.scrollY"));
-        Assert.Equal(1, Number("scrolls"));
-        Assert.Equal("", Text("bar()"));
-        Assert.Equal("", Text("said()"));
-        // The keyboard and a screen reader start there too.
-        Assert.Equal("Round 5", Text("focused.textContent"));
+        var table = _table = await Table.CreateAsync(_app, Sequence([Reply("The bible."), Reply("The opening."), .. turns]));
+        await table.StartOk();
+        await table.WaitForPhaseAsync(1, "players");
+        return table;
     }
 
-    [Fact]
-    public void The_page_opens_at_the_round_the_dm_is_writing()
-    {
-        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); drawn(); streams(6);");
+    private Task<HttpResponseMessage> Put(HttpClient who, int? round, int? attempt = 1, long? adventure = null) =>
+        who.PutAsJsonAsync($"/api/adventures/{adventure ?? _table!.Id}/read", new { round, attempt });
 
-        Assert.Equal(TopOf(6), Number("window.scrollY"));
-        Assert.Equal("", Text("bar()"));
+    /// <summary>The user has read this far; answers with the position the server has then.</summary>
+    private async Task<(int Round, int Attempt)> Read(HttpClient who, int round, int attempt = 1)
+    {
+        var response = await Put(who, round, attempt);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var read = (await response.Content.ReadFromJsonAsync<ReadRow>())!;
+        return (read.Round, read.Attempt);
     }
 
-    [Fact]
-    public void An_opening_alone_leaves_the_page_at_its_top()
-    {
-        Run("open('active', 1); replay(0, 0); drawn();");
-
-        Assert.Equal(0, Number("scrolls"));
-    }
+    private async Task<ReadSliceRow> Slice(HttpClient who, string query = "last=3") =>
+        (await who.GetFromJsonAsync<ReadSliceRow>($"/api/adventures/{_table!.Id}/story?{query}"))!;
 
     [Fact]
-    public void Drawn_anew_the_page_opens_at_its_newest_round_again()
+    public async Task What_a_user_has_read_is_there_on_every_device_and_the_later_round_stays()
     {
-        Run("open('active', 9); replay(0, 8); drawn(); readerScrollsTo(1000); story.show({ firstRound: 0, lastRound: 0, events: [] }, 'active'); opened = false; replay(0, 3); drawn();");
+        var table = await Playing();
+        ToldStory.Write(table, 1, 30, [(0, 11)]);
+        var phone = _app.Browser();
+        (await phone.Login("bob")).EnsureSuccessStatusCode();
+        // Nothing is known of them yet.
+        Assert.Null((await Slice(table.Bob)).Read);
+        Assert.Null((await Slice(phone, "chapterOf=3")).Read);
 
-        Assert.Equal(TopOf(3), Number("window.scrollY"));
-        Assert.Equal("", Text("bar()"));
-        // An older database: its next round is news, though the page had been further before.
-        Run("readerScrollsTo(1000); starts(4); ends(4);");
-        Assert.Equal("Round 4 is here Read it ↓", Text("bar()"));
-        Assert.Equal("Round 4 is here", Text("said()"));
+        Assert.Equal((20, 1), await Read(table.Bob, 20));
+        Assert.Equal((25, 1), await Read(phone, 25));
+
+        // The other device was further already.
+        Assert.Equal((25, 1), await Read(table.Bob, 21));
+        foreach (var device in new[] { table.Bob, phone })
+        {
+            Assert.Equal(new ReadRow(25, 1, 26), (await Slice(device)).Read);
+            Assert.Equal(new ReadRow(25, 1, 26), (await Slice(device, "chapterOf=3")).Read);
+        }
+        Assert.Equal((30, 1), await Read(phone, 30));
+        Assert.Equal(new ReadRow(30, 1), (await Slice(table.Bob)).Read);
     }
 
     [Theory]
-    [InlineData("h1", "Round 5")]
-    [InlineData("textarea", "elsewhere")]
-    public void The_focus_goes_to_the_newest_round_from_the_pages_heading_but_not_from_where_the_user_put_it(string tag, string expected)
+    // The newest 3 while the unread ones are among them, all unread ones while there are up to 10 of them, and never more.
+    [InlineData(300, 298, 300, null)]
+    [InlineData(299, 298, 300, 300)]
+    [InlineData(297, 298, 300, 298)]
+    [InlineData(296, 297, 300, 297)]
+    [InlineData(290, 291, 300, 291)]
+    [InlineData(289, 291, 300, 290)]
+    [InlineData(0, 291, 300, 1)]
+    public async Task The_newest_rounds_come_with_the_unread_ones_up_to_ten(int read, int first, int last, int? firstUnread)
     {
-        Run($"open('active', 6); const at = document.createElement('{tag}'); at.tagName = '{tag}'.toUpperCase(); at.append('elsewhere'); at.focus();");
+        var table = await Playing();
+        ToldStory.Write(table, 1, 300, [(0, 11)]);
+        await Read(table.Bob, read);
 
-        Run("replay(0, 5); drawn();");
+        var slice = await Slice(table.Bob, "last=3&unread=10");
 
-        Assert.Equal(expected, Text("focused.textContent"));
-    }
-
-    [Fact]
-    public void A_new_round_never_moves_the_reader_and_the_bar_follows_it_until_it_is_read()
-    {
-        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000); starts(6);");
-        Assert.Equal("Round 6: the DM is writing Read it ↓", Text("bar()"));
-
-        Run("streams(6);");
-        Assert.Equal("Round 6: the DM is writing Read it ↓", Text("bar()"));
-        Assert.Equal("", Text("said()"));
-
-        Run("ends(6);");
-        Assert.Equal("Round 6 is here Read it ↓", Text("bar()"));
-        Assert.Equal("Round 6 is here", Text("said()"));
-        Assert.Equal(1000, Number("window.scrollY"));
-
-        Run("press();");
-
-        Assert.Equal(TopOf(6), Number("window.scrollY"));
-        Assert.Equal("Round 6", Text("focused.textContent"));
-        Assert.Equal("", Text("bar()"));
-        // Read once, it does not come back when the reader scrolls up again.
-        Run("readerScrollsTo(1000);");
-        Assert.Equal("", Text("bar()"));
+        Assert.Equal((first, last, firstUnread), (slice.FirstRound, slice.LastRound, slice.Read?.FirstUnread));
+        // For somebody nothing is known of it is the newest three.
+        Assert.Equal(298, (await Slice(table.Alice, "last=3&unread=10")).FirstRound);
     }
 
     [Theory]
-    [InlineData("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); drawn(); streams(6);")]
-    [InlineData("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000); starts(6); press();")]
-    public void A_round_reached_while_it_was_written_is_announced_by_the_bar_once_it_is_finished_unless_the_reader_is_at_it(string reached)
+    [InlineData("last=3&unread=0")]
+    [InlineData("last=3&unread=11")]
+    [InlineData("last=3&unread=many")]
+    [InlineData("unread=10")]
+    [InlineData("before=1&unread=10")]
+    [InlineData("chapterOf=0&unread=10")]
+    public async Task Other_combinations_and_numbers_are_refused(string query)
     {
-        Run(reached + "readerScrollsTo(1000);");
-        Assert.Equal("", Text("bar()"));
+        var table = await Playing();
 
-        Run("ends(6);");
-        Assert.Equal("Round 6 is here Read it ↓", Text("bar()"));
+        var response = await table.Bob.GetAsync($"/api/adventures/{table.Id}/story?{query}");
 
-        Run("press();");
-        Assert.Equal("", Text("bar()"));
-        Run("readerScrollsTo(1000);");
-        Assert.Equal("", Text("bar()"));
+        Assert.Equal((HttpStatusCode.BadRequest, "invalid_request"), (response.StatusCode, await response.ErrorCode()));
     }
 
     [Fact]
-    public void A_reader_who_stays_at_the_round_while_it_is_written_gets_no_bar_when_it_is_finished()
+    public async Task A_turn_written_again_or_edited_after_it_was_read_is_unread_until_the_new_version_was_seen()
     {
-        Run("open('active'); roundIs(6, 'writing'); replay(0, 5); starts(6); drawn(); streams(6); readerScrollsTo(6600); ends(6); readerScrollsTo(1000);");
+        var table = await Playing(Reply("Round one."), Reply("Round one, again."), Reply("Round two."));
+        await table.ActOk(table.Bob, 1, "Mira looks around.");
+        await table.WaitForPhaseAsync(2, "players");
+        await Read(table.Bob, 1);
+        Assert.Null((await Slice(table.Bob)).Read!.FirstUnread);
 
-        Assert.Equal("", Text("bar()"));
+        Assert.True((await table.Regenerate(1)).IsSuccessStatusCode);
+        await PlayEvents.WaitUntilAsync(() => table.TurnText(1) == "Round one, again.", "the new version");
+
+        Assert.Equal(new ReadRow(1, 1, 1), (await Slice(table.Bob)).Read);
+        Assert.Equal((1, 2), await Read(table.Bob, 1, 2));
+        // The other device still shows the version before.
+        Assert.Equal((1, 2), await Read(table.Bob, 1, 1));
+        Assert.Equal(new ReadRow(1, 2), (await Slice(table.Bob)).Read);
+
+        Assert.True((await table.EditTurn(1, "Round one, as the host tells it.")).IsSuccessStatusCode);
+        await table.ActOk(table.Bob, 2, "Mira goes on.");
+        await table.WaitForPhaseAsync(3, "players");
+        // It stays the first unread one when the story has gone on.
+        Assert.Equal(new ReadRow(1, 2, 1), (await Slice(table.Bob)).Read);
+        // Whoever has read the round after it has gone on too.
+        await Read(table.Bob, 2);
+        Assert.Equal(new ReadRow(2, 1), (await Slice(table.Bob)).Read);
     }
 
     [Fact]
-    public void A_round_cut_short_by_the_end_of_the_adventure_is_not_being_written()
+    public async Task Only_what_is_told_can_be_read()
     {
-        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000);");
-        Run("event('dm_turn_started', { roundId: 7, round: 6, actions: [{ characterName: 'Mira', text: 'I wait.' }], at }); streams(6);");
+        var table = await Playing(Stream(Delta("Half a "), _written.Task, Delta("turn."), Finish(), "[DONE]"));
+        await Expect("invalid_round", Put(table.Bob, 1));
 
-        Run("event('adventure_state', { state: 'finished', at });");
+        // Being written: its actions are there, but not the end of its DM turn.
+        await table.ActOk(table.Bob, 1, "Mira looks around.");
+        Assert.Equal(1, (await Slice(table.Bob)).NewestRound);
+        await Expect("invalid_round", Put(table.Bob, 1));
+        await Read(table.Bob, 0);
+        Assert.Equal(new ReadRow(0, 1), (await Slice(table.Bob)).Read);
 
-        Assert.Equal("Round 6 has started Read it ↓", Text("bar()"));
+        _written.SetResult();
+        await table.WaitForPhaseAsync(2, "players");
+        // A version there is not (yet), a round there is not, and no numbers at all.
+        await Expect("invalid_round", Put(table.Bob, 1, 2));
+        await Expect("invalid_round", Put(table.Bob, 2));
+        foreach (var (round, attempt) in new (int?, int?)[] { (-1, 1), (1, 0), (null, 1), (1, null) })
+        {
+            await Expect("invalid_request", Put(table.Bob, round, attempt));
+        }
+        Assert.Equal(new ReadRow(0, 1, 1), (await Slice(table.Bob)).Read);
+
+        // Before the opening there is nothing to read.
+        var waiting = await table.Alice.CreateAdventureOk();
+        await Expect("invalid_round", Put(table.Alice, 0, adventure: waiting.Id));
+
+        async Task Expect(string error, Task<HttpResponseMessage> request)
+        {
+            var response = await request;
+            Assert.Equal((HttpStatusCode.BadRequest, error), (response.StatusCode, await response.ErrorCode()));
+        }
     }
 
     [Fact]
-    public void An_announcement_is_a_new_line_each_time_and_goes_away()
+    public async Task Nobody_else_gets_or_sets_a_users_position()
     {
-        Run("announce('Saved.'); announce('Saved.');");
-        Assert.Equal("Saved. | Saved.", Text("said()"));
+        var table = await Playing(Reply("Round one."));
+        await table.ActOk(table.Bob, 1, "Mira looks around.");
+        await table.WaitForPhaseAsync(2, "players");
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE state <> 'done'") == 0, "the background work");
+        var (carol, _) = await _app.ActiveUser(table.Admin, "carol");
+        var (dave, _) = await _app.ActiveUser(table.Admin, "dave");
+        (await dave.PostAsJsonAsync("/api/adventures/join", new { code = (await table.Alice.GetAdventure(table.Id)).InviteCode })).EnsureSuccessStatusCode();
+        var adventure = $"/api/adventures/{table.Id}";
+        var admin = $"/api/admin/adventures/{table.Id}";
+        (HttpClient Who, string Url)[] others =
+        [
+            .. new[] { adventure, "/api/adventures", $"{adventure}/story?last=3&unread=10", $"{adventure}/story?chapterOf=0", $"{adventure}/round", $"{adventure}/characters",
+                $"{adventure}/codex", $"{adventure}/export/markdown", $"{adventure}/export/json" }.Select(url => (table.Alice, url)),
+            .. new[] { "/api/admin/users", "/api/admin/adventures", $"{admin}/memory", $"{admin}/export/markdown", $"{admin}/export/json" }.Select(url => (table.Admin, url)),
+        ];
+        var before = await Answers();
 
-        Run("pass(10000);");
-        Assert.Equal("", Text("said()"));
+        await Read(table.Bob, 1);
+
+        // To the letter what they got before he had read anything.
+        Assert.Equal(before, await Answers());
+        await Read(table.Alice, 0);
+        Assert.Equal((new ReadRow(1, 1), new ReadRow(0, 1, 1)), ((await Slice(table.Bob)).Read, (await Slice(table.Alice)).Read));
+        // An admin who takes no part, a stranger, and somebody who only asked to join.
+        foreach (var outsider in new[] { table.Admin, carol, dave })
+        {
+            var response = await Put(outsider, 0);
+            Assert.Equal((HttpStatusCode.NotFound, "not_found"), (response.StatusCode, await response.ErrorCode()));
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Put(_app.Browser(), 0)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(table.Bob, 0, adventure: table.Id + 1000)).StatusCode);
+        Assert.Equal(2, _app.Count("reading_positions"));
+
+        async Task<string> Answers()
+        {
+            var answers = new List<string>();
+            foreach (var (who, url) in others)
+            {
+                var response = await who.GetAsync(url);
+                Assert.Equal((url, HttpStatusCode.OK), (url, response.StatusCode));
+                answers.Add(System.Text.RegularExpressions.Regex.Replace(await response.Content.ReadAsStringAsync(), "\"exportedAt\": \"[^\"]*\"", ""));
+            }
+            return string.Join('\n', answers);
+        }
     }
 
     [Fact]
-    public void A_button_that_asks_again_says_so()
+    public async Task Another_sites_page_cannot_set_it()
     {
-        Run("globalThis.pressed = 0; const ask = confirmButton('Delete', 'Really delete?', () => { pressed += 1; }); ask.dispatch('click');");
-        Assert.Equal("Really delete?", Text("said()"));
-        Assert.Equal(0, Number("pressed"));
+        var table = await Playing();
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"/api/adventures/{table.Id}/read") { Content = JsonContent.Create(new { round = 0, attempt = 1 }) };
+        request.Headers.Add("Sec-Fetch-Site", "same-site");
+
+        var response = await table.Bob.SendAsync(request);
+
+        Assert.Equal((HttpStatusCode.Forbidden, "cross_origin_request"), (response.StatusCode, await response.ErrorCode()));
+        Assert.Null((await Slice(table.Bob)).Read);
+    }
+
+    [Theory]
+    [InlineData("leaves")]
+    [InlineData("is kicked")]
+    public async Task Who_leaves_or_is_kicked_starts_from_nothing_when_they_join_again(string how)
+    {
+        var table = await Playing();
+        await Read(table.Bob, 0);
+        await Read(table.Alice, 0);
+
+        (await (how == "leaves" ? table.Bob.PostAsync($"/api/adventures/{table.Id}/leave", null)
+            : table.Alice.PostAsJsonAsync($"/api/adventures/{table.Id}/players/{table.BobMe.Id}/kick", new { npc = false, block = false }))).EnsureSuccessStatusCode();
+
+        Assert.Equal(1, _app.Count("reading_positions"));
+        // What a page left open still sends does not bring it back.
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(table.Bob, 0)).StatusCode);
+        await table.Bob.JoinOk(table.Alice, await table.Alice.GetAdventure(table.Id), table.BobMe);
+        Assert.Null((await Slice(table.Bob)).Read);
+        Assert.Equal(new ReadRow(0, 1), (await Slice(table.Alice)).Read);
     }
 
     [Fact]
-    public void A_new_round_that_only_peeks_in_at_the_bottom_still_gets_the_bar_and_one_further_up_does_not()
+    public async Task It_goes_with_its_user_and_with_its_adventure()
     {
-        // Its top is at 600 px on the screen, then at 400 px, above the middle.
-        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(5900); starts(6);");
-        Assert.Equal("Round 6: the DM is writing Read it ↓", Text("bar()"));
-        Assert.Equal(5900, Number("window.scrollY"));
+        var table = await Playing();
+        await Read(table.Bob, 0);
+        await Read(table.Alice, 0);
 
-        Run("readerScrollsTo(6100);");
+        (await table.Admin.DeleteAsync($"/api/admin/users/{table.BobMe.Id}")).EnsureSuccessStatusCode();
+        Assert.Equal(1, _app.Count("reading_positions"));
 
-        Assert.Equal("", Text("bar()"));
+        (await table.Alice.DeleteAsync($"/api/adventures/{table.Id}")).EnsureSuccessStatusCode();
+        Assert.Equal(0, _app.Count("reading_positions"));
+    }
+
+    [Theory]
+    [InlineData("paused")]
+    [InlineData("finished")]
+    public async Task It_moves_in_an_adventure_that_is_paused_or_has_ended_too(string state)
+    {
+        var table = await Playing();
+        _app.SetState(table.Id, state);
+
+        Assert.Equal((0, 1), await Read(table.Bob, 0));
     }
 
     [Fact]
-    public void A_reader_below_the_story_is_pointed_upwards()
+    public async Task An_adventure_from_before_the_update_goes_on_and_nothing_is_known_of_its_readers()
     {
-        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(9000); starts(6); ends(6);");
+        var table = await Playing(Reply("Round one."));
+        await table.ActOk(table.Bob, 1, "Mira looks around.");
+        await table.WaitForPhaseAsync(2, "players");
+        await PlayEvents.WaitUntilAsync(() => _app.Scalar("SELECT COUNT(*) FROM turn_final_jobs WHERE state <> 'done'") == 0, "the background work");
+        var story = await table.Bob.GetStringAsync($"/api/adventures/{table.Id}/story?last=3");
+        // The database as 0.3.0 leaves it: this table is all that has changed since.
+        await _app.DisposeAsync();
+        using (var connection = new SqliteConnection($"Data Source={Path.Join(_directory, "ghostquill.db")}"))
+        {
+            connection.Open();
+            using var back = connection.CreateCommand();
+            back.CommandText = "DROP TABLE reading_positions; PRAGMA user_version = 22;";
+            back.ExecuteNonQuery();
+        }
+        SqliteConnection.ClearAllPools();
 
-        Assert.Equal("Round 6 is here Read it ↑", Text("bar()"));
-    }
+        _app = new TestApp(dataDirectory: _directory);
+        var bob = _app.Browser();
+        (await bob.Login("bob")).EnsureSuccessStatusCode();
 
-    [Fact]
-    public void A_failed_turn_says_only_that_the_round_has_started()
-    {
-        Run("open('active', 6); replay(0, 5); drawn(); readerScrollsTo(1000); starts(6);");
-        Run("event('dm_turn_failed', { roundId: 7, round: 6, attempt: 1, error: 'timeout', at });");
-
-        Assert.Equal("Round 6 has started Read it ↓", Text("bar()"));
-    }
-
-    [Fact]
-    public void The_bar_offers_the_action_box_while_it_is_the_users_turn_and_the_box_is_out_of_sight()
-    {
-        Run("open('active', 6); replay(0, 5); waiting = true; drawn();");
-        Assert.Equal("Your turn · Round 6 Write your action", Text("bar()"));
-
-        Run("press();");
-        Assert.True(_engine.Evaluate("wrote").AsBoolean());
-
-        Run("readerScrollsTo(6400);");
-        Assert.Equal("", Text("bar()"));
-
-        Run("readerScrollsTo(1000); waiting = false; roundIs(6, 'players');");
-        Assert.Equal("", Text("bar()"));
-    }
-
-    [Fact]
-    public void Leaving_the_screen_removes_every_listener()
-    {
-        Run("open('active', 6);");
-
-        Run("position.stop();");
-
-        Assert.Equal(0, Number("Object.values(listeners).reduce((sum, set) => sum + set.size, 0)"));
-        Assert.Equal(0, Number("timers.size"));
+        Assert.Equal(story, await bob.GetStringAsync($"/api/adventures/{table.Id}/story?last=3&unread=10"));
+        Assert.Equal(Migrator.Scripts().Max(s => s.Number), _app.Scalar("PRAGMA user_version"));
+        Assert.Equal((0, 1), await Read(bob, 0));
+        Assert.Equal(new ReadRow(0, 1, 1), (await Slice(bob)).Read);
     }
 }

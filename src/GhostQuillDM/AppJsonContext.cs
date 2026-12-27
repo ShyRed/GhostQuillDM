@@ -59,6 +59,8 @@ namespace GhostQuillDM;
 [JsonSerializable(typeof(OocPostResponse))]
 [JsonSerializable(typeof(StorySlice))]
 [JsonSerializable(typeof(OocPage))]
+[JsonSerializable(typeof(ReadRequest))]
+[JsonSerializable(typeof(ReadingPosition))]
 [JsonSerializable(typeof(CreateCharacterRequest))]
 [JsonSerializable(typeof(UpdateCharacterRequest))]
 [JsonSerializable(typeof(ReplaceAttributesRequest))]

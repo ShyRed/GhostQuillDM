@@ -60,6 +60,7 @@ builder.Services.AddSingleton<AdventureCommandQueue>();
 builder.Services.AddSingleton<AdventureService>();
 builder.Services.AddSingleton<FeedStore>();
 builder.Services.AddSingleton<StoryStore>();
+builder.Services.AddSingleton<ReadingPositionStore>();
 builder.Services.AddSingleton<FeedHub>();
 builder.Services.AddSingleton<FeedService>();
 builder.Services.AddSingleton<CharacterStore>();

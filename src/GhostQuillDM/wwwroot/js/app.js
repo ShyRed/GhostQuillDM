@@ -54,6 +54,8 @@ const app = {
   },
 
   async logout() {
+    // Still as this user.
+    this.current?.leaving?.();
     await api('POST', '/api/auth/logout').catch(() => {});
     endDrafts();
     known();

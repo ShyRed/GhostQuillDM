@@ -6,6 +6,7 @@ import { announce, el, focusLost, holdOneOf, holdStill, message, place } from '.
 import { dropIfGone } from '../drafts.js';
 import { chapterRounds, errorText, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
+import { readingPosition, unsavedPosition, withUnsaved } from '../reading-position.js';
 import { storyRounds, storyUrl } from '../story-rounds.js';
 
 // Parts of a long chapter that are asked for side by side.
@@ -83,6 +84,7 @@ function nothingToRead(id, round, { title, state }) {
  * of the chapter was loaded, a reload and going back bring that much again.
  */
 export async function readingView(app, id, round, moveTo) {
+  const waiting = unsavedPosition(app, id);
   const [adventure, loaded] = await Promise.all([
     api('GET', `/api/adventures/${id}`),
     chapterUpTo(id, round).catch((error) => {
@@ -205,6 +207,7 @@ export async function readingView(app, id, round, moveTo) {
         parts = [...parts.filter((part) => part.firstRound < slice.firstRound), drawn(slice)];
         show();
       });
+      position.learn(slice.read);
       moveTo(next);
       if (goesOn) turnOf(next).heading.focus({ preventScroll: true });
       announce(plural('reading.shown', slice.lastRound - next + 1, { first: next, last: slice.lastRound }));
@@ -226,6 +229,15 @@ export async function readingView(app, id, round, moveTo) {
   }
   // What the page starts with may be another round when the reader is back, so their place on it is a round's.
   view.landmarks = () => parts.flatMap((part) => [...part.turns.values()].map((turn) => [turn.round, turn.article]));
-  view.cleanup = () => { left = true; };
+  // Reading on moves the user's reading position along (#146), once the page is where it opens.
+  const { read } = withUnsaved(loaded.parts.at(-1), waiting);
+  const position = readingPosition(app, id, read, { turns: () => parts.flatMap((part) => [...part.turns.values()]), readingOn: true });
+  const opening = setTimeout(() => position.start(story), 0);
+  view.leaving = position.leaving;
+  view.cleanup = () => {
+    left = true;
+    clearTimeout(opening);
+    position.stop();
+  };
   return view;
 }

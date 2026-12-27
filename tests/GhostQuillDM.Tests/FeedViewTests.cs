@@ -5,7 +5,7 @@ namespace GhostQuillDM.Tests;
 
 /// <summary>
 /// The whole feed screen (<c>feedView</c> in wwwroot/js/views/feed.js), the playing page, as its parts are connected: the slices, the stream, the
-/// story, the story so far, the round's panel, the chat and the reading position, on the screen of <see cref="ReadingPositionTests"/>. A small
+/// story, the story so far, the round's panel, the chat and the reading position, on the screen of <see cref="TurnBarTests"/>. A small
 /// server in the page answers with slices of the feed the test has written; the real one is in <see cref="PlayingPageTests"/>.
 /// </summary>
 public sealed class FeedViewTests : IDisposable
@@ -125,7 +125,7 @@ public sealed class FeedViewTests : IDisposable
         _engine.Execute(StoryPanelTests.FakeDom);
         _engine.SetValue("dictionaryJson", File.ReadAllText(Path.Join(BrowserModules.WwwRoot(), "i18n", "en.json")));
         _engine.Execute("globalThis.dictionary = JSON.parse(dictionaryJson);");
-        _engine.Execute(ReadingPositionTests.Harness);
+        _engine.Execute(TurnBarTests.Harness);
         _engine.Execute(Harness);
         _engine.Modules.Add("harness", """
             import { feedView } from './js/views/feed.js';
@@ -157,7 +157,7 @@ public sealed class FeedViewTests : IDisposable
         Run("told(100); openFeed();");
 
         Assert.Equal("98 99 100", Text("rounds()"));
-        Assert.Equal("story?last=3", Text("asked('story?').join()"));
+        Assert.Equal("story?last=3&unread=10", Text("asked('story?').join()"));
         Assert.Equal("/api/adventures/1/events?after=303", Text("stream.url"));
         // The newest 50 messages, and nothing announced of all that.
         Assert.StartsWith("51 52", Text("hello()"), StringComparison.Ordinal);

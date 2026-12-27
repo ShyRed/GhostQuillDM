@@ -492,7 +492,7 @@ html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 
 
 /* The feed's bar: a new round, or the user's turn. It lies over the page, in line with the story, and moves nothing. */
 .feed-view { padding-bottom: 3rem; }
-/* Free room at the page's end, so that a short newest round can stand at the top of the screen (reading-position.js). */
+/* Free room at the page's end, so that a short newest round can stand at the top of the screen (turn-bar.js). */
 .feed-space { margin-top: -1rem; }
 .turn-bar { position: fixed; z-index: 9; inset: auto 0 0; pointer-events: none; }
 .turn-bar-row { max-width: 1040px; margin: 0 auto; padding: 0 1rem calc(0.6rem + env(safe-area-inset-bottom, 0px)); display: grid; gap: 1rem; }
@@ -557,6 +557,7 @@ html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 
   .copy-link { width: 2.75rem; height: 2.75rem; margin-block: -0.8rem; }
   .chapter-nav { column-gap: 0.35rem; }
   .chapter-nav .btn { padding-inline: 0.55rem; }
+  .story-new a { display: inline-flex; align-items: center; min-height: 2.75rem; }
   .so-far .btn, .chapter-nav .btn, .reading .page-head .btn, .reading-more .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; }
 }
 
@@ -568,6 +569,8 @@ html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 
 .story-more { margin-bottom: 1.1rem; }
 .story-earlier { display: grid; gap: 1.1rem; margin-bottom: 1.1rem; }
 .turn { min-width: 0; }
+/* What is new for the reader starts here (#146) */
+.story-new { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 1rem; margin: 0 0 0.75rem; padding-top: 0.4rem; border-top: 2px solid var(--accent); font-size: 0.9rem; font-weight: 600; color: var(--accent); }
 .turn-title { font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.35rem; }
 .turn-body { font: 1.07rem/1.65 var(--font-story); overflow-wrap: anywhere; }
 .turn-body.streaming .md > :last-child::after {
@@ -598,6 +601,8 @@ html:has(.answer .msg) { scroll-padding-bottom: calc(var(--answer-room, 5rem) + 
 /* The edit window (#10): the latest turn says whether it is open or final; the host regenerates or edits it in place */
 .turn-head { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; align-items: baseline; justify-content: space-between; }
 .turn-window { font-size: 0.72rem; }
+/* On a line of its own (#146): the badge beside the heading comes later, and must not push the text down. */
+.turn-changed { order: 1; flex-basis: 100%; margin-bottom: 0.35rem; font-size: 0.85rem; font-weight: 600; color: var(--accent); }
 .turn-kind { margin: 0.3rem 0 0; font-size: 0.82rem; font-style: italic; }
 .turn-kind:empty, .turn-controls:empty { display: none; }
 .turn-controls { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px dashed var(--border); display: grid; gap: 0.1rem; }

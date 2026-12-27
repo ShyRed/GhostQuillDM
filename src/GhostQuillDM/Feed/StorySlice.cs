@@ -8,8 +8,11 @@ public abstract record StoryRange
 {
     private StoryRange() { }
 
-    /// <summary>The newest <paramref name="Rounds"/> rounds, with the newest OOC messages: what the playing page opens with.</summary>
-    public sealed record Last(int Rounds) : StoryRange;
+    /// <summary>
+    /// The newest <paramref name="Rounds"/> rounds, or all from the reader's first unread one on if those are more, up to <paramref name="Unread"/>
+    /// (0: whatever they have read), with the newest OOC messages: what the playing page opens with.
+    /// </summary>
+    public sealed record Last(int Rounds, int Unread = 0) : StoryRange;
 
     /// <summary>The <paramref name="Count"/> rounds before round <paramref name="Round"/>.</summary>
     public sealed record Before(int Round, int Count) : StoryRange;
@@ -37,14 +40,15 @@ public sealed record OocPage(List<StoryEvent> Messages, bool More);
 /// opening stands where the opening stood (<see cref="StorySlices.Current"/>). <see cref="NewestRound"/> is the newest round
 /// told: the newest whose DM turn has started, or 0. <see cref="Through"/> is the adventure's newest feed event in the same snapshot: a stream
 /// opened with <c>?after=</c> it goes on from exactly here. <see cref="Ooc"/> only for <see cref="StoryRange.Last"/>.
+/// <see cref="Read"/> is how far whoever asks has read, and nobody else's position; missing when nothing is known, and for <see cref="StoryRange.Before"/>.
 /// </summary>
 public sealed record StorySlice(int FirstRound, int LastRound, int NewestRound, List<StoryChapter> Chapters, List<StoryEvent> Events, long Through,
-    OocPage? Ooc = null);
+    OocPage? Ooc = null, StoryRead? Read = null);
 
 /// <summary>The rules of a story slice, free of the database: its limits, the story's contents, and which events of a round still count.</summary>
 public static class StorySlices
 {
-    /// <summary>The most rounds <c>last</c> and <c>count</c> may ask for, and the most an unclosed chapter answers with at a time.</summary>
+    /// <summary>The most rounds <c>last</c>, <c>unread</c> and <c>count</c> may ask for, and the most an unclosed chapter answers with at a time.</summary>
     public const int MaxRounds = 10;
 
     /// <summary>
