@@ -120,11 +120,14 @@ function remembered(before, list) {
   return list.map((item) => (item.state === 'paused' && known.has(item.id) ? { ...item, turn: known.get(item.id).turn } : item));
 }
 
-/** What this tab shows while it is focused and visible: 'list', an adventure id (its page, feed or a character), or null. */
+/**
+ * What this tab shows while it is focused and visible: 'list', an adventure id (its page, feed or a character), or null. A reading page shows none: whoever
+ * reads an old chapter does not see a new DM turn.
+ */
 function showing() {
   if (document.visibilityState !== 'visible' || !document.hasFocus()) return null;
   if (/^#?\/?$/.test(location.hash)) return 'list';
-  const match = /^#\/adventures\/(\d+)(\/|$)/.exec(location.hash);
+  const match = /^#\/adventures\/(\d+)(?!\/story\/)(\/|$)/.exec(location.hash);
   return match ? Number(match[1]) : null;
 }
 
@@ -353,6 +356,15 @@ export function stopNotifications() {
   previous = null;
   heldBack.clear();
   schedule();
+}
+
+/**
+ * The open feed of adventure `id` shows DM turn `turn` ({ round, attempt }), which has just arrived. Who looked at it need not be told, also when they have
+ * gone on by the time the list has it.
+ */
+export function turnShown(id, turn) {
+  if (notificationState() !== 'on' || !covers(showing(), id)) return;
+  for (const kind of ['your_turn', 'dm_turn']) recordTold(noticeKey({ id, turn, kind }));
 }
 
 /** An open adventure feed saw a DM turn start, be written or fail: asks for the list shortly, once for a burst of events. */

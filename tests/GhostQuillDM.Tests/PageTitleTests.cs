@@ -136,6 +136,7 @@ public sealed partial class PageTitleTests : IAsyncLifetime
             new(alice, $"/adventures/{id}/invite", $"Adventure · {Adventure}", $"Abenteuer · {Adventure}", "/"),
             new(bob, $"/adventures/{id}/settings", $"Adventure · {Adventure}", $"Abenteuer · {Adventure}", "/"),
             new(bob, $"/adventures/{id}/feed", $"Story & chat · {Adventure}", $"Geschichte & Chat · {Adventure}", "/"),
+            new(bob, $"/adventures/{id}/story/0", $"Chapter 1, only the opening · {Adventure}", $"Kapitel 1, nur die Eröffnung · {Adventure}", "/"),
             new(bob, $"/adventures/{id}/codex", $"Codex · {Adventure}", $"Kodex · {Adventure}", "/"),
             new(alice, $"/adventures/{id}/characters/new", $"Build your character · {Adventure}", $"Charakter erstellen · {Adventure}", "/"),
             new(alice, $"/adventures/{id}/characters/{mira}", $"Character: Mira · {Adventure}", $"Charakter: Mira · {Adventure}", "/"),

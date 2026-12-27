@@ -1,6 +1,7 @@
 // Which page an address leads to: all of them stand here, so that a test can go through every one. Routing only picks a page; the server enforces
 // every rule.
 import { STEPS } from './settings-draft.js';
+import { storyUrl } from './story-rounds.js';
 import { adventureView } from './views/adventure-page.js';
 import { adminAdventuresView, adventureListView, newAdventureView } from './views/adventures.js';
 import { registerView } from './views/auth.js';
@@ -12,6 +13,7 @@ import { accountView } from './views/home.js';
 import { joinView, waitingView } from './views/joining.js';
 import { memoryView } from './views/memory.js';
 import { providersView } from './views/providers.js';
+import { readingView } from './views/reading.js';
 import { settingsView } from './views/settings.js';
 import { setupView } from './views/setup.js';
 import { systemView } from './views/system.js';
@@ -30,6 +32,17 @@ async function adventureAt(app, id, part) {
   // The address is the page's own once that is there: the same link works again, and coming back does not jump there.
   if (part && route() === path) setAddress(`#/adventures/${id}`);
   return view;
+}
+
+/** The reading page with `round`. As more of its chapter is loaded its address goes along, so that a reload and going back find the reader's place again. */
+function storyAt(app, id, round) {
+  let path = route();
+  return readingView(app, Number(id), Number(round), (next) => {
+    // Not once the user has gone elsewhere.
+    if (route() !== path) return;
+    app.moveTo(storyUrl(id, next));
+    path = route();
+  });
 }
 
 /** For somebody who is signed in: an address, or a pattern whose groups the page gets. What starts with /admin/ is for admins only. */
@@ -52,6 +65,7 @@ export const ROUTES = [
   [/^\/adventures\/(\d+)\/setup(?:\/(.*))?$/, (app, id, name) => setupView(app, Number(id), STEPS.find((step) => step === name) ?? 'start')],
   [/^\/adventures\/(\d+)\/waiting$/, (app, id) => waitingView(app, Number(id))],
   [/^\/adventures\/(\d+)\/feed$/, (app, id) => feedView(app, Number(id))],
+  [/^\/adventures\/(\d+)\/story\/(\d+)$/, storyAt],
   [/^\/adventures\/(\d+)\/codex$/, (app, id) => codexView(app, Number(id))],
   [/^\/adventures\/(\d+)\/characters\/new$/, (app, id) => characterBuilderView(app, Number(id))],
   [/^\/adventures\/(\d+)\/characters\/(\d+)$/, (app, id, character) => characterSheetView(app, Number(id), Number(character))],

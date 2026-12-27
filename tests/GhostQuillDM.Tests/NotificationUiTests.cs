@@ -254,6 +254,9 @@ public sealed class NotificationUiTests : IDisposable
     [InlineData(true, "visible", "#/adventures/1/feed", false)]
     [InlineData(true, "visible", "#/adventures/1", false)]
     [InlineData(true, "visible", "#/adventures/1/characters/4", false)]
+    // Who reads an old chapter does not see the new turn (#142).
+    [InlineData(true, "visible", "#/adventures/1/story/0", true)]
+    [InlineData(true, "visible", "#/adventures/1/story/12", true)]
     [InlineData(true, "visible", "#/", false)]
     [InlineData(true, "visible", "", false)]
     [InlineData(false, "visible", "#/adventures/1/feed", true)]
@@ -268,6 +271,24 @@ public sealed class NotificationUiTests : IDisposable
         Run("observe([item(1, 0, 1)]); observe([item(1, 1, 1, { yourTurn: true })]);");
 
         Assert.Equal(told ? "1" : "0", Run("return shown.length;"));
+    }
+
+    /// <summary>The list with the turn comes half a second after it: whoever has gone on to read an old chapter by then has seen it (#142).</summary>
+    [Theory]
+    [InlineData(true, "#/adventures/1/feed", "")]
+    // It arrived while nobody looked.
+    [InlineData(false, "#/adventures/1/feed", "Your turn: Tale 1 | The DM has written. What do you do?")]
+    [InlineData(true, "#/adventures/12/feed", "Your turn: Tale 1 | The DM has written. What do you do?")]
+    public void A_turn_the_user_saw_arrive_is_not_told_once_they_have_gone_on_to_a_reading_page(bool focused, string hash, string told)
+    {
+        Run($"optIn(); observe([item(1, 0, 1)]); focused = {(focused ? "true" : "false")}; location.hash = '{hash}';");
+
+        Run("turnShown(1, { round: 1, attempt: 1 }); location.hash = '#/adventures/1/story/0'; observe([item(1, 1, 1, { yourTurn: true })]);");
+
+        Assert.Equal(told, Shown());
+        // The next one is news again.
+        Run("observe([item(1, 2, 1, { yourTurn: true })]);");
+        Assert.Equal((told == "" ? "" : told + "\n") + "Your turn: Tale 1 | The DM has written. What do you do?", Shown());
     }
 
     [Fact]

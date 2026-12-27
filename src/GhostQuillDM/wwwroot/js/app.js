@@ -31,6 +31,12 @@ const app = {
     next = { text, me: this.me };
   },
 
+  /** The page on the screen, which stays, has the address `hash` from now on. */
+  moveTo(hash) {
+    setAddress(hash);
+    shownFor = here();
+  },
+
   /** Asks who is signed in and shows the screen for them; `navigated`: see {@link render}. */
   refresh(navigated = true) {
     return askWho({ show: true, navigated });
@@ -61,6 +67,9 @@ const app = {
 let next = null;
 // Whose page is on the screen, and its address: what was announced on it stays while it is shown again, as in another language.
 let shownFor = null;
+
+/** Whose page is asked for now, and its address. */
+const here = () => `${app.me?.id} ${app.me?.username} ${route()}`;
 
 const isIn = (me) => me?.status === 'active' && !me.mustChangePassword;
 
@@ -159,7 +168,7 @@ function focusStart(view, navigated, first) {
 
 /**
  * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its beginning
- * ({@link focusStart}), and the user is where they were on it, if they have been there, else at its top.
+ * ({@link focusStart}), and the user is where they were on it, if they have been there, else at its top, or at `startsAt`, the part its address names.
  */
 async function render(navigated = false) {
   const seq = ++renderSeq;
@@ -207,20 +216,22 @@ async function render(navigated = false) {
   app.current = view;
   main.replaceChildren(view);
   showTitle(view);
-  const here = `${app.me?.id} ${app.me?.username} ${route()}`;
-  pageIs(view, here !== shownFor);
-  shownFor = here;
+  pageIs(view, here() !== shownFor);
+  shownFor = here();
   if (view.area) markNav();
   view.shown?.();
-  const place = isPage ? placeHere() : 0;
+  const place = isPage ? placeHere(view) : null;
   const anew = navigated || seq === 1;
-  if (anew) window.scrollTo(0, 0);
+  if (anew) {
+    window.scrollTo(0, 0);
+    view.startsAt?.scrollIntoView();
+  }
   focusStart(view, navigated === true, seq === 1);
   const said = next;
   next = null;
   if (said?.me && app.me && isSame(said.me, app.me)) announce(said.text);
-  // After the focus, as the browser scrolls to a field that gets it.
-  if (anew && !view.opensAtTop && place > 0) returnTo(place, main);
+  // After the focus, as the browser scrolls to a field that gets it. Who was at the top comes back to the top.
+  if (anew && !view.opensAtTop && place !== null && (place !== 0 || window.scrollY > 0)) returnTo(place, main);
 }
 
 /**

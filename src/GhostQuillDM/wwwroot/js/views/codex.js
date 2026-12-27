@@ -7,6 +7,7 @@ import { el, field, focusLost, message } from '../dom.js';
 import { draftKeys, draftNewer, draftOpen, draftValues, dropDrafts, dropIfGone, hasDraft, keepDraft, settleDrafts, waitingDrafts } from '../drafts.js';
 import { chapterRounds, errorText, t } from '../i18n.js';
 import { titled } from '../page-title.js';
+import { storyUrl } from '../story-rounds.js';
 
 const KINDS = ['npc', 'place', 'item', 'faction', 'quest'];
 const NAME_MAX = 60;
@@ -83,6 +84,7 @@ function chaptersSection(codex, query, handlers) {
         el('span', { class: 'muted' }, chapterRounds(c.firstRound, c.lastRound)),
         codex.host && c.pinned ? pinnedBadge() : null),
       c.summary ? el('p', { class: 'codex-text' }, c.summary) : el('p', { class: 'muted' }, t('codex.chapterNoSummary')),
+      el('p', {}, el('a', { href: storyUrl(codex.adventureId, c.firstRound) }, t('codex.readChapter', { number: c.number }))),
       hostTools(codex, handlers, 'chapter', c)))));
 }
 

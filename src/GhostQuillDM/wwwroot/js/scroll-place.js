@@ -2,7 +2,10 @@
 // would scroll the page that still stands while the one they go back to is loading. So the app does it for every page, and each entry of the browser's
 // history has a mark to know it by. The places belong to the signed-in user and go with them. For a reload they are kept in the tab's sessionStorage,
 // with nothing but the user, these marks and numbers.
-import { leaveHoldTo, resumeAnchoring, stopAnchoring } from './dom.js';
+//
+// A place is how far the page is scrolled. A page that may start with something else when the user is back has `landmarks()`, its parts in their order as
+// [number, node]: there a place is the part the user was at, by its number, and where that stood on the screen.
+import { headerEdge, leaveHoldTo, resumeAnchoring, stopAnchoring } from './dom.js';
 
 const KEY = 'gq.scroll';
 // How long parts of a page may come in after it: until then, or until the user does something, a page they came back to is held at their place.
@@ -13,8 +16,9 @@ const ACTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'click'];
 // Not known until the first page is shown.
 let owner;
 let places = new Map();
-// The mark of the page on the screen, if its place is kept.
+// The mark of the page on the screen, if its place is kept, and what gives its landmarks.
 let shown = null;
+let landmarks = null;
 let visits = 0;
 // Where the page on the screen was put when the user came back to it: `place`, where they were, and `at`, where that got them: less far while the page
 // is too short.
@@ -56,8 +60,22 @@ const isCutOff = () => window.scrollY < returned.at && window.scrollY + window.i
 // on the page, and the hold would take that scrolling for the user's own.
 leaveHoldTo(() => holding && !hasMoved());
 
+/** Where the user is on the page: at its first landmark that the header does not cover, if it has any. */
+function placeNow() {
+  const edge = headerEdge();
+  const at = landmarks?.().find(([, node]) => node.getBoundingClientRect().bottom > edge);
+  return at ? [at[0], at[1].getBoundingClientRect().top] : window.scrollY;
+}
+
+/** How far the page has to be scrolled for `place`: not at all when its landmark is not on the page any more. */
+function scrollFor(place) {
+  if (typeof place === 'number') return place;
+  const at = landmarks?.().find(([number]) => number === place[0]);
+  return at ? window.scrollY + at[1].getBoundingClientRect().top - place[1] : window.scrollY;
+}
+
 function remember() {
-  if (shown !== null) places.set(shown, returned && !hasMoved() ? returned.place : window.scrollY);
+  if (shown !== null) places.set(shown, returned && !hasMoved() ? returned.place : placeNow());
 }
 
 /** The page on the screen goes: remembers where the user is on it. */
@@ -66,12 +84,14 @@ export function keepPlace() {
   endHold();
   returned = null;
   shown = null;
+  landmarks = null;
 }
 
-/** The page of the current address is on the screen. Returns where the user was on it: at its top, if they have not been there. */
-export function placeHere() {
+/** The page of the current address is on the screen: `view`. Returns the user's place on it, or null if they have not been there. */
+export function placeHere(view) {
   shown = mark();
-  return places.get(shown) ?? 0;
+  landmarks = view.landmarks ?? null;
+  return places.get(shown) ?? null;
 }
 
 /**
@@ -80,7 +100,7 @@ export function placeHere() {
  */
 export function returnTo(place, content) {
   const go = () => {
-    window.scrollTo(0, place);
+    window.scrollTo(0, scrollFor(place));
     returned = { place, at: window.scrollY };
   };
   // Else some browsers move along with what comes in above.

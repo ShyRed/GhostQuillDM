@@ -8,6 +8,7 @@ import { errorText, plural, t } from '../i18n.js';
 import { watchRequests } from '../join-requests.js';
 import { putInPlace, titled } from '../page-title.js';
 import { isHostsSetup } from '../settings-draft.js';
+import { storyUrl } from '../story-rounds.js';
 import {
   badge, biblePanel, contextWarning, deleteParts, exportPanel, invitePanel, loadAdventure, requestsPanel, roleBadge, usagePanel,
 } from './adventures.js';
@@ -215,6 +216,7 @@ export async function adventureView(app, id, { loaded = null, part = null } = {}
       once('play heading', goesOn, () => el('h2', {}, t(goesOn ? 'play.title' : 'play.story'))),
       once('play actions', state, () => el('div', { class: 'actions' },
         el('a', { class: 'btn btn-primary', href: `#/adventures/${id}/feed` }, t('feed.open')),
+        state === 'finished' ? el('a', { class: 'btn', href: storyUrl(id, 0) }, t('soFar.beginning')) : null,
         state === 'setup' ? null : el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
         isHost && goesOn ? pauseButton(id, state === 'paused', run) : null)),
     ];

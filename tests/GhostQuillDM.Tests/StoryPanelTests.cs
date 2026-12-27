@@ -261,6 +261,20 @@ public sealed class StoryPanelTests : IDisposable
         Assert.DoesNotContain("story.retrying", text);
     }
 
+    [Fact]
+    public void Once_the_host_has_the_dm_try_again_the_round_no_longer_says_that_it_failed()
+    {
+        const string failed = """
+            ['dm_turn_started', { roundId: 8, round: 2, attempt: 1, forced: false, actions: [], at: '2026-12-20T10:00:00Z' }],
+            ['dm_turn_failed', { roundId: 8, round: 2, attempt: 1, error: 'timeout', regeneration: false, autoRetry: false, at: '2026-12-20T10:02:00Z' }],
+            """;
+        Assert.Contains("story.lostInThought", Story("host", $"[{failed}]"));
+
+        var again = Story("host", $"[{failed}['dm_turn_started', {{ roundId: 8, round: 2, attempt: 2, forced: true, actions: [], at: '2026-12-20T10:03:00Z' }}]]");
+
+        Assert.DoesNotContain("story.lostInThought", again);
+    }
+
     [Theory]
     [InlineData("player", null)]
     [InlineData("host", "story.lostInThoughtHost")]

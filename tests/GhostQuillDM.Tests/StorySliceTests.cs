@@ -197,7 +197,7 @@ public sealed class StorySliceTests : IAsyncDisposable
             _engine.Execute(StoryPanelTests.FakeDom);
             // The line about a turn deadline names its duration.
             _engine.Execute("Intl.NumberFormat = class { format(value) { return String(value); } }; Intl.ListFormat = class { format(parts) { return parts.join(' '); } };");
-            _engine.Modules.Add("harness", "import { storyPanel } from './js/views/feed.js'; globalThis.storyPanel = storyPanel;");
+            _engine.Modules.Add("harness", "import { storyPanel } from './js/views/feed.js'; import { storyRounds } from './js/story-rounds.js'; Object.assign(globalThis, { storyPanel, storyRounds });");
             _engine.Modules.Import("harness");
         }
 
@@ -209,8 +209,24 @@ public sealed class StorySliceTests : IAsyncDisposable
             _engine.Execute($$"""
                 globalThis.story = storyPanel({ id: 1, role: '{{role}}', state: 'active' });
                 for (const [type, data] of [{{string.Join(",", events.Select(e => $"['{e.Type}', {e.Data}]"))}}]) story.handle(type, data);
-                globalThis.list = find(story.node, (n) => n.classes.has('story-list'));
-                globalThis.pieces = list.childNodes.map((n) => (n.tag === 'article' ? 'ROUND ' : 'LINE ') + visible(n).replace(/\s+/g, ' ').trim());
+                """);
+            return Pieces();
+        }
+
+        /// <summary>The same as a reading page draws it, which knows nothing of what may still happen to a round.</summary>
+        public List<string> Reads(IEnumerable<(string Type, string Data)> events, string role)
+        {
+            _engine.Execute($$"""
+                globalThis.story = storyRounds({ id: 1, role: '{{role}}', state: 'active' });
+                for (const [type, data] of [{{string.Join(",", events.Select(e => $"['{e.Type}', {e.Data}]"))}}]) story.draw(type, data);
+                """);
+            return Pieces();
+        }
+
+        private List<string> Pieces()
+        {
+            _engine.Execute("""
+                globalThis.pieces = story.list.childNodes.map((n) => (n.tag === 'article' ? 'ROUND ' : 'LINE ') + visible(n).replace(/\s+/g, ' ').trim());
                 """);
             return JsonSerializer.Deserialize<List<string>>(_engine.Evaluate("JSON.stringify(pieces)").AsString())!;
         }
@@ -273,6 +289,39 @@ public sealed class StorySliceTests : IAsyncDisposable
                 Assert.Equal(replay.Count, shown.Count);
             }
         }
+    }
+
+    /// <summary>
+    /// Both pages draw the story with the same code: on a reading page every round and line is as on the playing page, but for the marks of what may still
+    /// happen to the latest turn, and for what is said about a turn that has failed or is being rewritten.
+    /// </summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("player")]
+    public async Task A_reading_page_shows_every_round_as_the_playing_page_does_wherever_the_feed_stood(string role)
+    {
+        var table = await EventfulAdventure();
+        var feed = Feed(table.Id);
+        using var panel = new Reader();
+        var compared = 0;
+
+        await AtEveryPoint(table.Id, feed, async _ =>
+        {
+            var slice = await Slice(role == "host" ? table.Alice : table.Bob, table.Id, "last=10");
+            if (slice.Chapters.Count == 0)
+            {
+                return;
+            }
+            var events = slice.Events.Select(e => (e.Type, e.Data.GetRawText())).ToList();
+
+            static string Settled(string piece) => string.Concat(piece.Split(' ').TakeWhile(word =>
+                word is not ("story.lostInThought" or "story.regenerating" or "story.retrying" or "story.regenerateFailedHost" or "story.regenerateFailedPlayer"))
+                .Where(word => !word.StartsWith("story.window.", StringComparison.Ordinal)).Select(word => word + " ")).Trim();
+            Assert.Equal(panel.Shows(events, role).Select(Settled), panel.Reads(events, role));
+            compared++;
+        });
+
+        Assert.True(compared > 30, $"{compared} points compared");
     }
 
     [Fact]
