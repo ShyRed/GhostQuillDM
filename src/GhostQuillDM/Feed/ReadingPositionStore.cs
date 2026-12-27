@@ -10,6 +10,13 @@ public sealed record ReadingGap(int First, int Last)
 {
     /// <summary>What is left of the gap once the rounds up to <paramref name="round"/> are read or given up; null when nothing is.</summary>
     public ReadingGap? After(int round) => round >= Last ? null : round < First ? this : new ReadingGap(round + 1, Last);
+
+    /// <summary>
+    /// What is left of the gap once a page is heard of that had the rounds from <paramref name="from"/> on and on which <paramref name="round"/> was read:
+    /// those between are no gap. It loses them at its start or at its end; a page from its middle leaves it whole, as there is only one.
+    /// </summary>
+    public ReadingGap? Without(int from, int round) =>
+        from <= First ? After(round) : from <= Last && round >= Last ? new ReadingGap(First, from - 1) : this;
 }
 
 /// <summary>
@@ -31,7 +38,7 @@ public sealed record StoryRead(int Round, int Attempt, int? FirstUnread, Reading
 /// <summary>
 /// What a page tells of its reader, each part on its own or together. None of it says what the gap is: the server works that out.
 /// <list type="bullet">
-/// <item><see cref="Read"/>: they have read this round, on a page whose first round is <c>From</c>;</item>
+/// <item><see cref="Read"/>: they have read this round, on a page that had every round from <c>From</c> on, none of them in a gap it knew of;</item>
 /// <item><see cref="CaughtUp"/>: they have read their gap from its start to this round;</item>
 /// <item><see cref="Dismissed"/>: they give up every unread round up to this one.</item>
 /// </list>
@@ -69,18 +76,23 @@ public sealed class ReadingPositionStore(Db db)
             }
             now = now.IsBefore(dismissed, newest) ? new ReadingPosition(dismissed, newest) : now with { Gap = now.Gap?.After(dismissed) };
         }
-        if (report.Read is var (round, attempt, from) && (now is null || now.IsBefore(round, attempt)))
+        if (report.Read is var (round, attempt, from))
         {
-            if (attempt > (await AttemptAsync(connection, transaction, adventureId, round, ct) ?? 0))
+            if ((now is null || now.IsBefore(round, attempt)) && attempt > (await AttemptAsync(connection, transaction, adventureId, round, ct) ?? 0))
             {
                 return Outcome<ReadingPosition>.Fail(Failure.Invalid, PlayErrors.InvalidRound);
             }
-            var gap = now?.Gap;
-            if (now is not null && await FirstAfterAsync(connection, transaction, adventureId, now, ct) is var first && first < from)
+            if (now is null)
             {
-                gap = new ReadingGap(gap?.First ?? first, from - 1);
+                now = new ReadingPosition(round, attempt);
             }
-            now = new ReadingPosition(round, attempt, gap);
+            else if (now.IsBefore(round, attempt))
+            {
+                var first = await FirstAfterAsync(connection, transaction, adventureId, now, ct);
+                now = new ReadingPosition(round, attempt, first < from ? new ReadingGap(now.Gap?.First ?? first, from - 1) : now.Gap);
+            }
+            // Also one that comes late: another device was at the newest rounds before the server heard of these.
+            now = now with { Gap = now.Gap?.Without(from, round) };
         }
         if (now is null)
         {

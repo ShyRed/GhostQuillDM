@@ -3,8 +3,8 @@
 // takes them back, so what is sent twice, late or by two devices does no harm. No page waits for it or says that it could not be stored.
 //
 // A position is { round, attempt, firstUnread, gap: { first, last } }, as in a slice of the story; `firstUnread` and `gap` only if there is such a thing.
-// What a page has to tell is a report: { round, attempt, from } for a round read, `from` being the first round of its page; `caughtUp`, the round up to
-// which the gap was read from its start; `dismissed`, the round up to which the unread ones are given up.
+// What a page has to tell is a report: { round, attempt, from } for a round read, on a page that had every round from `from` on, none of them in a gap it
+// knew of; `caughtUp`, the round up to which the gap was read from its start; `dismissed`, the round up to which the unread ones are given up.
 import { api } from './api.js';
 import { headerEdge } from './dom.js';
 
@@ -22,6 +22,10 @@ const isLater = (a, b) => !b || a.round > b.round || (a.round === b.round && a.a
 /** What is left of a gap once its rounds up to `round` are read or given up. */
 const gapAfter = (gap, round) => (!gap || round >= gap.last ? undefined : round < gap.first ? gap : { first: round + 1, last: gap.last });
 
+/** What is left of a gap once a page is heard of that had the rounds from `from` on and on which `round` was read, by the rule of ReadingGap.Without. */
+const gapWithout = (gap, from, round) => (!gap || from <= gap.first ? gapAfter(gap, round)
+  : from <= gap.last && round >= gap.last ? { first: gap.first, last: from - 1 } : gap);
+
 /**
  * The position after a report, by the rules of ReadingPositionStore.MoveAsync. `written` are the DM turns the page knows, { round, attempt } each, in their
  * order: they tell what is unread then.
@@ -33,9 +37,12 @@ function after(position, { round, attempt, from, caughtUp, dismissed }, written)
     const isBehind = now.round < dismissed || (now.round === dismissed && now.firstUnread === dismissed);
     now = isBehind ? { round: dismissed, attempt: Infinity } : { ...now, gap: gapAfter(now.gap, dismissed) };
   }
-  if (round !== undefined && isLater({ round, attempt }, now)) {
-    const first = now?.firstUnread ?? (now ? now.round + 1 : from);
-    now = { round, attempt, gap: first < from ? { first: now.gap?.first ?? first, last: from - 1 } : now?.gap };
+  if (round !== undefined) {
+    if (isLater({ round, attempt }, now)) {
+      const first = now?.firstUnread ?? (now ? now.round + 1 : from);
+      now = { round, attempt, gap: first < from ? { first: now.gap?.first ?? first, last: from - 1 } : now?.gap };
+    }
+    now = { ...now, gap: gapWithout(now.gap, from, round) };
   }
   if (now && caughtUp !== undefined) now = { ...now, gap: gapAfter(now.gap, caughtUp) };
   return !now || (now.round === position?.round && now.attempt === position.attempt) ? now : withFirstUnread(now, written);
@@ -48,13 +55,16 @@ function withFirstUnread(position, written) {
   return { ...position, firstUnread: isChanged ? round : round < (written.at(-1)?.round ?? -1) ? round + 1 : undefined };
 }
 
-/** Two reports in one, `next` being the later one. */
-function together(last, next) {
+/** Two reports in one, `next` being the later one; `before` is the position after the first. */
+function together(last, next, before) {
   const max = (name) => (last[name] === undefined ? next[name] : next[name] === undefined ? last[name] : Math.max(last[name], next[name]));
   const read = next.round === undefined ? last : next;
   // What was read on the page before leads up to this one: there is no gap between them.
-  const from = next.round !== undefined && last.round !== undefined && next.from <= last.round + 1 ? last.from : read.from;
-  return { round: read.round, attempt: read.attempt, from, caughtUp: max('caughtUp'), dismissed: max('dismissed') };
+  const hasBoth = next.round !== undefined && last.round !== undefined;
+  const leadsOn = hasBoth && next.from <= last.round + 1;
+  // Else there is one, which begins behind what was read before, unless an older one goes on.
+  const caughtUp = hasBoth && !leadsOn && !before.gap ? last.round : max('caughtUp');
+  return { round: read.round, attempt: read.attempt, from: leadsOn ? last.from : read.from, caughtUp, dismissed: max('dismissed') };
 }
 
 /** What the page knows and what the server has said, which may be older: neither takes the other back. */
@@ -121,6 +131,9 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
   const isThere = (turn) => turn.good && turn.settled !== false && !turn.editing;
   const written = () => turns().filter((turn) => turn.good).map((turn) => ({ round: turn.round, attempt: turn.good.attempt }));
 
+  /** From which round on the page has them all, but for those of the gap: that they stand here too does not mean that they were read. */
+  const pageFrom = () => Math.max(turns()[0].round, (known?.gap?.last ?? -1) + 1);
+
   function look() {
     if (!started) return;
     if (document.visibilityState === 'visible') {
@@ -128,12 +141,11 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
       const zoomed = window.visualViewport;
       const top = Math.max(headerEdge(), zoomed?.offsetTop ?? 0);
       const bottom = Math.min(bottomEdge(), zoomed ? zoomed.offsetTop + zoomed.height : Infinity);
-      const all = turns();
-      for (const turn of all.filter(isThere)) {
+      for (const turn of turns().filter(isThere)) {
         const at = { round: turn.round, attempt: turn.good.attempt };
         const isInGap = turn.round === known?.gap?.first;
         const isNext = isLater(at, known) && (!readingOn || (known && at.round <= known.round + 1));
-        if ((isInGap || isNext) && isAtEnd(turn, top, bottom)) tell(isInGap ? { caughtUp: turn.round } : { ...at, from: all[0].round });
+        if ((isInGap || isNext) && isAtEnd(turn, top, bottom)) tell(isInGap ? { caughtUp: turn.round } : { ...at, from: pageFrom() });
       }
       sendSoon();
     }
@@ -147,10 +159,11 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
 
   /** Takes a report into the position, and among what the server is still to hear. */
   function tell(report) {
+    const before = known;
     known = after(known, report, written());
     if (gone) return;
     const last = unsaved.get(key);
-    unsaved.set(key, { report: last ? together(last.report, report) : report });
+    unsaved.set(key, { report: last ? together(last.report, report, before) : report });
   }
 
   /** Sends what there is, unless something was sent a moment ago: then it goes with the next. */
@@ -209,7 +222,7 @@ export function readingPosition(app, id, read, { turns, readingOn = false, botto
     /** The user knows this version of a round's DM turn without having looked at it: they wrote it. */
     knows(round, attempt) {
       if (!isLater({ round, attempt }, known)) return;
-      tell({ round, attempt, from: turns()[0].round });
+      tell({ round, attempt, from: pageFrom() });
       sendSoon();
     },
     /** The user gives up the unread rounds up to `round`: nothing leads to them any more, on any device. */

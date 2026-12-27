@@ -719,6 +719,78 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
         Assert.Equal(new ReadRow(21, 1, 22, new(7, 20)), await PositionAndVersion());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task What_was_read_on_one_device_counts_also_when_another_was_at_the_newest_rounds_first(bool isLate)
+    {
+        Told(1, 40, (0, 11));
+        await HasRead(5);
+        // Late: everything the page reports stays on its way.
+        var reading = Open(Story(6), before: """
+            globalThis.isLate = false;
+            globalThis.late = [];
+            const real = fetch;
+            globalThis.fetch = (url, init) => (isLate && url.endsWith('/read') ? new Promise((resolve) => { late.push(() => resolve(real(url, init))); }) : real(url, init));
+            """);
+        reading.Run($"isLate = {(isLate ? "true" : "false")}; for (let round = 6; round <= 11; round++) readTo(round);");
+        if (!isLate)
+        {
+            reading.PassSecond();
+        }
+        await HasReadOnlyThe(31, 31);
+
+        // The page that is opened now knows of both, and so does the server once it has heard of them.
+        reading.Hash = Feed;
+        reading.Heard();
+        Assert.Contains($"{Line} Read on from round 12 Dismiss Round 32 ", reading.Page);
+        Assert.Equal(new GapRow(isLate ? 6 : 12, 30), (await PositionAndVersion())!.Gap);
+        reading.Run("isLate = false; for (const send of late) send();");
+        reading.PassSecond();
+        Assert.Equal(new GapRow(12, 30), (await PositionAndVersion())!.Gap);
+        Assert.Contains("Read on from round 12", Open(Feed).Page);
+    }
+
+    [Fact]
+    public async Task What_was_read_without_a_connection_counts_though_the_newest_rounds_came_after_it()
+    {
+        Told(1, 40, (0, 11));
+        await HasRead(5);
+        // Only what the page reports is lost on its way.
+        var tab = Open(Feed, before: "globalThis.lost = false; const real = fetch; globalThis.fetch = (url, init) => (lost && url.endsWith('/read') ? Promise.reject(new TypeError()) : real(url, init));");
+        tab.Run("lost = true;");
+        tab.Press("Read on from round 6");
+        tab.Heard();
+        tab.Run("readTo(6); readTo(7);");
+        tab.Hash = Feed;
+        tab.Heard();
+        tab.Run("readTo(31);");
+        Assert.Equal(5, await Position());
+
+        tab.Run("lost = false; show(false);");
+
+        Assert.Equal(new GapRow(8, 30), (await PositionAndVersion())!.Gap);
+    }
+
+    [Fact]
+    public async Task Rounds_of_the_gap_that_are_on_the_page_are_not_caught_up_on_by_reading_a_new_one()
+    {
+        Told(1, 30);
+        await HasRead(17);
+        await HasReadOnlyThe(20, 30);
+        var tab = Open(Feed);
+        tab.Press("Show rounds 23–27");
+        tab.Press("Show rounds 18–22");
+        Told(31, 31);
+        tab.Receive([("dm_turn_started", """{"roundId":1031,"round":31,"actions":[],"at":"2026-12-01T00:00:00Z"}""", 100_001), ("dm_turn", ToldStory.Rewritten(31, 1), 100_002)]);
+
+        tab.Run("readTo(31);");
+        tab.PassSecond();
+
+        Assert.Equal(new ReadRow(31, 1, null, new(18, 19)), await PositionAndVersion());
+        Assert.Contains("Read on from round 18", tab.Page);
+    }
+
     [Fact]
     public async Task A_second_long_absence_keeps_the_place_of_the_first()
     {

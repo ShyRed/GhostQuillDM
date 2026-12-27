@@ -15,7 +15,7 @@ public sealed record OocPostResponse(long EventId);
 
 /// <summary>
 /// What a page tells of its reader (<see cref="ReadingReport"/>): the round they have read (<see cref="Round"/>, the <see cref="Attempt"/> of its DM turn,
-/// and <see cref="From"/>, the first round of that page), how far they have caught up on their gap, and up to where they have given unread rounds up.
+/// and <see cref="From"/>, from which round on that page had them all), how far they have caught up on their gap, and up to where they have given unread rounds up.
 /// </summary>
 public sealed record ReadRequest(int? Round, int? Attempt, int? From, int? CaughtUp, int? Dismissed);
 
