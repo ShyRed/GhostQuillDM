@@ -254,6 +254,9 @@ public sealed class NotificationUiTests : IDisposable
     [InlineData(true, "visible", "#/adventures/1/feed", false)]
     [InlineData(true, "visible", "#/adventures/1", false)]
     [InlineData(true, "visible", "#/adventures/1/characters/4", false)]
+    // Who reads an old chapter does not see the new turn (#142).
+    [InlineData(true, "visible", "#/adventures/1/story/0", true)]
+    [InlineData(true, "visible", "#/adventures/1/story/12", true)]
     [InlineData(true, "visible", "#/", false)]
     [InlineData(true, "visible", "", false)]
     [InlineData(false, "visible", "#/adventures/1/feed", true)]

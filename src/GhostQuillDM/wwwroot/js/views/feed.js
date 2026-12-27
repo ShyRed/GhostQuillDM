@@ -8,16 +8,12 @@ import { renderMarkdown } from '../markdown.js';
 import { checkSoon } from '../notify.js';
 import { titled } from '../page-title.js';
 import { readingPosition } from '../reading-position.js';
-import { isLine, modifier, storyRounds } from '../story-rounds.js';
+import { isLine, modifier, storyRounds, storyUrl } from '../story-rounds.js';
 import { storySoFar } from '../story-so-far.js';
 
 // The playing page (docs/spec.md §8, ADR-0032): it opens with the newest rounds, and "Show rounds …" adds a few more.
 const ROUNDS_SHOWN = 3;
 const ROUNDS_MORE = 5;
-// The most rounds the server gives at a time.
-const ROUNDS_PER_SLICE = 10;
-// A long way back is loaded a few slices at a time.
-const SLICES_AT_ONCE = 5;
 // Long enough for screen readers to have passed over messages that came in above, before new ones are read out again.
 const PAST_MESSAGES_MS = 1000;
 
@@ -82,19 +78,7 @@ export async function feedView(app, id) {
   const party = partyPanel(app, adventure);
   const chat = oocPanel(app, adventure);
   const position = readingPosition({ story, phase });
-  let wished = 0;
   const soFar = storySoFar(id, {
-    async showFrom(round) {
-      const now = ++wished;
-      const focused = document.activeElement;
-      await story.showFrom(round, (turn) => {
-        // Not for someone who has started to write meanwhile, or asked for another round.
-        const writing = document.activeElement !== focused && ['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName);
-        if (left || writing || now !== wished) return false;
-        position.goTo(turn);
-        return true;
-      });
-    },
     // The card stands above the story: what changes in it must not move the text.
     change: (change) => holdStill(story.node, change),
   });
@@ -104,6 +88,12 @@ export async function feedView(app, id) {
     settleDrafts({ id, state });
     chat.setState(state);
     phase.setState(state);
+    const isOver = state === 'finished';
+    if (fromStart.hidden !== isOver) return;
+    const change = () => { fromStart.hidden = !isOver; };
+    // It stands above the story, like the card.
+    if (head.isConnected) holdStill(story.node, change);
+    else change();
   }
 
   /** Draws what was loaded. The slice may know a newer state than the adventure, or an older one: then the stream brings the change. */
@@ -120,6 +110,8 @@ export async function feedView(app, id) {
   }
 
   const heading = el('h1', {}, adventure.title);
+  // What is left to do with the story once it has ended.
+  const fromStart = el('a', { class: 'btn', href: storyUrl(id, 0), hidden: true }, t('soFar.beginning'));
   const head = el('div', { class: 'page-head' },
     el('div', {},
       heading,
@@ -128,6 +120,7 @@ export async function feedView(app, id) {
         el('span', {}, t('adventures.hostedBy', { name: adventure.host.username })),
         status)),
     el('div', { class: 'actions' },
+      fromStart,
       el('a', { class: 'btn', href: `#/adventures/${id}/codex` }, t('codex.open')),
       el('a', { class: 'btn', href: `#/adventures/${id}` }, t('feed.details'))));
 
@@ -351,8 +344,6 @@ export function storyPanel(adventure, tell = () => {}) {
   let drawn = 0;
   /** Drawing a slice: nothing in it is news. */
   let drawing = false;
-  /** Rounds are loaded one request of the reader after the other. */
-  let loads = Promise.resolve();
   let loadingMore = false;
 
   const placeholder = el('p', { class: 'muted story-placeholder' });
@@ -952,12 +943,6 @@ export function storyPanel(adventure, tell = () => {}) {
     more.textContent = earliest() === 1 ? t('story.earlierOpening') : t('story.earlier', { first: nextStep(), last: earliest() - 1 });
   }
 
-  function inTurn(work) {
-    const run = loads.then(work);
-    loads = run.catch(() => {});
-    return run;
-  }
-
   function addSlice(slice) {
     const part = { firstRound: slice.firstRound, lastRound: slice.lastRound, story: storyPanel({ id: adventure.id, role: adventure.role, state: 'active', past: true }) };
     part.story.show(slice, 'active');
@@ -968,69 +953,37 @@ export function storyPanel(adventure, tell = () => {}) {
     earlier.unshift(part);
   }
 
-  /**
-   * Loads the rounds from `round` on that are missing and puts them above the ones shown, while the text on the screen stays where it is.
-   * Resolves to the rounds that came, { first, last }, or to null when there was nothing to load or the story was drawn anew meanwhile. When an
-   * answer fails, the rounds after it are kept.
-   */
-  async function loadFrom(round) {
-    const now = drawn;
-    const last = earliest() - 1;
-    const slices = [];
-    let failure = null;
-    let before = earliest();
-    while (before > round && !failure) {
-      const asked = [];
-      for (; before > round && asked.length < SLICES_AT_ONCE; before -= ROUNDS_PER_SLICE) {
-        asked.push(api('GET', `/api/adventures/${adventure.id}/story?before=${before}&count=${Math.min(ROUNDS_PER_SLICE, before - round)}`));
-      }
-      for (const answer of await Promise.allSettled(asked)) {
-        if (answer.status === 'rejected') failure ??= answer.reason;
-        else if (!failure) slices.push(answer.value);
-      }
-      if (now !== drawn) return null;
-    }
-    if (slices.length > 0) {
-      const anchor = shownTurn(last + 1);
-      slices.forEach(addSlice);
-      holdStill(anchor.article, renderEarlier);
-    }
-    if (failure) throw failure;
-    return slices.length > 0 ? { first: earliest(), last } : null;
-  }
-
   function tellAbove({ first, last }) {
-    if (first < last) tell(t('story.earlierShown', { first, last }));
-    else tell(first === 0 ? t('story.earlierShownOpening') : t('story.earlierShownRound', { round: first }));
+    // Only the opening ever comes alone.
+    tell(first < last ? t('story.earlierShown', { first, last }) : t('story.earlierShownOpening'));
   }
 
-  /** "Show rounds …": a few more above, and the keyboard's focus goes to the round that was the first until then. */
+  /**
+   * "Show rounds …": a few more come in above, while the text on the screen stays where it is, and the keyboard's focus goes to the round that was the first
+   * until then.
+   */
   async function showMore() {
     if (loadingMore) return;
     loadingMore = true;
-    const [now, first] = [drawn, nextStep()];
+    const [now, first, last] = [drawn, nextStep(), earliest() - 1];
     more.textContent = t('common.loading');
     let failure = null;
     try {
-      const came = await inTurn(() => (now === drawn ? loadFrom(first) : null));
-      if (came) {
-        if (document.activeElement === more) shownTurn(came.last + 1).heading.focus({ preventScroll: true });
-        tellAbove(came);
+      const slice = await api('GET', `/api/adventures/${adventure.id}/story?before=${last + 1}&count=${last + 1 - first}`);
+      // Not into a story that was drawn anew meanwhile.
+      if (now === drawn) {
+        const below = shownTurn(last + 1);
+        addSlice(slice);
+        holdStill(below.article, renderEarlier);
+        if (document.activeElement === more) below.heading.focus({ preventScroll: true });
+        tellAbove({ first, last });
       }
     } catch (error) {
-      failure = message('error', errorText(error.code));
+      if (now === drawn) failure = message('error', errorText(error.code));
     }
     loadingMore = false;
     renderEarlier();
     if (failure) moreErrors.replaceChildren(failure);
-  }
-
-  /** Shows the story from `round` on without a gap, then goes there with `goTo(turn)`; where that says no, the reader is told what is above now. */
-  async function showFrom(round, goTo) {
-    const now = drawn;
-    const came = await inTurn(() => (now === drawn ? loadFrom(round) : null));
-    const turn = now === drawn ? shownTurn(round) : null;
-    if (turn && !goTo(turn) && came) tellAbove(came);
   }
 
   /** What a character did in a round, once its DM turn has started: its text, or undefined when it held back or the round is not shown. */
@@ -1048,7 +1001,7 @@ export function storyPanel(adventure, tell = () => {}) {
   }
 
   refresh();
-  return { node, list, handle, show, showFrom, setEditWindow, newest, turnOf, actionIn, rounds: () => turns.size, earlierRounds, stop };
+  return { node, list, handle, show, setEditWindow, newest, turnOf, actionIn, rounds: () => turns.size, earlierRounds, stop };
 }
 
 /**

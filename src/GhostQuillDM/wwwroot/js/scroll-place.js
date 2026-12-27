@@ -68,10 +68,10 @@ export function keepPlace() {
   shown = null;
 }
 
-/** The page of the current address is on the screen. Returns where the user was on it: at its top, if they have not been there. */
+/** The page of the current address is on the screen. Returns where the user was on it, or null if they have not been there. */
 export function placeHere() {
   shown = mark();
-  return places.get(shown) ?? 0;
+  return places.get(shown) ?? null;
 }
 
 /**

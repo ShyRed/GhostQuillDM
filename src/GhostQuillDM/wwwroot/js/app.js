@@ -159,7 +159,7 @@ function focusStart(view, navigated, first) {
 
 /**
  * Shows the current route's screen; `navigated`: another screen than before, so the keyboard and screen readers start at its beginning
- * ({@link focusStart}), and the user is where they were on it, if they have been there, else at its top.
+ * ({@link focusStart}), and the user is where they were on it, if they have been there, else at its top, or at `startsAt`, the part its address names.
  */
 async function render(navigated = false) {
   const seq = ++renderSeq;
@@ -212,15 +212,18 @@ async function render(navigated = false) {
   shownFor = here;
   if (view.area) markNav();
   view.shown?.();
-  const place = isPage ? placeHere() : 0;
+  const place = isPage ? placeHere() : null;
   const anew = navigated || seq === 1;
-  if (anew) window.scrollTo(0, 0);
+  if (anew) {
+    window.scrollTo(0, 0);
+    view.startsAt?.scrollIntoView();
+  }
   focusStart(view, navigated === true, seq === 1);
   const said = next;
   next = null;
   if (said?.me && app.me && isSame(said.me, app.me)) announce(said.text);
-  // After the focus, as the browser scrolls to a field that gets it.
-  if (anew && !view.opensAtTop && place > 0) returnTo(place, main);
+  // After the focus, as the browser scrolls to a field that gets it. Who was at the top comes back to the top.
+  if (anew && !view.opensAtTop && place !== null && (place > 0 || window.scrollY > 0)) returnTo(place, main);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { el, message } from './dom.js';
 import { chapterRounds, errorText, t } from './i18n.js';
+import { storyUrl } from './story-rounds.js';
 
 // With fewer rounds above the page's own, the story's button for earlier rounds is enough.
 const MANY_ROUNDS = 10;
@@ -9,11 +10,10 @@ const REFRESH_MS = 150;
 
 /**
  * "The story so far" (docs/spec.md §8): a folded card above the newest rounds with the synopsis and the story's contents, every chapter with its
- * summary, loaded when it is opened. Until the chapters have pages of their own (ADR-0032), each entry shows the rounds from its first on in the
- * page: `showFrom(round)` loads them and goes there. It is there once a chapter has closed or many rounds are above the ones shown;
- * `change(change)` makes a change to it while the page is open.
+ * summary, loaded when it is opened. Each entry leads to its chapter's reading page (views/reading.js). It is there once a chapter has closed or many
+ * rounds are above the ones shown; `change(change)` makes a change to it while the page is open.
  */
-export function storySoFar(adventureId, { showFrom, change }) {
+export function storySoFar(adventureId, { change }) {
   const summary = el('summary');
   const body = el('div');
   const details = el('details', {}, summary, body);
@@ -33,23 +33,6 @@ export function storySoFar(adventureId, { showFrom, change }) {
     return t(closed.length === 1 ? 'soFar.chapter' : 'soFar.chapters', { count: closed.length, last });
   }
 
-  /** A button that goes to `round`; what goes wrong is said below it. */
-  function readFrom(round, label) {
-    const problem = el('div');
-    const button = el('button', { type: 'button', class: 'btn btn-small' }, label);
-    button.addEventListener('click', async () => {
-      problem.replaceChildren();
-      button.textContent = t('common.loading');
-      try {
-        await showFrom(round);
-      } catch (error) {
-        problem.replaceChildren(message('error', errorText(error.code)));
-      }
-      button.textContent = label;
-    });
-    return [button, problem];
-  }
-
   function name({ number, closed }) {
     if (number == null) return null;
     return el('strong', {}, closed ? t('codex.chapter', { number }) : t('soFar.now', { number }));
@@ -66,11 +49,11 @@ export function storySoFar(adventureId, { showFrom, change }) {
       const summaries = new Map(codex.chapters.map((c) => [c.firstRound, c.summary]));
       body.replaceChildren(
         codex.synopsis ? el('p', { class: 'so-far-synopsis' }, codex.synopsis.text) : '',
-        ...readFrom(0, t('soFar.beginning')),
+        el('a', { class: 'btn btn-small', href: storyUrl(adventureId, 0) }, t('soFar.beginning')),
         el('ul', { class: 'so-far-chapters' }, story.chapters.toReversed().map((c) => el('li', {},
-          el('p', { class: 'so-far-chapter' }, name(c), ' ', el('span', { class: 'muted' }, chapterRounds(c.firstRound, c.lastRound))),
-          c.closed && summaries.get(c.firstRound) ? el('p', { class: 'so-far-summary' }, summaries.get(c.firstRound)) : null,
-          readFrom(c.firstRound, c.firstRound === 0 ? t('soFar.fromOpening') : t('soFar.from', { round: c.firstRound }))))));
+          el('a', { class: 'so-far-chapter', href: storyUrl(adventureId, c.firstRound) },
+            name(c), ' ', el('span', {}, chapterRounds(c.firstRound, c.lastRound))),
+          c.closed && summaries.get(c.firstRound) ? el('p', { class: 'so-far-summary' }, summaries.get(c.firstRound)) : null))));
     } catch (error) {
       if (now === asked) body.replaceChildren(message('error', errorText(error.code)));
     }

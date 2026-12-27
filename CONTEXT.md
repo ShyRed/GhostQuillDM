@@ -239,11 +239,15 @@ The stored feed events of a run of rounds, without the OOC chat and without atte
 _Avoid_: Page, chunk, excerpt
 
 **Playing page**:
-The page of an adventure where the host and players play: the newest rounds, the current round's panel with the action box, and the OOC chat. Earlier rounds are added to it on request.
+The page of an adventure where the host and players play: the newest rounds, the current round's panel with the action box, and the OOC chat. A few earlier rounds at a time are added to it on request.
 _Avoid_: Feed page, chat
 
+**Reading page**:
+The page of one chapter, to be read and nothing else: its rounds as the playing page shows them, without the action box, the OOC chat and anything live. Its address names one of the chapter's rounds, never the chapter, so it leads to the same scene also after a rebuild has closed the chapters differently.
+_Avoid_: Chapter page, archive, story page
+
 **The story so far**:
-The folded card on the playing page with the synopsis and the list of chapters, from which a reader gets to every earlier round.
+The folded card on the playing page with the synopsis and the list of chapters, each leading to its reading page.
 
 **Command**:
 One change to an adventure, handled strictly one after another with the adventure's other commands. Changes to a user (locking, deleting) are not commands of the adventures they play in.

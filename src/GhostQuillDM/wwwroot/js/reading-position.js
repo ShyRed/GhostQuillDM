@@ -161,10 +161,6 @@ export function readingPosition({ story, phase }) {
       announced = newest?.state === 'here' ? newest.round : (newest?.round ?? 0) - 1;
       update();
     },
-    goTo(turn) {
-      goTo(turn);
-      updateSoon();
-    },
     /** The stream brought an event, and it is shown. */
     event(type, data) {
       if (open && type === 'dm_turn' && data.round > announced) {

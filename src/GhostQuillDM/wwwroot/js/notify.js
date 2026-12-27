@@ -120,11 +120,14 @@ function remembered(before, list) {
   return list.map((item) => (item.state === 'paused' && known.has(item.id) ? { ...item, turn: known.get(item.id).turn } : item));
 }
 
-/** What this tab shows while it is focused and visible: 'list', an adventure id (its page, feed or a character), or null. */
+/**
+ * What this tab shows while it is focused and visible: 'list', an adventure id (its page, feed or a character), or null. A reading page shows none: whoever
+ * reads an old chapter does not see a new DM turn.
+ */
 function showing() {
   if (document.visibilityState !== 'visible' || !document.hasFocus()) return null;
   if (/^#?\/?$/.test(location.hash)) return 'list';
-  const match = /^#\/adventures\/(\d+)(\/|$)/.exec(location.hash);
+  const match = /^#\/adventures\/(\d+)(?!\/story\/)(\/|$)/.exec(location.hash);
   return match ? Number(match[1]) : null;
 }
 

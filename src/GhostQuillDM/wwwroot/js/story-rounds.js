@@ -7,6 +7,9 @@ import { el, message } from './dom.js';
 import { errorText, formatTime, plural, t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 
+/** The address of the reading page that shows round `round` (views/reading.js). */
+export const storyUrl = (adventureId, round) => `#/adventures/${adventureId}/story/${round}`;
+
 /** A roll's modifier with its sign, a zero included (+0), and a real minus sign. */
 export const modifier = (n) => (n < 0 ? `−${-n}` : `+${n}`);
 
