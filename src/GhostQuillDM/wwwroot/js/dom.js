@@ -232,13 +232,20 @@ export function keptParts() {
   };
 }
 
+/** Whether `node` stands still by itself while the page is scrolled, as the chat does beside the story on a wide screen. */
+function standsStill(node) {
+  for (let n = node; n && n !== document.body; n = n.parentElement) if (/sticky|fixed/.test(getComputedStyle(n).position)) return true;
+  return false;
+}
+
 /**
  * Changes the page around the box the user is writing in: that stays where it is on the screen, unless it goes away with the change. Only one that they see:
- * who has left it behind to read elsewhere on the page is not moved for its sake.
+ * who has left it behind to read elsewhere on the page is not moved for its sake. With one that does not go along with the page there is nothing to make up
+ * for, and the browser keeps the page still as it does for who writes nowhere.
  */
 export function holdWriting(change) {
   const box = document.activeElement;
-  if (box?.tagName !== 'TEXTAREA' || !box.isConnected) {
+  if (box?.tagName !== 'TEXTAREA' || !box.isConnected || standsStill(box)) {
     change();
     return;
   }

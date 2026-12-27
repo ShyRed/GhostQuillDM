@@ -53,6 +53,9 @@ const unsentWords = (newer = () => 'unsentBack') => (state) => {
 /** A text as the server keeps it. */
 const cleaned = (text) => text.replace(/[\u202A-\u202E\u2066-\u2069]/g, '').replace(/\r\n?/g, '\n').trim();
 
+/** Puts what the page has to say into its `place`, or takes it away: also above a box somebody writes in, which does not move for it. */
+const put = (place, ...nodes) => holdWriting(() => place.replaceChildren(...nodes));
+
 /** Puts `text` into a box, unless it is there: that would take the cursor to its end. */
 function fill(area, text) {
   if (area.value !== text) area.value = text;
@@ -78,7 +81,7 @@ export async function feedView(app, id) {
   let left = false;
   const story = storyPanel(adventure, (text) => { if (!left) announce(text); }, {
     wrote: (round, attempt) => {
-      position.knows(round, attempt);
+      if (attempt) position.knows(round, attempt);
       phase.wrote(round, attempt);
     },
     dismiss: (round) => {
@@ -188,14 +191,14 @@ export async function feedView(app, id) {
       bar.event(type, data);
     },
     failed(text, gone) {
-      holdWriting(() => errors.replaceChildren(message('error', text)));
+      put(errors, message('error', text));
       chat.disable();
       if (!gone) return;
       dropDrafts(`${id}/`);
       position.end();
     },
     info(text) {
-      holdWriting(() => errors.replaceChildren(text ? message('info', text) : ''));
+      put(errors, text ? message('info', text) : '');
     },
   });
 
@@ -361,8 +364,8 @@ function feedConnection(app, id, through, on) {
  * a story of its own: they are over, so of the stream only late events reach them (a turn's mechanics can be applied long after it).
  *
  * The slice says how far the user has read (#146), `setRead()` how far by now: a line stands above their first unread round, with the way to the rounds
- * they have skipped, and the round whose DM turn was written again since says so. `wrote(round, attempt)` is called when they have written a round's DM
- * turn themselves, `dismiss(round)` when they give up the unread rounds up to that one.
+ * they have skipped, and the round whose DM turn was written again since says so. `wrote(round, attempt)` is called when they write a round's DM
+ * turn themselves, without the attempt when it is sent and with it, or null, when it was answered; `dismiss(round)` when they give up the unread rounds up to that one.
  */
 export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismiss = () => {} } = {}) {
   const isHost = adventure.role === 'host';
@@ -720,7 +723,7 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
       // The dm_turn_regenerating event and the new version's live text follow through the stream, as for everyone.
       await api('POST', `/api/adventures/${adventure.id}/turn/regenerate`, { round: turn.round });
     } catch (error) {
-      turn.note.replaceChildren(message('error', errorText(error.code)));
+      put(turn.note, message('error', errorText(error.code)));
     }
   }
 
@@ -788,9 +791,14 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
       errors.replaceChildren();
       try {
         const saved = await draft.save(async ({ attempt, text: typed }) => {
-          const answer = await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt, text: typed });
-          ownAttempt = answer?.editWindow?.attempt ?? null;
-          if (ownAttempt !== null) wrote(turn.round, ownAttempt);
+          wrote(turn.round);
+          let stored = null;
+          try {
+            const answer = await api('PUT', `/api/adventures/${adventure.id}/turn`, { round: turn.round, attempt, text: typed });
+            stored = ownAttempt = answer?.editWindow?.attempt ?? null;
+          } finally {
+            wrote(turn.round, stored);
+          }
           return { attempt: ownAttempt ?? attempt, text: typed };
         });
         // The edited version arrives through the stream as a dm_turn event, for everyone alike.
@@ -851,6 +859,7 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
     turn.body.classList.remove('streaming');
     if (turn.editing) return;
     turn.editor = null;
+    turn.body.style.minHeight = '';
     rounds.showTurn(turn);
   }
 
@@ -918,6 +927,8 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
       if (turn.regenerating !== null) turn.note.replaceChildren(el('p', { class: 'story-preparing', role: 'status' }, t('story.regenerating')));
       else turn.note.replaceChildren();
     }
+    // The version before goes with the first word of the new one, but not its room: what stands below would come up and go down again.
+    if (turn.settled) turn.body.style.minHeight = `${turn.body.getBoundingClientRect().height}px`;
     turn.attempt = data.attempt;
     turn.settled = false;
     turn.text = text;
@@ -1137,7 +1148,7 @@ export function storyPanel(adventure, tell = () => {}, { wrote = () => {}, dismi
     }
     loadingMore = false;
     renderEarlier();
-    if (failure) moreErrors.replaceChildren(failure);
+    if (failure) put(moreErrors, failure);
   }
 
   /** Every round on the page, the earliest first. */
@@ -1259,11 +1270,14 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   let justAsked = null;
   /** The action is on its way to the server. */
   let sending = false;
-  /** The turn before as the round's view last had it, { round, attempt }; the version of it the user wrote themselves; and whether it changed while they wrote. */
+  /** The turn before as the view of round `of` last had it, { of, round, attempt }; the version of it the user wrote themselves, { round, attempt }, without
+   * the attempt while that is on its way; whether it changed while they were writing their action; and whether the DM was writing it again. */
   let answered = null;
   let own = null;
   let isAnother = false;
   let waited = false;
+  /** The turn changed while an edit of the user's own was on its way: only its answer says whether it was that. */
+  let isUnsure = false;
   /** The form of the round's shorter version: { round, form, draft, known }, `known` being the version it stands on. */
   let shorter = null;
   /** Unsaved shorter versions of rounds that are over: their key → the node that shows it, or null while the server is asked whether it has it. */
@@ -1316,13 +1330,16 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     const isWriting = canWrite && (dirty() || form.contains(document.activeElement));
     const isTold = [];
     if (waited && !waits() && isWriting && playing()) isTold.push(t('phase.sendAgain'));
-    if (isNext || round.myAction || !canWrite) isAnother = false;
+    if (isNext || round.myAction || !canWrite) isAnother = isUnsure = false;
     else if (hasChanged && isWriting && !(own?.round === turn.round && own.attempt === turn.attempt)) {
-      isAnother = true;
-      isTold.push(t('phase.turnChanged'));
+      if (own?.round === turn.round && own.attempt === undefined) isUnsure = true;
+      else {
+        isAnother = true;
+        isTold.push(t('phase.turnChanged'));
+      }
     }
     waited = waits();
-    // While the turn is written again it is not said which version there is.
+    // A final turn has no window, and does not change.
     if (turn || isNext) answered = turn && { of: round.round, round: turn.round, attempt: turn.attempt };
     turnNote.textContent = waits() ? t('phase.sendWaits') : t('phase.turnChanged');
     turnNote.hidden = !(waits() || isAnother);
@@ -1493,7 +1510,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     async function send() {
       if (save.disabled || !round) return;
       save.disabled = true;
-      condensedErrors.replaceChildren();
+      put(condensedErrors);
       try {
         const saved = await draft.save(async (values) => {
           const answer = await api('PUT', `/api/adventures/${id}/action/condensed`, { round: editor.round, text: values.text });
@@ -1503,12 +1520,12 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
         if (stopped) return;
         save.disabled = false;
         render();
-        if (saved && round.phase === 'players') condensedErrors.replaceChildren(message('success', t('phase.condensed.saved')));
+        if (saved && round.phase === 'players') put(condensedErrors, message('success', t('phase.condensed.saved')));
       } catch (error) {
         const problem = error.code === 'condensed_too_long' && error.limit != null
           ? t('phase.condensed.tooLong', { limit: error.limit })
           : errorText(error.code);
-        condensedErrors.replaceChildren(message('error', problem));
+        put(condensedErrors, message('error', problem));
         refreshSoon();
       } finally {
         save.disabled = false;
@@ -1628,7 +1645,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   function renderChecks(canAct) {
     const checks = canAct ? round.myChecks ?? [] : [];
     checksBox.hidden = checks.length === 0;
-    if (checksBox.hidden) checksErrors.replaceChildren();
+    if (checksBox.hidden) put(checksErrors);
     checksList.replaceChildren(...checks.map((check) => {
       const asked = t('phase.checks.asked', { attribute: check.attribute, difficulty: check.difficulty });
       if (check.roll) {
@@ -1647,14 +1664,14 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
 
   async function sendRoll(check, button) {
     button.disabled = true;
-    checksErrors.replaceChildren();
+    put(checksErrors);
     try {
       round = await api('POST', `/api/adventures/${id}/roll`, { round: round.round, check: check.id });
       render();
       const rolled = round.myChecks?.find((c) => c.id === check.id && c.roll);
       if (rolled) announce(rollText(rolled), node);
     } catch (error) {
-      checksErrors.replaceChildren(message('error', errorText(error.code)));
+      put(checksErrors, message('error', errorText(error.code)));
       button.disabled = false;
       refreshSoon();
     }
@@ -1682,12 +1699,12 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       outActions.replaceChildren(
         el('small', { class: 'hint' }, t('characters.letDieHint')),
         confirmButton(t('characters.letDie'), t('characters.letDieConfirm', { name: mine?.name ?? '' }), async () => {
-          errors.replaceChildren();
+          put(errors);
           try {
             await api('POST', `/api/adventures/${id}/characters/${round.myCharacterId}/die`, { confirm: true });
             await refresh();
           } catch (error) {
-            errors.replaceChildren(message('error', errorText(error.code)));
+            put(errors, message('error', errorText(error.code)));
           }
         }));
     } else if (out === 'dead') {
@@ -1712,7 +1729,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     onRound(round);
     // Notes about the previous round or phase (e.g. "saved") no longer apply.
     const shown = round ? `${round.roundId}:${round.phase}` : '';
-    if (shown !== lastShown) errors.replaceChildren();
+    if (shown !== lastShown) put(errors);
     lastShown = shown;
     if (state === 'finished') {
       renderFinished();
@@ -1774,7 +1791,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       if (!stopped) render();
     } catch (error) {
       if (stopped) return;
-      errors.replaceChildren(message('error', errorText(error.code)));
+      put(errors, message('error', errorText(error.code)));
       if (state === 'finished') {
         unanswered = true;
         render();
@@ -1800,7 +1817,7 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
     if (justAsked !== null) return;
     sending = true;
     updateSubmit();
-    errors.replaceChildren();
+    put(errors);
     try {
       const saved = await actionDraft.save(async (values, version) => {
         // For the round the page had when it was checked, whatever it hears of meanwhile.
@@ -1812,11 +1829,11 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       sending = false;
       render();
       if (saved) {
-        if (round.phase === 'players') errors.replaceChildren(message('success', t('phase.saved')));
-        condensedErrors.replaceChildren();
+        if (round.phase === 'players') put(errors, message('success', t('phase.saved')));
+        put(condensedErrors);
       }
     } catch (error) {
-      errors.replaceChildren(message('error', errorText(error.code)));
+      put(errors, message('error', errorText(error.code)));
       refreshSoon();
     } finally {
       sending = false;
@@ -1851,13 +1868,13 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
   });
   force.addEventListener('click', async () => {
     force.disabled = true;
-    errors.replaceChildren();
+    put(errors);
     try {
       // Names the round shown, so a stale page cannot start the next round before anyone could act in it.
       round = await api('POST', `/api/adventures/${id}/turn`, { round: round.round });
       render();
     } catch (error) {
-      errors.replaceChildren(message('error', errorText(error.code)));
+      put(errors, message('error', errorText(error.code)));
       force.disabled = false;
       refreshSoon();
     }
@@ -1877,11 +1894,17 @@ export function phasePanel(adventure, onRound, actionIn = () => undefined) {
       form.scrollIntoView({ block: 'start' });
       text.focus({ preventScroll: true });
     },
-    /** The user has written this version of a round's DM turn themselves: it is no news to them. */
+    /**
+     * The user writes a round's DM turn themselves: that is no news to them. Told without the `attempt` when it is sent, and with it once it is stored, or null
+     * if it was refused.
+     */
     wrote(of, attempt) {
-      own = { round: of, attempt };
-      if (!isAnother || answered?.round !== of || answered.attempt !== attempt) return;
-      isAnother = false;
+      own = attempt === null ? null : { round: of, attempt };
+      if (attempt === undefined || !isUnsure) return;
+      isUnsure = false;
+      if (answered?.attempt === attempt) return;
+      isAnother = true;
+      announce(t('phase.turnChanged'), node);
       render();
     },
     setState(next) {
@@ -1945,10 +1968,10 @@ export function partyPanel(app, adventure) {
       holdWriting(() => {
         node.hidden = characters.length === 0;
         list.replaceChildren(...characters.map(row));
-        errors.replaceChildren();
+        put(errors);
       });
     } catch (error) {
-      if (!stopped) holdWriting(() => errors.replaceChildren(message('error', errorText(error.code))));
+      if (!stopped) put(errors, message('error', errorText(error.code)));
     }
   }
 
@@ -2029,7 +2052,7 @@ function oocPanel(app, adventure) {
   function dropSent() {
     if (send.disabled || input.value.trim() === '' || !mine.some((m) => m.id > began && m.text === cleaned(input.value))) return false;
     draft.clear();
-    errors.replaceChildren();
+    put(errors);
     showOver();
     return true;
   }
@@ -2065,7 +2088,7 @@ function oocPanel(app, adventure) {
     keptBox.replaceChildren(...(kept ? [kept.node] : []));
     tellNote(`${id}/ooc over`, keptBox, kept ? says : null);
     if (!kept) return;
-    errors.replaceChildren();
+    put(errors);
     if (writing && (focusLost() || document.activeElement === input)) kept.focus(boxTop);
     writing = false;
   }
@@ -2166,7 +2189,7 @@ function oocPanel(app, adventure) {
   async function submit() {
     if (input.value.trim() === '' || send.disabled) return;
     send.disabled = true;
-    errors.replaceChildren();
+    put(errors);
     try {
       // The message comes back through the stream, like everyone else's.
       await draft.save(async ({ text }) => {
@@ -2180,7 +2203,7 @@ function oocPanel(app, adventure) {
       });
     } catch (error) {
       send.disabled = input.disabled;
-      if (!dropSent()) errors.replaceChildren(message('error', errorText(error.code)));
+      if (!dropSent()) put(errors, message('error', errorText(error.code)));
     } finally {
       send.disabled = input.disabled;
       // Not away from where the user went on meanwhile.

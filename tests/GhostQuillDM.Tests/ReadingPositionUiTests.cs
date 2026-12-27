@@ -752,6 +752,34 @@ public sealed class ReadingPositionUiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Rounds_at_the_end_of_the_gap_that_were_on_a_page_are_taken_off_it_by_the_page_too()
+    {
+        Told(1, 30, (0, 11));
+        await HasRead(5);
+        var tab = Open(Feed, before: """
+            globalThis.isLate = true;
+            globalThis.reports = [];
+            const real = fetch;
+            globalThis.fetch = (url, init) => { if (!url.endsWith('/read')) return real(url, init); reports.push(init.body); return isLate ? new Promise(() => {}) : real(url, init); };
+            """);
+        // This page had rounds 21 to 30, and the server has not heard of it when another device, with the gap 6 to 30, was at round 31.
+        tab.Run("readTo(30);");
+        Told(31, 40);
+        await HasReadOnlyThe(31, 31);
+        tab.Hash = "#/account";
+        tab.Hash = Feed;
+        tab.Heard();
+        Assert.Contains("Read on from round 6", tab.Page);
+
+        tab.Run("isLate = false;");
+        tab.Press("Dismiss");
+
+        // The gap the page knows ends where that page began.
+        Assert.Equal("20", tab.Run("return JSON.parse(reports.at(-1)).dismissed;"));
+        Assert.Null((await PositionAndVersion())!.Gap);
+    }
+
+    [Fact]
     public async Task What_was_read_without_a_connection_counts_though_the_newest_rounds_came_after_it()
     {
         Told(1, 40, (0, 11));

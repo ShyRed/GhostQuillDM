@@ -61,6 +61,7 @@ public sealed class StoryPanelTests : IDisposable
           getBoundingClientRect() { return { top: 0, bottom: 0, height: 0 }; }
           addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
           dispatch(type) { for (const listener of this.listeners[type] ?? []) listener({ preventDefault() {} }); }
+          get parentElement() { return this.parentNode instanceof Element ? this.parentNode : null; }
           get childElementCount() { return this.childNodes.filter((c) => c instanceof Element).length; }
           closest(selector) {
             for (let n = this; n; n = n.parentNode) if (n instanceof Element && n.classes.has(selector.slice(1))) return n;
@@ -70,6 +71,7 @@ public sealed class StoryPanelTests : IDisposable
           focus() {}
         }
         globalThis.Node = Node;
+        globalThis.getComputedStyle = () => ({ position: 'static' });
         globalThis.document = { createElement: (tag) => new Element(tag), createTextNode: (data) => new Text(data) };
         document.documentElement = new Element('html');
         document.body = new Element('body');

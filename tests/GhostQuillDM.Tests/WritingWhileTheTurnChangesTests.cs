@@ -54,12 +54,18 @@ public sealed class WritingWhileTheTurnChangesTests : IAsyncLifetime
     /// A stand-in for the layout: everything stands below each other, a box is 100 px high, and each letter that can be seen takes a pixel. The header is 100 px high.
     /// </summary>
     private const string Layout = """
-        const heightOf = (node) => (node instanceof Text ? node.data.length : node.hidden || isFolded(node) ? 0 : node.tag === 'textarea' ? 100 : node.childNodes.reduce((sum, c) => sum + heightOf(c), 0));
+        globalThis.wide = false;
+        const chatOf = (node) => { let n = node; while (n && !n.classes?.has('ooc')) n = n.parentNode; return n; };
+        globalThis.getComputedStyle = (node) => ({ position: wide && node.classes.has('ooc') ? 'sticky' : 'static' });
+        const heightOf = (node) => (node instanceof Text ? node.data.length : node.hidden || isFolded(node) ? 0 : node.tag === 'textarea' ? 100
+          : Math.max(parseFloat(node.style.minHeight) || 0, node.childNodes.reduce((sum, c) => sum + heightOf(c), 0)));
         const topOf = (node) => { let y = 0; for (let n = node; n.parentNode; n = n.parentNode) for (const c of n.parentNode.childNodes) { if (c === n) break; y += heightOf(c); } return y; };
         Element.prototype.getBoundingClientRect = function () {
           if (this.classes.has('topbar')) return { top: 0, bottom: 100, height: 100 };
           if (!this.isConnected || !shown(this)) return { top: 0, bottom: 0, height: 0 };
-          const [top, height] = [topOf(this) - scrollY, heightOf(this)];
+          // On a wide screen the chat stands beside the story and does not go along with it.
+          const beside = wide && chatOf(this);
+          const [top, height] = [beside ? 300 + topOf(this) - topOf(beside) : topOf(this) - scrollY, heightOf(this)];
           return { top, bottom: top + height, height };
         };
         """;
@@ -209,6 +215,73 @@ public sealed class WritingWhileTheTurnChangesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Beside_a_chat_that_stands_still_by_itself_the_page_is_the_browsers_to_keep()
+    {
+        var tab = Open(_table.Bob);
+        // Nothing of this turn is new to them later on: a label would be held by its own.
+        tab.Run("scrollY = 0; fire('scroll'); wide = true;");
+        Write(tab, "Back in a minute", "text");
+        tab.Run("""
+            scrollY = 40;
+            globalThis.switched = 0;
+            for (const { style } of [document.documentElement, document.body]) {
+              let now = '';
+              Object.defineProperty(style, 'overflowAnchor', { get: () => now, set: (value) => { now = value; if (value === 'none') switched++; } });
+            }
+            """);
+
+        // Somebody joins, a message comes, and the round is asked for again.
+        (await _table.Alice.PostAsJsonAsync($"/api/adventures/{_table.Id}/ooc", new { text = "Shall we wait for Ivo?" })).EnsureSuccessStatusCode();
+        var written = await RewriteAsync();
+        Hear(tab);
+        await FinishAsync(written);
+        tab.Receive([("dm_turn_failed", $$"""{"roundId":{{_app.Scalar("SELECT id FROM rounds WHERE number = 0")}},"round":0,"attempt":2,"error":"timeout","regeneration":true,"at":"2026-12-01T00:00:00Z"}""", 100_001)]);
+
+        Assert.Contains("Shall we wait for Ivo?", tab.Page);
+        Assert.Contains("so this version stays.", tab.Page);
+        Assert.Equal("0 40", tab.Run("return [switched, scrollY].join(' ');"));
+    }
+
+    [Theory]
+    [InlineData(Action, "press('Submit action');", "Your action is saved.")]
+    [InlineData(Action, "offline = true; press('Submit action');", "The server cannot be reached")]
+    [InlineData(Action, "offline = true; streams.at(-1).handlers.turn_deadline({ data: '{\"seconds\":3600,\"at\":\"2026-12-01T00:00:00Z\"}', lastEventId: '100001' }); passSecond();", "The server cannot be reached")]
+    [InlineData("text", "offline = true; press('Send');", "The server cannot be reached")]
+    public void What_the_page_says_above_the_box_does_not_move_it(string name, string does, string says)
+    {
+        var tab = Write(Open(_table.Bob), "I bar the door.", name);
+
+        tab.Run(does);
+
+        Assert.Contains(says, tab.Page);
+        Assert.Equal(Untouched, Box(tab));
+        // Nor does it when that goes again.
+        tab.Run("offline = false;");
+        tab.Type(name, "I bar the door, and wait.");
+        tab.Run($"press({(name == Action ? "pressable('Submit action').length ? 'Submit action' : 'Save changes'" : "'Send'")});");
+        Assert.Equal(Untouched, Box(tab));
+    }
+
+    [Fact]
+    public async Task While_it_is_written_again_the_turn_keeps_the_room_it_had()
+    {
+        const string height = "return document.body.querySelector('.turn-body').getBoundingClientRect().height;";
+        (await _table.EditTurn(0, "The tide turns, and it takes the bridge, the boats and the lower road with it.")).EnsureSuccessStatusCode();
+        var tab = Open(_table.Bob);
+        var before = tab.Run(height);
+        var written = await RewriteAsync("It ebbs.");
+        Hear(tab);
+
+        tab.Run($$"""streams.at(-1).handlers.dm_turn_delta({ data: JSON.stringify({ roundId: {{_app.Scalar("SELECT id FROM rounds WHERE number = 0")}}, round: 0, attempt: 3, text: 'It ' }), lastEventId: '' });""");
+        Assert.DoesNotContain("the lower road with it.", tab.Page);
+        Assert.Equal(before, tab.Run(height));
+
+        await FinishAsync(written);
+        Hear(tab);
+        Assert.Equal("8", tab.Run(height));
+    }
+
+    [Fact]
     public async Task The_hosts_editor_stays_where_it_is_when_something_changes_above_it()
     {
         var tab = Open(_table.Alice);
@@ -260,7 +333,7 @@ public sealed class WritingWhileTheTurnChangesTests : IAsyncLifetime
         Assert.Equal("1", Sent(tab));
         Assert.Contains("The DM is rewriting the last turn.", tab.Page);
         Assert.Equal("I bar the door.", tab.Value(Action));
-        Assert.Equal("true true", tab.Run("return [document.activeElement === box, shown(box)].join(' ');"));
+        Assert.Equal(Untouched, Box(tab));
         await FinishAsync(written);
         Hear(tab);
         tab.Press(Submit);
@@ -373,6 +446,33 @@ public sealed class WritingWhileTheTurnChangesTests : IAsyncLifetime
 
         Assert.Contains("it takes the bridge.", tab.Page);
         Assert.DoesNotContain(Rewritten, tab.Page);
+    }
+
+    [Theory]
+    [InlineData(200)]
+    [InlineData(409)]
+    public async Task Nor_when_the_page_hears_of_the_edit_before_it_was_answered(int status)
+    {
+        var tab = Write(Open(_table.Alice), "Corin waits.");
+        tab.Press("Edit").Type("turn-edit-0", "The tide turns, and it takes the bridge.").Heard();
+        // The server stores the edit and its answer takes its time; or it was somebody else's, and this one is refused.
+        tab.Run($$"""
+            const real = fetch;
+            globalThis.fetch = async (url, init) => {
+              const answer = await real(url, init);
+              if (!url.endsWith('/turn')) return answer;
+              await new Promise((resolve) => { globalThis.answer = resolve; });
+              return {{status}} === 200 ? answer : { status: {{status}}, ok: false, headers: { get: () => 'application/json' }, json: async () => ({ error: 'dm_turn_changed' }) };
+            };
+            press('Save turn');
+            """);
+        Hear(tab);
+        Assert.DoesNotContain(Rewritten, tab.Page + tab.Heard());
+
+        tab.Run("answer();");
+
+        Assert.Equal(status != 200, tab.Page.Contains(Rewritten, StringComparison.Ordinal));
+        Assert.Equal(status != 200, tab.Heard().Contains(Rewritten, StringComparison.Ordinal));
     }
 
     [Fact]
