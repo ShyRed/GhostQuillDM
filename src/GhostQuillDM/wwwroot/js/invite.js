@@ -3,6 +3,7 @@
 // (`…/register` is the same link with the other form), so nothing is kept for somebody who only looked. Only the code of a user who waits for an
 // admin is kept in localStorage too, for a later sign-in in this browser. It belongs to that user: nobody else who signs in here is led to it.
 
+import { linkTo } from './copy.js';
 import { t } from './i18n.js';
 
 const KEY = 'gq.invite';
@@ -14,8 +15,8 @@ const INVITE = /^\/join\/([\w-]{0,16})(?:(\/register)$)?/;
 /** The link's part behind the address of the app; `register`: with the form for a new account. */
 export const inviteUrl = (code, register = false) => `#/join/${code}${register ? '/register' : ''}`;
 
-/** The whole link, from the address this browser shows: behind a reverse proxy the server does not know it. */
-export const inviteLink = (code) => `${location.origin}${location.pathname}${inviteUrl(code)}`;
+/** The whole link. */
+export const inviteLink = (code) => linkTo(inviteUrl(code));
 
 const ONLY_HERE = /^(localhost|.+\.localhost|127\..+|\[::1\])$/;
 

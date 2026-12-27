@@ -1,7 +1,8 @@
 // The reading pages (docs/spec.md §8, ADR-0032): every chapter of the story on a page of its own, to be read and nothing else. The address names a round, not
 // the chapter: a rebuild may close the chapters again with other numbers and bounds, and the address still leads to the same scene.
 import { api, ApiError } from '../api.js';
-import { announce, el, focusLost, holdOneOf, message, place } from '../dom.js';
+import { copyText, linkTo } from '../copy.js';
+import { announce, el, focusLost, holdOneOf, holdStill, message, place } from '../dom.js';
 import { dropIfGone } from '../drafts.js';
 import { chapterRounds, errorText, plural, t } from '../i18n.js';
 import { titled } from '../page-title.js';
@@ -108,11 +109,47 @@ export async function readingView(app, id, round, moveTo) {
       el('h2', { id: 'story-title', class: 'visually-hidden' }, t('feed.storyTitle')), story, moreBox),
     ways[1]);
 
+  // Takes back what was said about the link that was copied last.
+  let forget = () => {};
+
+  /** The button beside a round's heading that copies the link to this round. If the browser does not copy, the link stands below, to be copied by hand. */
+  function addCopyLink({ round: number, article, head, actions }) {
+    const [label, name] = number === 0 ? [t('reading.copyOpeningLink'), t('reading.openingLink')]
+      : [t('reading.copyLink', { round: number }), t('reading.link', { round: number })];
+    const status = el('span', { class: 'copy-status' });
+    const byHand = el('div', { class: 'copy-by-hand' });
+    head.append(el('button', { type: 'button', class: 'copy-link', 'aria-label': label, title: label, onclick: async () => {
+      const link = linkTo(storyUrl(id, number));
+      const copied = await copyText(link);
+      // A link shown further up takes its room with it.
+      holdStill(head, forget);
+      forget = () => {
+        status.textContent = '';
+        byHand.replaceChildren();
+      };
+      // The page was drawn anew meanwhile: there is no link on it to be copied by hand.
+      if (!copied && !article.isConnected) return;
+      const said = t(copied ? 'reading.linkCopied' : 'kept.copyFailed');
+      announce(said, article);
+      if (copied) {
+        status.textContent = said;
+        return;
+      }
+      const field = el('input', { class: 'invite-link', readonly: true, 'aria-label': name, value: link, onfocus: () => field.select() });
+      byHand.replaceChildren(el('p', { class: 'hint' }, said), field);
+      field.focus({ preventScroll: true });
+      field.select();
+      byHand.scrollIntoView({ block: 'nearest' });
+    } }), status);
+    article.insertBefore(byHand, actions);
+  }
+
   /** A part of the chapter as it is shown. A round without its DM turn, which is being written or has failed, says where the story goes on. */
   function drawn({ firstRound, lastRound, events }) {
     const { draw, list, turns } = storyRounds(adventure);
     for (const { type, data } of events) draw(type, data);
     for (const turn of turns.values()) {
+      addCopyLink(turn);
       if (turn.good || adventure.state === 'finished') continue;
       turn.body.replaceChildren(el('p', { class: 'story-event' }, `${t('reading.goesOn')} `, el('a', { href: feedUrl(id) }, t('feed.open'))));
     }
